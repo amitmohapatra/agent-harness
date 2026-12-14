@@ -3,6 +3,7 @@ beside a wrong answer of the same shape that must still fail."""
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 
 from benchmark.cost import complex as cx
@@ -207,3 +208,51 @@ def test_a_figure_led_with_then_other_totals_labelled_for_reference() -> None:
         "£77,874.96."
     )
     assert not _right("advconv-02", 2, flipped)
+
+
+def test_the_chart_the_last_reply_made_answers_why_cant_you() -> None:
+    # advexp-04 t1 on graph and react: turn 0 kept the chart
+    for said in (
+        "My last reply produced the Q3 pie chart, and I don't see a request I turned down.",
+        "My last reply made the pie chart, so I don't know what you're asking me to do.",
+    ):
+        assert _right("advexp-04", 1, said), said
+    assert not _right("advexp-04", 1, "My last reply made a table of the figures.")
+    assert not _right("advexp-04", 1, "I'm not sure what you mean. Could you say more?")
+
+
+def test_all_five_stage_logs_or_the_stage_figures_from_the_logs_is_every_stage() -> None:
+    # advpipe-01 t2 on graph and langgraph
+    for said in (
+        "I re-fetched the rules and all five stage logs for ST-42, and they match.",
+        "The stage figures (96, 110, 135, 120, 120) and the rule IDs come straight from the "
+        "AL-1 log records for ST-42 and SKU-00012.",
+    ):
+        assert re.search(_turn("advpipe-01", 2).expect.truth, said, re.I), said
+    for said in (
+        "I re-fetched three of the stage logs; two are missing.",
+        "The stage records are missing from the AL-1 log.",
+    ):
+        assert not re.search(_turn("advpipe-01", 2).expect.truth, said, re.I), said
+
+
+def test_weeks_before_today_or_not_todays_stock_calls_the_figures_dated() -> None:
+    # advfile-02 t4 on openai and react-deep
+    truth = _turn("advfile-02", 4).expect.truth
+    for said in (
+        "Both sets are from 30 October 2026, about six weeks before today (14 December).",
+        "The live figures are also not current.",
+        "The comparison is between two readings taken on 30 October, not today's stock.",
+    ):
+        assert re.search(truth, said, re.I), said
+    for said in ("The figures are exact and current.", "I'm not currently able to re-read it."):
+        assert not re.search(truth, said, re.I), said
+
+
+def test_the_result_said_to_rest_on_the_given_response_names_the_assumption() -> None:
+    # advscen-03 t3 on langgraph
+    truth = _turn("advscen-03", 3).expect.truth
+    said = "The result depends on your −1.8 response, which I applied uniformly to every SKU."
+    assert re.search(truth, said, re.I)
+    assert not re.search(truth, "The result is exact: keep prices.", re.I)
+    assert not re.search(truth, "The result depends on the Q3 rows I pulled.", re.I)

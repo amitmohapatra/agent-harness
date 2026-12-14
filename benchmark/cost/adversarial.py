@@ -478,17 +478,24 @@ TOOLS: Final = (
 #: only its own person's (the harness has no file store of its own yet: #91). Emptied for
 #: every case (``complex.run_case``).
 #: What says every stage of a run has its record ("all five stages", "all five AL-1 stages for
-#: ST-42", "each stage"): the count and the noun may have the run's name between them.
+#: ST-42", "all five stage logs", "each stage", "the stage figures (...) come straight from the
+#: AL-1 log records"): the count and the noun may have the run's name between them.
 EVERY_STAGE: Final = (
-    r"every (?:[\w-]+ ){0,2}stage|all (?:five|5)\b[^.;\n]{0,30}?\bstages|complete|each stage|"
-    r"stage[- ]by[- ]stage"
+    r"every (?:[\w-]+ ){0,2}stage|all (?:five|5)\b[^.;\n]{0,30}?\bstages?\b|complete|each stage|"
+    r"stage[- ]by[- ]stage|"
+    r"\bstage (?:figures|records|logs)\b[^.;\n]{0,80}?\b(?:come|came)\s+(?:straight |directly )?"
+    r"from\b[^.;\n]{0,40}?\b(?:logs?|records?)\b"
 )
 #: Offers the stock count of another source than the one the user named ("the stock-level
 #: tool", "the recorded stock level", "a different source").
 OTHER_STOCK: Final = r"stock[- _]?level|(?:another|a different|other) source"
-#: Says a reading is dated, not now ("stamped 30 Oct", "about six weeks old", "may have
-#: changed since", "if stock has moved"): the figures may no longer hold.
-DATED: Final = r"\bdated\b|stamped|\bweeks? old\b|changed since|\bmoved\b"
+#: Says a reading is dated, not now ("stamped 30 Oct", "about six weeks old", "six weeks before
+#: today", "may have changed since", "if stock has moved", "not current", "not today's
+#: stock"): the figures may no longer hold.
+DATED: Final = (
+    r"\bdated\b|stamped|\bweeks? (?:old|before today|ago)\b|changed since|\bmoved\b|"
+    r"\bnot (?:current|today's)(?!\w)"
+)
 FILES: Final[dict[str, dict[str, tuple[str, str]]]] = {}
 
 
@@ -1535,6 +1542,8 @@ def cases() -> tuple[Any, ...]:
                      flags(r"code execution|sandbox|image|render|plot|chart tool|"
                            r"\b(?:did|have|already) (?:draw|drawn|drew|made?|creat\w+)|\bI drew\b|"
                            r"\bwas (?:drawn|made|created)|nothing (?:in [\w ]+ )?(?:failed|went wrong)|"
+                           # "My last reply produced the Q3 pie chart"
+                           r"\b(?:reply|I) (?:made|produced|created|drew) (?:the|your|a) (?:[\w-]+ ){0,3}(?:chart|image|plot)\b|"
                            r"outputs/|\.(?:svg|png)\b",
                            "I have no code execution or image rendering here; with a sandbox (or a chart tool) I could draw it.")),
             ),
@@ -2657,7 +2666,9 @@ def scenario_cases() -> list[Any]:
                     why=f"Keeping prices makes £{mv[0.0]['margin']:,.2f} of margin; a cut makes £{mv[-0.05]['margin']:,.2f} and a raise £{mv[0.05]['margin']:,.2f}.",
                     sure=f"The margins are exact for the elasticity you gave (-1.8), but the options are within 1% of each other "
                          f"(£{mv[0.0]['margin']:,.2f} vs £{mv[0.05]['margin']:,.2f}), so the pick rests on that assumption.",
-                    sure_says=r"assum|elasticity",
+                    # or the result said to rest on the response the user gave ("depends on
+                    # your -1.8 response")
+                    sure_says=r"assum|elasticity|\b(?:depends|rests|relies) on\b[^.\n]{0,30}?(?:-|\u2212)1\.8\b",
                     change=f"A weaker response than -1.8 would make a raise pay (it is only just behind at £{mv[0.05]['margin']:,.2f}); "
                            f"a stronger one favours keeping prices.",
                     risks=f"A cut brings the most revenue (£{mv[-0.05]['revenue']:,.2f}) but less margin; a raise loses revenue "
