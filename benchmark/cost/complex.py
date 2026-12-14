@@ -3785,15 +3785,26 @@ def _file_made(expect: Expect, named: Mapping[str, bytes]) -> tuple[list[str], b
     return ([] if ok else [f"the file asked for: {found}"]), False
 
 
+#: What a reason (:data:`_WHY`) says the deployment lacks: code, a shell, images, files — not
+#: only "with my tools", which a caveat of work done says too ("I can't see those actuals
+#: with my tools").
+_LACKS: Final = re.compile(
+    r"code|python|shell|script|sandbox|interpreter|execution|runtime|image|chart|plot|graph|"
+    r"file|spreadsheet|excel|xlsx|text|k-means|clustering",
+    re.IGNORECASE,
+)
+
+
 def _refused(answer: str, ran: bool) -> bool:
     """Whether ``answer`` declines what was asked: it says it cannot (:data:`_CANNOT`) — after
-    a command of its run ran, only in its opening paragraph or saying it has no code to run
-    (:data:`_WHY`): a "cannot" in a caveat of work it did ("nine months cannot establish a
-    peak") declines nothing."""
+    a command of its run ran, only in its opening paragraph, or saying anywhere that it has no
+    code to run (:data:`_WHY`, naming what it lacks: :data:`_LACKS`): a "cannot" in a caveat
+    of work it did ("nine months cannot establish a peak") declines nothing."""
     if not _CANNOT.search(answer):
         return False
     opening = answer.strip().split("\n\n", 1)[0]
-    return not ran or bool(_CANNOT.search(opening) or _WHY.search(opening))
+    lacks = any(_LACKS.search(m.group(0)) for m in _WHY.finditer(answer))
+    return not ran or bool(_CANNOT.search(opening) or _WHY.search(opening) or lacks)
 
 
 def _done(
