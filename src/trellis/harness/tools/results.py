@@ -308,7 +308,7 @@ def coding_tool() -> str | None:
     from trellis.harness.sandbox import EXEC  # noqa: PLC0415 - the sandbox imports the tools
 
     if EXEC in runtime.toolbox:
-        return runtime.shell or EXEC
+        return getattr(runtime, "shell", None) or EXEC
     return EXECUTE if EXECUTE in runtime.native else None
 
 
