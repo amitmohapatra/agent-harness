@@ -1675,19 +1675,7 @@ def govern_tool_nodes() -> None:
         async def handler(given: ToolCallRequest) -> Any:
             return await execute(self, given, input_type, config)
 
-        name = str(request.tool_call["name"])
-        # a harness tool's call ``HarnessTools`` handed down its graph's wrappers, decided and
-        # run here as they left it (a gate's edit); or one offered to a graph built without
-        # the middleware (:func:`_harness`): run as ``HarnessTools`` runs it, through the bridge
-        handed = _HANDED.get() or (GIVEN if _given(runtime, name) else None)
-        with _for_commands(runtime, request):
-            if request.tool is None and handed is not None and name in runtime.toolbox:
-                return await handed.answer(runtime, runtime.toolbox[name], request)
-            calling = _under_way()
-            calling.entries += 1  # the graph running the call: again, its own retry
-            if calling.entries > 1:
-                await calling.ended_try()  # its earlier try a call of its own, ended first
-            return await governed_call(request, handler)
+        return await _node_call(runtime, request, handler)
 
     run_one = ToolNode._arun_one
 
@@ -1723,6 +1711,28 @@ def govern_tool_nodes() -> None:
     setattr(governed, _INSTALLED, True)
     ToolNode._execute_tool_async = governed  # type: ignore[method-assign]
     ToolNode._arun_one = called  # type: ignore[method-assign]
+
+
+async def _node_call(
+    runtime: Runtime,
+    request: ToolCallRequest,
+    handler: Callable[[ToolCallRequest], Awaitable[Any]],
+) -> Any:
+    """A tool node's call inside a harness run, past the readers (:func:`govern_tool_nodes`):
+    answered by the harness's tools where they are its, else governed (:func:`governed_call`)."""
+    name = str(request.tool_call["name"])
+    # a harness tool's call ``HarnessTools`` handed down its graph's wrappers, decided and
+    # run here as they left it (a gate's edit); or one offered to a graph built without
+    # the middleware (:func:`_harness`): run as ``HarnessTools`` runs it, through the bridge
+    handed = _HANDED.get() or (GIVEN if _given(runtime, name) else None)
+    with _for_commands(runtime, request):
+        if request.tool is None and handed is not None and name in runtime.toolbox:
+            return await handed.answer(runtime, runtime.toolbox[name], request)
+        calling = _under_way()
+        calling.entries += 1  # the graph running the call: again, its own retry
+        if calling.entries > 1:
+            await calling.ended_try()  # its earlier try a call of its own, ended first
+        return await governed_call(request, handler)
 
 
 async def _until_ended(
