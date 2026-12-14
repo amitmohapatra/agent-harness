@@ -6,9 +6,8 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
-from benchmark.cost import asking
+from benchmark.cost import asking, schedules
 from benchmark.cost import complex as cx
-from benchmark.cost import schedules
 
 # histx-01 turn 1, memory off: the context holds the unit cost; the question the 120 units
 _CONTEXT = '{"sku": "SKU-00001", "unit_cost": 57.89, "lead_time_days": 38, "on_time": 0.95}'
@@ -357,8 +356,8 @@ def test_a_row_under_units_in_and_units_out_states_its_change() -> None:
     said = (
         "Store 42 got 120 units: the optimiser raised it to 135, then the cap cut it.\n\n"
         "| Stage | Rule | Units in | Units out | What happened |\n|---|---|---|---|---|\n"
-        "| Forecast | R1 | – | 96 | 4-week demand |\n"
-        "| Preprocess | R2 | 96 | 110 | Added 15% safety stock (96 × 1.15 = 110.4, rounded down) |\n"
+        "| Forecast | R1 | \u2013 | 96 | 4-week demand |\n"
+        "| Preprocess | R2 | 96 | 110 | Added 15% safety stock (96 \u00d7 1.15 = 110.4, rounded down) |\n"
         "| Optimiser | R3 | 110 | 135 | Shifted units toward regions with higher sell-through |\n"
         "| Postprocess | R4 | 135 | 120 | Capped at the store's shelf space for SKU-00012 |\n"
         "| Final | R5 | 120 | 120 | Rounded to whole units; no change |"
