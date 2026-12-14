@@ -83,7 +83,7 @@ from trellis.harness.journal import Journal, content_key
 from trellis.harness.middleware import RunCheckpointer
 from trellis.harness.own_runs import LIST_RUNS
 from trellis.harness.prompts import GatewayHeaders
-from trellis.harness.sandbox import EXEC, sandbox
+from trellis.harness.sandbox import EXEC, default_files, sandbox
 from trellis.harness.schedules import SPECS as SCHEDULE_SPECS
 from trellis.harness.schedules import TASK
 from trellis.harness.telemetry import DIMENSION_PREFIX as DIMENSION
@@ -713,8 +713,9 @@ async def subagent_child(w: World) -> None:
 # --------------------------------------------------------------------------- parallel calls
 def _parallel_target(w: World):
     async def target(h: Harness, tools: list[Any], plan: list[Step]) -> tuple[Any, list[Any]]:
-        if w.adapter == "react":
-            return ReAct(system_prompt="You work.", model=GroupedChat(plan)), tools
+        if w.adapter in ("react", "react_deep"):
+            files = default_files() if w.adapter == "react_deep" else None
+            return ReAct(system_prompt="You work.", model=GroupedChat(plan), backend=files), tools
         if w.adapter == "openai_agents":
             return OpenAIAgent(name="worker", model=GroupedModel(plan)), tools
         if w.adapter == "kimi":  # a planned endpoint takes grouped steps itself
@@ -847,7 +848,10 @@ async def context_management(w: World) -> None:
 
     async def target(h: Harness, tools: list[Any], plan: list[Call]) -> tuple[Any, list[Any]]:
         model = PlannedChat(plan)
-        return ReAct(system_prompt="You read.", model=model, context_window=6000), tools
+        files = default_files() if w.adapter == "react_deep" else None
+        return ReAct(
+            system_prompt="You read.", model=model, context_window=6000, backend=files
+        ), tools
 
     plan: list[Call] = [("report", {"name": f"r{n}"}) for n in range(6)]
     o = (await w.go([d.report(2000)], plan, target=target)).succeeded()
@@ -875,7 +879,10 @@ async def fits_the_window(w: World) -> None:
                 PlannedChatModel(plan=plan), middleware=fits, checkpointer=RunCheckpointer()
             )
             return graph, tools
-        return ReAct(system_prompt="You read.", model=PlannedChat(plan), context_window=4096), tools
+        files = default_files() if w.adapter == "react_deep" else None
+        return ReAct(
+            system_prompt="You read.", model=PlannedChat(plan), context_window=4096, backend=files
+        ), tools
 
     crowd = [d.lookup(), *(archive(n) for n in range(50))]
     o = (await w.go(crowd, [("lookup", {"topic": "tides"})], target=target)).succeeded()
@@ -1065,7 +1072,12 @@ async def schedules_not_offered(w: World) -> None:
 #: Deep Agents graph's ``execute`` on the run's working folder, the OpenAI Agents SDK's own
 #: ``ShellTool`` (``shell``, a hosted tool: a model that takes them) in its place, anyone
 #: else's ``sandbox_exec``.
-SHELL: Final = {"react": "execute", "deepagents": "execute", "openai_agents": "shell"}
+SHELL: Final = {
+    "react": "execute",
+    "react_deep": "execute",
+    "deepagents": "execute",
+    "openai_agents": "shell",
+}
 
 
 async def given_shell(w: World) -> None:
@@ -1304,12 +1316,14 @@ async def prompts(w: World) -> None:
     if not w.on:
         (await w.go([d.lookup()], [("lookup", {"topic": "x"})])).succeeded()
         return
-    if w.adapter == "react":
+    if w.adapter in ("react", "react_deep"):
 
         async def target(h: Harness, tools: list[Any], plan: list[Call]) -> tuple[Any, list[Any]]:
             w.fake_gateway.chat = PlannedChat(plan)
             w.fake_gateway.serve_models(w.monkeypatch)
-            return ReAct(system_prompt=stored("triage"), model="local/small"), tools
+            files = default_files() if w.adapter == "react_deep" else None
+            given = ReAct(system_prompt=stored("triage"), model="local/small", backend=files)
+            return given, tools
 
         o = (await w.go([d.lookup()], [("lookup", {"topic": "x"})], target=target)).succeeded()
         assert {r.headers["x-bf-prompt-id"] for r in w.fake_gateway.completions} == {"p-triage"}
@@ -1699,7 +1713,9 @@ FEATURES: Final[list[Feature]] = [
         "the framework's own setting",
         native_approval,
         adapters={
-            "react": NA("ReAct's approvals are the harness's own (F32)"),
+            **dict.fromkeys(
+                ("react", "react_deep"), NA("ReAct's approvals are the harness's own (F32)")
+            ),
             "function": NA("a function target has no framework approvals"),
             "claude": NA(
                 "G5 (can_use_tool, session resume) concerns Claude's built-in tools, which "
@@ -1887,6 +1903,7 @@ FEATURES: Final[list[Feature]] = [
         large_result_read,
         adapters={
             "function": NA("a function target gets the whole result: it has no context to fill"),
+            "react_deep": DEEP_AGENTS_KEEP_IT,
             "deepagents": DEEP_AGENTS_KEEP_IT,
         },
         way2=NA(
@@ -1903,6 +1920,7 @@ FEATURES: Final[list[Feature]] = [
         large_result_query,
         adapters={
             "function": NA("a function target gets the whole result: it has no context to fill"),
+            "react_deep": DEEP_AGENTS_KEEP_IT,
             "deepagents": DEEP_AGENTS_KEEP_IT,
         },
         way2=NA(
@@ -1967,7 +1985,15 @@ FEATURES: Final[list[Feature]] = [
         needs=frozenset({"memory"}),
         adapters={
             a: NA("checked by F41 (what the model is sent)")
-            for a in ("react", "langgraph", "deepagents", "openai_agents", "claude", "kimi")
+            for a in (
+                "react",
+                "react_deep",
+                "langgraph",
+                "deepagents",
+                "openai_agents",
+                "claude",
+                "kimi",
+            )
         },
         way2=NA("checked by F41"),
     ),
@@ -2380,6 +2406,7 @@ async def run_options_without(w: World) -> None:
 TIGHT: Final[dict[str, tuple[dict[str, Any], str]]] = {
     # one step more than a model call: HarnessTools.before_model (a steered message, ADR 0005)
     "react": ({"recursion_limit": 4}, "Recursion limit of 4 reached"),
+    "react_deep": ({"recursion_limit": 4}, "Recursion limit of 4 reached"),
     "middleware": ({"recursion_limit": 3}, "Recursion limit of 3 reached"),
     "langgraph": ({"recursion_limit": 3}, "Recursion limit of 3 reached"),
     "deepagents": ({"recursion_limit": 3}, "Recursion limit of 3 reached"),
@@ -2405,6 +2432,7 @@ PARTIAL_AT_LIMIT: Final = frozenset({"claude", "openai_agents", "kimi"})
 ANSWERED_AT_LIMIT: Final = frozenset({"kimi"})
 ROOMY: Final[dict[str, dict[str, Any]]] = {
     "react": {"recursion_limit": 50},
+    "react_deep": {"recursion_limit": 50},
     "middleware": {"recursion_limit": 50},
     "langgraph": {"recursion_limit": 50},
     "deepagents": {"recursion_limit": 50},
@@ -2451,7 +2479,20 @@ async def sandboxed(w: World) -> None:
         ("sandbox_exec", {"command": "cat a.txt"}),
     ]
     d = Desk()
-    o = (await w.go([sandbox(provider).tools(), d.refund()], plan)).succeeded()
+    if w.adapter == "react_deep":  # ReAct's sandbox is its backend: its file tools, execute
+        plan = [
+            ("write_file", {"file_path": "/a.txt", "content": "hello"}),
+            ("refund", {"order": "o1"}),
+            ("execute", {"command": "cat /a.txt"}),
+        ]
+
+        async def boxed(h: Harness, tools: list[Any], plan: list[Call]) -> tuple[Any, list[Any]]:
+            model = PlannedChat(plan)
+            return ReAct(system_prompt="You work.", model=model, backend=sandbox(provider)), tools
+
+        o = (await w.go([d.refund()], plan, target=boxed)).succeeded()
+    else:
+        o = (await w.go([sandbox(provider).tools(), d.refund()], plan)).succeeded()
     assert "hello" in o.text, o.answer
     assert len(provider.made()) == 1, provider.calls  # one sandbox, kept across the pause
     assert provider.calls[-1][0] == "delete" and not provider.boxes, provider.calls

@@ -19,103 +19,103 @@ nothing, the feature's needs alone, each of them turned off with `without=`).
 
 ## Way 1: the harness runs your agent (`h.wrap`)
 
-| feature | [ReAct](frameworks/react.md) | [middleware() on create_agent](frameworks/react.md#middleware-on-your-own-graph) | [function](frameworks/functions.md) | [LangGraph](frameworks/langgraph.md) | [Deep Agents](frameworks/deepagents.md) | [OpenAI Agents](frameworks/openai-agents.md) | [Claude Agent SDK](frameworks/claude-agent-sdk.md) | [Kimi Code (ACP)](frameworks/kimi.md) |
-|---|---|---|---|---|---|---|---|---|
-| F60 events: a run's numbered events, tool calls, announcements, its end | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F02 streamed text: the answer as text deltas | partly 4 (1) | partly 4 (1) | no (2) | partly 4 (1) | partly 4 (1) | partly 4 (1) | partly 4 (1) | partly 4 (1) |
-| F32 governance tiers: read runs, write asks (once a conversation), irreversible asks | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F33 approval rules (approve_when) from the catalog | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
-| F36 ask: a question pauses the run, the answer resumes it | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F36u ask_user: the model asks a structured question (a date), the answer is its result | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F36m ask_user: several picks among options, one recommended with why | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F36f ask_user: several values asked at once are one form, the remembered ones filled in | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F36w an answer to an agent's question: an option handed back is that option, any other the user's words its model reads (ask_user, Claude's and Kimi's AskUserQuestion) | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | partly 12 (3) | partly 12 (3) |
-| F36a ask_user by itself: a chat front end's run is given it with nothing declared | partly 3 (4) | partly 3 (4) | partly 3 (4) | no (5) | no (5) | partly 3 (4) | partly 3 (4) | partly 3 (4) |
-| F36o ask_user: asked once, though the model words the call differently when it makes it again | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F04 a rejected approval: the call never runs and the model reads why | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F35 framework-native approvals (HITL middleware, interrupt_on, needs_approval) | no (6) | partly 10 (7, 8) | no (9) | partly 10 (7, 8) | partly 10 (7, 8) | partly 10 (7, 8) | no (10) | no (11) |
-| F23 journal: what ran before a pause is replayed, not run again | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F12 a journal larger than a checkpoint is kept in segments | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F20 per-tool timeout: a read past its time limit says so | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F24 unknown outcome: a write past its time limit is never run again | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F21 retries: a read is tried again after an error that may pass | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F22 idempotency key: a write gets its run's key | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F05 cancel: a running run stops, CANCELLED with its reason | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F09 run time limit: past it the run ends TIMEOUT | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F30p sub-agent: the adapter under test calls a child agent (a wrapped agent as a tool) | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F30c sub-agent: the adapter under test is the child of a function parent | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F25r parallel calls: the reads of one turn run together | yes 14 | yes 14 | no (12) | yes 14 | yes 14 | yes 14 | no (13) | no (14) |
-| F25w parallel calls: the writes of one turn run one at a time, in order | yes 14 | yes 14 | no (15) | no (16) | no (16) | no (17) | no (13) | yes 14 |
-| F25d repeated calls: a call a turn repeats (same tool, same arguments) runs once | yes 14 | yes 14 | no (15) | yes 14 | yes 14 | yes 14 | no (18) | no (19) |
-| F26 large results: saved as a file, a head-and-tail preview read in pages (read_file) | yes 14 | yes 14 | no (20) | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F26r large results: read to the last part (read_file from an offset), none out of reach | yes 14 | yes 14 | no (20) | yes 14 | no (21) | yes 14 | yes 14 | yes 14 |
-| F26q large results: counted, summed, filtered and ranked by read-only SQL over every row (query_result), no sandbox needed | yes 14 | yes 14 | no (20) | yes 14 | no (21) | yes 14 | yes 14 | yes 14 |
-| F65 context management: older results cleared past the window's share | yes 14 | yes 14 | no (22) | no (23) | no (23) | no (24) | no (24) | no (24) |
-| F65f a request over the window made to fit: never a failure for its size | yes 14 | yes 14 | no (25) | no (25) | no (25) | no (25) | no (25) | no (25) |
-| F41 memory push: the context reaches the model | yes 28 | yes 28 | no (26) | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
-| F41a memory push: nothing remembered for the question, the model is told so | yes 28 | yes 28 | no (27) | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
-| F41f memory push: a function target reads agent.context | no (28) | yes 28 | yes 28 | no (28) | no (28) | no (28) | no (28) | no (28) |
-| F41q when and how to ask: the note reaches the model with the memory context (and with a question tool, F41t), once | yes 28 | yes 28 | no (27) | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
-| F41t when and how to ask: the note reaches a model given a question tool, memory or none | yes 14 | yes 14 | no (27) | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F41s learned skills: what the agent learned reaches it with the context | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
-| F42 memory pull: the memory tools are the agent's | yes 28 | yes 28 | no (29) | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
-| F42d memory pull: forgetting what the user said asks, then forgets it as them | yes 28 | yes 28 | no (30) | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
-| F95 schedules set in chat: the built-in schedule tools, the user's own | yes 21 | yes 21 | yes 21 | yes 21 | yes 21 | yes 21 | yes 21 | yes 21 |
-| F96 the user's runs across their chats: list_runs, how each stands and what each did, from the run store | yes 21 | yes 21 | yes 21 | yes 21 | yes 21 | yes 21 | yes 21 | yes 21 |
-| F97 the harness's own shell: an agent is given one by itself, its command runs in the run's working folder | yes 21 | yes 21 | yes 21 | yes 21 | yes 21 | yes 21 | no (31) | no (31) |
-| F41r memory's recall: what memory ranks for the request comes with the context; off, the model searches memory itself | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 |
-| F43 memory records: transcript, tool calls, outcome | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
-| F40 a decision on a call is fed back to memory | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
-| F28 tool hints name the tools that fit; none is hidden | yes 35 | yes 35 | no (2) | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 |
-| F28c tool chains: said in the descriptions, both tools offered with the hints | yes 35 | yes 35 | no (2) | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 |
-| F17 the key's MCP tools (through the gateway) | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 |
-| F18s MCP servers of the agent's own: a server over stdio, its tools governed and journaled | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F18c Credentials for tools: the run's user's token on each call, over the fixed headers | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F18e MCP elicitation: a server's question in a call pauses the run, the answer goes back | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F18r MCP resources: a server's resources read by one tool whose description maps them | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F19 Code Mode: a script's nested calls are recorded from the gateway's log | yes 42 | yes 42 | yes 42 | yes 42 | yes 42 | yes 42 | yes 42 | yes 42 |
-| F49 stored prompts: pinned per run and recorded | yes 28 | yes 28 | no (2) | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
-| F55 online judges score sampled runs | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
-| F54 grounding: the answer checked against its context | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 |
-| F57 tracing: run and tool spans | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
-| F61 redaction: credentials never reach a trace; the rest goes as it is | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F16 a2a(): a remote A2A agent as a tool | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F62 AG-UI: numbered events, the answer, a reconnect replays | partly 2 (32) | partly 2 (32) | partly 2 (32) | partly 2 (32) | partly 2 (32) | partly 2 (32) | partly 2 (32) | partly 2 (32) |
-| F62t AG-UI frontend tools: offered, called, run by the app, its result read | partly 2 (33) | partly 2 (33) | partly 2 (33) | no (5) | no (5) | partly 2 (33) | partly 2 (33) | partly 2 (33) |
-| F63 A2A: the task is the run, submitted to completed | partly 2 (34) | partly 2 (34) | partly 2 (34) | partly 2 (34) | partly 2 (34) | partly 2 (34) | partly 2 (34) | partly 2 (34) |
-| F06 schedules: a schedule fires a run for its person | partly 2 (35) | partly 2 (35) | partly 2 (35) | partly 2 (35) | partly 2 (35) | partly 2 (35) | partly 2 (35) | partly 2 (35) |
-| F03 durable workers: a queued run is claimed and finished by a worker | partly 4 (36) | partly 4 (36) | partly 4 (36) | partly 4 (36) | partly 4 (36) | partly 4 (36) | partly 4 (36) | partly 4 (36) |
-| F10 the agent's version (and time limit) recorded with every run it starts | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
-| F71d hooks: before_tool denies a call (never run, the model reads why) | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F71w hooks: before_tool rewrites a call's arguments | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F71a hooks: before_tool asks a person first | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F71t hooks: after_tool replaces what the model reads | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F71r hooks: on_run_start / on_run_end around every attempt | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F09r a run's own time limit: run/stream/start/schedule(run_timeout=) | partly 10 (37) | partly 10 (37) | partly 10 (37) | partly 10 (37) | partly 10 (37) | partly 10 (37) | partly 10 (37) | partly 10 (37) |
-| F09q a queued run's own queue order: start/schedule(priority=, concurrency_key=) | partly 6 (38) | partly 6 (38) | partly 6 (38) | partly 6 (38) | partly 6 (38) | partly 6 (38) | partly 6 (38) | partly 6 (38) |
-| F75r a run's own without=: memory off for one run, kept across its attempts | partly 20 (37) | partly 20 (37) | partly 20 (37) | partly 20 (37) | partly 20 (37) | partly 20 (37) | partly 20 (37) | partly 20 (37) |
-| F70 the framework's own run options: a run's over its agent's, kept across attempts | yes 14 | yes 14 | no (39) | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F73 sandbox: write, exec across a pause, one sandbox per run, deleted at its end | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| SEL the selection: everything on works together, everything off leaves no trace | yes 259 | yes 259 | yes 259 | yes 259 | yes 259 | yes 259 | yes 259 | yes 259 |
-| F34 an approval rule in code | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| F36v2 HITL v2: options with labels, several answers | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
-| X01 two people on one thread id: each run reads only its person's conversation | partly 2 (40) | partly 2 (40) | no (2) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) |
-| X02 a message to a busy conversation: queued, interrupting, steering | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) |
-| X03 a burst of twenty runs at once: each ends well with its own answer | partly 2 (40) | partly 2 (40) | no (2) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) |
-| X04 a slow run store: every call 30 ms late, the run still ends well | partly 4 (41) | partly 4 (41) | partly 4 (41) | partly 4 (41) | partly 4 (41) | partly 4 (41) | partly 4 (41) | partly 4 (41) |
-| X05 malformed tool calls (an unknown tool, a wrong type): answered, and the run goes on | partly 6 (42) | partly 6 (42) | no (2) | partly 6 (42) | partly 6 (42) | partly 6 (42) | partly 6 (42) | partly 6 (42) |
-| X06 a model repeating one call: stopped well before, and the run still answers | partly 6 (43) | partly 6 (43) | no (2) | partly 6 (43) | partly 6 (43) | partly 6 (43) | partly 6 (43) | partly 6 (43) |
-| X07 fan-out: twenty-four helpers in one turn, every one answered, at most the admission limit at once | partly 4 (44) | partly 4 (44) | no (12) | partly 4 (44) | partly 4 (44) | partly 4 (44) | partly 4 (44) | partly 4 (44) |
-| X08 nested helpers: three runs deep, each the child of the one above | partly 4 (44) | partly 4 (44) | partly 4 (44) | partly 4 (44) | partly 4 (44) | partly 4 (44) | partly 4 (44) | partly 4 (44) |
-| X09 a helper that fails and one past its time limit: errors the parent reads, the parent answers | partly 4 (44) | partly 4 (44) | no (2) | partly 4 (44) | partly 4 (44) | partly 4 (44) | partly 4 (44) | partly 4 (44) |
-| X10 cancelling a run cancels its helper and its helper's helper | partly 8 (45) | partly 8 (45) | partly 8 (45) | partly 8 (45) | partly 8 (45) | partly 8 (45) | partly 8 (45) | partly 8 (45) |
-| X11 an approval asked inside a helper pauses the parent; approved, the call runs once | partly 6 (46) | partly 6 (46) | partly 6 (46) | partly 6 (46) | partly 6 (46) | partly 6 (46) | partly 6 (46) | partly 6 (46) |
-| X12 a message steered into a run while its helper works: both end well | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) |
-| X13 a file a run makes for its user: a download link only that user can open | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) |
-| X14 a scenario job: a durable run, a child per scenario, progress on the stream, an approval before applying, explained after | partly 8 (47) | partly 8 (47) | partly 8 (47) | partly 8 (47) | partly 8 (47) | partly 8 (47) | partly 8 (47) | partly 8 (47) |
-| X15 a scenario job whose worker dies mid-way: another worker finishes it, no scenario worked out twice | partly 2 (48) | partly 2 (48) | partly 2 (48) | partly 2 (48) | partly 2 (48) | partly 2 (48) | partly 2 (48) | partly 2 (48) |
-| X16 a scenario job cancelled while its scenarios work: every scenario cancelled | partly 6 (45) | partly 6 (45) | partly 6 (45) | partly 6 (45) | partly 6 (45) | partly 6 (45) | partly 6 (45) | partly 6 (45) |
-| X17 what a finished run spent (tokens, model calls, cost) is on its end, not only on spans | partly 2 (49) | partly 2 (49) | no (2) | partly 2 (49) | partly 2 (49) | partly 2 (49) | partly 2 (49) | partly 2 (49) |
+| feature | [ReAct](frameworks/react.md) | [ReAct on Deep Agents (backend=)](frameworks/react.md#where-sandbox-skills-and-hooks-go) | [middleware() on create_agent](frameworks/react.md#middleware-on-your-own-graph) | [function](frameworks/functions.md) | [LangGraph](frameworks/langgraph.md) | [Deep Agents](frameworks/deepagents.md) | [OpenAI Agents](frameworks/openai-agents.md) | [Claude Agent SDK](frameworks/claude-agent-sdk.md) | [Kimi Code (ACP)](frameworks/kimi.md) |
+|---|---|---|---|---|---|---|---|---|---|
+| F60 events: a run's numbered events, tool calls, announcements, its end | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F02 streamed text: the answer as text deltas | partly 4 (1) | partly 4 (1) | partly 4 (1) | no (2) | partly 4 (1) | partly 4 (1) | partly 4 (1) | partly 4 (1) | partly 4 (1) |
+| F32 governance tiers: read runs, write asks (once a conversation), irreversible asks | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F33 approval rules (approve_when) from the catalog | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
+| F36 ask: a question pauses the run, the answer resumes it | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F36u ask_user: the model asks a structured question (a date), the answer is its result | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F36m ask_user: several picks among options, one recommended with why | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F36f ask_user: several values asked at once are one form, the remembered ones filled in | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F36w an answer to an agent's question: an option handed back is that option, any other the user's words its model reads (ask_user, Claude's and Kimi's AskUserQuestion) | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | partly 12 (3) | partly 12 (3) |
+| F36a ask_user by itself: a chat front end's run is given it with nothing declared | partly 3 (4) | partly 3 (4) | partly 3 (4) | partly 3 (4) | no (5) | no (5) | partly 3 (4) | partly 3 (4) | partly 3 (4) |
+| F36o ask_user: asked once, though the model words the call differently when it makes it again | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F04 a rejected approval: the call never runs and the model reads why | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F35 framework-native approvals (HITL middleware, interrupt_on, needs_approval) | no (6) | no (6) | partly 10 (7, 8) | no (9) | partly 10 (7, 8) | partly 10 (7, 8) | partly 10 (7, 8) | no (10) | no (11) |
+| F23 journal: what ran before a pause is replayed, not run again | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F12 a journal larger than a checkpoint is kept in segments | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F20 per-tool timeout: a read past its time limit says so | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F24 unknown outcome: a write past its time limit is never run again | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F21 retries: a read is tried again after an error that may pass | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F22 idempotency key: a write gets its run's key | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F05 cancel: a running run stops, CANCELLED with its reason | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F09 run time limit: past it the run ends TIMEOUT | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F30p sub-agent: the adapter under test calls a child agent (a wrapped agent as a tool) | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F30c sub-agent: the adapter under test is the child of a function parent | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F25r parallel calls: the reads of one turn run together | yes 14 | yes 14 | yes 14 | no (12) | yes 14 | yes 14 | yes 14 | no (13) | no (14) |
+| F25w parallel calls: the writes of one turn run one at a time, in order | yes 14 | yes 14 | yes 14 | no (15) | no (16) | no (16) | no (17) | no (13) | yes 14 |
+| F25d repeated calls: a call a turn repeats (same tool, same arguments) runs once | yes 14 | yes 14 | yes 14 | no (15) | yes 14 | yes 14 | yes 14 | no (18) | no (19) |
+| F26 large results: saved as a file, a head-and-tail preview read in pages (read_file) | yes 14 | yes 14 | yes 14 | no (20) | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F26r large results: read to the last part (read_file from an offset), none out of reach | yes 14 | no (21) | yes 14 | no (20) | yes 14 | no (21) | yes 14 | yes 14 | yes 14 |
+| F26q large results: counted, summed, filtered and ranked by read-only SQL over every row (query_result), no sandbox needed | yes 14 | no (21) | yes 14 | no (20) | yes 14 | no (21) | yes 14 | yes 14 | yes 14 |
+| F65 context management: older results cleared past the window's share | yes 14 | yes 14 | yes 14 | no (22) | no (23) | no (23) | no (24) | no (24) | no (24) |
+| F65f a request over the window made to fit: never a failure for its size | yes 14 | yes 14 | yes 14 | no (25) | no (25) | no (25) | no (25) | no (25) | no (25) |
+| F41 memory push: the context reaches the model | yes 28 | yes 28 | yes 28 | no (26) | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
+| F41a memory push: nothing remembered for the question, the model is told so | yes 28 | yes 28 | yes 28 | no (27) | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
+| F41f memory push: a function target reads agent.context | no (28) | no (28) | yes 28 | yes 28 | no (28) | no (28) | no (28) | no (28) | no (28) |
+| F41q when and how to ask: the note reaches the model with the memory context (and with a question tool, F41t), once | yes 28 | yes 28 | yes 28 | no (27) | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
+| F41t when and how to ask: the note reaches a model given a question tool, memory or none | yes 14 | yes 14 | yes 14 | no (27) | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F41s learned skills: what the agent learned reaches it with the context | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
+| F42 memory pull: the memory tools are the agent's | yes 28 | yes 28 | yes 28 | no (29) | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
+| F42d memory pull: forgetting what the user said asks, then forgets it as them | yes 28 | yes 28 | yes 28 | no (30) | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
+| F95 schedules set in chat: the built-in schedule tools, the user's own | yes 21 | yes 21 | yes 21 | yes 21 | yes 21 | yes 21 | yes 21 | yes 21 | yes 21 |
+| F96 the user's runs across their chats: list_runs, how each stands and what each did, from the run store | yes 21 | yes 21 | yes 21 | yes 21 | yes 21 | yes 21 | yes 21 | yes 21 | yes 21 |
+| F97 the harness's own shell: an agent is given one by itself, its command runs in the run's working folder | yes 21 | yes 21 | yes 21 | yes 21 | yes 21 | yes 21 | yes 21 | no (31) | no (31) |
+| F41r memory's recall: what memory ranks for the request comes with the context; off, the model searches memory itself | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 |
+| F43 memory records: transcript, tool calls, outcome | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
+| F40 a decision on a call is fed back to memory | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
+| F28 tool hints name the tools that fit; none is hidden | yes 35 | yes 35 | yes 35 | no (2) | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 |
+| F28c tool chains: said in the descriptions, both tools offered with the hints | yes 35 | yes 35 | yes 35 | no (2) | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 |
+| F17 the key's MCP tools (through the gateway) | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 |
+| F18s MCP servers of the agent's own: a server over stdio, its tools governed and journaled | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F18c Credentials for tools: the run's user's token on each call, over the fixed headers | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F18e MCP elicitation: a server's question in a call pauses the run, the answer goes back | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F18r MCP resources: a server's resources read by one tool whose description maps them | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F19 Code Mode: a script's nested calls are recorded from the gateway's log | yes 42 | yes 42 | yes 42 | yes 42 | yes 42 | yes 42 | yes 42 | yes 42 | yes 42 |
+| F49 stored prompts: pinned per run and recorded | yes 28 | yes 28 | yes 28 | no (2) | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
+| F55 online judges score sampled runs | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
+| F54 grounding: the answer checked against its context | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 | yes 35 |
+| F57 tracing: run and tool spans | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
+| F61 redaction: credentials never reach a trace; the rest goes as it is | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F16 a2a(): a remote A2A agent as a tool | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F62 AG-UI: numbered events, the answer, a reconnect replays | partly 2 (32) | partly 2 (32) | partly 2 (32) | partly 2 (32) | partly 2 (32) | partly 2 (32) | partly 2 (32) | partly 2 (32) | partly 2 (32) |
+| F62t AG-UI frontend tools: offered, called, run by the app, its result read | partly 2 (33) | partly 2 (33) | partly 2 (33) | partly 2 (33) | no (5) | no (5) | partly 2 (33) | partly 2 (33) | partly 2 (33) |
+| F63 A2A: the task is the run, submitted to completed | partly 2 (34) | partly 2 (34) | partly 2 (34) | partly 2 (34) | partly 2 (34) | partly 2 (34) | partly 2 (34) | partly 2 (34) | partly 2 (34) |
+| F06 schedules: a schedule fires a run for its person | partly 2 (35) | partly 2 (35) | partly 2 (35) | partly 2 (35) | partly 2 (35) | partly 2 (35) | partly 2 (35) | partly 2 (35) | partly 2 (35) |
+| F03 durable workers: a queued run is claimed and finished by a worker | partly 4 (36) | partly 4 (36) | partly 4 (36) | partly 4 (36) | partly 4 (36) | partly 4 (36) | partly 4 (36) | partly 4 (36) | partly 4 (36) |
+| F10 the agent's version (and time limit) recorded with every run it starts | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
+| F71d hooks: before_tool denies a call (never run, the model reads why) | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F71w hooks: before_tool rewrites a call's arguments | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F71a hooks: before_tool asks a person first | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F71t hooks: after_tool replaces what the model reads | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F71r hooks: on_run_start / on_run_end around every attempt | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F09r a run's own time limit: run/stream/start/schedule(run_timeout=) | partly 10 (37) | partly 10 (37) | partly 10 (37) | partly 10 (37) | partly 10 (37) | partly 10 (37) | partly 10 (37) | partly 10 (37) | partly 10 (37) |
+| F09q a queued run's own queue order: start/schedule(priority=, concurrency_key=) | partly 6 (38) | partly 6 (38) | partly 6 (38) | partly 6 (38) | partly 6 (38) | partly 6 (38) | partly 6 (38) | partly 6 (38) | partly 6 (38) |
+| F75r a run's own without=: memory off for one run, kept across its attempts | partly 20 (37) | partly 20 (37) | partly 20 (37) | partly 20 (37) | partly 20 (37) | partly 20 (37) | partly 20 (37) | partly 20 (37) | partly 20 (37) |
+| F70 the framework's own run options: a run's over its agent's, kept across attempts | yes 14 | yes 14 | yes 14 | no (39) | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F73 sandbox: write, exec across a pause, one sandbox per run, deleted at its end | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| SEL the selection: everything on works together, everything off leaves no trace | yes 259 | yes 259 | yes 259 | yes 259 | yes 259 | yes 259 | yes 259 | yes 259 | yes 259 |
+| F34 an approval rule in code | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| F36v2 HITL v2: options with labels, several answers | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
+| X01 two people on one thread id: each run reads only its person's conversation | partly 2 (40) | partly 2 (40) | partly 2 (40) | no (2) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) |
+| X02 a message to a busy conversation: queued, interrupting, steering | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) |
+| X03 a burst of twenty runs at once: each ends well with its own answer | partly 2 (40) | partly 2 (40) | partly 2 (40) | no (2) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) |
+| X04 a slow run store: every call 30 ms late, the run still ends well | partly 4 (41) | partly 4 (41) | partly 4 (41) | partly 4 (41) | partly 4 (41) | partly 4 (41) | partly 4 (41) | partly 4 (41) | partly 4 (41) |
+| X05 malformed tool calls (an unknown tool, a wrong type): answered, and the run goes on | partly 6 (42) | partly 6 (42) | partly 6 (42) | no (2) | partly 6 (42) | partly 6 (42) | partly 6 (42) | partly 6 (42) | partly 6 (42) |
+| X06 a model repeating one call: stopped well before, and the run still answers | partly 6 (43) | partly 6 (43) | partly 6 (43) | no (2) | partly 6 (43) | partly 6 (43) | partly 6 (43) | partly 6 (43) | partly 6 (43) |
+| X07 fan-out: twenty-four helpers in one turn, every one answered, at most the admission limit at once | partly 4 (44) | partly 4 (44) | partly 4 (44) | no (12) | partly 4 (44) | partly 4 (44) | partly 4 (44) | partly 4 (44) | partly 4 (44) |
+| X08 nested helpers: three runs deep, each the child of the one above | partly 4 (44) | partly 4 (44) | partly 4 (44) | partly 4 (44) | partly 4 (44) | partly 4 (44) | partly 4 (44) | partly 4 (44) | partly 4 (44) |
+| X09 a helper that fails and one past its time limit: errors the parent reads, the parent answers | partly 4 (44) | partly 4 (44) | partly 4 (44) | no (2) | partly 4 (44) | partly 4 (44) | partly 4 (44) | partly 4 (44) | partly 4 (44) |
+| X10 cancelling a run cancels its helper and its helper's helper | partly 8 (45) | partly 8 (45) | partly 8 (45) | partly 8 (45) | partly 8 (45) | partly 8 (45) | partly 8 (45) | partly 8 (45) | partly 8 (45) |
+| X11 an approval asked inside a helper pauses the parent; approved, the call runs once | partly 6 (46) | partly 6 (46) | partly 6 (46) | partly 6 (46) | partly 6 (46) | partly 6 (46) | partly 6 (46) | partly 6 (46) | partly 6 (46) |
+| X12 a message steered into a run while its helper works: both end well | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) |
+| X13 a file a run makes for its user: a download link only that user can open | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) | partly 2 (40) |
+| X14 a scenario job: a durable run, a child per scenario, progress on the stream, an approval before applying, explained after | partly 8 (47) | partly 8 (47) | partly 8 (47) | partly 8 (47) | partly 8 (47) | partly 8 (47) | partly 8 (47) | partly 8 (47) | partly 8 (47) |
+| X15 a scenario job whose worker dies mid-way: another worker finishes it, no scenario worked out twice | partly 2 (48) | partly 2 (48) | partly 2 (48) | partly 2 (48) | partly 2 (48) | partly 2 (48) | partly 2 (48) | partly 2 (48) | partly 2 (48) |
+| X16 a scenario job cancelled while its scenarios work: every scenario cancelled | partly 6 (45) | partly 6 (45) | partly 6 (45) | partly 6 (45) | partly 6 (45) | partly 6 (45) | partly 6 (45) | partly 6 (45) | partly 6 (45) |
+| X17 what a finished run spent (tokens, model calls, cost) is on its end, not only on spans | partly 2 (49) | partly 2 (49) | partly 2 (49) | no (2) | partly 2 (49) | partly 2 (49) | partly 2 (49) | partly 2 (49) | partly 2 (49) |
 
 ## Way 2: your framework runs the agent, your code calls the blocks
 

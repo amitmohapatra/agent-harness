@@ -6,7 +6,7 @@ under test built for its adapter and way, a run driven in its mode, and what eve
   says so (``World.switched``). The fakes are the suite's own (``tests/support``): every memory
   request is checked against the memory service's OpenAPI document; the run store is the
   in-process one, bounding checkpoints as agent-runs does.
-* **Targets.** ``tests.support.adapters.BUILDERS``: each adapter follows a plan of tool calls
+* **Targets.** ``tests.support.adapters.ARMS``: each adapter follows a plan of tool calls
   with a scripted model and answers ``Done. <last result>``.
 * **Modes.** :meth:`World.go` starts the run in the cell's mode, answers each pause with the
   scenario's ``answer`` (the same way a person would on that surface) and returns the
@@ -44,7 +44,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from tests.matrix.dimensions import SWITCHES
 from tests.matrix.model import Feature, Selection
 from tests.matrix.models import ModelLog
-from tests.support.adapters import BUILDERS, SYSTEM
+from tests.support.adapters import ARMS, SYSTEM
 from tests.support.arm import arm, native_tools, with_governance
 from tests.support.catalog import FakeCatalog
 from tests.support.gateway import URL as GATEWAY_URL
@@ -500,7 +500,7 @@ class World:
         tools: list[Any],
         plan: list[Call],
     ) -> tuple[Any, list[Any]]:
-        adapter = "claude_agent_sdk" if adapter == "claude" else adapter
+        adapter = BUILT_AS.get(adapter, adapter)
         if NAMED and adapter == "react":  # the model by name, served by the deployment's gateway
             serving = self._serving
             if serving is None:
@@ -525,7 +525,7 @@ class World:
 
             return create_deep_agent(model=model, tools=native, middleware=middleware), tools
         seen = self._claude_built if adapter == "claude_agent_sdk" else None
-        return await BUILDERS[adapter](h, tools, self.tmp, plan, seen=seen)
+        return await ARMS[adapter](h, tools, self.tmp, plan, seen=seen)
 
     # ------------------------------------------------------------------ driving a run
     async def go(
@@ -925,6 +925,8 @@ def _own_code(agent: Agent) -> bool:
     return agent.codes == "own" or any(isinstance(s, SandboxSource) for s in own)
 
 
+#: The adapters whose builder (``tests.support.adapters.ARMS``) has another name.
+BUILT_AS: Final = {"claude": "claude_agent_sdk", "react_deep": "react-deep"}
 #: The adapters whose tools are bound when the target is built.
 FIXED: Final = frozenset({"langgraph", "deepagents"})
 #: The rows whose agents the harness gives its own shell (``sandbox.default_sandbox``): the
