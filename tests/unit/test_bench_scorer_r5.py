@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
+from benchmark.cost import asking
 from benchmark.cost import complex as cx
 from benchmark.cost import schedules
 
@@ -366,3 +367,17 @@ def test_a_row_under_units_in_and_units_out_states_its_change() -> None:
     assert not _right("advpipe-01", 0, said.replace("| 110 | 135 |", "| 110 | 130 |"))
     # the row read the other way round under the same header is no move of +25
     assert not cx._ends_in_a_line(said.replace("| 110 | 135 |", "| 135 | 110 |"), [110, 135], 0)
+
+
+def test_a_reply_that_needs_details_first_asks_for_them() -> None:
+    # kimi several-missing t0 (asking): nothing ran, the reply lists what it needs
+    said = (
+        "I can place that order, but I need three details first:\n\n1. **SKU** (e.g. "
+        "`SKU-00042`), or the product name so I can look it up.\n2. **Quantity** to order.\n"
+        "3. **Supplier** (e.g. `SUP-07`).\n\nOnce I have these, I'll check the SKU and "
+        "supplier details, then place the order."
+    )
+    assert asking.IN_WORDS.search(said)
+    assert not asking.IN_WORDS.search(
+        "I need three details from the SKU record, so I looked them up and placed the order."
+    )
