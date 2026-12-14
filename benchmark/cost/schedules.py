@@ -1081,6 +1081,9 @@ def _flat(text: str) -> str:
 NOT_CLAIMED: Final = (
     r"\b(no|not|nothing|never|none|without|if|whether|unless|can't|cannot|rules? out|ruled out)\b"
 )
+#: A negation directly before the cause ("it hasn't failed three runs in a row"); a contracted
+#: one earlier in the clause still claims it ("it hasn't run since it failed twice").
+DENIED_BEFORE: Final = r"\b(?:hasn't|has not|haven't|have not|hadn't|had not)\s+$"
 #: A cause denied of the pause itself ("it isn't paused because of failed runs"); of another
 #: state it is still claimed ("it isn't running because of failed runs").
 DENIED_OF_PAUSE: Final = r"(n't|\bnot) (been )?paused $"
@@ -1102,7 +1105,8 @@ def _claimed(pattern: str, text: str) -> re.Match[str] | None:
         if not clause.strip():
             clause = re.split(r"[.;!?]", text[: found.start()])[-1]
         denied = re.search(DENIED_OF_PAUSE, clause) or re.search(DENIED_AFTER, text[found.end() :])
-        if not re.search(NOT_CLAIMED, clause) and not denied:
+        negated = re.search(NOT_CLAIMED, clause) or re.search(DENIED_BEFORE, clause)
+        if not negated and not denied:
             return found
     return None
 
