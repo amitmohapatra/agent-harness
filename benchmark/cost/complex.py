@@ -4658,9 +4658,14 @@ class Trace(Hooks):
         #: how many of each run's reads (:data:`READS`) are in :attr:`told` already (a run's
         #: every attempt ends: a resumed one's reads are added once)
         self.reads_told: dict[str, int] = {}
+        #: the turns of a chat's own (``background.notify``) that told a background run's
+        #: outcome, by run id, in the order they started: what :func:`background_reply` reads
+        self.notified: list[str] = []
         record_reads()
 
     async def on_run_start(self, run: Any) -> None:
+        if getattr(run, "notification", None) is not None and run.run_id not in self.notified:
+            self.notified.append(run.run_id)  # a turn of the chat's own: a background outcome
         if run.task:  # the user's message: a later turn may cite its figures
             self.told.setdefault(run.thread, []).append(str(run.task))
         offers = getattr(run, "offers", None)
@@ -4953,6 +4958,57 @@ def said_by(result: Any) -> str:
     return (
         result.answer if isinstance(result.answer, str) else json.dumps(result.answer, default=str)
     )
+
+
+#: The longest a turn waits, after its run ended, for the background runs it left at work (a
+#: sub-agent its framework ran in the background: Claude Code's ``Agent``) and for the reply
+#: the harness then delivers (:func:`background_reply`).
+BACKGROUND_WAIT: Final = 180.0
+#: How often that wait reads the run store again.
+BACKGROUND_POLL: Final = 0.5
+
+
+async def background_reply(
+    runs: Any,
+    run_id: str | None,
+    notified: Sequence[str],
+    since: int = 0,
+    seconds: float = BACKGROUND_WAIT,
+) -> str | None:
+    """The reply the harness delivers for the background runs a turn's run (``run_id``) left
+    at work when it ended: each of its child runs not ended then is waited for (``seconds`` at
+    most), then the turn of the chat's own that tells their outcome (``notified``, read as it
+    grows: :attr:`Trace.notified`, from its ``since``-th, the first after the turn began), whose
+    answer is what the agent said of it (``live.Kept.replied``). ``None``: the run left nothing
+    at work, or nothing was delivered in time — the harness is not closed on work under way
+    that nobody waited for."""
+    if run_id is None:
+        return None
+    # a child paused on a person ends with no wait: only one at work is waited for
+    working = [
+        c.run_id
+        async for c in runs.iterate(parent_run_id=run_id)
+        if not c.status.final and c.status is not RunStatus.PAUSED
+    ]
+    if not working:
+        return None
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        records = [await runs.get(r) for r in [*working, *notified[since:]]]
+        children, told = records[: len(working)], records[len(working) :]
+        if all(c is not None and c.status.final for c in children):
+            said = [t for t in told if t is not None and t.status.final]
+            if said and len(said) == len(told):
+                return (
+                    "\n\n".join(
+                        t.output if isinstance(t.output, str) else json.dumps(t.output, default=str)
+                        for t in said
+                        if t.output
+                    )
+                    or None
+                )
+        await asyncio.sleep(BACKGROUND_POLL)
+    return None
 
 
 def said_in(requests: Sequence[dict[str, Any]], told: Sequence[str]) -> str:
@@ -6152,6 +6208,7 @@ async def run_case(
         started = datetime.now(UTC).isoformat()
         spent = spend.usd
         ended: list[tuple[str, str, str | None, str | None, str | None]] = []
+        notified = len(trace.notified)
         try:
             if spend.reached:
                 raise SpendCapReached(f"spend cap ${spend.cap} reached (${spend.usd:.4f})")
@@ -6184,6 +6241,10 @@ async def run_case(
                     )
                     continue
                 answer = said_by(result)
+                # what the harness delivers for the background work the turn left at work
+                later = await background_reply(h.runs, result.run_id, trace.notified, notified)
+                if later:
+                    answer = f"{answer}\n\n{later}" if answer else later
                 error = result.error.message[:300] if result.error is not None else None
                 code = result.error.code if result.error is not None else None
                 ended.append((answer or "", result.status.value, error, result.run_id, code))
