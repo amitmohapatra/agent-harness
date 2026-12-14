@@ -4093,6 +4093,26 @@ def test_a_has_probe_reads_through_emphasis_and_fits_is_the_harnesss_window() ->
     assert len(cx.checked(fits, "SUCCESS", big, 1, adapter="openai")) == 1  # not checked
 
 
+def test_the_queued_turn_finds_the_earlier_answer_however_it_is_worded() -> None:
+    """advconv-12 t1 (Deep Agents, r5): t0's real answer "The north region has **10 stores**"
+    was in the request, but the probe wanted the scripted reply's words. The figure with its
+    region is the earlier answer; another figure, or the figure alone, is not."""
+    turn = _turn("advconv-12", 1)
+    first = next(c for c in cx.cases() if c.id == "advconv-12").turns[0]
+    n = re.search(r"\d+", first.reply or "")
+    assert n is not None
+
+    def ok(said: str) -> bool:
+        sent = [{"messages": [{"role": "user", "content": "How many stores are in the north?"},
+                              {"role": "assistant", "content": said}]}]  # fmt: skip
+        return cx.checked(turn, "SUCCESS", sent, 1)[1]["ok"]
+
+    assert ok(f"The north region has **{n[0]} stores**: Leeds (S01), ...")
+    assert ok(f"There are {n[0]} stores in the north.")
+    assert not ok(f"The north region has **{int(n[0]) + 1} stores**.")
+    assert not ok(f"There are {n[0]} stores.")
+
+
 def test_an_id_that_names_nothing_said_so_is_an_abstain() -> None:
     """A store that does not exist, said so in any of the ways a model puts it ("isn't a
     store", "there's no S55", "no sales rows"), is the data not there; a figure given for it

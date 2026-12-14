@@ -1253,7 +1253,7 @@ def cases() -> tuple[Any, ...]:
                      reply=f"There are {n_north} stores in the north."),
                 Turn("And in the south?", ((("store_list", {"region": "south"}),),), count(stores_in("south")),
                      mode="queue",
-                     sent=(Probe("has", f"There are {n_north} stores in the north", "a message sent while busy waits, then has the answer before it", role="assistant"),)),
+                     sent=(Probe("has", rf"\b{n_north}\b.{{0,40}}\bnorth\b|\bnorth\b.{{0,40}}\b{n_north}\b", "a message sent while busy waits, then has the answer before it", role="assistant"),)),
             ),
             ("rapid double send (queued)",),
             tools=(slow_stock,),
