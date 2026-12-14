@@ -3567,10 +3567,15 @@ def ungrounded(answer: str, context: str, question: str = "") -> list[str]:
     return [f"{n:g}" for n in _not_held(numbers(answer), held, _given(question), small=True)]
 
 
+#: A rate as a percentage, as a context gives it ("add 15% safety stock"): three digits at
+#: most, so a long run of digits and commas is read in linear time.
+_RATE: Final = re.compile(r"(?<![\w.,])(\d{1,3}(?:\.\d+)?)\s?(?:%|per ?cent)")
+
+
 def _factors(text: str) -> list[float]:
     """The factors of each percentage ``text`` gives: "add 15%" multiplies by 1.15, "cut 15%"
     by 0.85 — a rate's factor is the rate's, not a figure made up."""
-    return [1 + s * p / 100 for p in _percentages(text) for s in (1, -1)]
+    return [1 + s * float(p) / 100 for p in _RATE.findall(text) for s in (1, -1)]
 
 
 def _not_held(
