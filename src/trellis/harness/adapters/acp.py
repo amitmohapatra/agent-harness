@@ -846,13 +846,15 @@ def cron_hidden(given: str, also: Sequence[str] = ()) -> str:
     return f"{given}\n[tools]\ndisabled = {json.dumps(hidden)}\n"
 
 
-def hidden_for(runtime: Runtime, profile: Profile) -> list[str]:
+async def hidden_for(runtime: Runtime, profile: Profile) -> list[str]:
     """The agent's own tools a run's configuration takes off its model's list: its question
     tool where the agent declares ``ask_user``, the run's one ask (``Runtime.asks_declared``:
     ``Agent._one_ask``), which a call of is declined all the same (``Deciding._unasked``).
     Nothing declared, it stays listed: in a run that may not ask, a call of it is declined,
-    and Kimi tells its model so in its own words."""
-    return sorted(profile.questions) if runtime.asks_declared else []
+    and Kimi tells its model so in its own words. Its network tools the tool catalog refuses
+    every call of (``bridge.offline``: :data:`KIMI_NETWORK`), refused all the same if called."""
+    questions = sorted(profile.questions) if runtime.asks_declared else []
+    return [*questions, *await bridge.offline(runtime, sorted(KIMI_NETWORK))]
 
 
 async def asked_for(runtime: Runtime, profile: Profile) -> list[str]:
@@ -1323,7 +1325,7 @@ class ACPAdapter(Keeps):
                 team,
                 target.cwd or os.getcwd(),
                 owner,
-                hidden_for(runtime, profile),
+                await hidden_for(runtime, profile),
                 await asked_for(runtime, profile),  # its own tools Kimi asks about
             )
             target = dataclasses.replace(target, env={**target.env, profile.home: homed})
@@ -2551,6 +2553,8 @@ class RunHome:
         self.usual: Path | None = None
         #: its own tools a sandboxed run's configuration asks about (:func:`asked_for`)
         self.asked: Sequence[str] = KIMI_ASKED
+        #: and takes off its model's list (:func:`hidden_for`)
+        self.hidden: Sequence[str] = ()
         #: a home of a set of skills is held by the attempt (:meth:`skills`, :meth:`closed`)
         self._held = False
 
@@ -2572,6 +2576,7 @@ class RunHome:
         home = cls(target, runtime)
         if target.profile is not None:  # what its configuration asks about (a sandboxed run's)
             home.asked = await asked_for(runtime, target.profile)
+            home.hidden = await hidden_for(runtime, target.profile)
         return home
 
     @staticmethod
@@ -2605,8 +2610,7 @@ class RunHome:
             # a configuration of its own, none of the team's: asking about the network, skills
             # and the searches Kimi runs in its process on this machine (:data:`KIMI_ASKED`),
             # and what else the run's hooks and catalog name (:func:`asked_for`)
-            hidden = hidden_for(self.runtime, profile) if profile is not None else []
-            asked_config(self.agent_home, cron_hidden("", hidden), list(self.asked))
+            asked_config(self.agent_home, cron_hidden("", self.hidden), list(self.asked))
         else:
             env = {**os.environ, **self.target.env}
             if variable is not None and self.shared:

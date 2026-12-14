@@ -16,7 +16,9 @@ administrator's (``docs/governance.md#who-decides-what``).
 from __future__ import annotations
 
 import json
+import os
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +55,18 @@ def claude(tmp: Path, *steps: dict[str, Any], **fields: Any) -> ClaudeAgentOptio
         },
         **fields,
     )
+
+
+def recorded(tmp: Path, *steps: dict[str, Any]) -> ClaudeAgentOptions:
+    """:func:`claude`, recording what the CLI is started with (:func:`disallowed`)."""
+    options = claude(tmp, *steps)
+    options.env["FAKE_CLAUDE_RECORD"] = str(tmp / "cli.json")
+    return options
+
+
+def disallowed(tmp: Path) -> list[str]:
+    """The tools the last Claude Code started (the scripted CLI) was not offered."""
+    return str(json.loads((tmp / "cli.json").read_text())["disallowed_tools"] or "").split(",")
 
 
 def ran(tmp: Path) -> list[str]:
@@ -153,27 +167,29 @@ async def test_claude_network_out_is_refused_until_the_catalog_allows_it(
     tmp_path: Path, name: str
 ) -> None:
     """The network out is the administrator's policy in the tool catalog, not a question to
-    the user: with no word there (no catalog, or no risk and no rule for the tool) the call is
-    refused and the model reads why; a risk lets it run unasked; an ``approve_when`` that holds
-    asks, as the administrator's rule says."""
+    the user: with no word there (no catalog, or no risk and no rule for the tool) every call
+    would be refused, so Claude Code is not offered the tool (``disallowed_tools``) and the
+    model never promises what cannot run; a risk lets it run unasked; an ``approve_when`` that
+    holds asks, as the administrator's rule says — both keep it offered."""
     step = {"builtin": name, "args": {"url": "https://example.com/x"}}
     async with Harness(config=Settings(), memory=False) as h:
-        done = await h.wrap(claude(tmp_path, step), id="off").run("fetch", user="ada")
+        done = await h.wrap(recorded(tmp_path, step), id="off").run("fetch", user="ada")
     assert done.status is RunStatus.SUCCESS and done.interrupt is None, done
-    assert UNLISTED in str(done.answer) and ran(tmp_path) == []
+    assert name in disallowed(tmp_path) and ran(tmp_path) == []
 
     service = FakeMemoryService()
     async with Harness(config=Settings(), memory=service.client()) as h:
-        unlisted = await h.wrap(claude(tmp_path, step), id="unlisted").run("fetch", user="ada")
-        assert UNLISTED in str(unlisted.answer) and ran(tmp_path) == [], unlisted
+        unlisted = await h.wrap(recorded(tmp_path, step), id="unlisted").run("fetch", user="ada")
+        assert name in disallowed(tmp_path) and ran(tmp_path) == [], unlisted
         service.catalog[name] = {"name": name, "side_effects": "read"}
-        allowed = await h.wrap(claude(tmp_path, step), id="allowed").run("fetch", user="ada")
+        allowed = await h.wrap(recorded(tmp_path, step), id="allowed").run("fetch", user="ada")
         assert allowed.status is RunStatus.SUCCESS and allowed.interrupt is None, allowed
-        assert ran(tmp_path) == [name]
+        assert name not in disallowed(tmp_path) and ran(tmp_path) == [name]
         service.catalog[name] = {"name": name, "approve_when": "url != ''"}
-        asked = await h.wrap(claude(tmp_path, step), id="ruled").run("fetch", user="ada")
+        asked = await h.wrap(recorded(tmp_path, step), id="ruled").run("fetch", user="ada")
         assert asked.interrupt is not None and asked.interrupt.tool_call is not None, asked
         assert asked.interrupt.tool_call.tool == name
+        assert name not in disallowed(tmp_path)
 
 
 def connections(events: list[Any]) -> list[tuple[str, str]]:
@@ -406,16 +422,26 @@ async def test_kimi_network_out_is_refused_until_the_catalog_allows_it(
     tmp_path: Path, name: str
 ) -> None:
     """Kimi is configured to ask about its network tools (its own policy runs them unasked),
-    so the catalog decides: refused with no word there; a risk lets them run unasked."""
+    so the catalog decides: with no word there every call would be refused, so they are off
+    its model's list (its config's ``[tools] disabled``), and a call is refused all the same;
+    a risk keeps them listed and lets them run unasked."""
     step = {"builtin": name, "args": {"url": "https://example.com/x"}, "ask": True, "output": "p"}
     service = FakeMemoryService()
+
+    def hidden() -> list[str]:
+        home = Path(os.environ["XDG_DATA_HOME"]) / "trellis" / "kimi"  # ``acp.kimi_home``
+        (config,) = (tomllib.loads(c.read_text()) for c in home.glob("*/config.toml"))
+        return config["tools"]["disabled"]
+
     async with allowing_host(service) as h:
         refused = await h.wrap(kimi_fake(tmp_path, step), id="unlisted").run("f", user="ada")
         assert refused.status is RunStatus.SUCCESS and refused.interrupt is None, refused
         assert UNLISTED in json.loads((tmp_path / "record.json").read_text())["prompts"][-1]
+        assert name in hidden()
         service.catalog[name] = {"name": name, "side_effects": "read"}
         allowed = await h.wrap(kimi_fake(tmp_path, step), id="allowed").run("f", user="ada")
         assert allowed.status is RunStatus.SUCCESS and allowed.answer == "done: p", allowed
+        assert name not in hidden()
     config = next((tmp_path / "home").parent.glob("**/trellis/kimi/*/config.toml"), None)
     assert config is None or f'"{name}"' in config.read_text()
 

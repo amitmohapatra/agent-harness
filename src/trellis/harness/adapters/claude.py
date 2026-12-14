@@ -295,7 +295,8 @@ PLAN_WAITS: Final = (
 #: Claude Code's built-in tools that reach the network outside the deployment: the tool
 #: catalog decides them (``tools.bridge.outbound``: refused until an administrator gives them a
 #: risk or an ``approve_when``), never a question to the run's user; published with no risk of
-#: the harness's, so the catalog's is an administrator's.
+#: the harness's, so the catalog's is an administrator's. Refused for every call, they are not
+#: offered (``bridge.offline``: :func:`_disallowed`).
 CLAUDE_NETWORK: Final = frozenset({"WebFetch", "WebSearch"})
 #: What Claude Code's sandbox asks about a command's connection to a host its settings do not
 #: name (its ``network.allowedDomains``, the deployment's word): the network out too, the tool
@@ -718,7 +719,7 @@ class ClaudeAdapter(Keeps):
         runtime = run.runtime
         target = dataclasses.replace(target, **found.given) if found.given else target
         steps = Steps(runtime, self)
-        options = _options(target, None, run, None, steps, kept=True)
+        options = await _options(target, None, run, None, steps, kept=True)
         steps.waiting()
         try:
             async with contextlib.aclosing(found.served(_turn(run, options))) as messages:
@@ -870,7 +871,7 @@ class ClaudeAdapter(Keeps):
         # the turn's own prompt; a later one, the run's own session after a pause
         first = session is None or runtime.attempt == 1 or native_input.unsent or bool(turns)
         limited = _limited(target, turns, kept)
-        options = _options(
+        options = await _options(
             limited, native_input.context, run, session, steps, kept=kept, resumed=not first
         )
         options = dataclasses.replace(options, fork_session=options.fork_session or held)
@@ -1697,7 +1698,7 @@ class Steps:
         return found
 
 
-def _options(
+async def _options(
     options: Any,
     context: str | None,
     run: Invocation,
@@ -1767,7 +1768,9 @@ def _options(
             **servers,
             convert.SERVER: convert.loading(run.native_tools, apps),
         }
-    changes["disallowed_tools"] = _disallowed(runtime, options.disallowed_tools)
+    # the network the tool catalog refuses every call of: not offered
+    offline = await bridge.offline(runtime, sorted(CLAUDE_NETWORK))
+    changes["disallowed_tools"] = _disallowed(runtime, options.disallowed_tools, offline)
     if session is not None:
         changes["resume"] = session
         # the run's own session goes on whole: where the options cut the one they resumed is not
@@ -1909,16 +1912,20 @@ def routed_env(
     return given
 
 
-def _disallowed(runtime: Runtime, denied: Sequence[str] | None) -> list[str]:
+def _disallowed(
+    runtime: Runtime, denied: Sequence[str] | None, offline: Sequence[str] = ()
+) -> list[str]:
     """The options' ``disallowed_tools`` with the framework's own tools the run does not offer:
     those whose work outlives the query (:data:`OUTLIVES_THE_QUERY`), those that start agents
     no run holds (:data:`UNHELD_AGENTS`), its question to its user where it is not the run's
     one ask (``Runtime.asks_natively``; :data:`QUESTION_TOOL`: a process kept for the
-    conversation is started anew, its options differing). Memory's tool hints take none away:
-    they are context (``Runtime.fitting``)."""
+    conversation is started anew, its options differing), the network the tool catalog refuses
+    every call of (``offline``: ``bridge.offline``). Memory's tool hints take none away: they
+    are context (``Runtime.fitting``)."""
     given = list(denied or ())
     unasked = () if runtime.asks_natively else (QUESTION_TOOL,)
-    hidden = [n for n in (*OUTLIVES_THE_QUERY, *UNHELD_AGENTS, *unasked) if n not in given]
+    unheld = (*OUTLIVES_THE_QUERY, *UNHELD_AGENTS, *unasked, *offline)
+    hidden = [n for n in unheld if n not in given]
     return [*given, *dict.fromkeys(hidden)]
 
 

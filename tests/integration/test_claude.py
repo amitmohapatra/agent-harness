@@ -1464,8 +1464,10 @@ async def test_the_hints_leave_claudes_skills_slot_and_its_other_built_ins_allow
 ) -> None:
     """Claude Code's ``Skill`` tool is its skills slot: what a skill source's plugin and its own
     skill folders reach it through. The hints naming none of its built-ins disallow none of
-    them: ``Skill``, ``WebFetch`` and the rest stay Claude Code's to use."""
+    them: ``Skill``, ``WebFetch`` (the catalog allowing it) and the rest stay Claude Code's to
+    use."""
     memory_service.candidates = ["t2", "t5"]
+    memory_service.catalog["WebFetch"] = {"name": "WebFetch", "side_effects": "read"}
     target = options(tmp_path, [{"text": "done"}])
     await arm(memory_harness.wrap(target, id="n", without={"runs"}), lookups(6)).run("x", user="u1")
     disallowed = (started_with(tmp_path)["disallowed_tools"] or "").split(",")
