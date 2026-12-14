@@ -5,6 +5,18 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: an OpenAI Agents run at its turn limit answers once more without tools
+
+The SDK stops a run at `max_turns` only after a reply that called tools, so the run ended
+`PARTIAL` with no answer (`openai` arm, `benchmark/cost` complex `advres-03`), where the
+LangChain arms' step limit asks the model once more. The harness's `error_handlers["max_turns"]`
+(unless the run gives its own) now makes that one call: told `budget.LIMIT`, the step limit's
+words, offered no tool, given the conversation so far with its tool results and the
+instructions its last call had (a `SandboxAgent`'s as its sandbox made them), counted as a model
+call of the run. The run still ends `PARTIAL` with the `step_limit` warning; a reply that calls a
+tool is not run, and a run whose budget is spent is not asked. Reverses decision D1(b) for
+OpenAI (docs/research/handoff/DECISIONS.md).
+
 ### Fixed: a request that would send a tool result without its call is never sent
 
 Deep Agents' first summary, its cut one message late (below), had every later model call of a
