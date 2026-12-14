@@ -230,7 +230,12 @@ async def test_the_stream_yields_only_the_assistant_text(monkeypatch: pytest.Mon
         toolbox={},  # no ``schedule_task``: no hour said with the note
     )
     options = ClaudeAgentOptions(system_prompt="Mine.")
-    gateway = SimpleNamespace(model_gateway=ProviderSDK())
+
+    async def rules(names: list[str], *, agent_id: str | None = None) -> dict[str, None]:
+        return dict.fromkeys(names)  # no tool catalog: nothing set for any tool
+
+    catalog = SimpleNamespace(rules=rules)
+    gateway = SimpleNamespace(model_gateway=ProviderSDK(), _governance=lambda tenant: catalog)
     # given no skills (an agent's ``skills``): Claude Code's own listing budget
     runtime.agent = SimpleNamespace(
         harness=gateway, target=options, framework_options={}, skills=None
@@ -257,8 +262,10 @@ async def test_the_stream_yields_only_the_assistant_text(monkeypatch: pytest.Mon
     assert "UserPromptSubmit" not in sent.hooks  # no context: no context hook
     assert sent.max_buffer_size == CLI_MESSAGE_BYTES
     assert isinstance(sent.session_store, JournalSessions)
-    # nothing narrowed; nobody reads the run, so its question tool is not offered
-    assert sent.disallowed_tools == [*OUTLIVES_THE_QUERY, *UNHELD_AGENTS, QUESTION_TOOL]
+    # nothing narrowed; nobody reads the run, so its question tool is not offered, nor the
+    # network no tool catalog allows
+    network = ["WebFetch", "WebSearch"]
+    assert sent.disallowed_tools == [*OUTLIVES_THE_QUERY, *UNHELD_AGENTS, QUESTION_TOOL, *network]
     # the harness keeps large results; the user's own Claude folder, no auto memory
     assert sent.env == {
         MCP_OUTPUT_ENV: str(MCP_OUTPUT_TOKENS),

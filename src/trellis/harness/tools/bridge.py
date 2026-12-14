@@ -463,11 +463,24 @@ async def outbound(spec: ToolSpec) -> str | None:
     the model reads of the call it refuses (:data:`OUTBOUND`): the default is closed."""
     runtime = current()
     assert runtime is not None  # a framework asks inside the run it works for
+    return None if await _let_out(runtime, spec.name) else OUTBOUND.format(tool=spec.name)
+
+
+async def offline(runtime: Runtime, names: Iterable[str]) -> list[str]:
+    """Of a framework's own tools that reach the network outside the deployment, those
+    :func:`outbound` refuses every call of in ``runtime``: it decides by the tool alone, never
+    by a call's arguments, so this is known before the model is called. Its adapter does not
+    offer them — the model is never offered a tool that cannot run; a call made all the same
+    (a process started before the catalog changed) is refused as ever."""
+    return [name for name in names if not await _let_out(runtime, name)]
+
+
+async def _let_out(runtime: Runtime, name: str) -> bool:
+    """Whether the tool catalog has a word on ``name`` — a risk or an ``approve_when`` — that
+    governance then decides its calls by (:func:`outbound`)."""
     governance = runtime.agent.harness._governance(runtime.tenant)
-    rule = (await governance.rules([spec.name], agent_id=runtime.agent_id))[spec.name]
-    if rule is not None and (rule.risk is not None or rule.approve_when is not None):
-        return None
-    return OUTBOUND.format(tool=spec.name)
+    rule = (await governance.rules([name], agent_id=runtime.agent_id))[name]
+    return rule is not None and (rule.risk is not None or rule.approve_when is not None)
 
 
 async def _catalog_decides(runtime: Runtime, spec: ToolSpec, args: dict[str, Any]) -> bool:

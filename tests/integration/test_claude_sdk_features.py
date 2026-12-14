@@ -195,10 +195,10 @@ async def test_the_options_reach_the_cli_as_the_sdk_sends_them(
     switches = ("--debug-to-stderr", "--include-partial-messages", "--include-hook-events")
     assert all(name in argv for name in (*switches, "--strict-mcp-config"))
     assert "--system-prompt" not in argv  # the preset stays Claude Code's own prompt
-    # the team's, then the tools whose work outlives a query, and the question tool of a run
-    # nobody is known to read
+    # the team's, then the tools whose work outlives a query, the question tool of a run
+    # nobody is known to read, and the network no catalog allows
     assert flag(argv, "--disallowedTools") == ",".join(
-        ["WebFetch", *OUTLIVES_THE_QUERY, *UNHELD_AGENTS, QUESTION_TOOL]
+        ["WebFetch", *OUTLIVES_THE_QUERY, *UNHELD_AGENTS, QUESTION_TOOL, "WebSearch"]
     )
     servers = json.loads(cli["mcp_config"])["mcpServers"]
     assert servers["erp"] == {"type": "http", "url": "http://127.0.0.1:9/mcp"}

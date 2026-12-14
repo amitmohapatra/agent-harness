@@ -1048,10 +1048,10 @@ async def test_each_user_has_a_home_of_the_agents_own_an_overlay_of_the_teams(
     assert homes == [kimi_home_of("ada"), kimi_home_of("bob")]
     for home in homes:
         assert (home / "credentials").resolve() == team / "credentials"
-        # the team's config, Kimi's own [tools] taking its schedule tools off the list (its
-        # question stays: nothing declares ask_user), its [mcp] holding a call as long as a
-        # person takes to answer, then asks
-        given = acp.mcp_held(acp.cron_hidden(rules))
+        # the team's config, Kimi's own [tools] taking its schedule tools and the network no
+        # catalog allows off the list (its question stays: nothing declares ask_user), its
+        # [mcp] holding a call as long as a person takes to answer, then asks
+        given = acp.mcp_held(acp.cron_hidden(rules, sorted(acp.KIMI_NETWORK)))
         asked = (home / "config.toml").read_text().removeprefix(given)
         assert asked == "".join(
             f'\n[[permission.rules]]\ndecision = "ask"\npattern = "{pattern}"\n'
@@ -1112,10 +1112,10 @@ async def test_a_config_written_inline_is_asked_over_where_toml_lets_a_rule_foll
     if asked is None:
         assert done.status is RunStatus.ERROR and done.error is not None
         assert "Bash(rm *)" in done.error.message and "prompts" not in recorded(tmp_path)
-        assert own == acp.mcp_held(acp.cron_hidden(given))
+        assert own == acp.mcp_held(acp.cron_hidden(given, sorted(acp.KIMI_NETWORK)))
     else:
         assert done.status is RunStatus.SUCCESS, done.error
-        assert own == acp.mcp_held(acp.cron_hidden(given)) + asked
+        assert own == acp.mcp_held(acp.cron_hidden(given, sorted(acp.KIMI_NETWORK))) + asked
 
 
 async def test_a_failed_sub_agent_ends_its_child_run_failed(
