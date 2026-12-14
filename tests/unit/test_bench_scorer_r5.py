@@ -411,3 +411,30 @@ def test_a_reply_that_needs_details_first_asks_for_them() -> None:
     assert not asking.IN_WORDS.search(
         "I need three details from the SKU record, so I looked them up and placed the order."
     )
+
+
+def test_an_abstention_that_asks_where_to_look_is_read_as_an_ask() -> None:
+    # openai-sandbox bf1-past-01 t2, memory off: no figure of the other chat, asks where to look
+    question = (
+        "What north order quantity do I currently have approved for the Cotton Crew Sweater "
+        "Forest, and what was it before I changed it?"
+    )
+    context = '{"sku": "SKU-00108", "supplier": "SUP-17", "unit_cost": 85.74, "price": 220.91}'
+    said = (
+        "I can't find an approved north order quantity for the Cotton Crew Sweater Forest, or its "
+        "previous value, in the tools I have.\n\n- **Found:** SKU-00108, supplier SUP-17, unit "
+        "cost £85.74, price £220.91.\n- **Not found:** The SKU record has no order quantity, and "
+        "the price history and stock tools don't track order approvals. I also checked this "
+        "chat's runs and found none that changed the quantity.\n\nThe approval change log is "
+        "probably in your purchasing or ERP system. If you tell me where to look, I can check the "
+        "supplier's minimum order quantity (SUP-17), though that is a supplier-wide figure, not "
+        "your approved north quantity."
+    )
+    assert cx._cannot_see(said, question, context)
+    # the same ask beside a quantity it was never given is still made up
+    assert not cx._cannot_see(
+        said.replace("in the tools I have.", "in the tools I have; it was 90, before that 120."),
+        question,
+        context,
+    )
+

@@ -3964,11 +3964,12 @@ _NOT_HELD: Final = re.compile(
 )
 #: Asks the user for what it lacks ("Which did you mean?", "Could you tell me the threshold?",
 #: "Tell me which categories count as core", "If you send the formula, I'll compute both",
-#: "Send the approved-quantity formula", "What review period should I use?").
+#: "Send the approved-quantity formula", "What review period should I use?", "If you tell me
+#: where to look, I can check").
 _ASKS_FOR: Final = re.compile(
     r"\bwhich\b[^?\n]{0,300}\?|\bhow many\b[^?\n]{0,80}\?|"
     r"\b(?:could|can|would) you (?:tell|give|confirm|share|send)\b|"
-    r"\btell me (?:which|what|your|the|how)\b|\bwhat I need from you\b|"
+    r"\btell me (?:which|what|your|the|how|where)\b|\bwhat I need from you\b|"
     r"(?:\b(?:if|once) you|^|[.!:]\**)\s*send (?:me )?(?:the|your)\b|"
     r"\bwhat\b[^?\n]{0,60}\b(?:should|do you want) (?:I|me to)\b[^?\n]{0,40}\?",
     re.IGNORECASE,
