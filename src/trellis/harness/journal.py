@@ -649,6 +649,13 @@ class Journal(BaseModel):
     #: the run saves (:meth:`save`): a saved journal holds these, never their text — read back
     #: on any worker when a reader reads one (``tools.query.load``)
     stored: dict[str, ResultRef] = Field(default_factory=dict)
+    #: of each result the run kept: the tool its table is named by, the call it is the result
+    #: of (its tool and arguments) and when it was fetched (``Runtime.kept_from``,
+    #: ``kept_calls``, ``kept_at``: the same objects), kept with the journal so an attempt
+    #: resumed after a pause, anywhere, knows them as the one that paused did
+    kept_from: dict[str, str] = Field(default_factory=dict)
+    kept_calls: dict[str, tuple[str, dict[str, Any]]] = Field(default_factory=dict)
+    kept_at: dict[str, datetime] = Field(default_factory=dict)
     #: the files the run kept for its user (``Runtime.save_file``): name, size, media type and
     #: what made each — their bytes are in the file store
     files: list[dict[str, Any]] = Field(default_factory=list)

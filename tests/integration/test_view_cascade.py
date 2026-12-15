@@ -717,19 +717,16 @@ async def test_a_small_source_is_read_by_a_pick_on_another_harness_after_the_run
         assert options(again, 1, "store") == stores_of("R11")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="missing capability (every result, not only small ones): a pick while the run waits "
-    "(ask_user) finds none of its results: conversation.handed_on reads ended turns only, and "
-    "a paused journal's stored refs carry no tool or args ('source regions: no stored result "
-    "of list_regions')",
-)
+@pytest.mark.parametrize("framework", ["react", "deepagents", "langgraph"])
 async def test_a_pick_while_the_run_waits_finds_its_sources(
-    harness: Harness, tmp_path: Path
+    harness: Harness, tmp_path: Path, framework: str
 ) -> None:
+    """A pick made while the run that showed the view waits on the user (ask_user) is a turn
+    of its own: it reads the waiting turn's results — large and small, with their calls — as
+    an ended turn's are handed on (``conversation.waiting``)."""
     plan = [*PLAN[:3], ("store_note", {"region": "R00", "store": "R00-S00"}), PLAN[3],
             ("ask_user", {"question": "Which one?"})]  # fmt: skip
-    agent = await built(harness, "react", tmp_path, [Decided()], plan=plan,
+    agent = await built(harness, framework, tmp_path, [Decided()], plan=plan,
                         src=skill_source(tmp_path, NOTED))  # fmt: skip
     first = await Front(served(agent)).run("Pick a store")
     assert first[-1]["outcome"]["type"] == "interrupt", first[-1]
@@ -738,6 +735,7 @@ async def test_a_pick_while_the_run_waits_finds_its_sources(
     )
     (again,) = views(events)
     assert again["content"]["props"]["note"] == "open"
+    assert options(again, 1, "store") == stores_of("R07")
 
 
 @tool(side_effects="read")
@@ -759,3 +757,26 @@ async def test_a_failed_call_of_a_source_tool_keeps_nothing(
     first = await Front(served(agent)).run("go")
     told = [e["content"] for e in first if e["type"] == "TOOL_CALL_RESULT"]
     assert "source items: no stored result of broken" in told[-1], told[-1]
+
+
+@pytest.mark.parametrize("framework", ["react", "langgraph"])
+async def test_a_run_resumed_on_another_harness_shows_its_sources_again(
+    harness: Harness, tmp_path: Path, framework: str
+) -> None:
+    """The run asks the user, and another Harness resumes it: the model shows the template
+    again from the results kept before the pause — their calls are the journal's
+    (``Journal.kept_calls``), not the first process's alone."""
+    plan = [*PLAN[:3], ("store_note", {"region": "R00", "store": "R00-S00"}),
+            ("ask_user", {"question": "Which one?"}), PLAN[3]]  # fmt: skip
+    agent = await built(harness, framework, tmp_path, [Decided()], plan=plan,
+                        src=skill_source(tmp_path, NOTED))  # fmt: skip
+    first = await Front(served(agent)).run("Pick a store")
+    (asked,) = first[-1]["outcome"]["interrupts"]
+    files = (tmp_path / "files").as_uri()
+    async with Harness(config=Settings(files_url=files), runs=harness.runs) as other:
+        replica = await built(other, framework, tmp_path / "replica", [Decided()], plan=plan,
+                              src=skill_source(tmp_path / "replica", NOTED))  # fmt: skip
+        resumed = await Front(served(replica)).resume(asked["id"], "R00")
+    (shown,) = views(resumed)
+    assert shown["content"]["props"]["note"] == "open"
+    assert options(shown, 1, "store") == stores_of("R00")

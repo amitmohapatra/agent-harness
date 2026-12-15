@@ -470,6 +470,9 @@ async def _attempt(
             agent.framework_options, record.metadata.get(FRAMEWORK_OPTIONS, {})
         ),
         used=set(journal.used),
+        kept_from=journal.kept_from,  # the journal's: a resumed attempt knows them too
+        kept_calls=journal.kept_calls,
+        kept_at=journal.kept_at,
         task=query_of(input),
         document_ids=record.metadata.get(DOCUMENTS),
         budget=Spending.of(record.metadata.get(KEPT_BUDGET)) or agent.budget,
@@ -832,6 +835,7 @@ async def _earlier_results(agent: Agent, runtime: Runtime, *, crashed: bool) -> 
         runtime.kept_calls.setdefault(path, call)
     journal = runtime.replay.journal
     journal.result_refs = {**await _handed_on(agent, runtime), **journal.result_refs}
+    await _waited_on(agent, runtime)
     told = {path: ref.tool for path, ref in journal.result_refs.items() if ref.tool is not None}
     for path, tool in {**told, **tools}.items():
         runtime.kept_from.setdefault(path, tool)
@@ -881,6 +885,34 @@ async def _handed_on(agent: Agent, runtime: Runtime) -> dict[str, ResultRef]:
             exc,
         )
         return {}
+
+
+async def _waited_on(agent: Agent, runtime: Runtime) -> None:
+    """The results of the conversation's turn that waits on a person (``conversation.waiting``),
+    this turn's earlier ones as an ended turn's are (:func:`_handed_on`): what it stored by
+    reference and was handed, by reference, the rest whole — each with the tool and the call it
+    came from, as its journal keeps them. A read that fails is a warning."""
+    try:
+        checkpoint = await conversation.waiting(runtime)
+        if checkpoint is None:
+            return
+        held = await Journal.read(checkpoint, agent.harness.runs.artifacts, tenant=runtime.tenant)
+    except Exception as exc:
+        log.warning(
+            "run %s: the results of the turn that waits were not read: %s: %s",
+            runtime.run_id,
+            type(exc).__name__,
+            exc,
+        )
+        return
+    journal = runtime.replay.journal
+    refs = {**held.result_refs, **held.stored}
+    journal.result_refs = {**refs, **journal.result_refs}
+    whole = {p: t for p, t in held.results.items() if p not in held.stored}
+    runtime.earlier_results = {**whole, **runtime.earlier_results}
+    runtime.kept_from.update({**held.kept_from, **runtime.kept_from})
+    runtime.kept_calls.update({**held.kept_calls, **runtime.kept_calls})
+    runtime.kept_at.update({**held.kept_at, **runtime.kept_at})
 
 
 def _piece(checkpoint: Mapping[str, Any]) -> str:
