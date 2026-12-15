@@ -1,0 +1,367 @@
+"""What a skill's view template (``show``) says of its own data, besides its components:
+
+* ``sources``, by name — ``{"tool": t}`` or ``{"tool": t, "args": {...}}``: the stored result of
+  that call of ``t`` in the run and its conversation (a call matches when it was made with
+  these arguments, and others); ``{"tool": t, "all": true}``: every stored call of ``t`` as one
+  table, its arguments as columns after the result's own; ``{"ref": r}``: one stored result;
+  ``{"sql": ...}``: the rows of the skill's SQL over the sources named before it, kept as any
+  large result is (``results.keep``): a derived result. In SQL a source is the table of its
+  name; a binding names it as its ``ref``, which the view is sent with as the stored result's.
+* ``when`` on a node: an SQL check; the node is shown only when it returns a row whose first
+  value is not false, zero, empty or null.
+* ``repeat`` on a node (not the root): an SQL query; the node is shown once a row, in order.
+* in a string prop, ``{{ sql: ... }}``: the first value of the query's first row; and in a
+  repeated node, ``{{row.x}}``: the value of its row's column ``x`` (in its props, its
+  bindings, and in its SQL as a parameter, never as SQL text).
+
+Each SQL is written in the template or names a file of the skill (``queries/<name>.sql``), read
+from the version the run loaded. Each runs as ``query_result`` runs the model's
+(``query.run``): one read-only SELECT, over the run's own stored results only, in the same
+limits. What cannot be filled is :class:`~trellis.harness.views.BadView` naming where; nothing
+is left out silently. The harness knows no component: a name is only said."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any, Final
+
+from trellis.contracts import ToolError
+from trellis.harness.runtime import Runtime
+from trellis.harness.tools import query, results
+from trellis.harness.views import BadView
+
+#: Where a skill keeps its SQL files.
+QUERIES: Final = "queries/"
+#: The keys a source may have.
+SOURCE_KEYS: Final = frozenset({"tool", "args", "all", "ref", "sql"})
+#: The keys of a node the harness reads and does not send.
+OWN_KEYS: Final = ("sources", "when", "repeat")
+_FILE: Final = re.compile(r"queries/[\w./-]+\.sql")
+_ROW: Final = re.compile(r"\{\{\s*row\.(\w+)\s*\}\}")
+_SQL: Final = re.compile(r"\{\{\s*sql:\s*((?:[^{}]|\{\{\s*row\.\w+\s*\}\})+?)\s*\}\}")
+_NAME: Final = re.compile(r"[A-Za-z_]\w*")
+#: Values a ``when`` check's first value does not hold with, as an answer writes them.
+_FALSE: Final = frozenset({"", "false", "0", "0.0"})
+#: How an answer says it holds no more (``query._shown_rows``): a line after its rows.
+_MORE: Final = "…["
+
+
+@dataclass
+class _Filling:
+    """One template being filled: its skill, its sources' texts by name, their stored refs."""
+
+    runtime: Runtime
+    skill: str
+    texts: dict[str, str] = field(default_factory=dict)
+    refs: dict[str, str] = field(default_factory=dict)
+
+
+async def filled(runtime: Runtime, skill: str, view: Any) -> tuple[Any, dict[str, str]]:
+    """``view``, a template of ``skill``, with its sources found, its nodes kept or repeated
+    and its text filled (``None``: its root's ``when`` did not hold), and each source's text
+    by its stored ref, for its bindings."""
+    if not isinstance(view, dict):
+        return view, {}
+    made = _Filling(runtime, skill)
+    await _sources(made, view.get("sources", {}))
+    if "repeat" in view:
+        raise BadView(f"{_where('repeat', view, '')}: the root of a view is not repeated")
+    nodes = await _node(made, view, None, "")
+    return (nodes[0] if nodes else None), {made.refs[n]: made.texts[n] for n in made.refs}
+
+
+# --------------------------------------------------------------------------- sources
+
+
+async def _sources(made: _Filling, given: Any) -> None:
+    if not isinstance(given, dict):
+        raise BadView("sources: an object of sources by name")
+    await query.load(made.runtime)  # its conversation's earlier results, read by reference
+    for name, source in given.items():
+        if not _NAME.fullmatch(name) or name == query.TABLE:
+            raise BadView(f"source {name}: a source's name is a SQL name, not {query.TABLE}")
+        if not isinstance(source, dict) or not SOURCE_KEYS & set(source):
+            raise BadView(f"source {name}: names a tool, a ref or sql")
+        if unknown := sorted(set(source) - SOURCE_KEYS):
+            raise BadView(f"source {name}: unknown key {', '.join(unknown)}")
+        try:
+            ref, text = await _source(made, source)
+        except BadView as exc:
+            raise BadView(f"source {name}: {exc}") from exc
+        if "sql" in source or source.get("all"):  # derived: kept as any large result is
+            kept = results.keep(text, tool=name)
+            assert kept is not None  # in a run
+            ref = results.ref_of(kept)
+        made.refs[name], made.texts[name] = ref, text
+
+
+async def _source(made: _Filling, source: dict[str, Any]) -> tuple[str, str]:
+    """A source's stored ref (none yet for a derived one) and its text."""
+    if "sql" in source:
+        return "", await _derived(made, await _sql(made, source["sql"]), {}, ())
+    if "ref" in source:
+        text = await results.stored(made.runtime, str(source["ref"]))
+        if text is None:
+            raise BadView(f"no stored result {source['ref']}")
+        return str(source["ref"]), text
+    tool, args = str(source.get("tool")), source.get("args")
+    if source.get("all") and args is not None:
+        raise BadView("args narrows a tool's calls, all takes every one: not both")
+    found = _calls(made.runtime, tool)
+    if source.get("all"):
+        if not found:
+            raise BadView(_unmatched(made.runtime, tool, None, found, []))
+        return "", await _every(made, found)
+    matched = [c for c in found if args is None or _made_with(c[2], args)]
+    if len(matched) != 1:
+        raise BadView(_unmatched(made.runtime, tool, args, found, matched))
+    return results.ref_of(matched[0][0]), matched[0][1]
+
+
+def calls(runtime: Runtime) -> list[tuple[str, str, str | None, dict[str, Any] | None]]:
+    """Every stored result the run reads (its own, its conversation's earlier turns'), in the
+    order it got them: its path, its text, and the call it is the result of — its tool and
+    arguments, as kept with it (``Runtime.kept_calls``; an earlier turn's ``ResultRef``),
+    else only the tool its table is named by (``Runtime.kept_from``), arguments not known."""
+    made = getattr(runtime, "kept_calls", None) or {}
+    refs = runtime.replay.journal.result_refs
+    named = getattr(runtime, "kept_from", None) or {}
+    saved = query.saved(runtime)
+    found = []
+    for path in query.tables(runtime):
+        if not path.startswith(f"{results.PREFIX}/"):
+            continue  # a file of a graph's own, which no ref names
+        if path in made:
+            tool, args = made[path]
+        elif path in refs:
+            tool, args = refs[path].tool, getattr(refs[path], "args", None)
+        else:
+            tool, args = named.get(path), None
+        found.append((path, saved[path], tool, args))
+    return found
+
+
+def _calls(runtime: Runtime, tool: str) -> list[tuple[str, str, dict[str, Any] | None]]:
+    return [(p, t, a) for p, t, name, a in calls(runtime) if name == tool]
+
+
+def _made_with(args: dict[str, Any] | None, wanted: Any) -> bool:
+    """Whether a call ``args`` was made with has each of ``wanted``'s (none known: no)."""
+    return (
+        args is not None
+        and isinstance(wanted, dict)
+        and all(k in args and args[k] == v for k, v in wanted.items())
+    )
+
+
+def _unmatched(
+    runtime: Runtime,
+    tool: str,
+    args: Any,
+    found: list[tuple[str, str, dict[str, Any] | None]],
+    matched: list[tuple[str, str, dict[str, Any] | None]],
+) -> str:
+    """What a source naming no single call is told: the calls there are to name."""
+    if not found:
+        tools = sorted({str(c[2]) for c in calls(runtime) if c[2] is not None})
+        return f"no stored result of {tool}; stored results come from: {', '.join(tools)}"
+    made = "; ".join(_said(c[2]) for c in found)
+    if not matched:
+        return f"no stored call of {tool} with {_said(args)}; its stored calls: {made}"
+    return (
+        f"{len(matched)} stored calls of {tool} match ({'; '.join(_said(c[2]) for c in matched)}):"
+        " narrow it with args, or take every call with all"
+    )
+
+
+def _said(args: Any) -> str:
+    return "arguments not known" if args is None else json.dumps(args, sort_keys=True)
+
+
+async def _every(made: _Filling, found: list[tuple[str, str, dict[str, Any] | None]]) -> str:
+    """Every call of ``found`` as one table, each one's arguments as columns after its rows'
+    (a value that is not plain as JSON text)."""
+    texts, selects, params = {}, [], []
+    for n, (_, text, args) in enumerate(found, start=1):
+        texts[f"call_{n}"] = text
+        given = args or {}
+        selects.append(
+            f"SELECT *{''.join(f', ? AS {query._name(k)}' for k in sorted(given))} FROM call_{n}"
+        )
+        params += [_plain(given[k]) for k in sorted(given)]
+    return await _derived(made, " UNION ALL BY NAME ".join(selects), texts, params)
+
+
+def _plain(value: Any) -> Any:
+    return value if isinstance(value, str | int | float | bool) else json.dumps(value)
+
+
+# --------------------------------------------------------------------------- SQL
+
+
+async def _sql(made: _Filling, given: Any) -> str:
+    """The SQL ``given`` says: written in the template, or a file of the skill's loaded
+    version it names (``queries/<name>.sql``)."""
+    sql = str(given).strip()
+    if not _FILE.fullmatch(sql):
+        return sql
+    skills = made.runtime.agent.skills
+    assert skills is not None  # a template is a skill's
+    try:
+        return (await skills.read_file(made.skill, sql)).strip()
+    except ToolError as exc:
+        raise BadView(exc.message) from exc
+
+
+async def _answer(made: _Filling, sql: str, params: Any = ()) -> list[list[str]]:
+    """``sql``'s rows (its first :data:`~trellis.harness.tools.query.ROWS`), its header first,
+    each value as an answer writes it, run as ``query_result`` runs the model's."""
+    _limited(sql)
+    found = await query.run(None, sql, params, past=made.texts)
+    if found.startswith("Error"):
+        raise BadView(found.removeprefix("Error: "))
+    lines = list(csv.reader(io.StringIO(found)))
+    if lines and lines[-1] and lines[-1][0].startswith(_MORE):
+        raise BadView(f"more than {query.ROWS} rows: aggregate, or LIMIT them")
+    return lines
+
+
+async def _derived(made: _Filling, sql: str, texts: dict[str, str], params: Any) -> str:
+    """Every row of ``sql`` as CSV, over the sources so far and ``texts``."""
+    _limited(sql)
+    found = await query.run(None, sql, params, past={**made.texts, **texts}, whole=True)
+    if isinstance(found, str):
+        raise BadView(found.removeprefix("Error: "))
+    shown, whole = found
+    if whole is not None:
+        return str(whole)
+    if len(list(csv.reader(io.StringIO(shown)))) > 2:  # rows, but past what a query loads
+        raise BadView(f"its rows are more than {query.LOAD_CHARS} characters: aggregate them")
+    return str(shown)
+
+
+def _limited(sql: str) -> None:
+    if len(sql) > query.SQL_CHARS:
+        raise BadView(f"the query is longer than {query.SQL_CHARS} characters")
+
+
+def _rowed(sql: str, row: Mapping[str, str] | None) -> tuple[str, list[str]]:
+    """``sql`` with each ``{{row.x}}`` a parameter, and their values."""
+    params: list[str] = []
+
+    def value(match: re.Match[str]) -> str:
+        params.append(_value(match, row))
+        return "?"
+
+    return _ROW.sub(value, sql), params
+
+
+def _value(match: re.Match[str], row: Mapping[str, str] | None) -> str:
+    name = match.group(1)
+    if row is None:
+        raise BadView(f"{{{{row.{name}}}}} is filled only in a repeated node")
+    if name not in row:
+        raise BadView(f"no column {name} in the row ({', '.join(row)})")
+    return row[name]
+
+
+# --------------------------------------------------------------------------- nodes
+
+
+def _where(what: str, node: dict[str, Any], at: str) -> str:
+    return f"{what} of {node.get('component')} at {at or '/'}"
+
+
+async def _node(
+    made: _Filling, node: Any, row: Mapping[str, str] | None, at: str
+) -> list[dict[str, Any]]:
+    """``node`` as it is shown: none (its ``when`` did not hold), once a row of its
+    ``repeat``, or once; its text filled, its bindings naming stored refs."""
+    if not isinstance(node, dict):
+        return [node]  # a view's check refuses it (``show.checked``)
+    if "repeat" in node:  # never the root's (:func:`filled`)
+        rows = await _rows(made, node, row, at)
+        once = {k: v for k, v in node.items() if k != "repeat"}
+        return [shown for r in rows for shown in await _node(made, once, r, at)]
+    if "when" in node and not await _holds(made, node, row, at):
+        return []
+    shown = {k: v for k, v in node.items() if k not in OWN_KEYS}
+    try:
+        if "props" in shown:
+            shown["props"] = await _text(made, shown["props"], row)
+        if isinstance(shown.get("bind"), dict):
+            shown["bind"] = {p: _bound(made, b, row) for p, b in shown["bind"].items()}
+    except BadView as exc:
+        raise BadView(f"{_where('text', node, at)}: {exc}") from exc
+    if isinstance(shown.get("children"), list):
+        children = shown["children"]
+        shown["children"] = [
+            n
+            for i, c in enumerate(children)
+            for n in await _node(made, c, row, f"{at}/children/{i}")
+        ]
+    return [shown]
+
+
+async def _rows(
+    made: _Filling, node: dict[str, Any], row: Mapping[str, str] | None, at: str
+) -> list[dict[str, str]]:
+    try:
+        sql, params = _rowed(await _sql(made, node["repeat"]), row)
+        head, *rows = await _answer(made, sql, params)
+    except BadView as exc:
+        raise BadView(f"{_where('repeat', node, at)}: {exc}") from exc
+    return [dict(zip(head, r, strict=True)) for r in rows]
+
+
+async def _holds(
+    made: _Filling, node: dict[str, Any], row: Mapping[str, str] | None, at: str
+) -> bool:
+    try:
+        sql, params = _rowed(await _sql(made, node["when"]), row)
+        _, *rows = await _answer(made, sql, params)
+    except BadView as exc:
+        raise BadView(f"{_where('when', node, at)}: {exc}") from exc
+    return bool(rows and rows[0] and rows[0][0].lower() not in _FALSE)
+
+
+async def _text(made: _Filling, value: Any, row: Mapping[str, str] | None) -> Any:
+    """``value`` (a prop) with each string's ``{{ sql: ... }}`` and ``{{row.x}}`` filled."""
+    if isinstance(value, dict):
+        return {k: await _text(made, v, row) for k, v in value.items()}
+    if isinstance(value, list):
+        return [await _text(made, v, row) for v in value]
+    if not isinstance(value, str):
+        return value
+    parts, end = [], 0
+    for match in _SQL.finditer(value):
+        sql, params = _rowed(await _sql(made, match.group(1)), row)
+        _, *rows = await _answer(made, sql, params)
+        if not rows or not rows[0]:
+            raise BadView("the query returned no row")
+        parts += [_ROW.sub(lambda m: _value(m, row), value[end : match.start()]), rows[0][0]]
+        end = match.end()
+    return "".join([*parts, _ROW.sub(lambda m: _value(m, row), value[end:])])
+
+
+def _bound(made: _Filling, binding: Any, row: Mapping[str, str] | None) -> Any:
+    """A binding naming a source by its ref, as the source's stored ref, its ``{{row.x}}``
+    filled."""
+    filled = _rowed_values(binding, row)
+    if isinstance(filled, dict) and filled.get("ref") in made.refs:
+        filled["ref"] = made.refs[filled["ref"]]
+    return filled  # anything else a view's check refuses (``show._bindings``)
+
+
+def _rowed_values(value: Any, row: Mapping[str, str] | None) -> Any:
+    """``value`` with each string's ``{{row.x}}`` filled."""
+    if isinstance(value, dict):
+        return {k: _rowed_values(v, row) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_rowed_values(v, row) for v in value]
+    return _ROW.sub(lambda m: _value(m, row), value) if isinstance(value, str) else value
