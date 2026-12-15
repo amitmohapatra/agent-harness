@@ -81,10 +81,6 @@ class Outcome(_Wire):
     type: OutcomeType
     interrupts: list[InterruptEntry] | None = None
     pending_tool_call_ids: list[str] | None = None
-    #: The run's own ending where the protocol's ``type`` does not name it: ``partial``, a
-    #: ``success`` whose answer came when the run's budget was spent (the ``budget`` warning
-    #: says which limit).
-    run_outcome: str | None = None
 
 
 class AGUIEvent(_Wire):

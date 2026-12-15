@@ -212,11 +212,13 @@ def _finished(event: RunEvent, base: dict[str, Any]) -> AGUIEvent:
             ),
             **base,
         )
-    partial = outcome.value if outcome is RunOutcome.PARTIAL else None  # cut by its budget
+    # cut by its budget: said beside the protocol's own outcome, as every extra is
+    partial = {METADATA_KEY: {"outcome": outcome.value}} if outcome is RunOutcome.PARTIAL else None
     return AGUIEvent(
         type=AGUIEventType.RUN_FINISHED,
-        outcome=Outcome(type=OutcomeType.SUCCESS, run_outcome=partial),
+        outcome=Outcome(type=OutcomeType.SUCCESS),
         result=event.data.get("result"),
+        metadata=partial,
         **base,
     )
 

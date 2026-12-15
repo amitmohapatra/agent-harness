@@ -693,12 +693,11 @@ def test_a_run_cut_by_its_budget_says_so_on_its_success() -> None:
     with the run's own ending beside it; every other success as it was."""
     context = _context()
     partial = translate(RunEvent.finished(context, RunOutcome.PARTIAL, 0))
-    assert partial is not None and partial.wire()["outcome"] == {
-        "type": "success",
-        "runOutcome": "partial",
-    }
+    assert partial is not None and partial.wire()["outcome"] == {"type": "success"}
+    assert partial.wire()["metadata"] == {"trellis": {"outcome": "partial"}}
     done = translate(RunEvent.finished(context, RunOutcome.SUCCESS, 0))
     assert done is not None and done.wire()["outcome"] == {"type": "success"}
+    assert "metadata" not in done.wire()
 
 
 def test_an_interrupt_entry_carries_what_a_client_renders_under_its_metadata() -> None:
