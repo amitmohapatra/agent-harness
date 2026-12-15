@@ -355,6 +355,11 @@ AGENT_KEYS: Final = ("agent_id", "agent_type")
 #: for a resume on another worker. A team's own limit (the options' ``env``, the process's) stays.
 MCP_OUTPUT_ENV: Final = "MAX_MCP_OUTPUT_TOKENS"
 MCP_OUTPUT_TOKENS: Final = 60_000
+#: The longest MCP tool result Claude Code hands its model whole (the bundled CLI, 2.1.325:
+#: its default result limit, ``Bv=50000``, whatever ``MAX_MCP_OUTPUT_TOKENS`` says): past it
+#: Claude Code saves the result to a file of its session, which ``query_result`` and
+#: ``read_file`` do not read, and the model reads its notice — so the harness keeps it too.
+CLAUDE_RESULT_CHARS: Final = 50_000
 #: Claude Code's budget for its skill listing, in characters: ``SLASH_COMMAND_TOOL_CHAR_BUDGET``,
 #: else the settings' ``skillListingBudgetFraction`` of the model's context window, counted in
 #: characters (1% by default: 30,000 for Haiku 5.5). Past it, Claude Code drops descriptions from
@@ -2403,11 +2408,15 @@ def _stub(name: str, response: Any) -> Any | None:
     kept in the run as a harness tool's is (``results.readable``: ``query_result`` and
     ``read_file`` read it) and the model reads the stub naming it, a text block as an MCP
     tool's result is (Claude Code takes it for an MCP tool's: the contract test); a shorter
-    result is the model's as it was (``None``)."""
+    result is the model's as it was (``None``) — past Claude Code's own limit
+    (:data:`CLAUDE_RESULT_CHARS`, where it saves the result itself), kept in the run too."""
     from trellis.harness.tools import results
 
     text = _result_text(response)
+    if results.fits(text, CLAUDE_RESULT_CHARS):
+        return None
     if results.fits(text, results.MAX_CHARS):
+        results.keep(text, tool=name)
         return None
     return [{"type": "text", "text": results.readable(text, tool=name)}]
 
