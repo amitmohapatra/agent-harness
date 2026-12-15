@@ -892,18 +892,8 @@ async def _waited_on(agent: Agent, runtime: Runtime) -> None:
     this turn's earlier ones as an ended turn's are (:func:`_handed_on`): what it stored by
     reference and was handed, by reference, the rest whole — each with the tool and the call it
     came from, as its journal keeps them. A read that fails is a warning."""
-    try:
-        checkpoint = await conversation.waiting(runtime)
-        if checkpoint is None:
-            return
-        held = await Journal.read(checkpoint, agent.harness.runs.artifacts, tenant=runtime.tenant)
-    except Exception as exc:
-        log.warning(
-            "run %s: the results of the turn that waits were not read: %s: %s",
-            runtime.run_id,
-            type(exc).__name__,
-            exc,
-        )
+    held = await _waiting_journal(agent, runtime)
+    if held is None:
         return
     journal = runtime.replay.journal
     refs = {**held.result_refs, **held.stored}
@@ -913,6 +903,24 @@ async def _waited_on(agent: Agent, runtime: Runtime) -> None:
     runtime.kept_from.update({**held.kept_from, **runtime.kept_from})
     runtime.kept_calls.update({**held.kept_calls, **runtime.kept_calls})
     runtime.kept_at.update({**held.kept_at, **runtime.kept_at})
+
+
+async def _waiting_journal(agent: Agent, runtime: Runtime) -> Journal | None:
+    """The journal of the conversation's turn that waits on a person (``conversation.waiting``);
+    ``None``: none waits, or its read failed (a warning)."""
+    try:
+        checkpoint = await conversation.waiting(runtime)
+        if checkpoint is None:
+            return None
+        return await Journal.read(checkpoint, agent.harness.runs.artifacts, tenant=runtime.tenant)
+    except Exception as exc:
+        log.warning(
+            "run %s: the results of the turn that waits were not read: %s: %s",
+            runtime.run_id,
+            type(exc).__name__,
+            exc,
+        )
+        return None
 
 
 def _piece(checkpoint: Mapping[str, Any]) -> str:

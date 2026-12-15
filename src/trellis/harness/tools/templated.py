@@ -129,6 +129,12 @@ def _as_source(tool: str, text: str) -> str | None:
     except ValueError:
         said = f"{tool}'s result is no table (no JSON, CSV or rows): {text[:60]!r}"
         raise BadView(said) from None
+    return _of_json(held, text)
+
+
+def _of_json(held: Any, text: str) -> str | None:
+    """A JSON result read as lines (``text``, ``held`` parsed) as a source: none of no rows, a
+    list of plain values as a table of one column, ``value``; else as it is."""
     if held in (None, [], {}):
         return None
     if isinstance(held, list) and not any(isinstance(v, dict | list) for v in held):
@@ -186,18 +192,24 @@ async def source_tools(runtime: Runtime) -> frozenset[str]:
     Read once a run; a template that is not JSON names none."""
     if runtime.source_tools is not None:
         return runtime.source_tools
-    found: set[str] = set()
     skills = runtime.agent.skills
-    for name in await skills.pinned() if skills is not None else ():
-        assert skills is not None
-        try:
-            files = (await skills.document(name)).files
-            for path in (f for f in files if f.startswith("views/") and f.endswith(".json")):
-                found |= _sourced(json.loads(await skills.read_file(name, path)))
-        except (ToolError, ValueError, RecursionError):
-            continue  # a skill its source no longer serves, a template that is not JSON
-    runtime.source_tools = frozenset(found)
+    names = await skills.pinned() if skills is not None else ()
+    found = [await _named_in(skills, name) for name in names]
+    runtime.source_tools = frozenset(t for named in found for t in named)
     return runtime.source_tools
+
+
+async def _named_in(skills: Any, name: str) -> set[str]:
+    """The tools skill ``name``'s view templates name in a source; none of a skill its source
+    no longer serves, or of a template that is not JSON."""
+    found: set[str] = set()
+    try:
+        files = (await skills.document(name)).files
+        for path in (f for f in files if f.startswith("views/") and f.endswith(".json")):
+            found |= _sourced(json.loads(await skills.read_file(name, path)))
+    except (ToolError, ValueError, RecursionError):
+        return found
+    return found
 
 
 def _sourced(node: Any) -> set[str]:
