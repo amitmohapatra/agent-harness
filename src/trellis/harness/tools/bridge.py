@@ -85,6 +85,7 @@ from trellis.harness.telemetry import output as span_output
 from trellis.harness.tools import bound, tool_view
 from trellis.harness.tools.base import (
     META,
+    META_TRUNCATED,
     OUTCOME_UNKNOWN,
     UNKNOWN,
     Tool,
@@ -1622,8 +1623,7 @@ def _for_screen(outcome: ToolOutcome) -> dict[str, Any]:
         shown["artifacts"] = [
             a.model_dump(mode="json", exclude_none=True) for a in outcome.artifacts
         ]
-    if META in outcome.metadata:
-        shown[META] = outcome.metadata[META]
+    shown.update({k: outcome.metadata[k] for k in (META, META_TRUNCATED) if k in outcome.metadata})
     return shown
 
 

@@ -90,7 +90,7 @@ from trellis.contracts import (
     ToolSpec,
 )
 from trellis.harness.bounded import LRU
-from trellis.harness.events import preview
+from trellis.harness.events import TRUNCATED, previewed
 from trellis.runs import NotFoundError
 from trellis.runs.payloads import SEGMENTS, ZSTD_LEVEL, PayloadRef, adecode, aencode
 
@@ -466,12 +466,15 @@ class Seen:
     outcome there; when it started, how long it took and how that is known (``timing``:
     :data:`RAN`, :data:`OBSERVED`, :data:`UNTIMED`); the calls its framework ran itself
     (``observed``: each with how many steps the trajectory held then); and when the harness saw
-    each call made (``called_at``, by its idempotency key, until its step is recorded)."""
+    each call made (``called_at``, by its idempotency key, until its step is recorded); and the
+    whole result each cut ``TOOL_CALL_RESULT`` stands for, by its call (``shown``:
+    ``events.RunEvents.whole``)."""
 
     whole: dict[int, Any] = field(default_factory=dict)
     timing: dict[int, tuple[float | None, float | None, str]] = field(default_factory=dict)
     observed: list[tuple[int, ToolCall, ToolOutcome]] = field(default_factory=list)
     called_at: dict[str, float] = field(default_factory=dict)
+    shown: dict[str, Any] = field(default_factory=dict)
 
 
 #: What a run that has taken no step keeps of its steps (:attr:`Journal.seen_so_far`): read,
@@ -637,6 +640,9 @@ class Journal(BaseModel):
     #: the files the run kept for its user (``Runtime.save_file``): name, size, media type and
     #: what made each — their bytes are in the file store
     files: list[dict[str, Any]] = Field(default_factory=list)
+    #: per call whose ``TOOL_CALL_RESULT`` carried a cut preview, the content name its whole
+    #: result is stored under when it was kept by reference (:meth:`Replay.cut`)
+    cut_refs: dict[str, str] = Field(default_factory=dict)
     #: the files its framework's own file tools wrote directly in the folder it works in (a
     #: bare name there: what a user names without a place) and that are not kept for its user
     #: yet: each by its whole path, with the SHA-256 of what the call left there (empty: in
@@ -1257,11 +1263,21 @@ class Replay:
             self.journal.reads.pop(key, None)
         self.journal.reread.clear()
 
+    def cut(self, call_id: str, whole: Any, ref: str) -> None:
+        """The whole result a cut ``TOOL_CALL_RESULT`` of call ``call_id`` stands for: held in
+        this process (``Seen.shown``), and ``ref``, the content name it has kept by reference
+        (``tools.results.keep``), saved with the journal (:attr:`Journal.cut_refs`), so any
+        worker finds it stored, whatever its size, paused or ended."""
+        self.journal.seen.shown[call_id] = whole
+        self.journal.cut_refs[call_id] = ref
+
     def record_step(self, call: ToolCall, outcome: ToolOutcome) -> None:
         """A call that ran, and its outcome, on the run's trajectory (the call without the
         run's task, which every call repeats; the outcome's output as the stream previews
-        it)."""
-        kept = outcome.model_copy(update={"output": preview(outcome.output)})
+        it, marked :data:`~trellis.harness.events.TRUNCATED` in its metadata when cut)."""
+        shown, cut = previewed(outcome.output)
+        marked = {**outcome.metadata, TRUNCATED: True} if cut else outcome.metadata
+        kept = outcome.model_copy(update={"output": shown, "metadata": marked})
         seen = self.journal.seen  # what the run keeps past its end (``trail.py``)
         if kept.output is not outcome.output:
             seen.whole[id(kept)] = outcome.output
