@@ -14,10 +14,10 @@ import httpx
 import pytest
 from fastapi import FastAPI, Request
 
-from tests.integration.test_show import RESULTS
 from tests.support.adapters import ARMS, BUILDERS, options_of
 from tests.support.arm import arm
 from tests.support.shown import Stored
+from tests.support.viewed import RESULTS
 from trellis import Harness, Settings, tool
 from trellis.contracts import RunEventType, RunStatus
 from trellis.harness.agui.sse import decode

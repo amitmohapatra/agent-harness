@@ -1,11 +1,11 @@
 """The large-result -> UI flow end to end on ReAct over the chat surface, as a front end lives
 it (the scripted runner's scenario as a permanent test; no stand-in reader): the owner's
 allocation shape (rows a level up: ``tests/support/allocation.py``) from a function, an MCP
-server and an OpenAPI operation is kept; the model reads a stub, queries it, fills a UI tool's
-A2UI-shaped and own-format payloads by reference and shows a view with actions; the front end
-pages, sorts, filters, drills down and groups by the call its event names, reads the whole
-result back, runs an action with and without approval, and asks a follow-up that reuses the
-stored result. Governance holds throughout: a denied tool, each call decided once, a budget
+server and an OpenAPI operation is kept; the model reads a stub, queries it and fills a UI
+tool's A2UI-shaped and own-format payloads by reference; the front end pages, sorts, filters,
+drills down and groups by the call its event names, reads the whole result back, makes a call
+by the UI tool's call (the calls route) with and without approval, and asks a follow-up that
+reuses the stored result. Governance holds throughout: a denied tool, each call decided once, a budget
 ending the run ``PARTIAL``, and the journal keeping references, not the text."""
 
 from __future__ import annotations
@@ -22,7 +22,6 @@ import pytest
 import respx
 from fastapi import FastAPI, Request
 
-from tests.integration.test_show import ui_service
 from tests.matrix.views import ALLOC_DOC, COLUMNS, MCP_SERVER, TOOL_NAMES, a2ui, expected, own
 from tests.support.allocation import build, rows_of
 from tests.support.models import Script, ScriptedChat
@@ -32,7 +31,6 @@ from trellis.contracts import RunStatus
 from trellis.harness.agui.sse import decode
 from trellis.harness.hooks import Deny
 from trellis.harness.journal import Journal, content_key
-from trellis.harness.tools.actions import filled
 
 PATH = "/chat"
 DATA = build(lifted=True)
@@ -40,17 +38,6 @@ TEXT = json.dumps(DATA)
 REF = content_key("result", TEXT)
 KEPT = f"/large_tool_results/{REF}"
 ROWS = [{c: r[c] for c in COLUMNS} for r in rows_of(DATA)]
-CATALOG = [{"name": "Board", "props_schema": {"type": "object"}}]
-VIEW = {
-    "view_id": "alloc-board",
-    "component": "Board",
-    "bind": {"rows": {"ref": REF, "table": "rows", "columns": COLUMNS, "limit": 20}},
-    "actions": {
-        "compare": {"tool": "set_compare", "args": {"plan": "{{row.parent}}", "on": "{{on}}"}},
-        "finalize": {"tool": "finalize_plan", "args": {"plan": "{{row.parent}}"},
-                     "target": "alloc-board"},
-    },
-}  # fmt: skip
 SQL = "SELECT dc, count(*) AS n, sum(base) AS base FROM result_rows GROUP BY dc ORDER BY dc"
 
 
@@ -127,7 +114,6 @@ def plan(kind: str) -> list[tuple[str, dict[str, Any]]]:
         ("query_result", {"file_path": KEPT, "sql": SQL}),
         ("render_ui", {"payload": {"messages": a2ui(REF)}}),
         ("render_ui", {"payload": own(REF)}),
-        ("show", {"intent": "allocation board", "results": [REF]}),
     ]
 
 
@@ -188,7 +174,6 @@ class Front:
 @pytest.fixture
 async def harness(tmp_path: Path) -> AsyncIterator[Harness]:
     async with Harness(config=Settings(files_url=(tmp_path / "files").as_uri())) as h:
-        h.ui = ui_service(CATALOG, VIEW, [])
         yield h
 
 
@@ -235,9 +220,6 @@ async def test_a_large_result_reaches_the_screen_by_reference_and_back(
     assert a2ui_payload["messages"][2]["dataModelUpdate"]["contents"]["top"] == top
     assert a2ui_payload["messages"][2]["dataModelUpdate"]["contents"]["plans"] == plans
     assert own_payload["table"]["rows"] == cuts
-    # the view: real rows, kept with its actions
-    (view,) = [e["content"] for e in events if e.get("activityType") == "trellis.view"]
-    assert view["data"]["rows"]["total"] == len(ROWS)
     # the front end pages the kept result by the call its event names
     (cut,) = [
         e for e in events
@@ -272,18 +254,17 @@ async def test_a_large_result_reaches_the_screen_by_reference_and_back(
     for asked in (f"{route}/tables", rows, route):
         other = await front.http.get(f"{PATH}{asked}", headers={"x-user": "u2"})
         assert other.status_code == 404, asked
-    # an action without approval: one governed call, the view shown again
-    act = f"{PATH}/runs/{run_id}/views/alloc-board/actions"
-    event = {"row": {"parent": "balanced"}, "on": True}
-    compared = [e for _, e in decode((await front.http.post(f"{act}/compare",
-                                                            json={"event": event})).text)]  # fmt: skip
+    # a call by the UI tool's call (the one that put the rows on screen): one governed call
+    (ui_call, _) = [e["toolCallId"] for e in events
+                    if e["type"] == "TOOL_CALL_START" and e["toolCallName"] == "render_ui"]  # fmt: skip
+    act = f"{PATH}/runs/{run_id}/calls/{ui_call}/actions"
+    compared = [e for _, e in decode((await front.http.post(
+        f"{act}/set_compare", json={"args": {"plan": "balanced", "on": True}})).text)]  # fmt: skip
     assert compared[-1]["outcome"]["type"] == "success" and backend.done == [
         ("compare", ("balanced", True))]  # fmt: skip
-    assert [e["messageId"] for e in compared if e.get("activityType") == "trellis.view"] == [
-        "alloc-board"]  # fmt: skip
-    # an action with approval: asked first, then one call
-    paused = [e for _, e in decode((await front.http.post(f"{act}/finalize",
-                                                          json={"event": event})).text)]  # fmt: skip
+    # one that needs approval: asked first, then one call
+    paused = [e for _, e in decode((await front.http.post(
+        f"{act}/finalize_plan", json={"args": {"plan": "balanced"}})).text)]  # fmt: skip
     (approval,) = paused[-1]["outcome"]["interrupts"]
     assert approval["reason"] == "approval" and len(backend.done) == 1
     approved = await front.resume(approval["id"], True)
@@ -325,13 +306,3 @@ async def test_a_run_cut_by_its_budget_ends_partial_and_the_front_end_is_told(
     assert len(_called(events)) <= 3
     assert events[-1]["outcome"]["type"] != "success", events[-1]
     await front.http.aclose()
-
-
-def test_a_data_value_that_looks_like_a_template_is_filled_in_as_itself() -> None:
-    """X-22: an action's arguments are filled once; a value of the event that holds ``{{ }}``
-    is never filled again."""
-    event = {"row": {"parent": "{{on}}", "note": "{{row.parent}}"}, "on": True}
-    assert filled({"plan": "{{row.parent}}", "say": "{{row.note}}"}, event) == {
-        "plan": "{{on}}",
-        "say": "{{row.parent}}",
-    }

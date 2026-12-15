@@ -9,11 +9,10 @@ operation's JSON body, a function's dict, or such an object as JSON text) or of 
 result's ``_meta`` (keys there are namespaced ``prefix/name``: MCP's general fields). The
 ``view`` is opaque: the harness reads only ``bind``, each key a prop (its first page in the
 event's ``data``) or a JSON Pointer into ``view`` (its rows put there too: ``tools/bound.py``,
-which ``show`` shares). A key with a ``/`` in it is no field of ordinary data, so nothing else
-is taken for a view. It is an opaque view, as a UI service's ``/compose`` may answer ``show``
-(``bound.opaque``: one implementation).
+which data references in a call's arguments share). A key with a ``/`` in it is no field of
+ordinary data, so nothing else is taken for a view. It is an opaque view (``bound.opaque``).
 
-In a run a front end started, the view is checked, filled and sent as ``show``'s ``CUSTOM``
+In a run a front end started, the view is checked, filled and sent as the ``CUSTOM``
 event ``render`` — ``{"view_id", "tool_call_id", "view", "bind", "data"}``, the call's id its
 ``tool_call_id`` — and the model reads ``Shown <view_id>; <key>: <table> of <ref>, <n> rows``
 in the marker's place (the result's other keys as they were); a view that cannot be shown is
@@ -23,17 +22,21 @@ render to: the result is the tool's, as it returned it.
 
 from __future__ import annotations
 
+import copy
 import json
 from typing import Any, Final
 
-from trellis.contracts import ToolOutcome, ToolStatus
+from trellis.contracts import ToolError, ToolOutcome, ToolStatus
 from trellis.harness import views
 from trellis.harness.runtime import Runtime
-from trellis.harness.tools import bound
+from trellis.harness.tools import actions, bound
+from trellis.harness.tools import shown as resolvers
 from trellis.harness.tools.base import META, failed_output
 
 #: The key a tool's result carries a view under.
 VIEW_KEY: Final = "trellis/view"
+#: The code of the warning that a view an action targets was not shown again.
+NOT_SHOWN: Final = "VIEW_NOT_SHOWN"
 
 
 def _held(output: Any) -> dict[str, Any] | None:
@@ -90,3 +93,47 @@ async def _rendered(runtime: Runtime, ref: str, made: Any) -> str:
     if not isinstance(made, dict) or "view" not in made:
         raise views.BadView(f"{VIEW_KEY} is an object of view and bind")
     return await bound.opaque(runtime, made, ref, {})
+
+
+async def shown_again(runtime: Runtime, kept_in: str, view_id: str) -> None:
+    """The view ``view_id`` kept in the folder of run ``kept_in`` (one that declares actions:
+    ``tools.actions.keep``) shown again under its id; kept in this run's folder too. Its
+    bindings name fixed stored results (content-named, never changed), read again from the run
+    that showed it. A view not kept, or one that cannot be shown now, is a warning on the
+    run's stream: the action's call stands."""
+    harness = runtime.agent.harness
+    where = runtime.identity.model_copy(update={"run_id": kept_in})
+    found = await actions.kept(harness, where, view_id)
+    if found is None:
+        runtime.events.warning(NOT_SHOWN, f"no view {view_id} of run {kept_in} to show again")
+        return
+    try:
+        await _read_again(runtime, found, view_id)
+    except ToolError as exc:
+        runtime.events.warning(NOT_SHOWN, f"view {view_id} not shown again: {exc}")
+
+
+async def _read_again(runtime: Runtime, found: dict[str, Any], view_id: str) -> None:
+    """The kept view ``found`` (bound to fixed refs) filled again from the run that showed it
+    and sent under its id ``view_id`` (``bound.opaque``): its parts, its references in its
+    payload."""
+    view = copy.deepcopy(found["view"])
+    binds = str(found["run_id"])
+    made = {k: v for k, v in view.items() if k in bound.OPAQUE_PARTS}
+    bind = [*(made.get("bind") or {}).values(), *bound.references(made["view"]).values()]
+    sources = await _read(runtime, binds, bind)
+    await bound.opaque(runtime, made, None, sources, shown_as=view_id, binds=binds)
+
+
+async def _read(runtime: Runtime, binds: str, bind: list[Any]) -> dict[str, Any]:
+    """The stored result each binding of ``bind`` names, read from run ``binds``, by ref:
+    a :class:`ToolError` naming one it keeps no more."""
+    sources: dict[str, Any] = {}
+    for binding in bind:
+        ref = str(binding.get("ref"))
+        if ref not in sources:
+            text = await resolvers.source(runtime.agent.harness, runtime.tenant, binds, ref)
+            if text is None:
+                raise ToolError(f"no stored result {ref} of run {binds}")
+            sources[ref] = text
+    return sources

@@ -32,9 +32,9 @@ from trellis.harness.tools.bridge import PAUSED
 FAILURE_OUTCOMES: Final = frozenset({RunOutcome.ERROR, RunOutcome.REJECTED, RunOutcome.TIMEOUT})
 #: Harness events ``RUN_FINISHED`` already carries, so a client does not hear them twice.
 FOLDED: Final = frozenset({RunEventType.INTERRUPT, RunEventType.RUN_ERROR})
-#: The ``activityType`` a view the run shows (``tools.show``) is carried as: AG-UI's own
-#: addressable activity, its name the harness's own, prefixed as the protocol asks of a name
-#: it does not define.
+#: The ``activityType`` a view the run shows (a tool's own: ``tools.tool_view``) is carried
+#: as: AG-UI's own addressable activity, its name the harness's own, prefixed as the protocol
+#: asks of a name it does not define.
 VIEW_ACTIVITY: Final = "trellis.view"
 #: Harness events an AG-UI client sees as ``CUSTOM`` events of that name.
 CUSTOM_EVENTS: Final = {RunEventType.CONTEXT_LOADED: "context_loaded"}
@@ -94,7 +94,7 @@ def translate(event: RunEvent, *, files: str | None = None) -> AGUIEvent | None:
 
 
 def _view(event: RunEvent) -> dict[str, Any] | None:
-    """The view a ``render`` event carries (``tools.show``); ``None`` for any other event, or
+    """The view a ``render`` event carries (``tools.tool_view``); ``None`` for any other event, or
     a ``render`` with no view that names its id (sent as the ``CUSTOM`` event it is)."""
     view = event.data.get("view")
     if event.data.get("name") != RENDER_EVENT or not isinstance(view, dict):

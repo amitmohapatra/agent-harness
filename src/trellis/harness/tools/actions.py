@@ -1,12 +1,12 @@
 """Actions on a shown view (``ViewAction``): an event on one of its components becomes a
 governed call of one of the run's tools, its arguments filled in from what the event carries.
 
-* **Declared** on any node of a view, as the UI service or the skill's template made it:
+* **Declared** on a tool's own view (``tools.tool_view``, an opaque view: ``bound.opaque``):
   ``"actions": {<event name>: {"tool", "args", "target"?}}`` — the event names are the UI
   service's, opaque here; ``args`` a template whose ``{{a.b}}`` values are filled from the event
   (:func:`filled`); ``target`` the id of a view of the same run the result re-renders (``None``:
-  the view the event is on). ``show`` checks each (:func:`declared`: a tool the run has) and
-  keeps a view that declares any (:func:`keep`), in the file store beside the run's files
+  the view the event is on). Each is checked (:func:`declared`: a tool the run has) and a view
+  that declares any is kept (:func:`keep`), in the file store beside the run's files
   (:data:`FOLDER`: no listing of the user's files shows it), so any replica finds it.
 * **Triggered** by the chat surface (``POST {path}/runs/{run}/views/{view}/actions/{name}``,
   the run's own user only): the event fills the template, the arguments are checked against
@@ -23,11 +23,9 @@ governed call of one of the run's tools, its arguments filled in from what the e
   the front end names, with the arguments it gives, as an action's turn makes one — the run's
   own user only, a kept call only, the tool one the turn's agent has; no view is shown again.
 * **Re-rendered**: once the call succeeds, the target view is shown again under its id
-  (``show.shown_again``, ``bound.send``): on AG-UI the ``ACTIVITY_SNAPSHOT`` that replaces it
-  on screen (``agui.translate``). One made from a skill's template is made again — its
-  sources found again (the newest result of each call they name: the action's call's own, if
-  it returned one), its SQL run again; one bound to fixed refs reads the same stored results
-  (content-named, they never change), so only a new ``show`` shows other data.
+  (``tool_view.shown_again``, ``bound.send``): on AG-UI the ``ACTIVITY_SNAPSHOT`` that replaces
+  it on screen (``agui.translate``). Its bindings read the same stored results (content-named,
+  they never change), so only a new view shows other data.
 """
 
 from __future__ import annotations
@@ -103,17 +101,16 @@ async def kept_for(
     nodes: list[Any],
     *,
     binds: str | None = None,
-    template: str | None = None,
 ) -> None:
     """``view`` kept for its actions (:func:`keep`) when its ``nodes`` declare any, each a
-    call of a tool the run has: a :class:`ToolError` naming one that is not. ``show``'s view,
-    and an opaque one (``bound.opaque``: a UI service's own payload, a tool's own view)."""
+    call of a tool the run has: a :class:`ToolError` naming one that is not. An opaque view
+    (``bound.opaque``: a tool's own view)."""
     found = declared(view, nodes)
     for name, action in found.items():
         if action["tool"] not in runtime.toolbox:
             raise ToolError(f"action {name}: no tool {action['tool']} in this run")
     if found:
-        await keep(runtime, view, found, binds=binds, template=template)
+        await keep(runtime, view, found, binds=binds)
 
 
 def folder(identity: Identity) -> str:
@@ -137,18 +134,14 @@ async def keep(
     actions: Mapping[str, Any],
     *,
     binds: str | None = None,
-    template: str | None = None,
 ) -> None:
     """Keep ``view``, which declares ``actions``, in this run's folder for the actions route:
-    with the schema of each tool its actions call, as the run has it now, the run whose
+    with the schema of each tool its actions call, as the run has it now, and the run whose
     stored results its bindings read (``binds``: this one unless another run showed it
-    first), and the skill's ``template`` it was made from, if one was (made again when it is
-    shown again: ``show.shown_again``)."""
+    first)."""
     schemas = {a["tool"]: runtime.toolbox[a["tool"]].spec.input_schema for a in actions.values()}
     bound = binds or runtime.run_id
     kept = {"run_id": bound, "view": view, "actions": actions, "schemas": schemas}
-    if template is not None:
-        kept["template"] = template
     data = json.dumps(kept, default=str).encode()
     files = runtime.agent.harness.files
     await files.put(folder(runtime.identity), _name(str(view["view_id"])), data, source="show")
@@ -211,7 +204,7 @@ async def turn(runtime: Runtime) -> Any:
     made — in place of the framework's step: its call's output, the turn's answer — and the
     target view shown again once it succeeds. The call is the bridge's, as any: one that needs
     approval pauses the turn."""
-    from trellis.harness.tools import bridge, results, show  # noqa: PLC0415 - import cycle
+    from trellis.harness.tools import bridge, results, tool_view  # noqa: PLC0415 - import cycle
 
     assert runtime.frontend is not None and runtime.frontend.action is not None  # asked()
     action = runtime.frontend.action
@@ -222,9 +215,8 @@ async def turn(runtime: Runtime) -> Any:
     outcome = await bridge.call(tool, args)
     if outcome.status is not ToolStatus.OK:
         return outcome.output
-    # kept as any call's result the model reads (a table, a large one), with its call: what a
-    # template's source names, which the view shown again reads
+    # kept as any call's result the model reads (a table, a large one), with its call
     told = results.readable(outcome.output, tool.name, call=(tool.name, args))
     if action["target"] is not None:  # an event on a call's own payload names no view
-        await show.shown_again(runtime, action["kept_in"], action["target"])
+        await tool_view.shown_again(runtime, action["kept_in"], action["target"])
     return told

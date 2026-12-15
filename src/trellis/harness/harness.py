@@ -36,7 +36,6 @@ from trellis.harness.bounded import LRU, LRUSet
 from trellis.harness.budget import Budget
 from trellis.harness.clients.bifrost import Gateway
 from trellis.harness.clients.memory import FORGET, TOOL_SEARCH, USERS_OWN, Memory, RunMemory
-from trellis.harness.clients.ui import UIService
 from trellis.harness.conversation import INTERRUPTED
 from trellis.harness.credentials import CredentialsHook
 from trellis.harness.evals import EvalReport, EvalServices, Evaluator
@@ -216,8 +215,6 @@ class Harness:
         #: where the files runs make for their users are kept (``TRELLIS_FILES_URL``, else the
         #: XDG data folder): a cloud URL whose fsspec package is missing fails here, at start
         self.files = FileStore(s.files_url or default_files_url())
-        #: the user's UI service ``show`` composes views with (``TRELLIS_UI_URL``), if any
-        self.ui = UIService(s.ui_url) if s.ui_url else None
         #: every agent wrapped here, by id (what ``python -m trellis.harness.worker`` serves)
         self.agents: dict[str, Agent] = {}
         self._key = Fresh(

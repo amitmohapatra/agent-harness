@@ -19,10 +19,10 @@ import httpx
 import pytest
 import respx
 
-from tests.integration.test_show import REGIONS, RESULTS, ROW_MARK, chat, rendered, result_of
 from tests.support.mcp_ui_server import MESSAGES
 from tests.support.planned import PlannedChat
 from tests.support.shown import Stored
+from tests.support.viewed import REGIONS, RESULTS, ROW_MARK, chat, rendered, result_of
 from trellis import Harness, ReAct, Settings, mcp, openapi, stdio, tool
 from trellis.contracts import RunEventType
 from trellis.harness.tools import bound

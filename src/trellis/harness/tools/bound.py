@@ -1,5 +1,5 @@
-"""A view's bindings to the run's stored results, checked and filled: what ``show`` (a skill's
-view template) and a tool's own view (``tool_view``) share, one implementation for both.
+"""A view's bindings to the run's stored results, checked and filled: a tool's own view
+(``tool_view``), and the data references in a call's arguments.
 
 A binding (``views.Binding``) names a stored result (``ref``), one of its tables and how to
 page it. Its key is a prop (its first page in the view's ``data`` only) or a JSON Pointer
@@ -22,8 +22,8 @@ from trellis.harness.tools import actions, base, shown
 #: The ``CUSTOM`` event name a view is sent to the front end as.
 RENDER: Final = "render"
 #: What an opaque view says: its payload (``view``, the UI service's own, read by no one
-#: here), its bindings (``bind``) and the actions its events make (``actions``, as a view
-#: ``show`` sends declares them: ``tools.actions``); any other key is refused.
+#: here), its bindings (``bind``) and the actions its events make (``actions``:
+#: ``tools.actions``); any other key is refused.
 OPAQUE_PARTS: Final = frozenset({"view", "bind", "actions"})
 #: The one key of an object that stands, anywhere in a tool call's arguments or in an opaque
 #: view's payload, for a stored table's rows (a data reference): ``{"trellis/rows": Binding}``.
@@ -232,7 +232,6 @@ async def opaque(
     *,
     shown_as: str | None = None,
     binds: str | None = None,
-    template: str | None = None,
 ) -> str:
     """An opaque view — ``{"view": <payload>, "bind": {...}, "actions"?: {...}}``, the payload
     the UI service's own (A2UI or any other format), its bindings by prop or by JSON Pointer
@@ -257,7 +256,7 @@ async def opaque(
     said = await filled(runtime, bind, data, payload, sources)
     made_id = shown_as or view_id(made)
     kept = {**made, "view_id": made_id}
-    await actions.kept_for(runtime, kept, [made], binds=binds, template=template)
+    await actions.kept_for(runtime, kept, [made], binds=binds)
     view = {"view_id": made_id, "tool_call_id": tool_call_id, "view": payload, "bind": bind}
     declared = {"actions": made["actions"]} if made.get("actions") else {}
     send(runtime, {**view, "data": data, **declared})
@@ -265,8 +264,8 @@ async def opaque(
 
 
 def send(runtime: Runtime, view: Any) -> None:
-    """Send ``view`` to the run's front end: the one place a view is sent (``show``'s, a
-    skill's, a tool's own, one shown again under its id, which replaces it on screen) — the
+    """Send ``view`` to the run's front end: the one place a view is sent (a tool's own, one
+    shown again under its id, which replaces it on screen) — the
     ``render`` event, which the AG-UI surface carries as an activity keyed by the view's id
     (``agui.translate``) — within :data:`MAX_VIEW_CHARS` (:func:`within`)."""
     within(view)

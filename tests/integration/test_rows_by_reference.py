@@ -22,10 +22,10 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from tests.integration.test_show import RESULTS, chat, result_of
 from tests.support.mcp_ui_server import MESSAGES
 from tests.support.planned import PlannedChat
 from tests.support.shown import Stored
+from tests.support.viewed import RESULTS, chat, result_of
 from trellis import Harness, Hooks, ReAct, Settings, mcp, stdio, tool
 from trellis.harness.agui.sse import decode
 from trellis.harness.tools import bound

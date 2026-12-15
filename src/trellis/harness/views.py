@@ -1,5 +1,5 @@
 """What a screen is shown of a large tool result: its outline, a page of one of its tables, and
-a view (a component of the user's UI service, its props, and its props bound to tables).
+a binding of a table to a view or a call's arguments.
 
 Plain JSON-able dicts (``TypedDict``), as they travel on the event stream and over HTTP.
 """
@@ -70,20 +70,6 @@ class Binding(TypedDict):
     sort: NotRequired[list[str]]
     limit: NotRequired[int]
     rows: NotRequired[str]
-
-
-class View(TypedDict):
-    """What the ``render`` event carries: a component of the UI service's catalog, its props,
-    its children, its props bound to tables (``bind``) and each bound prop's first page
-    (``data``) — and any other key the UI service put on it, as it put it."""
-
-    view_id: str
-    tool_call_id: str | None
-    component: str
-    props: dict[str, Any]
-    children: list[View]
-    bind: dict[str, Binding]
-    data: dict[str, TablePage]
 
 
 class BadView(ToolError):

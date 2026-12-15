@@ -1,8 +1,7 @@
 """The kinds of values an enterprise tool's result carries, each through the whole path to a
 screen exactly (ReAct over the chat surface, a scripted model, the real readers; no stand-in):
 a function tool returns rows holding every kind, past the keep limit and under it; the model
-reads its stub (never the rows) and queries it; a data reference fills a UI tool's arguments;
-a view binds the rows; the front end pages them (``rows=arrays`` and ``rows=objects``) and
+reads its stub (never the rows) and queries it; a data reference fills a UI tool's arguments; the front end pages them (``rows=arrays`` and ``rows=objects``) and
 expands the whole result — on the replica that ran it and on another sharing its run store.
 "Exactly": the value the screen receives is the tool's own (the same JSON type, the same
 characters), never typed, masked, re-encoded or cut.
@@ -22,7 +21,6 @@ import httpx
 import pytest
 from fastapi import FastAPI, Request
 
-from tests.integration.test_show import ui_service
 from tests.support.planned import PlannedChat
 from trellis import Harness, ReAct, Settings, tool
 from trellis.harness.agui.sse import decode
@@ -128,11 +126,6 @@ class Screen:
     shown: list[Any] = field(default_factory=list)
     clients: list[httpx.AsyncClient] = field(default_factory=list)
 
-    @property
-    def view(self) -> dict[str, Any]:
-        (view,) = [e["content"] for e in self.events if e.get("activityType") == "trellis.view"]
-        return view
-
     def results(self) -> list[dict[str, Any]]:
         return [e for e in self.events if e["type"] == "TOOL_CALL_RESULT"]
 
@@ -145,7 +138,7 @@ class Screen:
 @pytest.fixture
 async def screen() -> AsyncIterator[Any]:
     """``await screen(text, table)``: one chat run whose tool returns ``text`` — then the data
-    reference, the view and ``query_result`` over ``table`` — served by this replica and
+    reference and ``query_result`` over ``table`` — served by this replica and
     another sharing its run store (``Screen.clients``)."""
     harnesses: list[Harness] = []
     clients: list[httpx.AsyncClient] = []
@@ -171,15 +164,11 @@ async def screen() -> AsyncIterator[Any]:
             ("query_result", {"file_path": f"{results.PREFIX}/{ref}",
                               "sql": "SELECT count(*) AS n FROM get_records"}),
             ("render_ui", {"payload": {"rows": reference}}),
-            ("show", {"intent": "records", "results": [ref]}),
         ]  # fmt: skip
         model = PlannedChat(plan)
         first, replica = Harness(config=Settings()), Harness(config=Settings())
         replica.runs = first.runs  # two processes, one run store
         harnesses.extend([first, replica])
-        bind = {"ref": ref, "table": table, "limit": limit, "rows": "objects"}
-        view = {"view_id": "records", "component": "Board", "bind": {"rows": bind}}
-        first.ui = ui_service([{"name": "Board", "props_schema": {"type": "object"}}], view, [])
         apps = [FastAPI(), FastAPI()]
 
         def user_of(request: Request) -> str:
@@ -220,11 +209,10 @@ def differing(got: list[dict[str, Any]], want: list[dict[str, Any]]) -> dict[str
 
 
 async def assert_exact(screen: Screen, table: str, rows: list[dict[str, Any]]) -> None:
-    """Every place the screen reads the rows holds them exactly: the filled arguments, the
-    view, both row shapes of a page, the whole result — on both replicas."""
+    """Every place the screen reads the rows holds them exactly: the filled arguments, both
+    row shapes of a page, the whole result — on both replicas."""
     first = rows[:3]
     assert differing(screen.shown[0]["rows"], first) == {}
-    assert differing(screen.view["data"]["rows"]["rows"], first) == {}
     route = f"/results/{screen.ref}"
     for client in (0, 1):
         objects = await screen.get(f"{route}/tables/{table}", client, limit="3", rows="objects")
@@ -336,7 +324,7 @@ async def test_a_cell_past_the_cell_bound_is_a_reference_the_screen_expands_exac
     screen: Any, chars: int
 ) -> None:
     """A text (a base64 file, a document) longer than ``query.CELL_CHARS`` is served on a page,
-    a filled view and filled arguments alike as a reference to it — its size and its start —
+    and filled arguments alike as a reference to it — its size and its start —
     which the screen expands through the expand route a part at a time, exactly; the cells
     beside it, and a cell at the bound, as they are. Nothing is refused for its size."""
     big = [("QUJD" * (chars // 4 + 1))[: chars + n] for n in range(3)]
@@ -345,7 +333,6 @@ async def test_a_cell_past_the_cell_bound_is_a_reference_the_screen_expands_exac
     seen = await screen(json.dumps(rows))
     served = {
         "shown": seen.shown[0]["rows"],
-        "view": seen.view["data"]["rows"]["rows"],
         "page": (await seen.get(f"/results/{seen.ref}/tables/result", 1, rows="objects"))["rows"],
     }
     for where, got in served.items():
