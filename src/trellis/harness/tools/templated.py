@@ -246,17 +246,12 @@ async def _sql(made: _Filling, given: Any) -> str:
 async def _answer(made: _Filling, sql: str, params: Any = ()) -> list[list[str]]:
     """``sql``'s rows (its first :data:`~trellis.harness.tools.query.ROWS`), its header first,
     each value as an answer writes it, run as ``query_result`` runs the model's."""
-    lines = await _lines(made, sql, params, made.texts)
+    _limited(sql)
+    found = _ran(await query.run(None, sql, params, past=made.texts))
+    lines = list(csv.reader(io.StringIO(found)))
     if lines and lines[-1] and lines[-1][0].startswith(_MORE):
         raise BadView(f"more than {query.ROWS} rows: aggregate, or LIMIT them")
     return lines
-
-
-async def _lines(made: _Filling, sql: str, params: Any, past: dict[str, str]) -> list[list[str]]:
-    """What ``query_result`` answers of ``sql`` over ``past`` (the sources), as CSV lines."""
-    _limited(sql)
-    found = _ran(await query.run(None, sql, params, past=past))
-    return list(csv.reader(io.StringIO(found)))
 
 
 def _ran(found: Any) -> Any:
@@ -268,23 +263,12 @@ def _ran(found: Any) -> Any:
 
 
 async def _derived(made: _Filling, sql: str, texts: dict[str, str], params: Any) -> str:
-    """Every row of ``sql``, over the sources so far and ``texts``, as a table the readers
-    read back as it is (``query.outline_of``): a JSON array of objects, each value of the
-    type the engine made it; with no row, a markdown table of its columns alone — what no
-    CSV says unread as text lines, nor one column of text."""
+    """Every row of ``sql``, over the sources so far and ``texts``, as a result the readers
+    read back as its table (``query.every_row``), checked as the model's SQL is."""
+    _limited(sql)
     past = {**made.texts, **texts}
-    head, *rows = await _lines(made, sql, params, past)  # checked as the model's SQL is
-    if not rows:
-        if any("|" in name for name in head):
-            raise BadView(f"a column named with | ({', '.join(head)}): name it in the SQL")
-        return f"| {' | '.join(head)} |\n|{'---|' * len(head)}"
-    body = sql.rstrip().rstrip(";")
-    every = f"SELECT CAST(to_json(list(t)) AS VARCHAR) AS rows FROM ({body}\n) AS t"
-    found = _ran(await query.run(None, every, params, past=past, save="csv"))
-    text = list(csv.reader(io.StringIO(found[0].decode())))[1][0]
-    if len(text) > query.LOAD_CHARS:
-        raise BadView(f"its rows are more than {query.LOAD_CHARS} characters: aggregate them")
-    return text
+    shown = _ran(await query.run(None, sql, params, past=past))
+    return str(_ran(await query.every_row(shown, None, sql, params, past=past)))
 
 
 def _limited(sql: str) -> None:
