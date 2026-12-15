@@ -11,7 +11,7 @@ from typing import Any
 
 from trellis import Harness, Runtime
 from trellis.contracts import RunStatus
-from trellis.harness.tools import query, results
+from trellis.harness.tools import query, results, shown
 
 
 def rows(owner: str, n: int) -> str:
@@ -96,6 +96,33 @@ async def test_an_earlier_turns_table_names_stay_its_own_in_a_later_turn(harness
     assert seen["first"] == ["query_result", "query_result_2"]
     assert seen["second"] == ["query_result_3", "query_result_4"]
     assert seen["second-owners"] == {"query_result": "first", "query_result_2": "first"}
+
+
+async def test_a_childs_table_keeps_its_name_in_its_parent_after_the_parent_ends(
+    harness: Harness,
+) -> None:
+    """H21b: once the parent run has ended, the route that pages a result (``shown.told_base``,
+    ``shown.named_table``) still knows the child's table by the name the child told — the one
+    a binding of the parent's took — not by a name of the parent's numbering."""
+    told: dict[str, str] = {}
+
+    async def analyst(input: str, agent: Runtime) -> str:
+        (path,) = kept(agent, "child", 1)
+        told["path"] = path
+        return query.tables(agent)[path]
+
+    child = harness.wrap(analyst, id="analyst")
+
+    async def lead(input: str, agent: Runtime) -> str:
+        told["name"] = str((await child.run("a", user=agent.user)).answer)
+        return "ok"
+
+    result = await harness.wrap(lead, id="lead").run("go", user="ada", thread="t-ended")
+    assert result.status is RunStatus.SUCCESS, result.error
+    record = await harness.runs.get(result.run_id)
+    assert record is not None
+    ref = told["path"].removeprefix(f"{results.PREFIX}/")
+    assert await shown.told_base(harness, record, ref) == told["name"] == "analyst_1_query_result"
 
 
 async def test_a_child_runs_prefix_is_the_same_when_asked_again(harness: Harness) -> None:

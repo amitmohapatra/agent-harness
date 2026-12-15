@@ -90,6 +90,7 @@ from trellis.harness.adapters.langgraph import (
     hitl_said,
     holds,
     is_hitl,
+    own_thread_state,
 )
 from trellis.harness.asking import Question, RunCancelled
 from trellis.harness.bridges.helpers import held
@@ -837,8 +838,17 @@ async def _earlier_results(agent: Agent, runtime: Runtime, *, crashed: bool) -> 
     runtime.carried = agent.results.state(runtime.conversation)
     if carries(agent.target):
         runtime.carried = merged_state(runtime.carried, await _carried(agent, runtime))
-    # the results its graph saved itself in an earlier turn: read as earlier turns' are
-    carried = query.carried_results(runtime.carried)
+    # the calls its graph's saved results came from (:func:`_carry_calls`): the run's, never
+    # its graph's input
+    calls = runtime.carried.get(CARRIED_CALLS) or {}
+    runtime.carried = {k: v for k, v in runtime.carried.items() if k != CARRIED_CALLS}
+    for path, call in calls.items():
+        runtime.kept_calls.setdefault(path, (call["tool"], call["args"]))
+        runtime.kept_from.setdefault(path, call["tool"])
+    # the results its graph saved itself in an earlier turn: read as earlier turns' are — from
+    # what the conversation carries, or the graph's own thread
+    held = {**await own_thread_state(agent.target, runtime), **runtime.carried}
+    carried = query.carried_results(held)
     runtime.earlier_results = {**carried, **runtime.earlier_results}
 
 
@@ -972,8 +982,20 @@ async def _kept_state(agent: Agent, runtime: Runtime) -> None:
     if runtime.parent is not None or runtime.conversation == runtime.run_id:
         return
     if runtime.carried:
+        _carry_calls(runtime)
         agent.results.left(runtime.conversation, runtime.carried)
         await _keep_carried(agent, runtime)
+
+
+def _carry_calls(runtime: Runtime) -> None:
+    """The call each result its graph saved in its state came from (``Runtime.kept_calls``:
+    its tool, its arguments), carried with that state under :data:`CARRIED_CALLS`, so a later
+    turn on any server knows a saved result by its call (``tools.templated``), as this
+    process does."""
+    saved = query.carried_results(runtime.carried)
+    calls = {p: {"tool": c[0], "args": c[1]} for p, c in runtime.kept_calls.items() if p in saved}
+    if calls:
+        runtime.carried = {**runtime.carried, CARRIED_CALLS: calls}
 
 
 async def _kept_results(agent: Agent, runtime: Runtime, journal: Journal, result: Result) -> None:
@@ -1008,6 +1030,9 @@ CARRIED_CUT: Final = "files"
 CARRIED_OBJECTS: Final = "files"
 #: How a turn's file names a file moved out: ``{CARRIED_REF: <its object's name>}``.
 CARRIED_REF: Final = "$carried"
+#: Where what a conversation carries names the call each result its graph saved came from
+#: (:func:`_carry_calls`): the harness's, no channel of the graph's.
+CARRIED_CALLS: Final = "trellis/calls"
 #: The suffix of a turn's file in that folder.
 CARRIED_SUFFIX: Final = ".json"
 
@@ -2131,6 +2156,7 @@ async def _history_kept(
         return {}
     kept.trail = record
     kept.cut_refs = journal.cut_refs  # which stored result each cut preview stands for
+    kept.named = journal.named  # the names its sub-agents told their tables by (``subagents``)
     checkpoint = await kept.checkpoint(
         agent.harness.runs.artifacts, identity.run_id, worker_id=worker_id, tenant=identity.tenant
     )

@@ -570,6 +570,9 @@ class Journal(BaseModel):
     #: per call, how many of its occurrences started: one more than ``calls`` records was
     #: running when the attempt ended without recording it (a crash)
     started: dict[str, int] = Field(default_factory=dict)
+    #: per call, how many of its occurrences failed on the run's stream: unrecorded (a later
+    #: attempt runs one again), yet each was a call of its own there (:meth:`Replay.stream_id`)
+    failed: dict[str, int] = Field(default_factory=dict)
     #: the journals of the sub-agents' runs working inside the run's tool calls now, by run id
     children: dict[str, Journal] = Field(default_factory=dict)
     #: the runs of the helpers handed on past the attempt that started them (a Claude subagent
@@ -1177,6 +1180,16 @@ class Replay:
     def start(self, key: str) -> None:
         """Mark this occurrence of ``key`` as running (undone by :meth:`unstart`)."""
         self.journal.started[key] = self.occurrence(key) + 1
+
+    def stream_id(self, key: str) -> int:
+        """Which call of ``key`` the next is on the run's stream: its :meth:`occurrence`, past
+        the occurrences that failed (:meth:`fail`) — so a failed call made again is not
+        named as the one before it."""
+        return self.occurrence(key) + self.journal.failed.get(key, 0)
+
+    def fail(self, key: str) -> None:
+        """This occurrence of ``key`` failed: it stays unrecorded, and its stream id taken."""
+        self.journal.failed[key] = self.journal.failed.get(key, 0) + 1
 
     def unstart(self, key: str) -> None:
         """This occurrence of ``key`` ended without a record (it failed, or paused): it runs

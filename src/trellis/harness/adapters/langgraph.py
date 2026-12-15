@@ -964,6 +964,17 @@ def carries(target: Any) -> bool:
     return not own and any(name in channels for name in CARRIED)
 
 
+async def own_thread_state(target: Any, runtime: Any) -> Mapping[str, Any]:
+    """The state a graph that keeps its conversation on a thread of its own (its own
+    checkpointer: what :func:`carries` leaves out) holds on the run's thread — where its earlier
+    turns left what a carried state would hold (Deep Agents' saved results); ``{}`` for any
+    other graph."""
+    if not _checkpointed(target) or run_scoped(target):
+        return {}
+    state = await target.aget_state({"configurable": {"thread_id": thread_of(target, runtime)}})
+    return state.values if isinstance(state.values, Mapping) else {}
+
+
 def _ended_with(target: Any, runtime: Any, values: Any) -> None:
     """What the run's conversation carries to its next turn (:data:`CARRIED`), read from the
     state the graph ended its turn with (``values``, whole: a checkpoint holds a channel kept

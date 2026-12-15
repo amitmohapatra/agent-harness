@@ -155,3 +155,25 @@ async def test_openai_agents_is_still_offered_the_other_tools_after_a_failing_on
     assert "service" in offered[0] and "look" in offered[MAX_REPEATS]
     assert "service" not in offered[MAX_REPEATS]  # held back; the other still offered
     assert _warned(events) == ["stalled"]
+
+
+@pytest.mark.parametrize("framework", sorted(BUILDERS))
+async def test_a_failed_call_made_again_streams_under_an_id_of_its_own(
+    harness: Harness, tmp_path: Path, framework: str
+) -> None:
+    """H19: a call that failed, made again with the same arguments, is another call on the
+    stream: its ``TOOL_CALL_START`` names an id of its own, or a front end keyed on the id
+    takes the two calls, and their two results, for one."""
+
+    @tool(side_effects="read")
+    def look(topic: str) -> str:
+        """Facts about a topic."""
+        raise RuntimeError("the source is down")
+
+    plan = [("look", {"topic": "tides"})] * 2
+    target, tools = await ARMS[framework](harness, [look], tmp_path, plan)
+    options = options_of(target)
+    agent = arm(harness.wrap(target, id=f"again-{framework}", framework_options=options), tools)
+    events = [e async for e in agent.stream("tides?", user="u")]
+    ids = [e.tool_call_id for e in events if e.type is RunEventType.TOOL_CALL_START]
+    assert len(ids) == 2 and len(set(ids)) == 2, ids
