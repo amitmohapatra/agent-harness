@@ -5,6 +5,7 @@ key ``trellis/view``, in ``structuredContent`` or in ``_meta``."""
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
@@ -53,6 +54,15 @@ def broken() -> CallToolResult:
         content=[TextContent(type="text", text="a view")],
         _meta={VIEW_KEY: {"view": MESSAGES, "bind": {"/9/x": {"ref": "r2", "table": "regions"}}}},
     )
+
+
+@server.tool(annotations=READ)
+def render_ui(payload: dict[str, Any]) -> str:
+    """Render an A2UI payload on the user's screen. Where rows of a stored result belong, write
+    {"trellis/rows": {"ref": <its ref>, "table": <its table>}}: they are put there for you."""
+    model = payload["messages"][2]["updateDataModel"]["value"]
+    regions = model["regions"]
+    return f"rendered {len(regions)} regions, first {regions[0]['region']}"
 
 
 if __name__ == "__main__":

@@ -24,6 +24,16 @@ RENDER: Final = "render"
 #: What an opaque view says: its payload (``view``, the UI service's own, read by no one
 #: here) and its bindings (``bind``); any other key is refused.
 OPAQUE_PARTS: Final = frozenset({"view", "bind"})
+#: The one key of an object that stands, anywhere in a tool call's arguments or in an opaque
+#: view's payload, for a stored table's rows (a data reference): ``{"trellis/rows": Binding}``.
+#: An object of that key alone, a key no ordinary field is named (a ``/`` in it), so nothing
+#: else is taken for one; it is replaced by the table's first page of rows, each an object
+#: keyed by its columns unless it says ``rows: arrays`` (in place, no column names beside it).
+ROWS_KEY: Final = "trellis/rows"
+#: The ``CUSTOM`` event that tells the screen, for a call whose arguments held references,
+#: each one's place (a JSON Pointer into the arguments), binding and page (all but its rows,
+#: which the arguments hold): what it pages the rest by.
+BOUND_ROWS: Final = "bound_rows"
 #: What a binding may say: any other key is refused.
 BINDING_KEYS: Final = frozenset(views.Binding.__annotations__)
 #: The deepest a view may nest (objects and lists in one another), and the most objects and
@@ -186,7 +196,9 @@ async def filled(
     return said
 
 
-async def opaque(runtime: Runtime, made: Any, tool_call_id: str | None, sources: dict[str, Any]) -> str:
+async def opaque(
+    runtime: Runtime, made: Any, tool_call_id: str | None, sources: dict[str, Any]
+) -> str:
     """An opaque view — ``{"view": <payload>, "bind": {...}}``, the payload the UI service's
     own (A2UI or any other format), its bindings by prop or by JSON Pointer into it — checked,
     filled and sent to the screen as the ``render`` event ``{"view_id", "tool_call_id",
@@ -196,9 +208,12 @@ async def opaque(runtime: Runtime, made: Any, tool_call_id: str | None, sources:
         raise views.BadView("an opaque view is an object of view and bind")
     unknown = sorted(set(made) - OPAQUE_PARTS)
     if unknown:
-        raise views.BadView(f"an opaque view has view and bind only: unknown key {', '.join(unknown)}")
+        raise views.BadView(
+            f"an opaque view has view and bind only: unknown key {', '.join(unknown)}"
+        )
     bounded(made)
     bind = bindings(made.get("bind") or {})
+    bind.update(bindings(references(made["view"])))  # a reference in it: a binding of its place
     payload = copy.deepcopy(made["view"])
     placed(payload, bind)
     data: dict[str, views.TablePage] = {}
@@ -207,3 +222,55 @@ async def opaque(runtime: Runtime, made: Any, tool_call_id: str | None, sources:
     view = {"view_id": made_id, "tool_call_id": tool_call_id, "view": payload, "bind": bind}
     runtime.events.custom(RENDER, view={**view, "data": data})
     return f"Shown {made_id}" + "".join(f"; {x}" for x in said)
+
+
+def references(value: Any) -> dict[str, Any]:
+    """Each data reference in ``value`` (an object of :data:`ROWS_KEY` alone), by the JSON
+    Pointer to its place, as a binding (``rows: objects`` unless it says), walked without
+    recursion; :class:`~trellis.harness.views.BadView` for one that is ``value`` itself."""
+    found: dict[str, Any] = {}
+    stack: list[tuple[Any, str]] = [(value, "")]
+    while stack:
+        at, pointer = stack.pop()
+        if isinstance(at, dict) and list(at) == [ROWS_KEY]:
+            if not pointer:
+                raise views.BadView(f"{ROWS_KEY} stands for a value inside, not the whole")
+            spec = at[ROWS_KEY]
+            found[pointer] = {"rows": "objects", **spec} if isinstance(spec, dict) else spec
+        elif isinstance(at, dict):
+            stack += [(v, f"{pointer}/{_escaped(k)}") for k, v in at.items()]
+        elif isinstance(at, list):
+            stack += [(v, f"{pointer}/{n}") for n, v in enumerate(at)]
+    return found
+
+
+def _escaped(key: Any) -> str:
+    return str(key).replace("~", "~0").replace("/", "~1")
+
+
+async def expanded(
+    runtime: Runtime, args: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, views.Binding], dict[str, views.TablePage]] | None:
+    """``args`` (a tool call's) with each data reference in it replaced by its table's first
+    page, and each reference's binding and page by its place; ``None`` when it holds none.
+    :class:`~trellis.harness.views.BadView` naming a bad one."""
+    found = references(args)
+    if not found:
+        return None
+    bind = bindings(found)
+    rows = copy.deepcopy(args)
+    data: dict[str, views.TablePage] = {}
+    await filled(runtime, bind, data, rows, {})
+    return rows, bind, data
+
+
+def said_bound(
+    runtime: Runtime,
+    tool_call_id: str,
+    bind: dict[str, views.Binding],
+    data: dict[str, views.TablePage],
+) -> None:
+    """:data:`BOUND_ROWS` for call ``tool_call_id``: each reference's place, binding and page
+    but its rows."""
+    pages = {p: {k: v for k, v in page.items() if k != "rows"} for p, page in data.items()}
+    runtime.events.custom(BOUND_ROWS, tool_call_id=tool_call_id, bind=bind, data=pages)

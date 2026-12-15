@@ -162,12 +162,13 @@ from trellis.harness.prompts import CUSTOM_HEADERS, NO_GATEWAY_TOOLS
 from trellis.harness.runtime import Paused, Runtime, current
 from trellis.harness.sandbox.base import IDLE_DAYS
 from trellis.harness.telemetry import gateway_headers, lasting_headers
-from trellis.harness.tools import bridge
+from trellis.harness.tools import bound, bridge
 from trellis.harness.tools.ask import ask_own
-from trellis.harness.tools.base import UNDECLARED, SideEffects, arguments_problem
+from trellis.harness.tools.base import UNDECLARED, SideEffects, arguments_problem, not_run
 from trellis.harness.tools.convert import NOT_RUN, WAITING
 from trellis.harness.tools.mcp import data_of_listed, side_effects_of
 from trellis.harness.tools.query import KEPT_FOLDER, all_on_disk
+from trellis.harness.views import BadView
 
 log = logging.getLogger("trellis.harness")
 
@@ -2139,8 +2140,32 @@ async def _decide(steps: Steps, given: Any, tool_use_id: str | None) -> SyncHook
         task = str(flow or decided.args.get("scriptPath") or "")
         await runtime.helpers.start(call_id, kind=Kind.WORKFLOW, name=WORKFLOW, task=task)
     steps.started(call_id, name, decided.args)
-    if decided.args != args:
-        return _decided("ask", updated=decided.args)
+    return await _let_through(steps, runtime, call_id, name=name, made=args, decided=decided.args)
+
+
+async def _let_through(
+    steps: Steps,
+    runtime: Runtime,
+    call_id: str,
+    *,
+    name: str,
+    made: dict[str, Any],
+    decided: dict[str, Any],
+) -> SyncHookJSONOutput:
+    """A call the run let through (``made`` its arguments as the model made them, ``decided``
+    as decided), to Claude Code's own check: with the rows its data references stand for in
+    their place (``bound.expanded``: the screen told each one's place), or as decided; denied,
+    not run, when a reference is bad (the model reads which)."""
+    try:
+        rows = await bound.expanded(runtime, decided)
+    except BadView as exc:
+        steps.ended(call_id)
+        return _decided("deny", not_run(name, str(exc)))
+    if rows is not None:
+        bound.said_bound(runtime, call_id, rows[1], rows[2])
+        return _decided("ask", updated=rows[0])
+    if decided != made:
+        return _decided("ask", updated=decided)
     return {}  # Claude Code's own permission check decides
 
 
@@ -2381,7 +2406,8 @@ def _recorded(steps: Steps, shell: Shell) -> Any:
             metadata={bridge.MADE_BY: agent} if agent else {},
         )
         # a large result of a team's own MCP server: kept, and the model reads the stub
-        stub = None if failed or not name.startswith("mcp__") else _stub(name, response)
+        mcp = name.startswith("mcp__")  # Claude Code replaces an MCP tool's result only
+        stub = None if failed or not mcp else _stub(name, response)
         spec = steps.runtime.native.get(name) or native_spec(name)
         helpers = steps.runtime.helpers
         assert helpers is not None  # the query runs with the attempt's helpers (``_helped``)
@@ -2389,7 +2415,11 @@ def _recorded(steps: Steps, shell: Shell) -> Any:
         # its task's id (``agent_id``), which its ``task_started`` tied to its ``Agent`` call
         working = await _working(helpers, given)
         with helpers.working(working):
-            await bridge.observed(steps.runtime, spec, args, outcome, ref=call_id, started=started)
+            told = await bridge.observed(
+                steps.runtime, spec, args, outcome, ref=call_id, started=started, replaces=mcp
+            )
+        if told is not None:  # a view it carried, shown: the model reads what the harness said
+            stub = [{"type": "text", "text": told}]
         # a file its call left in its outputs/ that is not the user's: said, as a sandbox's is
         said = None if failed else sandbox.folder_said(steps.runtime)
         answer: PostToolUseHookSpecificOutput = {"hookEventName": RAN_EVENT}

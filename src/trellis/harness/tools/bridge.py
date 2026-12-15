@@ -70,7 +70,7 @@ from trellis.contracts import (
     ToolStatus,
     is_pause_signal,
 )
-from trellis.harness import budget, snapshots
+from trellis.harness import budget, snapshots, views
 from trellis.harness.asking import RunCancelled, answer_of
 from trellis.harness.bounded import LRU, SAID_ONCE, LRUSet
 from trellis.harness.clients.memory import Permissions, grants
@@ -82,6 +82,7 @@ from trellis.harness.journal import OUTCOME, RECORD, Made, call_key, content_key
 from trellis.harness.runtime import Paused, Runtime, current, reason_of
 from trellis.harness.telemetry import failed, metrics, shell_ended, tool_span
 from trellis.harness.telemetry import output as span_output
+from trellis.harness.tools import bound, tool_view
 from trellis.harness.tools.base import (
     META,
     OUTCOME_UNKNOWN,
@@ -96,7 +97,6 @@ from trellis.harness.tools.base import (
     retries_of,
 )
 from trellis.harness.tools.convert import NO_TOOL, text_of
-from trellis.harness.tools import tool_view
 
 log = logging.getLogger("trellis.run")
 #: The key of an observed call's metadata saying who of its framework's own made it (a Claude
@@ -721,17 +721,27 @@ async def _called(
     )
     # the budget again, then counted at once: the calls of one step are decided together
     rejected = rejected or (None if again else _over_budget(runtime, tool))
+    # decided on what the model wrote; run with the rows its data references stand for
+    rows, rejected = await _with_rows(runtime, tool.name, tool_call.args, rejected)
     if rejected is not None:
         _events(runtime, ref, tool_call, rejected)
         return _on_record(runtime, tool.spec, tool_call, rejected, key=key)
     if not again:
         budget.count_tool_call(runtime)
-        _started(runtime, ref, tool.name, tool_call.args)
+        _begun(runtime, ref, tool.name, tool_call.args, rows)
         if decision.risk != "read":  # what a rewind past this step would make again
             runtime.replay.effected(call_key(tool.name, tool_call.args))
     try:
         outcome, owed = await _ran(
-            runtime, tool, tool_call, decision, key=key, ref=ref, idem=idempotency_key, made=made
+            runtime,
+            tool,
+            tool_call,
+            decision,
+            key=key,
+            ref=ref,
+            idem=idempotency_key,
+            made=made,
+            args=None if rows is None else rows[0],
         )
         if (child := runtime.children_made.pop(idempotency_key, None)) is not None:
             outcome.metadata[CHILD_RUN] = child  # the sub-agent's run, named by its step
@@ -755,6 +765,35 @@ async def _called(
     return outcome
 
 
+Rows = tuple[dict[str, Any], dict[str, Any], dict[str, Any]]
+
+
+async def _with_rows(
+    runtime: Runtime, tool: str, args: dict[str, Any], rejected: ToolOutcome | None
+) -> tuple[Rows | None, ToolOutcome | None]:
+    """A call's arguments with the rows its data references stand for in their place, each
+    one's binding and page (``bound.expanded``; ``None``: it holds none) — or, a reference
+    bad, the call's refusal, naming it. A call already ``rejected`` stays so."""
+    if rejected is not None:
+        return None, rejected
+    try:
+        return await bound.expanded(runtime, args), None
+    except views.BadView as exc:
+        said = not_run(tool, str(exc))
+        refused = ToolOutcome(
+            tool=tool, status=ToolStatus.ERROR, output=said, error_class=type(exc).__name__
+        )
+        return None, refused
+
+
+def _begun(runtime: Runtime, ref: str, tool: str, args: dict[str, Any], rows: Rows | None) -> None:
+    """A call's start on the stream, with the rows its data references stand for (the screen
+    told each one's place, binding and page: ``bound.said_bound``)."""
+    _started(runtime, ref, tool, args if rows is None else rows[0])
+    if rows is not None:
+        bound.said_bound(runtime, ref, rows[1], rows[2])
+
+
 async def _ran(
     runtime: Runtime,
     tool: Tool,
@@ -765,14 +804,15 @@ async def _ran(
     ref: str,
     idem: str,
     made: Made,
+    args: dict[str, Any] | None = None,
 ) -> tuple[ToolOutcome, Exception | None]:
     """The call, started on the stream, under way: saved as started (one that does more than
     read), executed (``idem``: the key the tool hands its service; ``made``: the call as the
     model made it, which a pause from within it keeps), and its outcome as the ``after_tool``
     hooks leave it — and, of a framework's own tool (``Tool.deferring``), the error it is to
     be tried again after, around its framework's handling. A pause (it asked a person) or a
-    cancellation propagates."""
-    args = tool_call.args
+    cancellation propagates. ``args``: what it runs with, where its data references stood
+    (``bound.expanded``); else its call's."""
     if tool.feature == "code_mode":
         runtime.code_mode_scripts.append((datetime.now(UTC), tool_call.step))
     runtime.used.add(tool.name)
@@ -787,9 +827,10 @@ async def _ran(
             return _unsaved(tool), None
     started = time.perf_counter()
     action = decision.action.value
-    with tool_span(tool.name, ref, args, source=tool.spec.source, action=action) as span:
+    run_args = tool_call.args if args is None else args
+    with tool_span(tool.name, ref, tool_call.args, source=tool.spec.source, action=action) as span:
         within = runtime.limited(tool.timeout, key=idem, ref=ref, made=made)
-        outcome, error = await execute(tool, args, reads=reads, within=within)
+        outcome, error = await execute(tool, run_args, reads=reads, within=within)
         if isinstance(error, RunCancelled) or (error is not None and is_pause_signal(error)):
             if not reads:
                 runtime.replay.unstart(key)  # it asked a person: it runs again on resume
