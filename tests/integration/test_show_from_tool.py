@@ -313,7 +313,10 @@ async def test_a_call_its_engine_ran_and_reported_is_shown_but_not_replaced(
     else:
         assert not rendered(events)
         assert warned == [
-            {"code": "bad_view", "message": "own failed: binding rows: no table nope in r1"}
+            {
+                "code": "bad_view",
+                "message": "own failed: binding rows: no table nope in r1: its tables are orders",
+            }
         ]
 
 

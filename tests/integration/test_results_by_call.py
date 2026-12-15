@@ -431,3 +431,18 @@ async def test_a_template_finds_a_result_its_framework_kept_itself(
     (view,) = rendered(events)
     assert view["props"]["title"] == f"{len(ORDERS)} orders"
     assert view["data"]["rows"]["total"] == len(ORDERS)
+
+
+async def test_a_reference_to_no_such_table_lists_the_tables_by_the_stubs_names(
+    harness: Harness,
+) -> None:
+    script = Charting("orders")
+    agent = arm(
+        harness.wrap(ReAct("s", ScriptedChat(script=script)), id="names-told"),
+        [list_orders, chart],
+    )
+    await agent.run("chart", user="u")
+    said = str(script.requests[2]["messages"][-1].get("content"))
+    assert (
+        "no table orders in" in said and "its tables are list_orders, list_orders_lines" in said
+    ), said

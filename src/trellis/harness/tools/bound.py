@@ -192,7 +192,8 @@ async def filled(
         text = sources[ref]
         named = shown.table_of(runtime, str(ref), text, str(table))
         if named is None:
-            raise views.BadView(f"binding {prop}: no table {table} in {ref}")
+            told = ", ".join(shown.told_names(runtime, str(ref), text))
+            raise views.BadView(f"binding {prop}: no table {table} in {ref}: its tables are {told}")
         page = await _page(prop, {**binding, "table": named}, text)
         data[prop] = page
         if prop.startswith("/"):  # a place in the view's own payload: its rows there
