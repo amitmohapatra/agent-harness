@@ -39,3 +39,34 @@ def test_one_plans_rows_are_a_table_too() -> None:
 def test_the_owners_tables_are_all_named() -> None:
     names = query.table_names(json.dumps(build()))
     assert {"plans", "rows", "settings", "changes"} <= set(names), names
+
+
+@pytest.mark.parametrize("table", ["rows", "result"])
+def test_a_page_serves_each_value_as_the_tool_returned_it(table: str) -> None:
+    """A numeric-looking string stays a string (leading zeros too), a nested object is JSON,
+    not its text; a filter and a sort still read the typed column."""
+    if table == "rows":
+        text = json.dumps(build())
+        first = build()["data"]["iris"]["plans"]["base"]["allocation"]["rows"][0]
+    else:
+        rows = [{"code": "007", "style": "994200", "n": 3, "why": {"a": 1}, "tags": ["x"]}]
+        text = json.dumps(rows + [{**rows[0], "n": 1, "code": "010"}] * 5)
+        first = rows[0]
+    page = query.page_of(text, table, limit=1)
+    served = dict(zip(page["columns"], page["rows"][0], strict=True))
+    for key, value in first.items():
+        assert served[key] == value and type(served[key]) is type(value), (key, served[key])
+    if table == "result":
+        assert query.page_of(text, table, where=[("n", "gt", "2")])["total"] == 1
+        assert query.page_of(text, table, sort=[("n", False)], limit=1)["rows"][0][2] == 1
+
+
+def test_a_grandchild_page_names_its_parents_place() -> None:
+    """``orders`` > ``lines`` > ``parts``: a part's ``parent`` is its line's number, as typed."""
+    orders = [
+        {"id": n, "lines": [{"sku": f"S{n}{m}", "parts": [{"p": f"0{m}"}]} for m in range(2)]}
+        for n in range(6)
+    ]
+    text = json.dumps(orders)
+    page = query.page_of(text, "parts", limit=4)
+    assert page["rows"] == [[1, "00"], [2, "01"], [1, "00"], [2, "01"]], page

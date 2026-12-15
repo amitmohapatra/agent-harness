@@ -2080,6 +2080,32 @@ class JsonPart:
             found.append([i, *cells] if self.kind == "map" else cells)
         return found
 
+    def held(self, reader: _Whole) -> list[list[Any]]:
+        """Its rows, each its extra column (:meth:`extra`) and its fields' values, as the
+        result holds them — a child's too, from its parent's rows."""
+        width = len(self.fields)
+        found = []
+        for i, p, r in self._objects(reader):
+            if isinstance(r, list):  # arrays, columns
+                cells = [*r[:width], *([None] * (width - len(r)))]
+            else:
+                cells = [r.get(c) if isinstance(r, dict) else None for c in self.fields]
+            found.append([p if self.parent else i, *cells] if self.extra() else cells)
+        return found
+
+    def _objects(self, reader: _Whole) -> list[tuple[Any, Any, Any]]:
+        """Each row's number or key (a child's: its place in its array, from 1, as
+        :meth:`source` numbers it), its parent's, and its JSON value."""
+        parent = self.parent
+        if parent is None:
+            return [(i, None, r) for i, r in self.lines_of(reader)]
+        steps = self.path[len(parent.path) :]
+        return [
+            (n, i, e)
+            for i, _, r in parent._objects(reader)
+            for n, e in enumerate(_at(r, steps), start=1)
+        ]
+
     def lines_of(self, reader: _Whole | jsonread.Streamed) -> Iterable[tuple[Any, Any]]:
         """A table that is no child's rows, each its number or key and its JSON (for the
         table's columns: :meth:`select`), as ``reader`` reads them; ``map``'s as
@@ -2159,6 +2185,13 @@ class JsonPart:
             f"CASE WHEN {kind} = 'ARRAY' THEN {array} END AS a "
             f"FROM ({parent.source(files)})) s"
         )
+
+
+def _at(row: Any, steps: Sequence[str]) -> list[Any]:
+    """The array of objects ``steps`` reach in a parent's ``row`` (none: an empty one)."""
+    for step in steps:
+        row = row.get(step) if isinstance(row, dict) else None
+    return row if isinstance(row, list) else []
 
 
 class _Whole:
@@ -2684,15 +2717,18 @@ def page_of(
         order = [f"{_name(c)} {'DESC' if down else 'ASC'}" for c, down in sort] + last
         total = db.execute(f"SELECT count(*) FROM ({body})", params).fetchone()[0]
         most = max(1, min(limit, ROWS))
+        listed = ", ".join(map(_name, out if group else [*out, "__row"]))
         rows = db.execute(
-            f"SELECT {', '.join(map(_name, out))} FROM ({body}) ORDER BY {', '.join(order)} "
+            f"SELECT {listed} FROM ({body}) ORDER BY {', '.join(order)} "
             f"LIMIT {most} OFFSET {offset}",
             params,
         ).fetchall()
     after = offset + most
     return {
         "columns": out,
-        "rows": [[_plain(v) for v in row] for row in rows],
+        "rows": [[_plain(v) for v in row] for row in rows]
+        if group
+        else _as_returned(text, table, out, rows),
         "total": total,
         "next": _cursor(after, asked) if after < total else None,
     }
@@ -2792,6 +2828,39 @@ def _offset(cursor: str | None, asked: str) -> int:
     if query != asked:
         raise views.BadPage(f"the cursor {cursor!r} is another page's cursor: ask that page")
     return offset
+
+
+#: The values of the tables pages were served of last, each as its result held it, by the
+#: result's content and the table (:func:`_as_returned`).
+_RETURNED: LRU[tuple[bytes, str], tuple[list[str], list[list[Any]]] | None] = LRU(4)
+
+
+def _as_returned(
+    text: Source, table: str, columns: list[str], rows: Sequence[Sequence[Any]]
+) -> list[list[Any]]:
+    """A page's ``rows`` (each its ``columns``' values, then its row number in the table),
+    each value as the JSON result held it — a numeric-looking text a text, a nested object or
+    array as JSON, not its text — where the typing a query reads changed it; a result that is
+    no JSON, or streamed (past :data:`STREAM_CHARS`), as typed. Each table's values are read
+    once a content (:data:`_RETURNED`)."""
+    held = _held_values(text, table) if isinstance(text, str) else None
+    if held is None:
+        return [[_plain(v) for v in row[:-1]] for row in rows]
+    names, values = held
+    at = [names.index(c) for c in columns]
+    return [[values[row[-1]][n] for n in at] for row in rows]
+
+
+def _held_values(text: str, table: str) -> tuple[list[str], list[list[Any]]] | None:
+    """``table``'s columns and every row's values as its JSON result holds them, in the
+    table's order (:meth:`JsonPart.held`); ``None`` for no such table, or a result streamed."""
+    key = (Typed.key(text), table)
+    if key not in _RETURNED:
+        parts = json_parts(text, key[0]) if len(text) <= STREAM_CHARS else None
+        part = next((p for p in parts or () if p.name == table), None)
+        found = None if part is None else (part.columns(), part.held(_read_whole(text)))
+        _RETURNED[key] = found
+    return _RETURNED[key]
 
 
 def _plain(value: Any) -> Any:
