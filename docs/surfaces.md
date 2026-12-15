@@ -186,6 +186,13 @@ arguments, each reference's binding and page (`columns`, `total`, `next`): the c
 rest with the tables route above, and sends an event on what it shows to the calls route by
 that call's id.
 
+A file in the answer: the model is told a file it kept for the user by its name (and the path
+its tools read it at, `/files/<run>/<name>`), never a link — a link the files route gives is a
+redirect signed for 5 minutes, and the model knows no route of the front end's. The run's `file`
+event says both: its `name` (what the model writes) and its `url` (`{path}/runs/{run_id}/files/
+{name}`). A front end links the name the answer says to that event's `url`, fetched when the user
+clicks: the route signs a new link each time.
+
 Identity is read as A2A reads it: by default the trusted `x-trellis-identity` header — JSON
 `{"tenant_id": ..., "user_id": ...}`, set by the deployment's authenticating edge, at most 4096
 characters, its tenant (when it names one) the key's. A request without it is `401`, never
