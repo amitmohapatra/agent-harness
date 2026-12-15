@@ -61,6 +61,11 @@ def table_of(runtime: Any, ref: str, text: Source, table: str) -> str | None:
     return None if base is None else query.sql_names(tables, base).get(table)
 
 
+def tool_of(runtime: Any, ref: str) -> str | None:
+    """The tool that returned the result the run keeps as ``ref`` (``query.returned_by``)."""
+    return query.returned_by(runtime, f"{results.PREFIX}/{ref}")
+
+
 def page(
     text: Source,
     table: str,

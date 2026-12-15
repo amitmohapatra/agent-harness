@@ -1156,6 +1156,7 @@ async def _hooked(runtime: Runtime, call: ToolCall, key: str) -> tuple[ToolCall,
     arguments (rewritten, perhaps) and a denial or a question. Journaled: a re-run reads it
     rather than asking the hooks again. A denial is the call's decision: its ``decision``
     entry on the run's stream, said when the hooks decide it."""
+    call = await _informed(runtime, call)
     hooks = runtime.agent.hooks
     if not hooks:
         return call, None
@@ -1172,6 +1173,14 @@ async def _hooked(runtime: Runtime, call: ToolCall, key: str) -> tuple[ToolCall,
             why = {"reason": verdict.reason}
             runtime.events.custom(DECISION, tool=call.tool, decision="REJECT", hook=True, **why)
     return call.model_copy(update={"args": kept["args"]}), read(kept["verdict"])
+
+
+async def _informed(runtime: Runtime, call: ToolCall) -> ToolCall:
+    """``call`` with what the data references in its arguments place (``bound.PLACED``: whose
+    rows, which table, how many), for its hooks, governance and an approval to decide on; as it
+    is when it holds none."""
+    placed = await bound.rows_placed(runtime, call.args)
+    return call if placed is None else call.model_copy(update={bound.PLACED: placed})
 
 
 async def _decided(

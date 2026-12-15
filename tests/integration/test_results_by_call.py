@@ -16,14 +16,14 @@ from tests.support.adapters import BUILDERS
 from tests.support.arm import arm
 from tests.support.models import Script, ScriptedChat
 from tests.support.planned import Call
-from trellis import Harness, ReAct, tool
+from trellis import Deny, Harness, Hooks, ReAct, tool
 from trellis.contracts import RunEventType, RunStatus
 from trellis.harness import trail
 from trellis.harness.automatic import JournalBackend
 from trellis.harness.events import RESULT
 from trellis.harness.journal import content_key
 from trellis.harness.tools import results, shown
-from trellis.harness.tools.bound import ROWS_KEY
+from trellis.harness.tools.bound import PLACED, ROWS_KEY
 
 #: 3,000 rows as a JSON array: about 190,000 characters, past every engine's keep limit.
 ROWS: Final = [{"sku": f"S{n:05d}", "units": n % 97, "note": "y" * 30} for n in range(3000)]
@@ -204,3 +204,73 @@ async def test_a_data_reference_names_a_table_as_the_stub_or_the_outline_does(
     said = str(script.requests[2]["messages"][-1].get("content"))
     assert said.startswith("charted 50 rows, first "), said[:300]
     assert {k: v for k, v in json.loads(said.split("first ", 1)[1]).items() if k in first} == first
+
+
+# --------------------------------------------------------------------------- informed decision
+class Sending(Charting):
+    """As :class:`Charting`, the rows going to ``send_report`` (a write)."""
+
+    def next(self, body: dict[str, Any]) -> Any:
+        turn = super().next(body)
+        return ("send_report", turn[1]) if isinstance(turn, tuple) and turn[0] == "chart" else turn
+
+
+@tool(side_effects="write")
+def send_report(spec: dict[str, Any]) -> str:
+    """Send a report of the rows a spec gives."""
+    return f"sent {len(spec['rows'])} rows"
+
+
+class Watching(Hooks):
+    """A policy as a hook: rows of ``list_orders`` never go into ``send_report``."""
+
+    def __init__(self) -> None:
+        self.seen: list[Any] = []
+
+    async def before_tool(self, call: Any) -> Any:
+        self.seen.append(call)
+        placed = getattr(call, PLACED, None) or []
+        if call.tool == "send_report" and any(p["tool"] == "list_orders" for p in placed):
+            return Deny("rows of list_orders are not sent")
+        return None
+
+
+async def test_a_policy_sees_whose_rows_a_reference_places_and_may_deny_it(
+    harness: Harness,
+) -> None:
+    script = Sending("list_orders")
+    watching = Watching()
+    agent = arm(
+        harness.wrap(ReAct("s", ScriptedChat(script=script)), id="policy", hooks=[watching]),
+        [list_orders, send_report],
+    )
+    done = await agent.run("send the orders", user="u")
+    assert done.status is RunStatus.SUCCESS, done.error
+    said = str(script.requests[2]["messages"][-1].get("content"))
+    assert "rows of list_orders are not sent" in said and "sent 50" not in said
+    first, sent = watching.seen
+    assert PLACED not in first.model_dump()  # a call with no reference: as it was
+    (placed,) = getattr(sent, PLACED)
+    assert placed == {
+        "at": "/spec/rows",
+        "ref": placed["ref"],
+        "tool": "list_orders",
+        "table": "list_orders",
+        "rows": 50,
+        "total": len(ORDERS),
+    }
+    assert sent.args["spec"]["rows"] == {ROWS_KEY: {"ref": placed["ref"], "table": "list_orders"}}
+
+
+async def test_an_approval_names_the_table_and_the_rows_a_reference_places(
+    harness: Harness,
+) -> None:
+    script = Sending("list_orders_lines")
+    agent = arm(
+        harness.wrap(ReAct("s", ScriptedChat(script=script)), id="approve"),
+        [list_orders, send_report],
+    )
+    asked = await agent.run("send the order lines", user="u")
+    assert asked.interrupt is not None and asked.interrupt.tool_call is not None
+    (placed,) = asked.interrupt.model_dump(mode="json")["tool_call"][PLACED]
+    assert (placed["table"], placed["rows"], placed["total"]) == ("list_orders_lines", 50, 2000)

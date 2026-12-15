@@ -663,6 +663,14 @@ def tables(runtime: Any) -> dict[str, str]:
     return found
 
 
+def returned_by(runtime: Any, path: str) -> str | None:
+    """The tool that returned the result ``runtime``'s run keeps at ``path`` (``results.keep``'s
+    ``tool``, or the call of its Deep Agents graph that it saved): what :func:`tables` names
+    it by; ``None`` when the run does not know."""
+    tools = {**_GRAPH.get()[1], **(getattr(runtime, "kept_from", None) or {})}
+    return tools.get(path)
+
+
 async def load(runtime: Any, path: str | None = None) -> None:
     """The results ``runtime``'s run knows by reference only — those its conversation's earlier
     turns handed on (``Journal.result_refs``) that it does not hold (:func:`saved`) — read from

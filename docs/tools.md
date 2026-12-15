@@ -643,7 +643,10 @@ never holds:
 * **A data reference in a call's arguments**: wherever rows belong, the model writes
   `{"trellis/rows": {"ref": "<ref>", "table": "<table>", "columns"?, "where"?, "sort"?,
   "limit"?, "rows"?}}` (an object of that key alone; inside a `trellis/view` payload too). The
-  call is decided (hooks, governance, the journal) on what the model wrote; then the reference
+  call is decided (hooks, governance, the journal) on what the model wrote, told what it
+  places: the call's `rows_placed` names, for each reference, its place, `ref`, the `tool` that
+  returned the result, its `table`, the `rows` placed and their `total` (what a `before_tool`
+  hook and an approval's `tool_call` read; a call with no reference has no such field); then the reference
   is replaced by the table's first page, each row an object unless it says `rows: "arrays"`,
   and the tool runs with that. `TOOL_CALL_ARGS` carry the rows; the `CUSTOM` event `bound_rows`
   (`{"tool_call_id", "bind": {pointer: Binding}, "data": {pointer: {columns, total, next}}}`)

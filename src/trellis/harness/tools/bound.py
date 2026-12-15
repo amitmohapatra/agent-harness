@@ -34,6 +34,12 @@ ROWS_KEY: Final = "trellis/rows"
 #: each one's place (a JSON Pointer into the arguments), binding and page (all but its rows,
 #: which the arguments hold): what it pages the rest by.
 BOUND_ROWS: Final = "bound_rows"
+#: The field of a call (``ToolCall``, which takes fields of its own) that tells the run's
+#: ``before_tool`` hooks, governance and an approval what rows its data references place in its
+#: arguments: for each, its place (``at``), ``ref``, the ``tool`` that returned the result, its
+#: ``table``, the ``rows`` placed and their ``total`` (:func:`rows_placed`). A call with none has
+#: no such field.
+PLACED: Final = "rows_placed"
 #: What a binding may say: any other key is refused.
 BINDING_KEYS: Final = frozenset(views.Binding.__annotations__)
 #: The deepest a view may nest (objects and lists in one another), and the most objects and
@@ -297,6 +303,30 @@ async def expanded(
     await filled(runtime, bind, data, rows, {})
     within(rows)
     return rows, bind, data
+
+
+async def rows_placed(runtime: Runtime, args: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """What the data references in ``args`` (a call's, as the model wrote it) place, each by
+    :data:`PLACED`'s fields, for the decision on the call; ``None`` when it holds none, or a
+    bad one (the call is refused once decided, naming it: ``bridge._with_rows``)."""
+    try:
+        found = await expanded(runtime, args)
+    except views.BadView:
+        return None
+    if found is None:
+        return None
+    _, bind, data = found
+    return [
+        {
+            "at": at,
+            "ref": b["ref"],
+            "tool": shown.tool_of(runtime, b["ref"]),
+            "table": b["table"],
+            "rows": len(data[at]["rows"]),
+            "total": data[at]["total"],
+        }
+        for at, b in bind.items()
+    ]
 
 
 def said_bound(
