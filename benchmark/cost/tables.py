@@ -497,7 +497,13 @@ def checklist(
     out: list[dict[str, Any]] = []
     a = answer or ""
     outside = re.sub(r"<table\b.*</table>", " ", a, flags=re.IGNORECASE | re.DOTALL)
-    table = _found(out, want, parse(a), _FILE.search(outside), files)
+    # a sentence that says not to ("The table is not a download or a file") offers none
+    offered = next(
+        (m for said in re.split(r"(?<=[.!?])\s+|\n+", outside)
+         if not _NOT.search(said) and (m := _FILE.search(said))),
+        None,
+    )  # fmt: skip
+    table = _found(out, want, parse(a), offered, files)
     if table is None:
         return out
     _columns(out, want, table)

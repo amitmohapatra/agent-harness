@@ -494,3 +494,14 @@ def test_t18_a_totals_row_with_total_in_another_cell_is_missed_once() -> None:
     # a row of the result's that is not of it is still named
     stray = misplaced.replace("| B | 30 |", "| B | 30 |\n| C | 5 |")
     assert any("not of it: ['C']" in m for m in t.scored(want, stray)["missing"])
+
+
+def test_a_table_said_not_to_be_a_download_offers_no_file() -> None:
+    # claude st tables-08 t0: ends "The table is not a download or a file."
+    want = t.Want(form="markdown", columns=("SKU", "Units"), rows=(("A", "40"), ("B", "30")))
+    table = "| SKU | Units |\n|---|---|\n| A | 40 |\n| B | 30 |"
+    assert t.scored(want, f"{table}\n\nThe table is not a download or a file.")["correct"]
+    offered = t.scored(want, f"{table}\n\nYou can also download it as a file.")
+    assert offered["missing"] == [
+        "no file, export or link unless the prompt asks for one: offered 'download'"
+    ]
