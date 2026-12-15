@@ -505,3 +505,20 @@ def test_a_table_said_not_to_be_a_download_offers_no_file() -> None:
     assert offered["missing"] == [
         "no file, export or link unless the prompt asks for one: offered 'download'"
     ]
+
+
+def test_a_category_said_to_rank_elsewhere_is_no_member() -> None:
+    top = (
+        "For the west region in Q3 2026, the top 3 categories by revenue are:\n\n"
+        "1. **Footwear**: £238,235.48\n2. **Knitwear**: £228,659.29\n"
+        "3. **Activewear**: £207,520.11\n\n"
+    )
+    for contrast in (
+        # claude cxB conversation-03 t1
+        "Activewear takes third place in the west, where dresses ranked third across all regions.",
+        # kimi cxB conversation-03 t1
+        "Activewear is third here, while dresses took third place across all regions.",
+    ):
+        assert _right("conversation-03", 1, top + contrast), contrast
+    # dresses said to be in the west's top three is still a member
+    assert not _right("conversation-03", 1, top + "Dresses also took third place in the west.")

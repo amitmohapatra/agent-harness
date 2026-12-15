@@ -3064,7 +3064,7 @@ _ELSEWHERE: Final = re.compile(
     r"(?:in|from) (?:my|the) (?:last|earlier|previous) (?:answer|list|result|reply))\b",
     re.IGNORECASE,
 )
-_WAS: Final = re.compile(r"\b(?:was|were)\b", re.IGNORECASE)
+_WAS: Final = re.compile(r"\b(?:was|were|ranked|took|came)\b", re.IGNORECASE)
 
 
 def _left_out(said: str, size: int) -> bool:
