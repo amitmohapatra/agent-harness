@@ -90,9 +90,12 @@ ADDED_OPTIONS = {"hooks", "run_config", "error_handlers"}
 #: (its class, its storage, a ``session_id`` of the conversation's).
 CHANGED_OPTIONS = {*ADDED_OPTIONS, "session"}
 #: ``RunConfig`` fields the harness sets: its input filter after the team's (the day, the run's
-#: context), and a made-up tool's call answered as an error the model reads where the team says
-#: nothing of it (**decide**: the SDK's own default ends the run).
-CHANGED_CONFIG = {"call_model_input_filter", "tool_not_found_behavior"}
+#: context), a made-up tool's call answered as an error the model reads where the team says
+#: nothing of it (**decide**: the SDK's own default ends the run), and its model settings
+#: asking a streamed reply for its usage where neither the run nor an agent says (H16).
+CHANGED_CONFIG = {"call_model_input_filter", "tool_not_found_behavior", "model_settings"}
+#: The model setting the harness adds to every model call where the team says nothing of it.
+USAGE = "include_usage"
 TOLD_UNKNOWN_TOOLS = "return_error_to_model"
 #: Agent fields the harness changes on its copy of each agent: the tools (the agent's own,
 #: governed, and the harness's after them), its MCP servers (governed), its handoffs (to the
@@ -486,8 +489,10 @@ async def test_requests_are_the_sdks_own_with_listed_additions(
     assert len(contexts) == len(TURNS)
     for kept, given in pairs(found):
         context = contexts[given["turn"]]
-        for key in set(kept) - {"system", "input", "tools"}:
+        for key in set(kept) - {"system", "input", "tools", "settings"}:
             assert given[key] == kept[key], key
+        assert kept["settings"][USAGE] is None and given["settings"][USAGE] is True
+        assert {**given["settings"], USAGE: None} == kept["settings"]
         added = set(given["tools"]) - set(kept["tools"])
         assert added <= HARNESS_TOOLS
         if kept["model"] == "shop":

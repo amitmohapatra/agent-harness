@@ -258,7 +258,10 @@ still) and elided (the note whole next turn).
 * `run_config`: yours, with `RunConfig.call_model_input_filter` after yours (the date after the
   instructions, a steered message, and with your own session the per-turn note after them) and
   `tool_not_found_behavior` set to `return_error_to_model` where yours says nothing of it —
-  **decide**: the SDK's own default ends the run on a made-up tool.
+  **decide**: the SDK's own default ends the run on a made-up tool — and
+  `RunConfig.model_settings` asking a streamed reply for its usage (`include_usage`) where
+  neither it nor an agent says: the SDK asks only OpenAI's own endpoint, and a reply without
+  usage counts no tokens against the run's budget.
 * `session`: yours as each conversation's own (its class and storage, a `session_id` of the
   conversation's).
 * `error_handlers`: yours, with a `max_turns` handler where yours has none — **decide**: the
