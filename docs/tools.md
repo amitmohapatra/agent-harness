@@ -583,6 +583,14 @@ each binding has, never the rows. A view that does not check, or a UI service th
 answer, is a tool error the model reads and can act on. Anywhere else `show` is not offered
 and the model's request is as it was.
 
+A view's nodes may declare actions (`{tool, args, target?}` by event name): an event the front
+end sends ([surfaces.md](surfaces.md)) becomes one call of that tool, its arguments filled from
+the event, made through the same decision point as every call (policy, hooks, approval,
+budgets) by a turn of the run's conversation with no model step; its result is a tool result as
+any, and once it succeeds the target view is shown again under its id. A later turn's model
+reads the turn as the conversation keeps it: `Action <name> on view <id>: <tool> <args>`, and the
+call's output.
+
 ## The run's tool set
 
 A run's tools are one set: the harness's (the toolbox above) and the framework's own — a graph's

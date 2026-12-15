@@ -410,14 +410,9 @@ class _Surface:
     async def cancel(self, request: Request, run_id: str) -> RunStatus:
         """Cancel the user's own run of this agent — one it acts for (``identity.run_user``: a
         scheduled run's is its ``on_behalf_of``): 404 for anyone else's, 409 once it ended."""
-        user = await self.user(request)
-        agent = self.agent
-        tenant = await agent.harness._tenant()
-        record = await agent.harness.runs.get(run_id, tenant=tenant)
-        if record is None or record.agent_id != agent.id or run_user(record) != user:
-            raise HTTPException(404, f"no run {run_id}")
+        tenant = (await self._own_run(request, run_id)).tenant_id
         try:
-            record = await agent.cancel(run_id, reason=CANCELLED_BY_USER, tenant=tenant)
+            record = await self.agent.cancel(run_id, reason=CANCELLED_BY_USER, tenant=tenant)
         except ConflictError as exc:
             raise HTTPException(409, f"run {run_id} already ended") from exc
         return record.status
@@ -449,15 +444,9 @@ class _Surface:
         acts for (``identity.run_user``: a scheduled run's is its ``on_behalf_of``), the user
         it kept the file for: its path is rebuilt from the run's record (``files.scope``), so
         no other user's is reachable."""
-        user = await self.user(request)
-        agent = self.agent
-        tenant = await agent.harness._tenant()
-        record = await agent.harness.runs.get(run_id, tenant=tenant)
-        if record is None or record.agent_id != agent.id or run_user(record) != user:
-            raise HTTPException(404, f"no run {run_id}")
-        who = RunIdentity.of(record)
+        who = RunIdentity.of(await self._own_run(request, run_id))
         folder = scope(who.tenant, who.user, who.conversation, run_id)
-        store = agent.harness.files
+        store = self.agent.harness.files
         try:
             size = await store.size(folder, name)
         except ToolError:  # not a file name

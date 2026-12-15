@@ -16,6 +16,16 @@ tool: `tests/contract/test_native_claude.py`). On Kimi (ACP), a result past what
 whole (`Profile.results`) is kept in the run; ACP has no way to replace a result after the agent
 ran the call, so the model still reads Kimi's own. A shorter result is unchanged on both, and
 nothing of it is kept.
+### Added: a view replaced by its id, and actions on a view as governed calls
+
+A view `show` sends is also AG-UI's `ACTIVITY_SNAPSHOT` keyed by its `view_id` (`activityType`
+`view`, `replace: true`), so a later view of that id replaces it on screen; `render` is sent as
+before. A view's nodes may declare actions (`{tool, args, target?}` by event name): `POST
+{path}/runs/{run_id}/views/{view_id}/actions/{name}`, for the run's own user, fills the
+arguments from the event and makes the one call by a turn of the run's conversation, through the
+bridge as every call (an approval pauses that turn), then shows the target view again. A view
+without actions, and a run that shows none, are as before ([surfaces.md](docs/surfaces.md)).
+
 ### Added: views of a run's stored results on its front end (`show`, `render`, the tables route)
 
 In a run a chat front end started, with the user's UI service (`TRELLIS_UI_URL`) or a skill's
