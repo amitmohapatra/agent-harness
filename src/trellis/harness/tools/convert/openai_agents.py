@@ -20,6 +20,7 @@ is what its function returned, as the SDK hands it on, and each call it is asked
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import inspect
 import json
@@ -180,7 +181,11 @@ async def _invoked(
     if isinstance(args, str) or runtime is None:
         return await original(context, arguments)
 
+    into = getattr(tool, RESULTS_INTO, None)
+
     async def run(given: dict[str, Any]) -> Any:
+        if into is not None:  # a capability's tool, bound to the SDK's sandbox
+            await into(runtime)
         try:
             answer = await ran(context, json.dumps(given))
         except asyncio.CancelledError as cut:
@@ -200,7 +205,48 @@ async def _invoked(
         )
     except WaitsInside as waiting:
         return waiting.answer
-    return await _handed_on(carried, outcome, original, context, arguments)
+    answer = await _handed_on(carried, outcome, original, context, arguments)
+    return _readable(tool, context, answer, args)
+
+
+def _readable(
+    tool: FunctionTool, context: ToolContext[Any], answer: Any, args: dict[str, Any]
+) -> Any:
+    """What the model reads of a sandbox capability's call (:data:`CAPABILITY_TOOL`: a command's
+    output): as the tool returned it — unless it is text longer than a model reads whole
+    (``results.MAX_CHARS``) and the agent is offered the harness's reader (:func:`reads_kept`):
+    then kept in the run as a converted tool's result is (``results.readable``), the model
+    reading the stub, its call (``args``) kept with it. An agent's own function's result is
+    its own, whatever its length."""
+    long = isinstance(answer, str) and not results.fits(answer, results.MAX_CHARS)
+    if not long or not getattr(tool, CAPABILITY_TOOL, None):
+        return answer
+    offered = getattr(getattr(context, "agent", None), "tools", ())
+    if not any(map(reads_kept, offered)):
+        return answer
+    return results.readable(answer, tool.name, call=(tool.name, args))
+
+
+def reads_kept(tool: Any) -> bool:
+    """Whether ``tool`` is the harness's ``read_file`` (``tools.results.readers``, made with the
+    run's tools: :func:`convert`): an agent carrying it reads back a result the run keeps."""
+    invoke = getattr(tool, "on_invoke_tool", None)
+    return getattr(tool, "name", None) == results.READ_FILE and getattr(invoke, MADE, False)
+
+
+#: The mark of a capability's tool the adapter bound to its SDK sandbox: what writes the run's
+#: kept results there before a call of it runs (``adapters.openai_agents``).
+RESULTS_INTO: Final = "_trellis_results_into"
+
+
+def marked(tools: Sequence[Any], kind: type, into: Any) -> None:
+    """``tools``, made by the sandbox capability ``kind``, marked with it — their risk is the
+    capability's (:data:`CAPABILITY_SIDE_EFFECTS`) — and with ``into``, what writes the run's
+    kept results into the SDK sandbox they are bound to (:data:`RESULTS_INTO`)."""
+    for tool in tools:
+        with contextlib.suppress(AttributeError, TypeError):
+            setattr(tool, CAPABILITY_TOOL, kind)  # which capability made it
+            setattr(tool, RESULTS_INTO, into)
 
 
 async def _handed_on(
@@ -470,7 +516,7 @@ def _one(tool: Tool) -> FunctionTool:
         outcome = _repeat(context, arguments, args)
         if outcome is None:
             outcome = await bridge.call(tool, args, call_id=context.tool_call_id)
-        return results.readable(outcome.output, tool.name)
+        return results.readable(outcome.output, tool.name, call=(tool.name, args))
 
     return FunctionTool(
         name=tool.name,

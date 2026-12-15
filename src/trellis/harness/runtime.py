@@ -310,6 +310,9 @@ class Runtime:
     #: its table's name in a query (``tools.query.tables``); and when it was fetched (kept)
     kept_from: dict[str, str] = field(default_factory=dict)
     kept_at: dict[str, datetime] = field(default_factory=dict)
+    #: the call each result this attempt kept is the result of, by its path: its tool's name and
+    #: its arguments (``tools.results.keep``'s ``call``), what a view's source names it by
+    kept_calls: dict[str, tuple[str, dict[str, Any]]] = field(default_factory=dict)
     #: the child run each sub-agent call of this attempt started, by the call's idempotency
     #: key (``subagents.SubAgent``): what its step names (``trail.py``)
     children_made: dict[str, str] = field(default_factory=dict)

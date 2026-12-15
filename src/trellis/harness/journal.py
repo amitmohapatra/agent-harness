@@ -90,7 +90,7 @@ from trellis.contracts import (
     ToolSpec,
 )
 from trellis.harness.bounded import LRU
-from trellis.harness.events import preview
+from trellis.harness.events import TRUNCATED, previewed
 from trellis.runs import NotFoundError
 from trellis.runs.payloads import SEGMENTS, ZSTD_LEVEL, PayloadRef, adecode, aencode
 
@@ -355,6 +355,9 @@ class ResultRef(BaseModel):
     run_id: str
     artifact: ArtifactRef
     tool: str | None = None
+    #: the arguments of the call it is the result of (``Runtime.kept_calls``): what a later
+    #: turn's view source narrows a tool's calls by (``tools.templated``); None: not known
+    args: dict[str, Any] | None = None
     #: when its tool returned it (``Runtime.kept_at``): what a later turn's query cites
     fetched_at: datetime | None = None
     #: a result stored as the run saves (:func:`stored_result`): its content name (the end of
@@ -409,24 +412,26 @@ async def stored_text(artifacts: RunArtifacts, ref: ResultRef, *, tenant: str) -
     if not ref.parts:
         data = await artifacts.download(ref.artifact.artifact_id, tenant=tenant)
         return None if data is None else data.decode()
-    read = []
-    for n, part in enumerate(ref.parts, start=1):
-        data = await artifacts.download(part.artifact_id, tenant=tenant)
-        if data is None:
-            raise ResultPartError(
-                f"the result {ref.ref} is missing its part {n} ({part.artifact_id})"
-            )
-        algorithm, _, digest = (part.checksum or "").partition(":")
-        if algorithm == "sha256" and hashlib.sha256(data).hexdigest() != digest:
-            raise ResultPartError(
-                f"the result {ref.ref} has its part {n} corrupt ({part.artifact_id})"
-            )
-        read.append(data)
+    read = [
+        _part_read(ref, n, part, await artifacts.download(part.artifact_id, tenant=tenant))
+        for n, part in enumerate(ref.parts, start=1)
+    ]
     try:
         whole = await asyncio.to_thread(zstandard.ZstdDecompressor().decompress, b"".join(read))
         return whole.decode()
     except (zstandard.ZstdError, UnicodeDecodeError) as exc:
         raise ResultPartError(f"the result {ref.ref} reads back corrupt: {exc}") from exc
+
+
+def _part_read(ref: ResultRef, n: int, part: Any, data: bytes | None) -> bytes:
+    """Part ``n`` of ``ref`` as read (``data``), there and as stored: else a
+    :class:`ResultPartError` saying which."""
+    if data is None:
+        raise ResultPartError(f"the result {ref.ref} is missing its part {n} ({part.artifact_id})")
+    algorithm, _, digest = (part.checksum or "").partition(":")
+    if algorithm == "sha256" and hashlib.sha256(data).hexdigest() != digest:
+        raise ResultPartError(f"the result {ref.ref} has its part {n} corrupt ({part.artifact_id})")
+    return data
 
 
 class SessionNote(BaseModel):
@@ -466,12 +471,15 @@ class Seen:
     outcome there; when it started, how long it took and how that is known (``timing``:
     :data:`RAN`, :data:`OBSERVED`, :data:`UNTIMED`); the calls its framework ran itself
     (``observed``: each with how many steps the trajectory held then); and when the harness saw
-    each call made (``called_at``, by its idempotency key, until its step is recorded)."""
+    each call made (``called_at``, by its idempotency key, until its step is recorded); and the
+    whole result each cut ``TOOL_CALL_RESULT`` stands for, by its call (``shown``:
+    ``events.RunEvents.whole``)."""
 
     whole: dict[int, Any] = field(default_factory=dict)
     timing: dict[int, tuple[float | None, float | None, str]] = field(default_factory=dict)
     observed: list[tuple[int, ToolCall, ToolOutcome]] = field(default_factory=list)
     called_at: dict[str, float] = field(default_factory=dict)
+    shown: dict[str, Any] = field(default_factory=dict)
 
 
 #: What a run that has taken no step keeps of its steps (:attr:`Journal.seen_so_far`): read,
@@ -637,6 +645,9 @@ class Journal(BaseModel):
     #: the files the run kept for its user (``Runtime.save_file``): name, size, media type and
     #: what made each — their bytes are in the file store
     files: list[dict[str, Any]] = Field(default_factory=list)
+    #: per call whose ``TOOL_CALL_RESULT`` carried a cut preview, the content name its whole
+    #: result is stored under when it was kept by reference (:meth:`Replay.cut`)
+    cut_refs: dict[str, str] = Field(default_factory=dict)
     #: the files its framework's own file tools wrote directly in the folder it works in (a
     #: bare name there: what a user names without a place) and that are not kept for its user
     #: yet: each by its whole path, with the SHA-256 of what the call left there (empty: in
@@ -1257,11 +1268,21 @@ class Replay:
             self.journal.reads.pop(key, None)
         self.journal.reread.clear()
 
+    def cut(self, call_id: str, whole: Any, ref: str) -> None:
+        """The whole result a cut ``TOOL_CALL_RESULT`` of call ``call_id`` stands for: held in
+        this process (``Seen.shown``), and ``ref``, the content name it has kept by reference
+        (``tools.results.keep``), saved with the journal (:attr:`Journal.cut_refs`), so any
+        worker finds it stored, whatever its size, paused or ended."""
+        self.journal.seen.shown[call_id] = whole
+        self.journal.cut_refs[call_id] = ref
+
     def record_step(self, call: ToolCall, outcome: ToolOutcome) -> None:
         """A call that ran, and its outcome, on the run's trajectory (the call without the
         run's task, which every call repeats; the outcome's output as the stream previews
-        it)."""
-        kept = outcome.model_copy(update={"output": preview(outcome.output)})
+        it, marked :data:`~trellis.harness.events.TRUNCATED` in its metadata when cut)."""
+        shown, cut = previewed(outcome.output)
+        marked = {**outcome.metadata, TRUNCATED: True} if cut else outcome.metadata
+        kept = outcome.model_copy(update={"output": shown, "metadata": marked})
         seen = self.journal.seen  # what the run keeps past its end (``trail.py``)
         if kept.output is not outcome.output:
             seen.whole[id(kept)] = outcome.output

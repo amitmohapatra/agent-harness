@@ -5,6 +5,44 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a large result of a team's own MCP server is kept on Claude and Kimi
+
+Claude Code and Kimi Code call a team's own MCP servers themselves; the harness saw their results
+only afterwards and kept none, so `query_result` and `read_file` could not read them and the
+model read a large one whole. On Claude, a result past `results.MAX_CHARS` is now kept in the run
+in the call's `PostToolUse` hook (`results.readable`, as a harness tool's) and the model reads the
+harness's stub, given as the hook's `updatedToolOutput` (Claude Code 2.1.325 takes it for an MCP
+tool: `tests/contract/test_native_claude.py`). On Kimi (ACP), a result past what its model reads
+whole (`Profile.results`) is kept in the run; ACP has no way to replace a result after the agent
+ran the call, so the model still reads Kimi's own. A shorter result is unchanged on both, and
+nothing of it is kept.
+### Added: a view replaced by its id, and actions on a view as governed calls
+
+A view `show` sends is AG-UI's own `ACTIVITY_SNAPSHOT` keyed by its `view_id` (`activityType`
+`trellis.view`, `replace: true`), in place of a `CUSTOM` event, so a later view of that id
+replaces it on screen. A view's nodes may declare actions (`{tool, args, target?}` by event name): `POST
+{path}/runs/{run_id}/views/{view_id}/actions/{name}`, for the run's own user, fills the
+arguments from the event and makes the one call by a turn of the run's conversation, through the
+bridge as every call (an approval pauses that turn), then shows the target view again. A view
+without actions, and a run that shows none, are as before ([surfaces.md](docs/surfaces.md)).
+
+### Added: views of a run's stored results on its front end (`show`, the tables route)
+
+In a run a chat front end started, with the user's UI service (`TRELLIS_UI_URL`) or a skill's
+view template, the model is offered `show`: a view of the user's own components bound to tables
+of the run's stored results, checked against the service's catalog and sent as an AG-UI
+activity with each binding's first page; the run does not pause. The client
+pages the rest with `GET {path}/runs/{run_id}/results/{ref}/tables[/{table}]`, for the run's own
+user. Without a front end, a UI service or a template, nothing changes
+([tools.md](docs/tools.md#showing-a-view-show)).
+
+### Fixed: a large structured tool result's preview is valid JSON
+
+A dict or list tool result over the preview's 2,000 characters reached the stream (and the run's
+trajectory) as its Python `repr` cut mid-token. It is now a copy cut at its entries, valid JSON,
+and `TOOL_CALL_RESULT` says `truncated: true`; it also carries the outcome's `artifacts` and an
+MCP result's `_meta` (as `meta`), which the MCP converter used to drop. The model still reads
+no `_meta`. A shorter result is sent as before.
 ### Added: every table a nested JSON result holds, its outline and its pages
 
 `query_result` read only the arrays of objects at a JSON result's shallowest depth: rows held

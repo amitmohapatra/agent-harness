@@ -73,7 +73,7 @@ from collections import ChainMap, OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from decimal import Decimal
-from functools import cached_property
+from functools import cached_property, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -109,6 +109,10 @@ QUERY_RESULT_SCHEMA: Final[dict[str, Any]] = {
             "made up (result msg_<id>, /runs/<run>/results/<n>, /files/...). The n-th is table "
             f"t<n>, with or without file_path; {TABLE} is file_path's table, else t1. This "
             "run's own results are tables already.",
+        },
+        "keep": {
+            "type": "boolean",
+            "description": "Also keep every row as a stored result, by a ref to show or query.",
         },
     },
     "required": ["sql"],
@@ -843,13 +847,10 @@ async def query(args: dict[str, Any], text: str | None = None) -> str:
     path = None if args.get("file_path") is None else kept_path(str(args["file_path"]), runtime)
     if path is not None and path.rsplit("/", 1)[-1] in refs and path not in saved(runtime):
         path = None  # a path guessed for a past result it also names: that result is the table
-    record: dict[str, Any] | None = None
-    given: Source | None = text
-    if text is None and path is not None and _stored(path):
-        found = await _kept_file(path)
-        if isinstance(found, str):
-            return found
-        given, record = found
+    read = await _given(runtime, args.get("file_path"), path, text)
+    if isinstance(read, str):
+        return read
+    given, record = read
     if args.get("save_as") is not None:
         return await _save(runtime, args, sql, given, record, past=past[0])
     from trellis.harness.tools import results  # noqa: PLC0415 - it imports this module
@@ -861,11 +862,124 @@ async def query(args: dict[str, Any], text: str | None = None) -> str:
         return answer
     if rows is not None and code is not None and (kept := results.keep(rows, tool=QUERY_RESULT)):
         answer += f"\n\n{results.CODE.format(path=kept, tool=code)}"
+    if args.get("keep"):
+        answer += await _kept_rows(runtime, answer, path, sql, given, past=past[0])
     if path is not None and _markup(runtime, path, given):
         answer = f"{MARKED.format(path=told_path(path, runtime))}\n{answer}"
     told = [_told(runtime, path, record, sql, given)] if record is not None and path else []
     told += past[1]
     return "; ".join(told) + f".\n{answer}" if told else answer
+
+
+async def _given(
+    runtime: Any, file_path: Any, path: str | None, text: Source | None
+) -> tuple[Source | None, dict[str, Any] | None] | str:
+    """The table a query names by its path, when it is not a result the run keeps: given
+    (``text``); a file kept for the user, with its record (``tools.stored``); a data file the
+    run's sandbox code wrote (:func:`_in_sandbox`); else none — or what is wrong."""
+    if text is None and path is not None and _stored(path):
+        return await _kept_file(path)
+    if text is None:
+        found = await _in_sandbox(runtime, file_path, path)
+        return found if isinstance(found, _NotData) else (found, None)
+    return text, None
+
+
+class _NotData(str):
+    """What a query is answered of a file in the run's sandbox that is no text data."""
+
+    __slots__ = ()
+
+
+async def _in_sandbox(runtime: Any, file_path: Any, path: str | None) -> str | None:
+    """The data file ``file_path`` names in the run's sandbox — one its code wrote (CSV or
+    JSON), read where code stays, at most the sandbox's read limit — the query's table
+    :data:`TABLE`, which ``keep`` keeps as any result; ``None`` with no sandbox, for a
+    result the run keeps, or for no such file there (then it is not found, as ever); one
+    that is no text, said naming it (:class:`_NotData`)."""
+    box = getattr(runtime, "sandbox", None)
+    if box is None or path is None or path in saved(runtime):
+        return None
+    try:
+        data = await box.read(str(file_path))
+    except ToolError:
+        return None
+    try:
+        return data.decode()
+    except UnicodeDecodeError as exc:
+        return _NotData(
+            f"Error: {file_path} in the sandbox is no text data (CSV or JSON): {exc.reason}"
+        )
+
+
+#: What a query that keeps its rows (``keep``) adds to its answer: where they are kept.
+KEPT_ROWS: Final = (
+    "Every row is kept as {path} (ref {ref}): show it by that ref, or query it as the table "
+    "{table}."
+)
+
+
+async def _kept_rows(
+    runtime: Any,
+    shown: str,
+    path: str | None,
+    sql: str,
+    given: Source | None,
+    *,
+    past: Mapping[str, str],
+) -> str:
+    """``query_result(keep=true)``: the query's every row (:func:`every_row`) kept as any
+    large result is (``results.keep``), and what the answer adds: where — or why not."""
+    from trellis.harness.tools import results  # noqa: PLC0415 - it imports this module
+
+    text = await every_row(shown, path, sql, (), given, past=past)
+    if text.startswith("Error"):
+        return f"\n\n{text}"
+    kept = results.keep(text, tool=QUERY_RESULT)
+    assert kept is not None  # in a run
+    told = told_path(kept, runtime)
+    return "\n\n" + KEPT_ROWS.format(
+        path=told, ref=results.ref_of(kept), table=tables(runtime)[kept]
+    )
+
+
+async def every_row(
+    shown: str,
+    file_path: str | None,
+    sql: str,
+    params: Sequence[Any] = (),
+    text: Source | None = None,
+    *,
+    past: Mapping[str, str] | None = None,
+) -> str:
+    """Every row of ``sql`` (whose answer, its first rows, is ``shown``) as a text the
+    stored-result readers read back as its table (:func:`outline_of`): a JSON array of
+    objects, each value of the type the engine made it, made by the engine in one value under
+    its time and memory limits; with no row, a markdown table of its columns alone (what no
+    CSV says: one with no row, or of one column of text, is read back as lines of text); or
+    what is wrong (``Error: ...``), past :data:`LOAD_CHARS` too."""
+    head, *rows = list(csv.reader(io.StringIO(shown)))
+    if not rows:
+        return _columns_only(head)
+    body = sql.rstrip().rstrip(";")
+    every = f"SELECT CAST(to_json(list(t)) AS VARCHAR) AS rows FROM ({body}\n) AS t"
+    found = await run(file_path, every, params, text, save="csv", past=past)
+    if isinstance(found, str):
+        return found
+    # the one cell under its header as CSV writes it, quoted (its objects' keys are quoted),
+    # its quotes doubled: read as it is, not by the csv module, whose field limit it passes
+    whole = found[0].decode().split("\n", 1)[1].removesuffix("\n")[1:-1].replace('""', '"')
+    if len(whole) > LOAD_CHARS:
+        return f"Error: its rows are more than {LOAD_CHARS} characters: aggregate them"
+    return str(whole)
+
+
+def _columns_only(head: list[str]) -> str:
+    """A table of ``head``'s columns and no row, as markdown (:func:`every_row`); a column
+    whose name holds the markdown's ``|`` is said."""
+    if any("|" in name for name in head):
+        return f"Error: a column named with | ({', '.join(head)}): name it in the SQL"
+    return f"| {' | '.join(head)} |\n|{'---|' * len(head)}"
 
 
 def _problem(runtime: Any, args: dict[str, Any]) -> str | None:
@@ -1771,18 +1885,8 @@ def json_parts(text: str, *, values: bool = True) -> list[JsonPart] | None:
     Without ``values``, each object is only its keys (:class:`_Keys`, one for objects
     alike), for a reader that reads the values itself (DuckDB): a fraction of the memory of
     dicts."""
-    alike: dict[tuple[str, ...], _Keys] = {}
-
-    def keys(pairs: list[tuple[str, Any]]) -> _Keys:
-        found = _Keys(k for k, _ in pairs)
-        held = {k: v for k, v in pairs if isinstance(v, _Keys | list)}
-        if held:  # where rows may be: never one shared
-            found.held = held
-            return found
-        return alike.setdefault(found, found)
-
     kind = dict if values else _Keys
-    read = _parsed(text, None if values else keys)
+    read = _parsed(text, None if values else partial(_keys_of, {}))
     if read is None:
         return None
     found, lines = read
@@ -1790,19 +1894,42 @@ def json_parts(text: str, *, values: bool = True) -> list[JsonPart] | None:
     children: list[JsonPart] = []
     level: list[tuple[tuple[str, ...], Any]] = [((), found)]
     while level:
-        deeper = []
-        for at, node in level:
-            part = _part(at, node, kind)
-            if part is not None:
-                parts.append(part)
-                children += _children(part, kind)
-            elif isinstance(node, kind):
-                deeper += [((*at, k), v) for k, v in _items(node) if isinstance(v, kind | list)]
-        level = deeper
+        level = _level(level, kind, parts, children)
     if not parts:
         return None
     parts[0].lines = lines
     return _ordered(parts, children)
+
+
+def _keys_of(alike: dict[tuple[str, ...], _Keys], pairs: list[tuple[str, Any]]) -> _Keys:
+    """An object read for its keys only (:class:`_Keys`): one for objects ``alike`` (the same
+    keys, holding no object or array)."""
+    found = _Keys(k for k, _ in pairs)
+    held = {k: v for k, v in pairs if isinstance(v, _Keys | list)}
+    if held:  # where rows may be: never one shared
+        found.held = held
+        return found
+    return alike.setdefault(found, found)
+
+
+def _level(
+    level: list[tuple[tuple[str, ...], Any]],
+    kind: type,
+    parts: list[JsonPart],
+    children: list[JsonPart],
+) -> list[tuple[tuple[str, ...], Any]]:
+    """One depth of a result's structure walked (:func:`json_parts`): its tables put in
+    ``parts`` (and theirs in ``children``); the next depth, the objects and arrays inside
+    what is no table."""
+    deeper = []
+    for at, node in level:
+        part = _part(at, node, kind)
+        if part is not None:
+            parts.append(part)
+            children += _children(part, kind)
+        elif isinstance(node, kind):
+            deeper += [((*at, k), v) for k, v in _items(node) if isinstance(v, kind | list)]
+    return deeper
 
 
 def _parsed(
@@ -1835,15 +1962,21 @@ def _ordered(parts: list[JsonPart], children: list[JsonPart]) -> list[JsonPart]:
         for p in parts
         if p is not own and own.kind == p.kind == "rows" and len(p.path) == len(own.path)
     }
-    tails = [p.path[-1] if p.path else TABLE for p in found_parts]
+    _name_parts(found_parts, first)
+    return found_parts
+
+
+def _name_parts(parts: list[JsonPart], first: set[int]) -> None:
+    """Each table of ``parts`` named by its last key, or by its path where another table has
+    that key too (the ``first`` keep theirs: the shallowest arrays of objects')."""
+    tails = [p.path[-1] if p.path else TABLE for p in parts]
     last = collections.Counter(tails)
     kept: set[str] = set()
-    for p, tail in zip(found_parts, tails, strict=True):
+    for p, tail in zip(parts, tails, strict=True):
         shared = (id(p) not in first and last[tail] > 1) or tail in kept
         p.name = ".".join(p.path) if shared and p.path else tail
         if id(p) in first:
             kept.add(tail)
-    return found_parts
 
 
 def _part(at: tuple[str, ...], node: Any, kind: type) -> JsonPart | None:
@@ -1851,14 +1984,20 @@ def _part(at: tuple[str, ...], node: Any, kind: type) -> JsonPart | None:
     if _objects(node, kind):
         return JsonPart("rows", at, _keys(node), node)
     if isinstance(node, list) and node and all(map(_values, node)):
-        first = node[0]
-        header = all(isinstance(v, str) for v in first) and not all(
-            isinstance(v, str) for r in node[1:] for v in r
-        )
-        width = max(map(len, node))
-        fields = [*first[:width], *[""] * (width - len(first))] if header else [""] * width
-        return JsonPart("arrays", at, [str(f) for f in fields], node, header=header)
+        return _arrays_part(at, node)
     return _object_part(at, node, kind) if isinstance(node, kind) and node else None
+
+
+def _arrays_part(at: tuple[str, ...], node: list[Any]) -> JsonPart:
+    """An array of arrays of values as a table: its first row its header when that row is all
+    text and the others are not."""
+    first = node[0]
+    header = all(isinstance(v, str) for v in first) and not all(
+        isinstance(v, str) for r in node[1:] for v in r
+    )
+    width = max(map(len, node))
+    fields = [*first[:width], *[""] * (width - len(first))] if header else [""] * width
+    return JsonPart("arrays", at, [str(f) for f in fields], node, header=header)
 
 
 def _object_part(at: tuple[str, ...], node: Any, kind: type) -> JsonPart | None:
@@ -1868,16 +2007,22 @@ def _object_part(at: tuple[str, ...], node: Any, kind: type) -> JsonPart | None:
         return JsonPart("object", at, list(node), node)
     if len(held) < max(len(node), 2):
         return None
-    rows = all(isinstance(v, kind) for v in held)
-    if rows and (
-        all(k.isdigit() for k in node)
-        or (len({tuple(v) for v in held}) == 1 and len(_containers(held[0], kind)) < len(held[0]))
-    ):
+    if _is_map(node, held, kind):
         return JsonPart("map", at, _keys(held), node)
     sizes = {len(v) if _values(v) else -1 for v in held}
     if len(sizes) == 1 and min(sizes) > 0:
         return JsonPart("columns", at, list(node), node)
     return None
+
+
+def _is_map(node: Any, held: list[Any], kind: type) -> bool:
+    """Whether an object of objects (``held``) is a map of rows: keyed by numbers, or each
+    object of the same keys, not all of them holding more."""
+    if not all(isinstance(v, kind) for v in held):
+        return False
+    return all(k.isdigit() for k in node) or (
+        len({tuple(v) for v in held}) == 1 and len(_containers(held[0], kind)) < len(held[0])
+    )
 
 
 def _containers(node: Any, kind: type) -> list[Any]:
@@ -2024,36 +2169,45 @@ def outline_of(ref: str, text: Source, *, budget_tokens: int = OUTLINE_TOKENS) -
     path, rows, typed columns and :data:`SAMPLE` rows — in at most ``budget_tokens``
     (:data:`CHARS_PER_TOKEN` characters a token): past it, the samples are left out, then
     columns, then tables, and it says so (``truncated``)."""
-    tables: list[views.OutlineTable] = []
     with ENGINE.opened() as db:
-        for t in _loaded(db, ref, text):
-            described = db.execute(f"DESCRIBE {t.table}").fetchall()
-            columns: list[views.Column] = [
-                {"name": c[0], "type": "decimal" if c[1].startswith("DECIMAL") else TYPES[c[1]]}
-                for c in described
-            ]
-            rows = db.execute(f"SELECT count(*) FROM {t.table}").fetchone()[0]
-            sample = db.execute(f"SELECT * FROM {t.table} LIMIT {SAMPLE}").fetchall()
-            tables.append(
-                {
-                    "name": t.name,
-                    "path": t.path,
-                    "rows": rows,
-                    "columns": columns,
-                    "sample": [[_plain(v) for v in row] for row in sample],
-                    "parent": t.parent,
-                    "key": t.key,
-                }
-            )
+        tables = [_outlined(db, t) for t in _loaded(db, ref, text)]
     outline: views.Outline = {
         "ref": ref,
         "bytes": _size(text),
         "tables": tables,
         "truncated": False,
     }
+    _fitted(outline, budget_tokens * CHARS_PER_TOKEN)
+    return outline
+
+
+def _outlined(db: Any, t: _Loaded) -> views.OutlineTable:
+    """One loaded table's outline: its rows, typed columns and :data:`SAMPLE` rows."""
+    described = db.execute(f"DESCRIBE {t.table}").fetchall()
+    columns: list[views.Column] = [
+        {"name": c[0], "type": "decimal" if c[1].startswith("DECIMAL") else TYPES[c[1]]}
+        for c in described
+    ]
+    rows = db.execute(f"SELECT count(*) FROM {t.table}").fetchone()[0]
+    sample = db.execute(f"SELECT * FROM {t.table} LIMIT {SAMPLE}").fetchall()
+    return {
+        "name": t.name,
+        "path": t.path,
+        "rows": rows,
+        "columns": columns,
+        "sample": [[_plain(v) for v in row] for row in sample],
+        "parent": t.parent,
+        "key": t.key,
+    }
+
+
+def _fitted(outline: views.Outline, chars: int) -> None:
+    """``outline`` cut to at most ``chars`` as JSON: its samples left out, then columns, then
+    tables, and ``truncated`` said."""
+    tables = outline["tables"]
 
     def over() -> bool:
-        return len(json.dumps(outline, ensure_ascii=False)) > budget_tokens * CHARS_PER_TOKEN
+        return len(json.dumps(outline, ensure_ascii=False)) > chars
 
     if over():
         outline["truncated"] = True
@@ -2066,7 +2220,6 @@ def outline_of(ref: str, text: Source, *, budget_tokens: int = OUTLINE_TOKENS) -
             t["columns"] = t["columns"][:most]
     while over() and len(tables) > 1:
         tables.pop()
-    return outline
 
 
 def page_of(
@@ -2090,13 +2243,7 @@ def page_of(
     it is built here, every name checked against the table's first (``views.BadPage``)."""
     offset = _offset(cursor)
     with ENGINE.opened() as db:
-        found = {t.name: t.table for t in _loaded(db, table, text)}
-        if table not in found:
-            raise views.BadPage(f"no table {table!r}: its tables are {', '.join(found)}")
-        source = found[table]
-        types = dict(
-            db.execute(f"SELECT column_name, column_type FROM (DESCRIBE {source})").fetchall()
-        )
+        source, types = _typed(db, text, table)
         named = [*(columns or ()), *(c for c, _, _ in where), *(c for c, _ in sort), *group, *sums]
         _known(table, types, named, sums)
         conditions, params = _conditions(types, where, search)
@@ -2117,6 +2264,17 @@ def page_of(
         "total": total,
         "next": _cursor(after) if after < total else None,
     }
+
+
+def _typed(db: Any, text: Source, table: str) -> tuple[str, dict[str, str]]:
+    """Where ``table`` of a stored result is loaded in ``db``, and its columns' types:
+    ``views.BadPage`` naming its tables when it has none so named."""
+    found = {t.name: t.table for t in _loaded(db, table, text)}
+    if table not in found:
+        raise views.BadPage(f"no table {table!r}: its tables are {', '.join(found)}")
+    source = found[table]
+    types = db.execute(f"SELECT column_name, column_type FROM (DESCRIBE {source})").fetchall()
+    return source, dict(types)
 
 
 def _body(

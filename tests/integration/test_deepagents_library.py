@@ -10,6 +10,7 @@ and the files in the graph's state: ``test_react_long_tasks``; ``interrupt_on``:
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -45,7 +46,7 @@ from tests.support.arm import Governed, arm
 from tests.support.chat_model import ScriptedChatModel
 from tests.support.memory import FakeMemoryService
 from tests.support.runlog import LoggedRuns
-from trellis import Harness, Settings, middleware, tool
+from trellis import Harness, Hooks, Settings, middleware, tool
 from trellis.contracts import ConfigurationError, RunEventType, RunStatus
 from trellis.harness.adapters.langgraph import graph_tools
 from trellis.harness.history import MARKED_OFF
@@ -804,6 +805,133 @@ async def test_a_large_result_of_the_agents_own_tool_is_read_to_its_last_row(
     assert "/large_tool_results/call_1_0" in str(model.seen[1][-1].content)
     read = str(model.seen[-1][-1].content)
     assert "a row 11999" in read and "a row 11990" in read and "a row 11989" not in read, read
+
+
+#: A result of 3,000 rows (~255,000 characters): past what Deep Agents keeps in a message.
+ROWS = json.dumps([{"sku": f"S{n:06d}", "units": n % 97, "note": "y" * 40} for n in range(3000)])
+#: Where Deep Agents saves the first call's result (its own name: the call's id).
+SAVED = "/large_tool_results/call_1_0"
+
+
+@tool(side_effects="read")
+def rows() -> str:
+    """Every row."""
+    return ROWS
+
+
+#: Ten of them: a result Deep Agents leaves in its message.
+FEW = json.dumps(json.loads(ROWS)[:10])
+
+
+@tool(side_effects="read")
+def few() -> str:
+    """Ten rows."""
+    return FEW
+
+
+class Kept(Hooks):
+    """What the run kept (``Journal.results``) and the table of each, read as it ends."""
+
+    def __init__(self) -> None:
+        self.kept: dict[str, str] = {}
+        self.tables: dict[str, str] = {}
+
+    async def on_run_end(self, run: Any, result: Any) -> None:
+        from trellis.harness.tools import query
+
+        self.kept = dict(run.replay.journal.results)
+        self.tables = dict(query.tables(run))
+
+
+def saving(kind: str, model: ScriptedChatModel) -> Any:
+    """A graph whose Deep Agents saves a large result in its state: ``ReAct`` with a backend
+    (E2), or a team's own ``create_deep_agent`` with the harness's middleware (E3)."""
+    from trellis import ReAct
+    from trellis.harness.automatic import JournalBackend
+
+    if kind == "react_backend":
+        return ReAct(system_prompt="s", model=model, backend=JournalBackend())
+    return create_deep_agent(model, middleware=middleware())
+
+
+@pytest.mark.usefixtures("writes_unasked")
+@pytest.mark.parametrize("kind", ["react_backend", "deep_agent"])
+async def test_a_result_deep_agents_saves_is_queried_under_its_own_name(
+    harness: Harness, kind: str
+) -> None:
+    """A result Deep Agents saves as a file of the graph's state (its own cut, its own name:
+    the call's id) stays Deep Agents' alone: the model reads its stub naming it, and
+    ``query_result`` computes over every row of that file in the state — the run keeps no
+    second copy under another name."""
+    sql = "SELECT count(*) AS n FROM result"
+    model = ScriptedChatModel(
+        turns=[("rows", {}), ("query_result", {"file_path": SAVED, "sql": sql}), "done"]
+    )
+    seen = Kept()
+    agent = arm(harness.wrap(saving(kind, model), id=kind, without={"runs"}, hooks=[seen]), [rows])
+    result = await agent.run("count", user="u")
+    assert result.status is RunStatus.SUCCESS, result.error
+    stub, counted = (str(m.content) for m in model.seen[-1] if isinstance(m, ToolMessage))
+    assert stub.startswith(
+        f"Tool result too large, the result of this tool call call_1_0 was saved in the "
+        f"filesystem at this path: {SAVED}"
+    )
+    assert SAVED not in seen.kept and ROWS not in seen.kept.values()
+    assert "3000" in counted
+
+
+@pytest.mark.usefixtures("writes_unasked")
+@pytest.mark.parametrize("kind", ["react_backend", "deep_agent"])
+async def test_a_result_deep_agents_keeps_in_its_message_is_not_kept_under_its_name(
+    harness: Harness, kind: str
+) -> None:
+    """A result under Deep Agents' limit is the model's to read, as the tool returned it (a
+    table of rows with the harness's note on where ``query_result`` reads it, as before):
+    nothing saved by Deep Agents, nothing kept under its name."""
+    model = ScriptedChatModel(turns=[("few", {}), "done"])
+    seen = Kept()
+    agent = arm(harness.wrap(saving(kind, model), id=kind, without={"runs"}, hooks=[seen]), [few])
+    assert (await agent.run("rows", user="u")).status is RunStatus.SUCCESS
+    [read] = (str(m.content) for m in model.seen[-1] if isinstance(m, ToolMessage))
+    assert read.startswith(FEW) and SAVED not in seen.kept
+
+
+@pytest.mark.usefixtures("writes_unasked")
+async def test_a_result_kept_before_react_turns_to_deep_agents_keeps_its_name_after(
+    harness: Harness,
+) -> None:
+    """``ReAct`` alone (E1) keeps a large result itself, named by its content; once the run
+    looks like a long task and Deep Agents' tools are offered (``automatic.long_task``), that
+    result keeps its name and table: ``query_result`` and ``read_file`` read it after the
+    switch as before it."""
+    from trellis import ReAct
+    from trellis.harness.journal import content_key
+
+    @tool(side_effects="read")
+    def report() -> str:
+        """The whole stock report."""
+        return "stock report line. " * 3_600
+
+    kept = f"/large_tool_results/{content_key('result', ROWS)}"
+    sql = "SELECT count(*) AS n FROM result"
+    model = ScriptedChatModel(
+        turns=[
+            ("rows", {}),
+            ("report", {}),
+            ("query_result", {"file_path": kept, "sql": sql}),
+            ("read_file", {"file_path": kept, "offset": 0, "limit": 1}),
+            "done",
+        ]
+    )
+    seen = Kept()
+    react = ReAct("s", model, context_window=32_000)
+    agent = arm(harness.wrap(react, id="auto", hooks=[seen]), [rows, report])
+    assert (await agent.run("go", user="u")).status is RunStatus.SUCCESS
+    offered = [set(r.get("tools", [])) for r in model.requests]
+    assert "write_todos" not in offered[0] and "write_todos" in offered[2]  # the switch
+    stub, _, counted, line = (str(m.content) for m in model.seen[-1] if isinstance(m, ToolMessage))
+    assert kept in stub and "3000" in counted and '"sku": "S000000"' in line
+    assert seen.kept[kept] == ROWS and seen.tables[kept] == "rows"
 
 
 # ---------------------------------------------------------------- structured answer, context

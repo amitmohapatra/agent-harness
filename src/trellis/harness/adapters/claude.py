@@ -162,18 +162,23 @@ from trellis.harness.prompts import CUSTOM_HEADERS, NO_GATEWAY_TOOLS
 from trellis.harness.runtime import Paused, Runtime, current
 from trellis.harness.sandbox.base import IDLE_DAYS
 from trellis.harness.telemetry import gateway_headers, lasting_headers
-from trellis.harness.tools import bridge
+from trellis.harness.tools import bound, bridge, results
 from trellis.harness.tools.ask import ask_own
-from trellis.harness.tools.base import UNDECLARED, SideEffects, arguments_problem
+from trellis.harness.tools.base import UNDECLARED, SideEffects, arguments_problem, not_run
 from trellis.harness.tools.convert import NOT_RUN, WAITING
 from trellis.harness.tools.mcp import data_of_listed, side_effects_of
 from trellis.harness.tools.query import KEPT_FOLDER, all_on_disk
+from trellis.harness.views import BadView
 
 log = logging.getLogger("trellis.harness")
 
 if TYPE_CHECKING:
     from claude_agent_sdk import ClaudeAgentOptions
-    from claude_agent_sdk.types import PreToolUseHookSpecificOutput, SyncHookJSONOutput
+    from claude_agent_sdk.types import (
+        PostToolUseHookSpecificOutput,
+        PreToolUseHookSpecificOutput,
+        SyncHookJSONOutput,
+    )
 
 #: Claude Code's built-in tools — every one the bundled CLI (2.1.325) has, those its ``init``
 #: message lists and those it offers where it is set up for them — and what each does as
@@ -351,6 +356,11 @@ AGENT_KEYS: Final = ("agent_id", "agent_type")
 #: for a resume on another worker. A team's own limit (the options' ``env``, the process's) stays.
 MCP_OUTPUT_ENV: Final = "MAX_MCP_OUTPUT_TOKENS"
 MCP_OUTPUT_TOKENS: Final = 60_000
+#: The longest MCP tool result Claude Code hands its model whole (the bundled CLI, 2.1.325:
+#: its default result limit, ``Bv=50000``, whatever ``MAX_MCP_OUTPUT_TOKENS`` says): past it
+#: Claude Code saves the result to a file of its session, which ``query_result`` and
+#: ``read_file`` do not read, and the model reads its notice — so the harness keeps it too.
+CLAUDE_RESULT_CHARS: Final = 50_000
 #: Claude Code's budget for its skill listing, in characters: ``SLASH_COMMAND_TOOL_CHAR_BUDGET``,
 #: else the settings' ``skillListingBudgetFraction`` of the model's context window, counted in
 #: characters (1% by default: 30,000 for Haiku 5.5). Past it, Claude Code drops descriptions from
@@ -2130,8 +2140,32 @@ async def _decide(steps: Steps, given: Any, tool_use_id: str | None) -> SyncHook
         task = str(flow or decided.args.get("scriptPath") or "")
         await runtime.helpers.start(call_id, kind=Kind.WORKFLOW, name=WORKFLOW, task=task)
     steps.started(call_id, name, decided.args)
-    if decided.args != args:
-        return _decided("ask", updated=decided.args)
+    return await _let_through(steps, runtime, call_id, name=name, made=args, decided=decided.args)
+
+
+async def _let_through(
+    steps: Steps,
+    runtime: Runtime,
+    call_id: str,
+    *,
+    name: str,
+    made: dict[str, Any],
+    decided: dict[str, Any],
+) -> SyncHookJSONOutput:
+    """A call the run let through (``made`` its arguments as the model made them, ``decided``
+    as decided), to Claude Code's own check: with the rows its data references stand for in
+    their place (``bound.expanded``: the screen told each one's place), or as decided; denied,
+    not run, when a reference is bad (the model reads which)."""
+    try:
+        rows = await bound.expanded(runtime, decided)
+    except BadView as exc:
+        steps.ended(call_id)
+        return _decided("deny", not_run(name, str(exc)))
+    if rows is not None:
+        bound.said_bound(runtime, call_id, rows[1], rows[2])
+        return _decided("ask", updated=rows[0])
+    if decided != made:
+        return _decided("ask", updated=decided)
     return {}  # Claude Code's own permission check decides
 
 
@@ -2143,8 +2177,6 @@ def _shell(options: Any, env: Mapping[str, str]) -> Shell:
     folder (the skills written for the run: ``skills.for_run``), where a kept result is read
     (``results.PREFIX``: the name the model is told, which it also tries in its shell); and
     the environment the SDK starts it with (this process's, under the options' ``env``)."""
-    from trellis.harness.tools import results
-
     plugins = [p for p in options.plugins or () if isinstance(p, Mapping)]
     given = [str(p["path"]) for p in plugins if p.get("path")]
     added = [str(d) for d in options.add_dirs or ()]
@@ -2363,13 +2395,17 @@ def _recorded(steps: Steps, shell: Shell) -> Any:
         agent = (
             {k: given[k] for k in AGENT_KEYS} if given.get("agent_type") == WORKFLOW_AGENT else {}
         )
+        response = given.get("tool_response")
         outcome = ToolOutcome(
             tool=name,
             status=ToolStatus.ERROR if failed else ToolStatus.OK,
-            output=given.get("error") if failed else _result_text(given.get("tool_response")),
+            output=given.get("error") if failed else _result_text(response),
             error_class="ClaudeToolError" if failed else None,
             metadata={bridge.MADE_BY: agent} if agent else {},
         )
+        # a large result of a team's own MCP server: kept, and the model reads the stub
+        mcp = name.startswith("mcp__")  # Claude Code replaces an MCP tool's result only
+        stub = None if failed or not mcp else _stub(name, response)
         spec = steps.runtime.native.get(name) or native_spec(name)
         helpers = steps.runtime.helpers
         assert helpers is not None  # the query runs with the attempt's helpers (``_helped``)
@@ -2377,14 +2413,44 @@ def _recorded(steps: Steps, shell: Shell) -> Any:
         # its task's id (``agent_id``), which its ``task_started`` tied to its ``Agent`` call
         working = await _working(helpers, given)
         with helpers.working(working):
-            await bridge.observed(steps.runtime, spec, args, outcome, ref=call_id, started=started)
+            told = await bridge.observed(
+                steps.runtime, spec, args, outcome, ref=call_id, started=started, replaces=mcp
+            )
+        if told is not None:  # a view it carried, shown: the model reads what the harness said
+            stub = [{"type": "text", "text": told}]
         # a file its call left in its outputs/ that is not the user's: said, as a sandbox's is
         said = None if failed else sandbox.folder_said(steps.runtime)
-        if said is None:
-            return {}
-        return {"hookSpecificOutput": {"hookEventName": RAN_EVENT, "additionalContext": said}}
+        return _ran_answer(said, stub)
 
     return harness_matcher(post_tool_use)
+
+
+def _ran_answer(said: str | None, stub: Any | None) -> SyncHookJSONOutput:
+    """A ``PostToolUse`` hook's answer: what is said after the call, and what the model reads
+    in its result's place; none when there is neither."""
+    answer: PostToolUseHookSpecificOutput = {"hookEventName": RAN_EVENT}
+    if said is not None:
+        answer["additionalContext"] = said
+    if stub is not None:
+        answer["updatedToolOutput"] = stub
+    return {"hookSpecificOutput": answer} if len(answer) > 1 else {}
+
+
+def _stub(name: str, response: Any) -> Any | None:
+    """What the model reads of an MCP tool's result (``response``, as Claude Code gave it to
+    the call's ``PostToolUse`` hook) in its place: past ``results.MAX_CHARS``, the result is
+    kept in the run as a harness tool's is (``results.readable``: ``query_result`` and
+    ``read_file`` read it) and the model reads the stub naming it, a text block as an MCP
+    tool's result is (Claude Code takes it for an MCP tool's: the contract test); a shorter
+    result is the model's as it was (``None``) — past Claude Code's own limit
+    (:data:`CLAUDE_RESULT_CHARS`, where it saves the result itself), kept in the run too."""
+    text = _result_text(response)
+    if results.fits(text, CLAUDE_RESULT_CHARS):
+        return None
+    if results.fits(text, results.MAX_CHARS):
+        results.keep(text, tool=name)
+        return None
+    return [{"type": "text", "text": results.readable(text, tool=name)}]
 
 
 async def _unfit(runtime: Runtime, name: str, args: dict[str, Any], call_id: str) -> None:

@@ -555,6 +555,92 @@ async def test_a_turn_of_claudes_own_calls_is_not_said_to_have_none(
     assert [line for line in notes[-1].splitlines() if "no tool calls" in line] == []
 
 
+#: A team's MCP tool's rows: about 89,000 characters of CSV — past the harness's
+#: ``results.MAX_CHARS``, within the CLI's ``MAX_MCP_OUTPUT_TOKENS`` the harness sets.
+ROWS = "sku,units\n" + "\n".join(f"S{n:06d},{n % 97}" for n in range(8_200))
+
+
+@tool(
+    "rows",
+    "The shop's rows: every one (all), or the first.",
+    {"all": bool},
+    annotations=ToolAnnotations(read_only_hint=True),
+)
+async def rows(args: dict[str, Any]) -> dict[str, Any]:
+    return {"content": [{"type": "text", "text": ROWS if args["all"] else ROWS[:20]}]}
+
+
+@pytest.mark.parametrize("large", [True, False], ids=["large", "small"])
+async def test_a_team_servers_large_result_reaches_claude_as_the_harness_stub(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, large: bool
+) -> None:
+    """Claude Code calls a team's own MCP tool itself. Its result past ``results.MAX_CHARS``
+    is kept in the run and the model reads the harness's stub in its place: Claude Code takes
+    the ``updatedToolOutput`` of the harness's ``PostToolUse`` hook for an MCP tool. A
+    shorter result reaches the model as the tool gave it, and nothing is kept."""
+    from trellis import Hooks
+    from trellis.harness.tools import results
+
+    assert len(ROWS) > results.MAX_CHARS
+    kept: list[str] = []
+
+    class Kept(Hooks):
+        async def on_run_end(self, run: Any, result: Any) -> None:
+            kept.extend(run.replay.journal.results.values())
+
+    plan = [
+        ("ToolSearch", {"query": "select:mcp__shop__rows"}),
+        ("mcp__shop__rows", {"all": large}),
+    ]
+    with isolated(monkeypatch, tmp_path), ClaudeEndpoint(plan) as endpoint:
+        target = options(endpoint, project(tmp_path), None)
+        team = create_sdk_mcp_server("shop", tools=[rows])
+        given = dataclasses.replace(target, mcp_servers={"shop": team})
+        agent = harness.wrap(given, id="rows", hooks=[Kept()])
+        done = await agent.run("Read the rows.", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    read = results_of(endpoint.requests[-1])[-1]
+    if large:
+        assert results.EVICTED in read and ROWS[-20:] not in read, read[:300]
+        assert kept == [ROWS]
+    else:
+        assert json.loads(read) == [{"type": "text", "text": ROWS[:20]}] and kept == []
+
+
+async def test_a_team_servers_result_claude_saves_itself_is_kept_too(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Claude Code saves an MCP tool's result past its own limit (about 50,000 characters) to
+    a file of its session and gives the model that file's notice; its ``PostToolUse`` hook is
+    given the whole result. One within ``results.MAX_CHARS`` is kept in the run all the same,
+    where ``query_result`` reads it, and the model reads Claude Code's notice as it did."""
+    from trellis import Hooks
+    from trellis.harness.tools import results
+
+    band = ROWS[:54_000]
+    assert claude_adapter.CLAUDE_RESULT_CHARS < len(band) < results.MAX_CHARS
+    kept: list[str] = []
+
+    class Kept(Hooks):
+        async def on_run_end(self, run: Any, result: Any) -> None:
+            kept.extend(run.replay.journal.results.values())
+
+    @tool("band", "The shop's rows.", {}, annotations=ToolAnnotations(read_only_hint=True))
+    async def band_rows(args: dict[str, Any]) -> dict[str, Any]:
+        return {"content": [{"type": "text", "text": band}]}
+
+    plan = [("ToolSearch", {"query": "select:mcp__shop__band"}), ("mcp__shop__band", {})]
+    with isolated(monkeypatch, tmp_path), ClaudeEndpoint(plan) as endpoint:
+        target = options(endpoint, project(tmp_path), None)
+        team = create_sdk_mcp_server("shop", tools=[band_rows])
+        given = dataclasses.replace(target, mcp_servers={"shop": team})
+        done = await harness.wrap(given, id="band", hooks=[Kept()]).run("Rows.", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    read = results_of(endpoint.requests[-1])[-1]
+    assert "<persisted-output>" in read and results.EVICTED not in read, read[:300]
+    assert kept == [band]
+
+
 # --------------------------------------------------------------------------- skills
 def listed_skills(body: dict[str, Any]) -> list[str]:
     """The skills Claude Code lists to its model in a request ("The following skills are

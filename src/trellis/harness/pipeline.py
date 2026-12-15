@@ -120,6 +120,7 @@ from trellis.harness.journal import (
     Replay,
     ResultRef,
     call_key,
+    content_key,
     governance_held,
 )
 from trellis.harness.line import Line
@@ -129,7 +130,7 @@ from trellis.harness.runs import ERROR_SAID
 from trellis.harness.runtime import STALLED, Runtime, _call, _current, interrupt_id
 from trellis.harness.schedules import Fired
 from trellis.harness.telemetry import RunTrace, agent_span, concluded, decided, metrics, output
-from trellis.harness.tools import bridge, past_runs, query, results, stored
+from trellis.harness.tools import actions, bridge, past_runs, query, results, stored
 from trellis.harness.tools.base import SOURCES
 from trellis.harness.tools.convert import text_of
 from trellis.harness.tools.results import merged as merged_state
@@ -883,10 +884,12 @@ async def _handed(
     tools: Mapping[str, str],
     *,
     fetched: Mapping[str, datetime],
+    calls: Mapping[str, tuple[str, dict[str, Any]]],
 ) -> dict[str, ResultRef]:
     """The large results a conversation's turn hands on to its later turns as it ends, by
     reference (``Journal.result_refs``): those its earlier turns handed on to it, then its own
-    (``Journal.results``; ``tools``: the tool each came from, ``fetched``: when), each stored
+    (``Journal.results``; ``tools``: the tool each came from, ``fetched``: when, ``calls``:
+    the call it is the result of, whose arguments go with it), each stored
     as an artifact of its run — where a pause's large payload is stored
     (``Runtime.interrupt``), the run store's blob store, on GCS or disk — kept as the run
     store keeps the run's artifacts: the newest as far as :data:`results.KEPT_CHARS` of them
@@ -903,7 +906,11 @@ async def _handed(
     for path, ref in journal.stored.items():  # stored as the run saved: by reference already
         refs.pop(path, None)
         refs[path] = ref.model_copy(
-            update={"tool": tools.get(path), "fetched_at": fetched.get(path)}
+            update={
+                "tool": tools.get(path),
+                "args": calls.get(path, ("", None))[1],
+                "fetched_at": fetched.get(path),
+            }
         )
     for (path, _), artifact in zip(own, stored, strict=True):
         if artifact is not None:
@@ -912,6 +919,7 @@ async def _handed(
                 run_id=identity.run_id,
                 artifact=artifact,
                 tool=tools.get(path),
+                args=calls.get(path, ("", None))[1],
                 fetched_at=fetched.get(path),
             )
     newest: list[tuple[str, ResultRef]] = []
@@ -1269,6 +1277,8 @@ async def _worked(
     await agent.hooks.started(runtime)
     # what its hooks added as it starts (``tools.use``) is offered with the rest
     tools = list(runtime.toolbox.values())
+    if actions.asked(runtime):  # a shown view's action: its one call, no model step
+        return Extracted(answer=await actions.turn(runtime)), pushed
     paused = await schedules.stale(runtime)  # its schedule paused before it began: said
     input = schedules.expiring(runtime, input)
     if paused is not None or await background.stale(runtime):  # else told already: nothing
@@ -1668,6 +1678,9 @@ def _started(
     warning when another version of the agent started it."""
     events = runtime.events
     events.decided = runtime.replay.journal.decisions  # kept past the end (``trail.py``)
+    events.cut = lambda call_id, whole: runtime.replay.cut(  # for the results route
+        call_id, whole, content_key("result", text_of(whole))
+    )
     for watching in agent.watchers(runtime.run_id):
         events.listen(watching)
     events.emit(RunEventType.RUN_STARTED, data={"agent_id": runtime.agent_id})
@@ -2024,6 +2037,7 @@ async def _ended(agent: Agent, runtime: Runtime, status: RunStatus, **fields: An
         refused=runtime.session_refused,
         tools=runtime.kept_from,
         fetched=runtime.kept_at,
+        calls=runtime.kept_calls,
         ending=(stopped, budget.spent(runtime)),
         facts=functools.partial(_facts, runtime),
     )
@@ -2058,6 +2072,7 @@ async def _history_kept(
     *,
     tools: Mapping[str, str],
     fetched: Mapping[str, datetime] | None = None,
+    calls: Mapping[str, tuple[str, dict[str, Any]]] | None = None,
     refused: bool = False,
     ending: tuple[Mapping[str, Any], Mapping[str, float]] | None = None,
     facts: Callable[[], Mapping[str, Any]] | None = None,
@@ -2082,7 +2097,7 @@ async def _history_kept(
         return {}
     if identity.conversation != identity.run_id:
         journal.result_refs = await _handed(
-            agent, identity, worker_id, journal, tools, fetched=fetched or {}
+            agent, identity, worker_id, journal, tools, fetched=fetched or {}, calls=calls or {}
         )
     record = None
     if ending is not None and identity.parent_run is None:
@@ -2109,6 +2124,7 @@ async def _history_kept(
     else:
         return {}
     kept.trail = record
+    kept.cut_refs = journal.cut_refs  # which stored result each cut preview stands for
     checkpoint = await kept.checkpoint(
         agent.harness.runs.artifacts, identity.run_id, worker_id=worker_id, tenant=identity.tenant
     )
@@ -2374,6 +2390,7 @@ async def _settle_cancelled(
             parent,
             tools=tools,
             fetched=fetched,
+            calls=getattr(runtime, "kept_calls", None),
             ending=(stopped, spent),
             facts=None if runtime is None else functools.partial(_facts, runtime),
         )

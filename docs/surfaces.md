@@ -31,6 +31,10 @@ this: `a2a(url)(message, tenant=, user=)` works from any code ([blocks/a2a.md](b
 | `POST {path}/runs/{run_id}/cancel` | Stop the run, whatever it is doing (`agent.cancel`): `200 {"runId", "status": "CANCELLED"}`, and its stream ends with `RUN_FINISHED` and a `cancelled` outcome. Only the run's own user, whom it acts for (a scheduled run's is the schedule's user, its `on_behalf_of`; `404` for anyone else's); `409` once the run ended. |
 | `GET {path}/runs/{run_id}/artifacts/{artifact_id}` | Data the interrupt the run waits on carries by reference (`payload_ref`: a large `ask` table or diff), read from agent-runs. Only the run's own user, whom it acts for. |
 | `GET {path}/runs/{run_id}/files/{name}` | A file the run kept for its user (`Runtime.save_file`; its `file` event gives this path as its `url`), from the file store (`TRELLIS_FILES_URL`): a `307` to a link signed for 5 minutes where the store signs (GCS, S3, Azure) and its credentials can (a token with no private key cannot), else the bytes streamed — a PNG, JPEG, GIF or WebP picture `inline` (a page shows it with `<img src=url>`), any other file (an SVG or HTML file runs scripts) an `attachment`, both `nosniff`. Only the run's own user: whom it acts for (a scheduled run's is the schedule's user, its `on_behalf_of`). |
+| `GET {path}/runs/{run_id}/results/{id}` | The whole result a cut `TOOL_CALL_RESULT` stands for — `id` the call its preview names (`result`), or a `ref` the run stored a result under — a part at a time: `offset` and `limit` in characters (at most 1,000,000 a response). `{id, offset, total, text, next}`: `text` the result's text (JSON for a structured one), `next` the offset of the part after (`null` at the end). A result kept by reference (past the 80,000-character keep limit) is read from its stored parts, on any worker, while the run works, is paused or has ended — the run's journal saves which stored result each cut preview stands for. A shorter one is read as the run holds it while it works in this process, else as its record keeps it once it ended (`trail.py`, credentials masked); one past the record's budget (`TRELLIS_HISTORY_CHARS`), or of a run paused on another worker, is kept nowhere: `404`. Only the run's own user; `404` for anyone else, or a result the run does not keep; `400` for an `offset` or `limit` that is not a count. |
+| `POST {path}/runs/{run_id}/views/{view_id}/actions/{name}` | An event on a view the run showed: body `{"event": {...}}` (what the event carries: the row clicked, the box ticked). The action the view declares under `name` (below) has its argument template filled from `event` and is made as one governed call of the agent's tool by a turn of the run's conversation — no model step; it waits for a turn at work in that conversation, as a message does — whose AG-UI events stream back as `/run`'s do: the call's `TOOL_CALL_*`, the target view shown again, `RUN_FINISHED` with the call's output. A call that needs approval pauses that turn (`RUN_FINISHED` with an `approval` interrupt), answered with a `resume` on `/run`; a rejected one runs nothing. Only the run's own user; `404` for anyone else, a view the run kept no action of, or an action it does not declare; `422` naming a value the event does not carry or an argument that does not fit the tool's schema. |
+| `GET {path}/runs/{run_id}/results/{ref}/tables` | The tables of a result the run stored by reference (`ref`: a `TOOL_CALL_RESULT`'s `artifacts`, a view's binding): `{"tables": [...]}`, each its `name`, `path`, `rows`, `columns`, `sample`, `parent` and `key`. Only the run's own user; `404` for anyone else, or a `ref` the run did not store. |
+| `GET {path}/runs/{run_id}/results/{ref}/tables/{table}` | A page of one: `{columns, rows, total, next}`. Query: `columns=a,b`, `where=col:op:value` (repeated; `op` one of `eq ne gt ge lt le contains`), `search`, `sort=col,-col2`, `group`, `sum`, `limit` (50 by default, at most `query_result`'s 200), `cursor` (the page before's `next`), `rows` (`arrays`, the default: each row a list; `objects`: each keyed by its columns). No SQL from the client: column names are checked against the table. `404` for an unknown table, `422` naming a bad column, operator or condition, `400` for a value the reader cannot take, `503` naming a reader failure. A page or outline is read in a worker thread, at most `query_result`'s 4 at once in a process: past that, `429` with `Retry-After`. |
 
 What the agent is asked: the latest `user` message's text (its text parts, when its content is
 a list of AG-UI content parts), or the input's `state` when there is none. Its file parts are
@@ -163,6 +167,50 @@ is and offers any other file to save:
  "content_type": "image/png", "source": "execute",
  "url": "/agui/runs/run_8d62.../files/forecast.png"}}
 ```
+
+A tool result's `TOOL_CALL_RESULT` carries its preview as `content`: a result over 2,000
+characters of JSON is cut at its entries, still valid JSON (a long text is cut with "…"), and
+marked `truncated: true`; a shorter one is sent as it is, unmarked. Beside it are the
+outcome's `artifacts` (where the whole result is kept, when it is) and `meta` (an MCP result's
+`_meta`: data for the screen, never shown to the model; bounded as a preview is, marked
+`meta_truncated: true` when cut, credentials masked). On AG-UI these ride in the event's
+`metadata` under `trellis` (`{"metadata": {"trellis": {"truncated": true, "result": "<call id>", ...}}}`; `result` names the call whose whole result the results route above serves): AG-UI 1.0
+allows no other member on `TOOL_CALL_RESULT`. A2A carries the same in the event's data part.
+
+A view the model shows with `show` ([tools.md](tools.md#showing-a-view-show)) arrives as
+AG-UI's own addressable activity: an `ACTIVITY_SNAPSHOT` with `messageId` the view's `view_id`,
+`activityType` `trellis.view` (a name of the harness's own, prefixed as the protocol asks),
+`replace: true` and `content` the view `{view_id, tool_call_id, component, props, children,
+bind, data}` — nothing else on it (the 1.0 schema allows no thread or run on an activity). A
+later view of that id (a later step, a later turn of the conversation such as a background
+task's outcome, an action's) replaces it on screen; an update is the whole view again, with no
+patch format of the harness's (AG-UI's `ACTIVITY_DELTA` is not sent). The components the user's UI service's own, each `bind` entry a prop
+bound to a stored result's table (`{ref, table, columns?, where?, sort?, limit?, rows?}`) and
+`data` that prop's first page; the client pages the rest with the tables route above. Every
+other key the UI service put on a node comes back as it put it. A `bind` key that starts with
+`/` is a JSON Pointer into the node's own payload instead of a prop: its parent must be there
+(else the view is refused, naming it) and the page's rows are written at it, so a format of the
+service's own (a declarative UI's data model) is filled without the harness reading it; `data`
+keeps the whole page under the pointer, for its `total` and `next`. The same view has the same
+`view_id`: a later view that names it replaces it.
+
+A node of a view may declare actions: `"actions": {<event name>: {"tool": <one of the run's
+tools>, "args": {...}, "target"?: <view id>}}` — the event names are the UI service's own;
+`args` is a template whose `{{a.b}}` values the event fills (a value that is the whole string
+keeps its type, one inside a longer string its text); `target` is the view the call's result
+shows again (none: the view the event is on). `show` checks each (a tool the run has, nothing
+else in it) and keeps a view that declares any in the file store, beside the run's files but in
+no listing of them, so the action route finds it on any replica. A view without actions keeps
+nothing.
+
+An opaque view (a UI service's format of its own, from `/compose` or in a tool's result under
+`trellis/view`: [tools.md](tools.md#a-ui-service-given-to-the-agent-as-a-tool)) arrives as
+`render` too: `{"view": {view_id, tool_call_id, view, bind, data}}`, `view` the service's payload
+with each pointer's rows written in, `tool_call_id` the call that returned it (its
+`TOOL_CALL_RESULT`'s). A call whose arguments held data references (`trellis/rows`) shows the
+rows in its `TOOL_CALL_ARGS`, and the `CUSTOM` event `bound_rows` names, by JSON Pointer into
+the arguments, each reference's binding and page (`columns`, `total`, `next`): the client pages
+the rest with the tables route above.
 
 Identity is read as A2A reads it: by default the trusted `x-trellis-identity` header — JSON
 `{"tenant_id": ..., "user_id": ...}`, set by the deployment's authenticating edge, at most 4096

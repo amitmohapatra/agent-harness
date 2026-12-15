@@ -165,17 +165,23 @@ CLIPPED: Final = (
 )
 
 
-def readable(output: Any, tool: str | None = None, most: int = MAX_CHARS) -> str:
+def readable(
+    output: Any,
+    tool: str | None = None,
+    most: int = MAX_CHARS,
+    *,
+    call: tuple[str, dict[str, Any]] | None = None,
+) -> str:
     """A tool's result (``tool``'s, when named) as the model of the current run reads it: its
     text, or — longer than ``most`` (:data:`MAX_CHARS`; less for a framework that keeps a
     shorter result itself, Kimi's ``Profile.results``: the harness keeps it first), with
     what :func:`tabled` adds to a table counted — the stub naming where it is kept, with a
-    preview."""
+    preview. ``call``: the call it is the result of, kept with it (:func:`keep`)."""
     text = text_of(output)
-    told = tabled(text, tool, most) if fits(text, most) else None
+    told = tabled(text, tool, most, call=call) if fits(text, most) else None
     if told is not None and fits(told, most):  # a table with its note after it too
         return told
-    path = keep(text, tool=tool)
+    path = keep(text, tool=tool, call=call)
     runtime = current()
     if path is None or runtime is None:
         return text
@@ -248,19 +254,26 @@ def fits(text: str, most: int) -> bool:
     return 2 * len(text) <= most or len(text.encode("utf-16-le", "surrogatepass")) // 2 <= most
 
 
-def tabled(text: str, tool: str | None = None, most: int = MAX_CHARS) -> str:
+def tabled(
+    text: str,
+    tool: str | None = None,
+    most: int = MAX_CHARS,
+    *,
+    call: tuple[str, dict[str, Any]] | None = None,
+) -> str:
     """``text`` read whole, as it is — and, when it is a table of :data:`TABLE_ROWS` rows or
     more (``tools.query.rows_of``: CSV with a header, or JSON objects), kept as well, followed
     by where and how ``query_result`` computes over its rows, so a count, a sum or a ranking is
     exact rather than done by hand. Parsed only when long enough to hold that many rows; a text
-    over ``most`` is the cut's (:func:`readable`, or the framework's own), not this."""
+    over ``most`` is the cut's (:func:`readable`, or the framework's own), not this. ``call``:
+    the call it is the result of (:func:`keep`)."""
     runtime = current()
     if runtime is None or len(text) < TABLE_ROWS * MIN_ROW_CHARS or not fits(text, most):
         return text
     columns, rows = query.rows_of(text)
     if len(rows) < TABLE_ROWS or columns == ["line"]:
         return text
-    kept = keep(text, tool=tool)
+    kept = keep(text, tool=tool, call=call)
     assert kept is not None  # in a run
     name = query.tables(runtime)[kept]
     path = query.told_path(kept, runtime)  # the file the agent's own tools open (a CLI's)
@@ -288,12 +301,16 @@ def noted(text: str) -> tuple[str, str]:
 MIN_ROW_CHARS: Final = 4
 
 
-def keep(text: str, *, tool: str | None = None) -> str | None:
+def keep(
+    text: str, *, tool: str | None = None, call: tuple[str, dict[str, Any]] | None = None
+) -> str | None:
     """``text`` kept whole in the current run's journal, where ``read_file`` pages it (and the
     run's sandbox finds it: ``sandbox.SandboxSource``), and the path it is kept at — named by
     its content, so the same text is kept once; ``None`` outside a run. ``tool``: what its
     table is named in a query (``tools.query.tables``) — the tool that returned it, and, of a
-    reply's several calls of that tool, what this one asked (``middleware._table``)."""
+    reply's several calls of that tool, what this one asked (``middleware._table``). ``call``:
+    the call it is the result of, its tool's name and its arguments (``Runtime.kept_calls``):
+    what a skill's view names it by (``tools.templated``)."""
     runtime = current()
     if runtime is None:
         return None
@@ -302,6 +319,8 @@ def keep(text: str, *, tool: str | None = None) -> str | None:
     query.on_disk(path, text, runtime)  # a file where a CLI's own tools open it, if one has
     if tool is not None and getattr(runtime, "kept_from", None) is not None:
         runtime.kept_from.setdefault(path, tool)
+    if call is not None and getattr(runtime, "kept_calls", None) is not None:
+        runtime.kept_calls.setdefault(path, call)
     if getattr(runtime, "kept_at", None) is not None:
         runtime.kept_at.setdefault(path, snapshots.now())  # when it was fetched
     return path
@@ -320,10 +339,9 @@ async def stored(harness: Any, tenant: str, run_id: str, ref: str) -> str | None
     named. For a reader with no run of its own (a page of it, by its run's id); the run's own
     user is the caller's to check."""
     path = f"{PREFIX}/{ref}"
-    for agent in harness.agents.values():  # a run working here: what it keeps now
-        runtime = agent.running.get(run_id)
-        if runtime is not None and runtime.tenant == tenant and path in query.saved(runtime):
-            return query.saved(runtime)[path]
+    working = _working(harness, tenant, run_id, path)
+    if working is not None:
+        return working
     runs = harness.runs
     record = await runs.get(run_id, tenant=tenant)
     if record is None:
@@ -333,6 +351,15 @@ async def stored(harness: Any, tenant: str, run_id: str, ref: str) -> str | None
         return journal.results[path]
     found = journal.stored.get(path) or journal.result_refs.get(path)
     return None if found is None else await stored_text(runs.artifacts, found, tenant=tenant)
+
+
+def _working(harness: Any, tenant: str, run_id: str, path: str) -> str | None:
+    """The result a run working in this process keeps now at ``path``; ``None``: none."""
+    for agent in harness.agents.values():
+        runtime = agent.running.get(run_id)
+        if runtime is not None and runtime.tenant == tenant and path in query.saved(runtime):
+            return query.saved(runtime)[path]
+    return None
 
 
 async def kept_by(runtime: Any, ref: str) -> str | None:

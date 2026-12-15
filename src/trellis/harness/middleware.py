@@ -1034,10 +1034,11 @@ def _message(outcome: ToolOutcome, request: ToolCallRequest, *, kept: bool = Fal
     (:func:`_table`). Elsewhere the result's text, as it is."""
     call = request.tool_call
     text = text_of(outcome.output)
+    made = (str(call["name"]), dict(call.get("args") or {}))
     if kept:
-        content = results.readable(outcome.output, _table(_step_of(request)[1], call))
+        content = results.readable(outcome.output, _table(_step_of(request)[1], call), call=made)
     elif current() in _PAGED:
-        content = results.tabled(text, _table(_step_of(request)[1], call))
+        content = results.tabled(text, _table(_step_of(request)[1], call), call=made)
     else:
         content = text
     return ToolMessage(
@@ -1414,8 +1415,9 @@ def _kept_own(
     if runtime not in _PAGED or not isinstance(done, ToolMessage) or done.status == "error":
         return done
     call, said = request.tool_call, text_of(done.content)
-    name = _table(_step_of(request)[1], call)
-    kept = results.readable(said, name) if _paged(runtime, request) else results.tabled(said, name)
+    name, made = _table(_step_of(request)[1], call), (str(call["name"]), dict(call["args"]))
+    read = results.readable if _paged(runtime, request) else results.tabled
+    kept = read(said, name, call=made)
     return done.model_copy(update={"content": kept})
 
 

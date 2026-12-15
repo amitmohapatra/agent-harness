@@ -59,7 +59,13 @@ from trellis.harness.credentials import IDLE_SECONDS, Target, headers_for
 from trellis.harness.fresh import Changed
 from trellis.harness.runtime import current
 from trellis.harness.tools import resources
-from trellis.harness.tools.base import REMOTE_TIMEOUT_SECONDS, UNDECLARED, Tool, data_of
+from trellis.harness.tools.base import (
+    REMOTE_TIMEOUT_SECONDS,
+    UNDECLARED,
+    Sourced,
+    Tool,
+    data_of,
+)
 from trellis.harness.tools.elicit import elicited
 from trellis.harness.tools.pages import MAX_PAGES
 
@@ -314,6 +320,8 @@ class MCPSource:
             if said.startswith(SUSPECT):
                 self.changed.suspected()
             raise ToolError(said or f"{name} failed")
+        if result.meta:  # for a screen to bind, not for the model
+            return Sourced(answer_of(result), [], meta=result.meta)
         return answer_of(result)
 
     async def _request(self, made: Callable[[Client], Awaitable[Any]]) -> Any:

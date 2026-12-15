@@ -57,6 +57,7 @@ import copy
 import dataclasses
 import functools
 import inspect
+import io
 import json
 import logging
 import posixpath
@@ -104,10 +105,11 @@ from trellis.harness.history import MEMORY_THREAD, Called, Said, Speaker, answer
 from trellis.harness.journal import Pending, governance_held
 from trellis.harness.runtime import Runtime, current, reason_of
 from trellis.harness.skills import apart, carried, carried_by_tool
-from trellis.harness.tools import bridge
+from trellis.harness.tools import bridge, query
 from trellis.harness.tools.base import arguments_of
 from trellis.harness.tools.convert.openai_local import through
 from trellis.harness.tools.mcp import data_of_listed, side_effects_of
+from trellis.harness.tools.query import KEPT_FOLDER, KEPT_PREFIX
 from trellis.harness.tools.results import coding_tool
 
 log = logging.getLogger("trellis.harness")
@@ -673,6 +675,7 @@ def governed_agents(
         AGENT_OF_TOOL,
         governed,
         held,
+        reads_kept,
         sdk_shell,
     )
 
@@ -707,7 +710,8 @@ def governed_agents(
             own.append(gate(governed(ran or tool, helpers)))
         carried = {getattr(t, "name", None) for t in agent.tools}
         copy.tools = [*own, *(gate(t) for t in extra if t.name not in carried)]
-        copy.mcp_servers = [GovernedServer.of(s) for s in agent.mcp_servers]
+        paged = any(map(reads_kept, copy.tools))
+        copy.mcp_servers = [GovernedServer.of(s, paged=paged) for s in agent.mcp_servers]
         capabilities = getattr(agent, "capabilities", None)
         if capabilities is not None:  # a SandboxAgent's
             copy.capabilities = [governed_capability(c) for c in capabilities]
@@ -754,6 +758,13 @@ def governed_capability(capability: Any) -> Any:
     return made
 
 
+#: What a ``SandboxAgent``'s shell is told once its run keeps a result: the file its code
+#: reads (:func:`_with_results`).
+KEPT_FILES: Final = (
+    f"Each result this run keeps ({KEPT_PREFIX}<name>, which read_file and query_result read) "
+    f"is a file in this sandbox too, at {KEPT_FOLDER}/<name> in its workspace: code reads it "
+    "whole."
+)
 #: How many sandbox capability classes are kept in their governed form (:func:`_governing`):
 #: the SDK has under ten; one left out is made again.
 CAPABILITY_KINDS: Final = 64
@@ -768,9 +779,9 @@ def _governing(kind: type) -> type:
     from agents import FunctionTool
 
     from trellis.harness.tools.convert.openai_agents import (
-        CAPABILITY_TOOL,
         governed,
         held,
+        marked,
         own_spec,
         shell_of_sandbox,
     )
@@ -778,9 +789,7 @@ def _governing(kind: type) -> type:
     class Governing(kind):  # type: ignore[misc,valid-type]
         def tools(self) -> list[Any]:
             own = super().tools()
-            for tool in own:  # its risk is the capability's (``CAPABILITY_SIDE_EFFECTS``)
-                with contextlib.suppress(AttributeError, TypeError):
-                    setattr(tool, CAPABILITY_TOOL, kind)  # which capability made it
+            marked(own, kind, _writer(self.session))
             made = [governed(tool) for tool in own]
             runtime = current()
             # the SDK makes them as it prepares the run's sandbox agent, in ``Runner.run``
@@ -820,12 +829,45 @@ def _governing(kind: type) -> type:
                 else getattr(given, "session", None)
             )
             said = boxes.WORKS_IN if kept is not None else boxes.DELIVERED
-            return "\n".join(part for part in (own, said) if part)
+            # where its code finds the results the run keeps, once it keeps one
+            # (:func:`_with_results`)
+            journal = runtime.replay.journal
+            files = KEPT_FILES if query.saved(runtime) or journal.result_refs else None
+            return "\n".join(part for part in (own, said, files) if part)
 
     from agents.sandbox.capabilities.shell import Shell
 
     Governing.__name__ = Governing.__qualname__ = kind.__name__
     return Governing
+
+
+def _writer(session: Any) -> Any:
+    """What writes the run's kept results into ``session``, the SDK's sandbox a capability's
+    tools are bound to (:func:`_with_results`); ``None`` for a capability bound to none."""
+    return None if session is None else functools.partial(_with_results, session=session)
+
+
+#: The results written into each SDK sandbox session (:func:`_with_results`), by their path.
+_WRITTEN: weakref.WeakKeyDictionary[Any, set[str]] = weakref.WeakKeyDictionary()
+
+
+async def _with_results(runtime: Runtime, *, session: Any) -> None:
+    """The results the run keeps (its conversation's earlier turns' too: ``tools.query.saved``)
+    written into ``session`` — the SDK's sandbox a ``SandboxAgent``'s capability is bound to —
+    in its workspace at ``.results/<name>`` (``tools.query.KEPT_FOLDER``; the SDK writes
+    nowhere outside its workspace) before a call of the capability's tool runs there, as the
+    harness's own sandbox is given them (``SandboxSource.with_results``): its code reads one
+    whole. Each once per session; one that cannot be written is said in a warning."""
+    written = _WRITTEN.setdefault(session, set())
+    await query.load(runtime)  # those its conversation's earlier turns kept, by reference
+    kept = query.saved(runtime)
+    for path in [p for p in kept if p not in written]:
+        written.add(path)
+        where = f"{KEPT_FOLDER}/{path.removeprefix(KEPT_PREFIX)}"
+        try:
+            await session.write(Path(where), io.BytesIO(kept[path].encode()))
+        except Exception as exc:  # any failure of the SDK's sandbox is said
+            runtime.events.warning(boxes.EVENT, f"{path} was not written in the sandbox: {exc}")
 
 
 @dataclass
@@ -1085,10 +1127,13 @@ class GovernedServer:
     :meth:`of`, a subclass of the SDK's ``MCPServer`` built when first needed."""
 
     @staticmethod
-    def of(server: Any) -> Any:
-        """``server`` governed (a server already governed is kept as it is)."""
+    def of(server: Any, *, paged: bool = False) -> Any:
+        """``server`` governed (a server already governed is kept as it is) — ``paged``: on an
+        agent offered the harness's reader of a kept result (``tools.convert.openai_agents``
+        ``.reads_kept``), where a result too large to read whole is kept and the model reads a
+        stub naming where."""
         cls = _governed_server()
-        return server if isinstance(server, cls) else cls(server)
+        return server if isinstance(server, cls) else cls(server, paged=paged)
 
 
 #: The attribute of the error a failed MCP call raised holding what the run's ``after_tool``
