@@ -5,6 +5,18 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a large result of a team's own MCP server is kept on Claude and Kimi
+
+Claude Code and Kimi Code call a team's own MCP servers themselves; the harness saw their results
+only afterwards and kept none, so `query_result` and `read_file` could not read them and the
+model read a large one whole. On Claude, a result past `results.MAX_CHARS` is now kept in the run
+in the call's `PostToolUse` hook (`results.readable`, as a harness tool's) and the model reads the
+harness's stub, given as the hook's `updatedToolOutput` (Claude Code 2.1.325 takes it for an MCP
+tool: `tests/contract/test_native_claude.py`). On Kimi (ACP), a result past what its model reads
+whole (`Profile.results`) is kept in the run; ACP has no way to replace a result after the agent
+ran the call, so the model still reads Kimi's own. A shorter result is unchanged on both, and
+nothing of it is kept.
+
 ### Fixed: a sandboxed Kimi reaches its model behind a proxy or a company CA
 
 A Kimi (ACP) run given a sandbox started Kimi with `PATH`, `LANG`, `LC_ALL`, `TZ` and the agent's
