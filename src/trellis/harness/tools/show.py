@@ -148,7 +148,7 @@ async def _filled(runtime: Runtime, view: views.View, sources: dict[str, Any]) -
                 text,
                 str(table),
                 columns=binding.get("columns"),
-                where=[tuple(w) for w in binding.get("where") or ()],
+                where=[(str(c), str(op), str(v)) for c, op, v in binding.get("where") or ()],
                 sort=[(c.removeprefix("-"), c.startswith("-")) for c in binding.get("sort") or ()],
                 limit=int(binding.get("limit") or shown.PAGE_ROWS),
             )
