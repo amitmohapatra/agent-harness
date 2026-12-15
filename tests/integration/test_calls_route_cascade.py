@@ -362,3 +362,34 @@ async def test_a_run_resumed_on_another_harness_renders_its_results_again(
         resumed = await Front(served(replica)).resume(asked["id"], "R00")
     assert resumed[-1]["outcome"]["type"] == "success", resumed[-1]
     assert shown_regions() == REGIONS
+
+
+@pytest.mark.parametrize("framework", FRAMEWORKS)
+@pytest.mark.parametrize("history", [None, 1_000])
+async def test_the_front_end_pages_the_rendered_result_by_its_data_reference(
+    tmp_path: Path, framework: str, history: int | None
+) -> None:
+    """The ref the ``bound_rows`` event names is the one the tables route pages, after the run
+    ended — the harness's name for a result it kept, or the framework's own where it kept the
+    result itself (Deep Agents' files: ``call_1_0``) — also where the run's record keeps no
+    copy of it (past ``TRELLIS_HISTORY_CHARS``)."""
+    files = (tmp_path / "files").as_uri()
+    budget = {} if history is None else {"history_chars": history}
+    async with Harness(config=Settings(files_url=files, **budget), runs=LocalRuns()) as h:
+        plan = [("list_regions", {}), ("render_ui", rendered(framework))]
+        agent = await built(h, framework, tmp_path, plan)
+        front = Front(served(agent))
+        await _paged(front)
+
+
+async def _paged(front: Front) -> None:
+    first = await front.run("Pick a store")
+    assert first[-1]["type"] == "RUN_FINISHED", first[-1]
+    (bound,) = [e["value"] for e in first if e.get("name") == BOUND_ROWS]
+    (reference,) = bound["bind"].values()
+    page = await front.http.get(
+        f"{PATH}/runs/{first[-1]['runId']}/results/{reference['ref']}/tables/regions",
+        params={"rows": "objects", "limit": 200, "columns": "region"},
+    )
+    assert page.status_code == 200, page.text
+    assert [r["region"] for r in page.json()["rows"]] == REGIONS
