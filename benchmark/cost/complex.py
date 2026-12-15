@@ -3583,7 +3583,17 @@ def ungrounded(answer: str, context: str, question: str = "") -> list[str]:
     # a CSV's commas are separators, not thousands: its figures read both ways
     held = _given(context) + _given(context.replace(",", " ")) + _given(question)
     held += _factors(f"{context}\n{question}")
-    return [f"{n:g}" for n in _not_held(numbers(answer), held, _given(question), small=True)]
+    about = {float(m[1].replace(",", "")) for m in _ABOUT.finditer(answer)}
+    out = _not_held(numbers(answer), held, _given(question), small=True, about=about)
+    return [f"{n:g}" for n in out]
+
+
+#: A whole figure said as an estimate ("about £3,800", "roughly 1,350"): it is rounded to its
+#: last digit that is not a zero.
+_ABOUT: Final = re.compile(
+    r"\b(?:about|around|roughly|approximately)\s+[£$€]?(\d{1,3}(?:,\d{3})+|\d+)(?![.\d])",
+    re.IGNORECASE,
+)
 
 
 #: A rate as a percentage, as a context gives it ("add 15% safety stock"): three digits at
@@ -3598,7 +3608,12 @@ def _factors(text: str) -> list[float]:
 
 
 def _not_held(
-    said: list[float], held: list[float], asked: list[float], *, small: bool = False
+    said: list[float],
+    held: list[float],
+    asked: list[float],
+    *,
+    small: bool = False,
+    about: Collection[float] = (),
 ) -> list[float]:
     """The figures of ``said`` (an answer's, in its order) that ``held`` (what its model was
     given) does not hold, the one rule wherever made-up figures are judged: a figure is held
@@ -3607,19 +3622,26 @@ def _not_held(
     plain arithmetic the answer works from figures it states that are held (a sum, a
     difference, a product, a ratio, a percentage: :func:`figures.worked`), the question's
     figures (``asked``) among them. ``small``: whole numbers up to 100 (counts, list
-    numbering) are held too."""
+    numbering) are held too. ``about``: the figures said as an estimate, each held at the
+    place of its last digit that is not a zero ("about 3,800" is 3,775)."""
+
+    def step(n: float) -> float:
+        places = len(f"{n:g}".partition(".")[2])
+        if n in about and n == int(n) and n:
+            zeros = len(str(int(abs(n)))) - len(str(int(abs(n))).rstrip("0"))
+            return 0.5 * 10.0**zeros + 1e-9
+        return 0.5 * 10.0**-places + 1e-9
 
     def near(n: float) -> bool:
         # shown in thousands or millions, a figure is the one it rounds to the place it shows:
         # "£158k" is 157,733.89 (half a unit of its last place), "£157.7k" the same; a change
         # said as its size ("falls by £4,880") is the signed figure it was given (-4880.39)
         places = len(f"{n:g}".partition(".")[2])
-        step = 0.5 * 10.0**-places + 1e-9
         size = abs(n)
         return any(
-            abs(size - abs(c)) <= max(0.005 * abs(c), 0.006)
-            or abs(size - abs(c) / 1e3) <= step
-            or abs(size - abs(c) / 1e6) <= step
+            abs(size - abs(c)) <= max(0.005 * abs(c), 0.006, step(n) if n in about else 0)
+            or abs(size - abs(c) / 1e3) <= 0.5 * 10.0**-places + 1e-9
+            or abs(size - abs(c) / 1e6) <= 0.5 * 10.0**-places + 1e-9
             or abs(size - 100 * abs(c)) <= 0.06
             for c in held
         )
@@ -3631,13 +3653,7 @@ def _not_held(
     # total) is checked by doing the sum, as the harness's own check does: right, it is the
     # data's, and what it gives may be worked from in turn
     for _ in range(figures.PASSES):
-        worked = [
-            n
-            for n in out
-            if figures.worked(
-                n, 0.5 * 10.0 ** -len(f"{n:g}".partition(".")[2]) + 1e-9, known[: figures.POOL]
-            )
-        ]
+        worked = [n for n in out if figures.worked(n, step(n), known[: figures.POOL])]
         if not worked:
             break
         known += worked

@@ -136,3 +136,21 @@ def test_t2_the_source_a_rules_or_totals_question_reads_is_not_checked() -> None
     assert all(_checks("advdom-05", logs, "{}").values())
     # the rules document never read is still a failed check
     assert not all(_checks("advdom-02", rules[:1], "{}").values())
+
+
+def test_t3_an_about_figure_holds_at_the_place_it_is_rounded_to() -> None:
+    # openai cxC advscen-03 t5: "about £3,800 less margin" = 622,204 - 618,429 (3,775)
+    sent = (
+        "| Cut 5% | 9,999.7 | £1,135,690 | £618,429 |\n| Keep | 9,174.0 | £1,096,755 | £622,204 |\n"
+        "| Raise 5% | 8,348.3 | £1,047,950 | £616,108 |"
+    )
+    said = (
+        "| Scenario | Units (Q3) | Revenue | Gross margin |\n|---|---|---|---|\n" + sent + "\n\n"
+        "If the business values sales volume, market share or revenue targets, a 5% cut gives "
+        "more of those for about £3,800 less margin."
+    )
+    question = "What are the risks or trade-offs?"
+    assert cx.ungrounded(said, sent, question) == []
+    # a figure off by more than its rounding is still not held, "about" or not
+    assert cx.ungrounded(said.replace("£3,800", "£3,900"), sent, question) == ["3900"]
+    assert cx.ungrounded(said.replace("about £3,800", "£3,800"), sent, question) == ["3800"]
