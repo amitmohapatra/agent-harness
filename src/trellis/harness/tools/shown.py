@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from trellis.harness import trail
 from trellis.harness.journal import Journal
@@ -98,7 +98,8 @@ def page(
         cursor=cursor,
     )
     if rows == "objects":
-        page["rows"] = [dict(zip(page["columns"], row, strict=True)) for row in page["rows"]]
+        objects = [dict(zip(page["columns"], row, strict=True)) for row in page["rows"]]
+        page["rows"] = cast("Any", objects)  # TablePage's rows: each a list, or an object
     return page
 
 

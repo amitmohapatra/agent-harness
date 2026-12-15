@@ -546,6 +546,7 @@ class _Surface:
             payload, user=who.user, thread=record.thread_id, tenant=record.tenant_id, app=app
         )
         buffer = self.hub.open(turn.run_id, who.user)
+        assert record.thread_id is not None  # a run this surface started has its thread
         self._launch(
             buffer,
             record.thread_id,
