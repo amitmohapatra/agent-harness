@@ -479,3 +479,111 @@ async def test_a_view_made_again_by_an_action_finds_a_result_deep_agents_kept(
     (after,) = rendered(again) or [{"warned": warned}]
     assert after.get("view_id") == "board", after
     assert after["data"]["rows"]["total"] == len(ORDERS)
+
+
+async def _turn_then_action_elsewhere(
+    tmp_path: Path, framework: str, between: Any = None
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """H18 on two servers: the first turn served by one ``Harness``, the view's action (a
+    later run of the conversation) by another, the run store and the file store shared.
+    ``between(files_root)``, when given, runs between the two."""
+    from tests.integration.test_show_skill import SHOW, skill_folder
+    from tests.support.adapters import ARMS
+    from trellis import Settings
+
+    view = {**TEMPLATE_VIEW, "actions": {"refresh": {"tool": "one_sku", "args": {}}}}
+    src = skill_folder(tmp_path, view)
+    builder = {"react_deep": "react-deep"}.get(framework, framework)
+    plan: list[Call] = [("list_orders", {}), SHOW]
+    settings = Settings(files_url=(tmp_path / "files").as_uri())
+    body = {"threadId": "t-two", "messages": [{"id": "m1", "role": "user", "content": "go"}]}
+
+    async def served(h: Harness, tmp: Path) -> httpx.AsyncClient:
+        target, own = await ARMS[builder](h, [list_orders, one_sku], tmp, plan, skills=src)
+        app = FastAPI()
+        arm(h.wrap(target, id=f"two-{framework}"), own).serve_chat(
+            app, path="/c", identity=lambda request: "u1"
+        )
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://a")
+
+    async with Harness(config=settings) as one:
+        async with await served(one, tmp_path / "one") as c:
+            first = [e for _, e in decode((await c.post("/c/run", json=body)).text)]
+        if between is not None:
+            between(tmp_path / "files")
+        async with (
+            Harness(config=settings, runs=one.runs) as other,
+            await served(other, tmp_path / "other") as c,
+        ):
+            route = f"/c/runs/{first[-1]['runId']}/views/board/actions/refresh"
+            again = [e for _, e in decode((await c.post(route, json={"event": {}})).text)]
+            # and a turn of the graph's own there, which starts with what is carried
+            more = {**body, "messages": [{"id": "m2", "role": "user", "content": "more"}]}
+            ended = [e for _, e in decode((await c.post("/c/run", json=more)).text)]
+            assert ended[-1]["type"] == "RUN_FINISHED", ended[-1]
+    return first, again
+
+
+@pytest.mark.parametrize("framework", ["react_deep", "deepagents"])
+async def test_a_view_made_again_on_another_server_finds_a_result_deep_agents_kept(
+    framework: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """H18 across servers: the calls of the graph's saved results travel with what the
+    conversation carries (``pipeline.CARRIED_CALLS``), so the view made again on another
+    server finds its source's result — and the key never reaches the graph's input."""
+    from tests.integration.test_show_skill import rendered
+    from trellis.harness import pipeline
+    from trellis.harness.adapters import langgraph
+
+    given: list[Any] = []
+    carrying = langgraph._carrying
+
+    def seen(target: Any, native_input: dict[str, Any], carried: Any) -> Any:
+        given.append(made := carrying(target, native_input, carried))
+        return made
+
+    monkeypatch.setattr(langgraph, "_carrying", seen)
+    first, again = await _turn_then_action_elsewhere(tmp_path, framework)
+    assert len(rendered(first)) == 1
+    warned = [e.get("value") for e in again if e.get("name") == "warning"]
+    (after,) = rendered(again) or [{"warned": warned}]
+    assert after.get("view_id") == "board", after
+    assert after["data"]["rows"]["total"] == len(ORDERS)
+    inputs = [g if isinstance(g, dict) else g.update for g in given]  # a ``Command``'s too
+    assert inputs and all(pipeline.CARRIED_CALLS not in i for i in inputs), inputs
+
+
+async def test_a_carried_state_without_its_calls_still_loads(tmp_path: Path) -> None:
+    """What a conversation carries, kept before its calls were (no
+    ``pipeline.CARRIED_CALLS``): the later turn loads it, and its view is said not made
+    again, as before — no error."""
+    from trellis.harness import pipeline
+
+    def without_calls(root: Path) -> None:
+        held = [p for p in root.rglob("*") if p.is_file() and pipeline.CARRIED_FOLDER in p.parts]
+        turns = [p for p in held if p.parent.name != pipeline.CARRIED_OBJECTS]
+        assert turns, held
+        for turn in turns:
+            state = json.loads(turn.read_text())
+            assert state.pop(pipeline.CARRIED_CALLS), state
+            turn.write_text(json.dumps(state))
+
+    _, again = await _turn_then_action_elsewhere(tmp_path, "deepagents", without_calls)
+    assert again[-1]["type"] == "RUN_FINISHED", again[-1]
+    warned = [str(e.get("value")) for e in again if e.get("name") == "warning"]
+    assert any("not shown again" in w for w in warned), warned
+
+
+async def test_carried_calls_past_the_bound_are_said_as_any_carried_state_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``pipeline.CARRIED_BYTES`` bounds what a turn keeps with its calls in it as without:
+    past it, the turn's state is not kept in the file store and that is said in the log."""
+    from trellis.harness import pipeline
+
+    monkeypatch.setattr(pipeline, "CARRIED_BYTES", 100)
+    with caplog.at_level("WARNING", logger=pipeline.log.name):
+        first, _ = await _turn_then_action_elsewhere(tmp_path, "deepagents")
+    assert first[-1]["type"] == "RUN_FINISHED", first[-1]
+    said = [r.getMessage() for r in caplog.records]
+    assert any("what the conversation carries was not kept" in m for m in said), said
