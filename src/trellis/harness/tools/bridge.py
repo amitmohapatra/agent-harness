@@ -83,6 +83,7 @@ from trellis.harness.runtime import Paused, Runtime, current, reason_of
 from trellis.harness.telemetry import failed, metrics, shell_ended, tool_span
 from trellis.harness.telemetry import output as span_output
 from trellis.harness.tools.base import (
+    META,
     OUTCOME_UNKNOWN,
     UNKNOWN,
     Tool,
@@ -822,7 +823,10 @@ async def _ended_or_owed(
         # what a later turn's replay says it is from: by the call's ref, and by the key its
         # record has (a call a graph's tool node ran knows no call id: the two differ)
         runtime.fetched[ref] = runtime.fetched[tool_call.idempotency_key or ref] = snapshots.now()
-        _ended(runtime, ref, tool.name, status=outcome.status.value, output=outcome.output)
+        status = outcome.status.value
+        _ended(
+            runtime, ref, tool.name, status=status, output=outcome.output, **_for_screen(outcome)
+        )
         await _record(runtime, tool_call, outcome, decision, key=key, spec=tool.spec)
 
     if owed is None or deferring is None or outcome.status is not ToolStatus.ERROR:
@@ -1541,8 +1545,6 @@ def _events(runtime: Runtime, ref: str, call: ToolCall, outcome: ToolOutcome) ->
     its framework said (:data:`MADE_BY`)."""
     _started(runtime, ref, call.tool, call.args)
     by = {MADE_BY: outcome.metadata[MADE_BY]} if MADE_BY in outcome.metadata else {}
-    if outcome.artifacts:  # where the whole result is kept, for a screen to fetch it
-        by["artifacts"] = [a.model_dump(mode="json", exclude_none=True) for a in outcome.artifacts]
     _ended(
         runtime,
         ref,
@@ -1551,7 +1553,21 @@ def _events(runtime: Runtime, ref: str, call: ToolCall, outcome: ToolOutcome) ->
         cached=outcome.cached,
         output=outcome.output,
         **by,
+        **_for_screen(outcome),
     )
+
+
+def _for_screen(outcome: ToolOutcome) -> dict[str, Any]:
+    """What a call's ``TOOL_CALL_RESULT`` carries for a screen beside its preview: where the
+    whole result is kept (``artifacts``) and what it carries for a screen only (:data:`META`)."""
+    shown: dict[str, Any] = {}
+    if outcome.artifacts:
+        shown["artifacts"] = [
+            a.model_dump(mode="json", exclude_none=True) for a in outcome.artifacts
+        ]
+    if META in outcome.metadata:
+        shown[META] = outcome.metadata[META]
+    return shown
 
 
 def _cut(runtime: Runtime, ref: str, tool: str, status: str) -> None:

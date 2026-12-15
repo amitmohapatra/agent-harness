@@ -40,8 +40,8 @@ _TEXT_EVENTS: Final = frozenset(
     }
 )
 #: What a ``TOOL_CALL_RESULT`` carries beside its ``content``: whether that preview was cut,
-#: and where the whole result is kept.
-SHOWN_BESIDE: Final = ("truncated", "artifacts")
+#: where the whole result is kept, and what the result carries for a screen only.
+SHOWN_BESIDE: Final = ("truncated", "artifacts", "meta")
 _TOOL_EVENTS: Final = frozenset(
     {
         RunEventType.TOOL_CALL_START,
