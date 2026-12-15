@@ -494,6 +494,7 @@ async def test_the_base_name_is_the_running_runs_own_and_none_for_a_run_that_kep
             json.dumps([{"n": n, "pad": "x" * 60} for n in range(40)]), tool="ledger"
         )
         record = await harness.runs.get(agent.run_id)
+        assert record is not None
         ref = str(path).removeprefix(f"{results.PREFIX}/")
         seen["base"] = await shown.told_base(harness, record, ref)
         return "ok"
