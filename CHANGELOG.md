@@ -21,9 +21,10 @@ before keep their names. `query.outline_of` (a fixed-size outline for the model)
 A JSON result was read as one JSON value: 10 MB of nested JSON took 6.6 s and 700 MB, 30 MB ran
 out of DuckDB's memory. A result of at most 64 MiB is now read whole by Python, a longer one
 streamed by ijson's C parser (`ijson>=3.3,<4`, a required dependency), in memory that grows
-with its shape, never its rows; each table is typed into zstd Parquet, kept on disk by the
-result's content. A query loads only the results its SQL names, so one large or broken result
-no longer fails every query of the run: it fails those that name it, naming it. An array of
+with its shape, never its rows; its rows are written once, and each table is typed into zstd
+Parquet when first read, kept on disk by the result's content. A query loads only the tables
+its SQL names (10 MB of nested rows: 0.9 s, main 1.1 s), so one large or broken result no
+longer fails every query of the run: it fails those that name it, naming it. An array of
 empty arrays holds no table, a map keyed by one id is a map, an object of 20 objects or more
 is one table, two tables with one dotted path have two names, and a page's cursor pages only
 its own page.

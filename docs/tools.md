@@ -431,8 +431,9 @@ How a result is read. One of at most 64 MiB (`query.STREAM_CHARS`, what a query 
 (`tools.jsonread`): its structure first, a summary that grows with its shape, never its rows,
 then each table's rows read back one at a time (ijson's Python parser, ten times slower and
 said in the log, where a whole number passes 64 bits). Each table's rows are written to a file
-and DuckDB reads its cells from them (`json_extract_string`), types them, and writes the table
-as zstd Parquet; a process keeps those files by the result's content (`query.Typed`). A query
+once (each field a column of JSON, which DuckDB's reader takes out of the row), and a table is
+typed when a query, an outline or a page first reads it, into zstd Parquet; a process keeps the
+rows and the typed tables by the result's content (`query.Typed`), so a result is read once. A query
 loads only the results whose tables its SQL names (DuckDB's parse of it), and the file asked
 about; one that reads the catalog, names a table no result is, or does not parse loads them
 all, as before. A result that cannot be read fails only the queries that name it, with an

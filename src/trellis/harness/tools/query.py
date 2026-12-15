@@ -72,7 +72,7 @@ import time
 import unicodedata
 import weakref
 from collections import ChainMap, OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from decimal import Decimal
 from functools import cached_property
@@ -1152,7 +1152,8 @@ def _answer(
                     return "Error: cancelled"
                 call.db = db
                 call.ends = time.monotonic() + LOAD_SECONDS
-            needed = engine.needed(db, sql, texts, own)
+            needed, asked = engine.needed(db, sql, texts, own)
+            _scope()["tables"] = asked
             if sum(map(_size, needed.values())) > LOAD_CHARS:
                 return (
                     f"Error: this run's saved results are more than {LOAD_CHARS} characters, "
@@ -1347,26 +1348,36 @@ class DuckDB:
         self, db: Any, texts: Mapping[str, Source], own: str, *, until: float | None = None
     ) -> None:
         """Every text of ``texts`` its tables in ``db`` (:meth:`_tables`: typed as Parquet,
-        named by :meth:`named`; ``own``, the queried one, also :data:`TABLE`), then locked.
+        named by :meth:`named`; ``own``, the queried one, also :data:`TABLE`) — those the
+        query reads, where its load says (``tables`` in :func:`_scoped`) — then locked.
         ``until``: the time (``time.monotonic``) the load may take until — looked at between
         two typing statements, so it holds whatever DuckDB makes of an interrupt
         (``TimeoutError`` past it)."""
         folder = self.folders[id(db)]
+        scope = _SCOPE.get()
+        asked = scope.get("tables") if scope is not None else None
         named, views = self.named(texts, own)
+        made = set()
         for n, (name, tables) in enumerate(named.items()):
+            wanted = (
+                None if asked is None else {k for k, t in enumerate(tables) if t.lower() in asked}
+            )
             try:
-                found = self._tables(db, os.path.join(folder, str(n)), texts[name], until)
+                found = self._tables(db, os.path.join(folder, str(n)), texts[name], until, wanted)
             except (*self.errors, jsonread.Unreadable) as exc:
                 said = f"the saved result {name} could not be read as a table: {self.said(exc)}"
                 raise jsonread.Unreadable(said) from exc
             for table, (_, file) in zip(tables, found, strict=True):
-                db.execute(f"CREATE TABLE {_name(table)} AS {_parquet(file)}")
+                if file is not None:
+                    db.execute(f"CREATE TABLE {_name(table)} AS {_parquet(file)}")
+                    made.add(table)
         for macro in MACROS:
             db.execute(macro)
         if own in texts:  # else sql alone: figures only, no table is :data:`TABLE`
             db.execute(f'CREATE VIEW {TABLE} AS SELECT * FROM "{own}"')
             for view, table in views:
-                db.execute(f"CREATE VIEW {_name(view)} AS SELECT * FROM {_name(table)}")
+                if table in made:
+                    db.execute(f"CREATE VIEW {_name(view)} AS SELECT * FROM {_name(table)}")
         db.execute("SET TimeZone = 'UTC'")  # a time with a zone is read the same on any host
         db.execute("SET enable_external_access = false")
         db.execute("SET lock_configuration = true")
@@ -1398,9 +1409,9 @@ class DuckDB:
         return named, shown
 
     def wanted(self, db: Any, sql: str, texts: Mapping[str, Source], own: str) -> set[str] | None:
-        """The texts ``sql`` reads a table of (:meth:`named`), as DuckDB parses it, and
-        ``own``; ``None`` (every one, as a query always loaded) when it reads the catalog
-        (:data:`_CATALOG`), a table no text is, or does not parse."""
+        """The tables ``sql`` reads (:meth:`named`; a view, the table it shows), as DuckDB
+        parses it, and ``own``'s own; ``None`` (every one, as a query always loaded) when it
+        reads the catalog (:data:`_CATALOG`), a table no text is, or does not parse."""
         if _CATALOG.search(sql):
             return None
         try:
@@ -1408,52 +1419,92 @@ class DuckDB:
         except self.duckdb.Error:
             return None
         named, views = self.named(texts, own)
-        owner = {t.lower(): name for name, tables in named.items() for t in tables}
-        owner |= {view.lower(): own for view, _ in views} | {TABLE: own}
-        if not asked <= owner.keys():
+        shown = {view.lower(): table for view, table in views}
+        if own in named:
+            shown[TABLE] = named[own][0]
+        tables = {t.lower() for found in named.values() for t in found}
+        if not asked <= tables | shown.keys():
             return None
-        return {owner[a] for a in asked} | {own}
+        found = {shown[a].lower() if a in shown else a for a in asked}
+        return found | {shown[TABLE].lower()} if own in named else found
 
     def needed(
         self, db: Any, sql: str, texts: Mapping[str, Source], own: str
-    ) -> Mapping[str, Source]:
-        """The texts of ``texts`` a query of ``sql`` loads (:meth:`wanted`): those it reads,
-        where their tables are named as with every text loaded; else every one."""
+    ) -> tuple[Mapping[str, Source], set[str] | None]:
+        """The texts of ``texts`` a query of ``sql`` loads, and the tables it types
+        (:meth:`wanted`): those it reads, where their tables are named as with every text
+        loaded; else every one."""
         wanted = self.wanted(db, sql, texts, own)
         if wanted is None:
-            return texts
-        some = {name: text for name, text in texts.items() if name in wanted}
+            return texts, None
         named, views = self.named(texts, own)
+        some = {n: t for n, t in texts.items() if any(x.lower() in wanted for x in named[n])}
         fewer, their = self.named(some, own)
         same = their == views and all(fewer[name] == named[name] for name in some)
-        return some if same else texts
+        return (some if same else texts), wanted
 
     def _tables(
-        self, db: Any, path: str, text: Source, until: float | None = None
-    ) -> list[tuple[str | None, str]]:
-        """Each table ``text`` is (:meth:`_read`: its own, ``None``, then each part by its
-        key), typed, as a Parquet file at ``<path>_<n>.parquet``: linked from :data:`TYPED`'s
-        files of the same text when it has them, else read, typed (:meth:`_typed`) and kept
-        there (a text's; a workbook's are not)."""
+        self,
+        db: Any,
+        path: str,
+        text: Source,
+        until: float | None = None,
+        wanted: Container[int] | None = None,
+    ) -> list[tuple[str | None, str | None]]:
+        """Each table ``text`` is (its own, ``None``, then each part by its key), as a Parquet
+        file at ``<path>_<n>.parquet`` — those ``wanted`` (by place; ``None``: each), the
+        others ``None``: linked from :data:`TYPED`'s files of the same text when it has
+        them, else read and kept there (a text's; a workbook's are not). A JSON result's rows
+        are kept, untyped, until each table is wanted (:meth:`_untyped`); any other text's
+        tables are typed as it is read (:meth:`_read`, :meth:`_typed`)."""
         digest = TYPED.key(text) if isinstance(text, str) else None
         kept = TYPED.linked(digest, path) if digest is not None else None
-        if kept is not None:
-            return kept
-        made: list[tuple[str | None, str]] = []
+        parts = json_parts(text, digest) if isinstance(text, str) else None
+        if kept is None and parts is not None:
+            rows = Untyped(json_lines(path, cast(str, text), parts, until))
+            kept = [(p.name if n else None, rows) for n, p in enumerate(parts)]
+            TYPED.put(cast(bytes, digest), list(kept))
+        if kept is None:
+            return self._read_typed(db, path, text, until, digest)
+        return [
+            (key, self._untyped(db, path, cast(str, text), n, data, until=until))
+            if isinstance(data, Untyped) and (wanted is None or n in wanted)
+            else (key, None if isinstance(data, Untyped) else data)
+            for n, (key, data) in enumerate(kept)
+        ]
+
+    def _untyped(
+        self, db: Any, path: str, text: str, n: int, rows: Untyped, *, until: float | None
+    ) -> str:
+        """The ``n``-th table of a JSON result typed from its ``rows`` (:class:`Untyped`), as
+        ``<path>_<n>.parquet``, and kept so (``Typed.typed``)."""
+        digest = TYPED.key(text)
+        part = (json_parts(text, digest) or [])[n]
+        names, select = part.select(rows.files)
+        db.execute(f"CREATE TEMP {_raw(text)} raw AS {select}")
+        file = f"{path}_{n}.parquet"
+        self._typed(db, file, names, until)
+        TYPED.typed(digest, n, Path(file))
+        return file
+
+    def _read_typed(
+        self, db: Any, path: str, text: Source, until: float | None, digest: bytes | None
+    ) -> list[tuple[str | None, str | None]]:
+        made: list[tuple[str | None, str | None]] = []
         for n, (key, columns) in enumerate(self._read(db, path, text, until)):
             file = f"{path}_{n}.parquet"
             self._typed(db, file, columns, until)
             made.append((key, file))
         if digest is not None:
-            TYPED.put(digest, [(key, Path(file)) for key, file in made])
+            TYPED.put(digest, [(key, Path(cast(str, file))) for key, file in made])
         return made
 
     def _read(
         self, db: Any, path: str, text: str | Table | Sheets, until: float | None = None
     ) -> Iterator[tuple[str | None, list[str]]]:
-        """``text`` as the view ``raw``, every column ``VARCHAR`` (an empty cell ``NULL``),
-        read by DuckDB's own reader from files at ``path`` (written here: the text, its lines
-        as CSV, or a JSON result's tables' lines: :func:`json_lines`); its columns
+        """``text`` — no JSON result: :meth:`_tables` — as ``raw``, every column ``VARCHAR`` (an
+        empty cell ``NULL``), read by DuckDB's own reader from a file at ``path`` (written
+        here: the text, or its lines as CSV); its columns
         (:func:`column_names`) — once for each table it is (:func:`parts_of`: its own,
         ``None``, then each part by its key), ``raw`` taken before the next. Its shape is
         :func:`_shape`'s; a table given as rows (a sheet, a markdown table) is written as CSV
@@ -1465,14 +1516,6 @@ class DuckDB:
                     yield (sheet if n else None), names
             return
         kind, found = _shape(text) if isinstance(text, str) else ("table", text)
-        if kind == "json":  # a string as its text, a number as written, a nested value as JSON
-            assert isinstance(text, str)  # only a text is JSON
-            files = json_lines(path, text, found, until)
-            for n, json_part in enumerate(found):
-                names, select = json_part.select(files)
-                db.execute(f"CREATE TEMP {_raw(text)} raw AS {select}")
-                yield (json_part.name if n else None), names
-            return
         body = text if isinstance(text, str) else ""
         if kind == "table":
             written = io.StringIO()
@@ -1509,11 +1552,13 @@ class DuckDB:
     ) -> None:
         """The Parquet ``file`` from ``raw`` (dropped after), each column typed by the module's
         rules (:func:`_counted`), counted in one pass over every row — only the columns still
-        numbers in its first :data:`SAMPLE_ROWS` — then cast. A pass counts
+        numbers in its first :data:`SAMPLE_ROWS`, where it has more — then cast. A pass counts
         :data:`TYPED_COLUMNS` columns a statement, and stops between two once past ``until``
         (``TimeoutError``): a table of thousands of columns is bounded as any other."""
         kinds: dict[str, str | None] = dict.fromkeys(columns, "")
-        for rows in (f"(SELECT * FROM raw LIMIT {SAMPLE_ROWS})", "raw"):
+        few = f"SELECT count(*) FROM (SELECT 1 FROM raw LIMIT {SAMPLE_ROWS + 1})"
+        sample = [] if db.execute(few).fetchone()[0] <= SAMPLE_ROWS else [_SAMPLE]
+        for rows in (*sample, "raw"):
             asked = [c for c in columns if kinds[c] is not None]
             counts: list[Any] = []
             for start in range(0, len(asked), TYPED_COLUMNS):
@@ -1632,6 +1677,10 @@ def _name(text: str) -> str:
     return '"' + text.replace('"', '""') + '"'
 
 
+#: The rows a table's columns are first typed by (:meth:`DuckDB._typed`).
+_SAMPLE: Final = f"(SELECT * FROM raw LIMIT {SAMPLE_ROWS})"
+
+
 def _raw(text: str) -> str:
     """What a text's untyped rows (``raw``) are made: a table, read once and typed from memory,
     for a text read whole (:data:`STREAM_CHARS`); a view, read again by each typing pass,
@@ -1680,7 +1729,7 @@ class Typed:
     def __init__(self, most: int = TYPED_BYTES) -> None:
         self.most = most
         self.size = 0
-        self._kept: OrderedDict[bytes, list[tuple[str | None, bytes | Path]]] = OrderedDict()
+        self._kept: OrderedDict[bytes, list[tuple[str | None, Kept]]] = OrderedDict()
         self._lock = threading.Lock()
         self._folder = tempfile.mkdtemp(prefix="trellis-typed-")
         self._made = itertools.count()
@@ -1701,7 +1750,7 @@ class Typed:
             scope["key", id(text)] = (text, digest.digest())
         return digest.digest()
 
-    def get(self, key: bytes) -> list[tuple[str | None, bytes | Path]] | None:
+    def get(self, key: bytes) -> list[tuple[str | None, Kept]] | None:
         """The tables kept for the text of ``key`` (each by its part's key), or ``None``."""
         with self._lock:
             found = self._kept.get(key)
@@ -1709,42 +1758,114 @@ class Typed:
                 self._kept.move_to_end(key)
             return found
 
-    def linked(self, key: bytes, path: str) -> list[tuple[str | None, str]] | None:
-        """The tables kept for the text of ``key``, each linked as ``<path>_<n>.parquet`` (a
-        file of the reader's own, which a later eviction leaves); ``None`` when none are."""
+    def linked(self, key: bytes, path: str) -> list[tuple[str | None, str | Untyped]] | None:
+        """The tables kept for the text of ``key``, each a file of the reader's own, which a
+        later eviction leaves: a typed one linked as ``<path>_<n>.parquet``, the rows of those
+        not typed yet as ``<path>_rows_<m>.json`` (:class:`Untyped`); ``None`` when none
+        are."""
         with self._lock:
             found = self._kept.get(key)
             if found is None:
                 return None
             self._kept.move_to_end(key)
-            linked = [(part_key, f"{path}_{n}.parquet") for n, (part_key, _) in enumerate(found)]
-            for (_, data), (_, file) in zip(found, linked, strict=True):
-                _link(cast(Path, data), file)
+            rows: dict[int, Untyped] = {}
+            linked: list[tuple[str | None, str | Untyped]] = []
+            for n, (part_key, data) in enumerate(found):
+                if isinstance(data, Untyped):
+                    if id(data) not in rows:
+                        rows[id(data)] = data.linked(f"{path}_rows")
+                    linked.append((part_key, rows[id(data)]))
+                else:
+                    linked.append((part_key, str(_link(cast(Path, data), f"{path}_{n}.parquet"))))
             return linked
 
-    def put(self, key: bytes, tables: list[tuple[str | None, bytes | Path]]) -> None:
-        """The tables of the text of ``key``, kept: a file (a ``Path``) linked into the
-        folder."""
-        kept = [(k, d if isinstance(d, bytes) else self._linked(d)) for k, d in tables]
+    def put(self, key: bytes, tables: list[tuple[str | None, Kept]]) -> None:
+        """The tables of the text of ``key``, kept: a file (a ``Path``) and the rows of the
+        tables not typed yet (:class:`Untyped`) linked into the folder."""
+        adopted: dict[int, Kept] = {}
+        kept = [(k, self._adopted(d, adopted)) for k, d in tables]
         with self._lock:
             self._forget(self._kept.pop(key, []))
             self._kept[key] = kept
-            self.size += sum(map(_bytes, (d for _, d in kept)))
+            self.size += _bytes(kept)
             while self.size > self.most and len(self._kept) > 1:
                 self._forget(self._kept.popitem(last=False)[1])
 
-    def _linked(self, file: Path) -> Path:
-        return _link(file, os.path.join(self._folder, f"{next(self._made)}.parquet"))
+    def typed(self, key: bytes, n: int, file: Path) -> None:
+        """The ``n``-th table of the text of ``key`` typed, as ``file``: kept in its rows'
+        place, which are let go once no table of the text is typed from them."""
+        made = self._linked(file)
+        with self._lock:
+            found = self._kept.get(key)
+            if found is None or not isinstance(found[n][1], Untyped):  # gone, or typed
+                made.unlink()
+                return
+            before, rows = _bytes(found), cast(Untyped, found[n][1])
+            found[n] = (found[n][0], made)
+            if all(data is not rows for _, data in found):
+                rows.remove()
+            self.size += _bytes(found) - before
 
-    def _forget(self, tables: list[tuple[str | None, bytes | Path]]) -> None:
-        for _, data in tables:
-            self.size -= _bytes(data)
+    def _adopted(self, data: Kept, adopted: dict[int, Kept]) -> Kept:
+        if id(data) not in adopted:
+            adopted[id(data)] = (
+                data
+                if isinstance(data, bytes)
+                else self._linked(data)
+                if isinstance(data, Path)
+                else data.adopted(self._linked)
+            )
+        return adopted[id(data)]
+
+    def _linked(self, file: Path) -> Path:
+        name = f"{next(self._made)}{file.suffix}"
+        return _link(file, os.path.join(self._folder, name))
+
+    def _forget(self, tables: list[tuple[str | None, Kept]]) -> None:
+        self.size -= _bytes(tables)
+        for data in {id(d): d for _, d in tables}.values():
             if isinstance(data, Path):
                 data.unlink(missing_ok=True)
+            elif isinstance(data, Untyped):
+                data.remove()
 
 
-def _bytes(data: bytes | Path) -> int:
-    return len(data) if isinstance(data, bytes) else data.stat().st_size
+@dataclasses.dataclass(eq=False)
+class Untyped:
+    """The tables of a JSON result not typed yet: the rows of each that is no child's, as
+    :func:`json_lines` wrote them (by its path: its file and its longest row) — a later load
+    types a table from them, the text not read again."""
+
+    files: dict[tuple[str, ...], tuple[str, int]]
+
+    def size(self) -> int:
+        return sum(os.path.getsize(f) for f, _ in self.files.values())
+
+    def linked(self, path: str) -> Untyped:
+        """The rows linked as ``<path>_<m>.json``: files of a reader's own."""
+        return self.adopted(lambda f: _link(f, f"{path}_{next(_COUNT)}.json"))
+
+    def adopted(self, linked: Callable[[Path], Path]) -> Untyped:
+        files = {p: (str(linked(Path(f))), n) for p, (f, n) in self.files.items()}
+        return Untyped(files)
+
+    def remove(self) -> None:
+        for file, _ in self.files.values():
+            Path(file).unlink(missing_ok=True)
+
+
+#: A table a text's entry keeps (:class:`Typed`): its Parquet, or the rows it is typed from.
+Kept = bytes | Path | Untyped
+_COUNT: Final = itertools.count()
+
+
+def _bytes(tables: list[tuple[str | None, Kept]]) -> int:
+    """What the tables of an entry take, each file once."""
+    found = {id(d): d for _, d in tables}.values()
+    return sum(
+        len(d) if isinstance(d, bytes) else d.stat().st_size if isinstance(d, Path) else d.size()
+        for d in found
+    )
 
 
 def _link(source: Path, file: str) -> Path:
@@ -1848,37 +1969,64 @@ class JsonPart:
         found = enumerate(reader.elements(path, cast(jsonread.Arr, node)), start=1)
         return itertools.islice(found, int(self.header), None)
 
-    def select(self, files: Mapping[int, tuple[str, int]]) -> tuple[list[str], str]:
+    def record(self, i: Any, row: Any) -> dict[str, Any]:
+        """A row of a table that is no child's (:meth:`lines_of`) as the file it is read from
+        holds it (:func:`json_lines`): its number or key (``i``), and each field's value by the
+        field's place (``"0"``…), a field it lacks left out."""
+        if isinstance(row, dict):
+            place = self._places
+            found = {place[f]: v for f, v in row.items()}
+        else:
+            found = {str(n): v for n, v in enumerate(row[: len(self.fields)])}
+        found["i"] = i
+        return found
+
+    @cached_property
+    def _places(self) -> dict[str, str]:
+        return {f: str(n) for n, f in enumerate(self.fields)}
+
+    def select(self, files: Mapping[tuple[str, ...], tuple[str, int]]) -> tuple[list[str], str]:
         """Its columns and the SQL that reads its rows (:meth:`source`), each cell its value's
-        text (``json_extract_string``: a number as written, a nested value its JSON), an empty
-        one ``NULL``."""
+        text (``->>``: a number as written, a nested value its JSON), an empty one ``NULL``."""
         names = self.columns()
-        indexed = self.kind in ("arrays", "columns")
-        paths = [f"/{n}" if indexed else _pointed(f) for n, f in enumerate(self.fields)]
         cells = ["NULLIF(CAST(i AS VARCHAR), '')" if self.kind == "map" else "CAST(p AS VARCHAR)"]
         cells = cells[: len(self.extra())]
+        if self.parent is None:  # each field its own column, read by DuckDB's JSON reader
+            cells += [f"NULLIF({_name(str(n))} ->> '$', '')" for n in range(len(self.fields))]
+            listed = ", ".join(f"{c} AS {_name(n)}" for c, n in zip(cells, names, strict=True))
+            return names, f"SELECT {listed} FROM ({self.source(files)})"
+        paths = [_pointed(f) for f in self.fields]
         cells += [f"NULLIF(c[{n}], '')" for n in range(1, len(paths) + 1)]
         listed = ", ".join(f"{c} AS {_name(n)}" for c, n in zip(cells, names, strict=True))
         read = f"json_extract_string(r, [{', '.join(map(_quoted, paths))}])" if paths else "NULL"
         return names, f"SELECT {listed} FROM (SELECT i, p, {read} AS c FROM ({self.source(files)}))"
 
-    def source(self, files: Mapping[int, tuple[str, int]]) -> str:
-        """The SQL of its rows, each its number or key (``i``), its parent's (``p``) and its
-        JSON (``r``): a table that is no child's from its lines in ``files`` (:func:`json_lines`:
-        each ``[i, r]``, by the table's ``id``, with the longest line), a child's from its
-        parent's rows."""
+    def source(self, files: Mapping[tuple[str, ...], tuple[str, int]]) -> str:
+        """The SQL of its rows: a table that is no child's from its file in ``files``
+        (:func:`json_lines`: by the table's path, with its longest row), each row its number
+        or key (``i``) and each field's value as a column of JSON (``"0"``…; a cell taken out
+        of a whole row, rows of a few MB took DuckDB past its memory); a child's from its
+        parent's rows, each its number (``i``), its parent's (``p``) and its JSON (``r``)."""
         if self.parent is None:
-            file, longest = files[id(self)]
-            return (
-                "SELECT json ->> '/0' AS i, NULL AS p, json -> '/1' AS r FROM read_json_objects("
-                f"{_quoted(file)}, format = 'array', maximum_object_size = {longest + 1})"
+            file, longest = files[self.path]
+            spec = ", ".join(
+                ["'i': 'VARCHAR'", *(f"'{n}': 'JSON'" for n in range(len(self.fields)))]
             )
-        field = _pointer(self.path[-1])
-        listed = f"CAST(r -> {field} AS JSON[])"
+            return (
+                f"SELECT NULL AS p, * FROM read_json({_quoted(file)}, format = 'array', "
+                f"records = true, columns = {{{spec}}}, maximum_object_size = {longest + 1})"
+            )
+        parent = self.parent
+        if parent.parent is None:  # its parent's field: a column of JSON
+            held = _name(parent._places[self.path[-1]])
+            array, kind = f"CAST({held} AS JSON[])", f"json_type({held})"
+        else:
+            field = _pointer(self.path[-1])
+            array, kind = f"CAST(r -> {field} AS JSON[])", f"json_type(r, {field})"
         return (
             "SELECT generate_subscripts(a, 1) AS i, s.i AS p, unnest(a) AS r FROM (SELECT i, "
-            f"CASE WHEN json_type(r, {field}) = 'ARRAY' THEN {listed} END AS a "
-            f"FROM ({self.parent.source(files)})) s"
+            f"CASE WHEN {kind} = 'ARRAY' THEN {array} END AS a "
+            f"FROM ({parent.source(files)})) s"
         )
 
 
@@ -1918,6 +2066,11 @@ def _read_whole(text: str) -> _Whole:
 _SCOPE: ContextVar[dict[Any, Any] | None] = ContextVar("query_scope", default=None)
 
 
+def _scope() -> dict[Any, Any]:
+    """The load's own (:func:`_scoped`)."""
+    return cast(dict[Any, Any], _SCOPE.get())
+
+
 @contextlib.contextmanager
 def _scoped() -> Iterator[None]:
     token = _SCOPE.set({})
@@ -1935,29 +2088,40 @@ _ENCODED: Final = json.JSONEncoder(separators=(",", ":")).encode
 
 def json_lines(
     path: str, text: str, parts: Sequence[JsonPart], until: float | None = None
-) -> dict[int, tuple[str, int]]:
+) -> dict[tuple[str, ...], tuple[str, int]]:
     """The rows of each of ``parts`` that is no child's, written at ``<path>_<n>.json`` as
     one JSON array of ``[i, row]`` (:meth:`JsonPart.lines_of`: from the result read whole
     as its structure was, else streamed again, a table at a time): by each
-    table's ``id``, its file and the most characters one of its rows can take. Past ``until``
+    table's path, its file and the most characters one of its rows can take. Past ``until``
     (``time.monotonic``), ``TimeoutError``."""
     first = parts[0]
     whole = first.backend is None  # its structure read whole: its rows too
     reader = _read_whole(text) if whole else jsonread.Streamed(text, first.lines, first.backend)
-    files: dict[int, tuple[str, int]] = {}
+    files: dict[tuple[str, ...], tuple[str, int]] = {}
     for n, part in enumerate(parts):
         if part.parent is None:
-            files[id(part)] = _written(f"{path}_{n}.json", part.lines_of(reader), until)
+            rows = itertools.starmap(part.record, part.lines_of(reader))
+            files[part.path] = _written(f"{path}_{n}.json", rows, until)
     return files
 
 
-def _written(file: str, lines: Iterable[tuple[Any, Any]], until: float | None) -> tuple[str, int]:
+#: A batch of rows this long (characters) has its longest row measured: DuckDB reads a row
+#: of the file in a buffer of the longest a row may be, one a thread.
+LONG_BATCH: Final = 1 << 20
+
+
+def _longest(batch: Sequence[Any], said: str) -> int:
+    """The most characters one of ``batch``'s rows (written together as ``said``) takes."""
+    return len(said) if len(said) < LONG_BATCH else max(len(_ENCODED(row)) for row in batch)
+
+
+def _written(file: str, lines: Iterable[dict[str, Any]], until: float | None) -> tuple[str, int]:
     longest = 0
     with open(file, "w", encoding="utf-8") as out:
         out.write("[")
         for n, batch in enumerate(itertools.batched(lines, BATCH_LINES)):
             said = _ENCODED(batch)[1:-1]
-            longest = max(longest, len(said))
+            longest = max(longest, _longest(batch, said))
             out.write(f",{said}" if n else said)
             if until is not None and time.monotonic() > until:
                 raise TimeoutError(LOAD_TOO_LONG)
@@ -2215,10 +2379,10 @@ class _Loaded:
 _HELD: LRU[bytes, list[_Loaded]] = LRU()
 
 
-def _loaded(db: Any, ref: str, text: Source) -> list[_Loaded]:
+def _loaded(db: Any, ref: str, text: Source, only: str | None = None) -> list[_Loaded]:
     """Every table ``text`` is, typed (:meth:`DuckDB._tables`: from :data:`TYPED`'s Parquet
-    when it has it), each the view ``t<n>`` of ``db``; ``views.BadPage`` for what is no
-    table (:func:`document`)."""
+    when it has it), each the view ``t<n>`` of ``db`` — ``only`` that one, by its name, when
+    given; ``views.BadPage`` for what is no table (:func:`document`)."""
     what = document(text) if isinstance(text, str) else None
     if what not in (None, MARKUP):
         raise views.BadPage(not_rows(ref, what))
@@ -2226,11 +2390,14 @@ def _loaded(db: Any, ref: str, text: Source) -> list[_Loaded]:
     path = os.path.join(ENGINE.folders[id(db)], "t")
     with _scoped():
         held = _held(text)
-        found = ENGINE._tables(db, path, text, time.monotonic() + LOAD_SECONDS)
+        wanted = None if only is None else {n for n, t in enumerate(table_names(text)) if t == only}
+        found = ENGINE._tables(db, path, text, time.monotonic() + LOAD_SECONDS, wanted)
     for n, (key, file) in enumerate(found):
-        db.execute(f"CREATE VIEW t{n} AS {_parquet(file)}")
         known = held[n] if held else _Loaded(key or TABLE, "", None, None, [])
-        out.append(dataclasses.replace(known, table=f"t{n}", file=file))
+        if file is not None:
+            db.execute(f"CREATE VIEW t{n} AS {_parquet(file)}")
+            known = dataclasses.replace(known, table=f"t{n}", file=file)
+        out.append(known)
     return out
 
 
@@ -2335,7 +2502,7 @@ def page_of(
     asked = _asked(table, columns, where, search, sort, group, sums)
     offset = _offset(cursor, asked)
     with ENGINE.opened() as db:
-        found = {t.name: t for t in _loaded(db, table, text)}
+        found = {t.name: t for t in _loaded(db, table, text, only=table)}
         if table not in found:
             raise views.BadPage(f"no table {table!r}: its tables are {', '.join(found)}")
         loaded = found[table]

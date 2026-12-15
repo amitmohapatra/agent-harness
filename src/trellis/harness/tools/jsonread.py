@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Callable, Iterable, Iterator
 from typing import Any, Final
 
@@ -322,12 +323,16 @@ def scanned(text: str) -> tuple[Obj | Arr | None, bool, Any] | None:
                 )
                 continue
             extra = "trailing garbage" in str(exc) or "Additional data" in str(exc)
-            if not extra or not text.lstrip().startswith("{"):
+            if not extra or not _OBJECT.match(text):
                 return None
             found = _lines(text)
             return None if found is None else (*found, backend)
         return root.found, False, backend
     return None  # pragma: no cover - the Python parser reads any whole number
+
+
+#: A text that starts with an object (its spaces left out, never copied).
+_OBJECT: Final = re.compile(r"\s*\{")
 
 
 def _lines(text: str) -> tuple[Arr, bool] | None:
