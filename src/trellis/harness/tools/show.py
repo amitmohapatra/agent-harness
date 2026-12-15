@@ -156,7 +156,9 @@ async def _show(args: dict[str, Any]) -> str:
     assert runtime is not None  # the bridge runs a tool inside a run
     refs = [str(r) for r in args.get("results") or ()]
     sources = {ref: await bound.source(runtime, ref) for ref in refs}
-    outlines = [shown.outline(ref, text) for ref, text in sources.items()]
+    outlines = [
+        shown.outline(ref, text, shown.base_of(runtime, ref)) for ref, text in sources.items()
+    ]
     made, catalog = await _made(runtime, args, outlines)
     made = await _skill_filled(runtime, args, made, sources)
     if made is None:

@@ -41,9 +41,40 @@ async def source(harness: Harness, tenant: str, run_id: str, ref: str) -> Source
     return await results.stored(harness, tenant, run_id, ref)
 
 
-def outline(ref: str, text: Source) -> Outline:
-    """The stored result's tables, each with its columns, row count and a sample."""
-    return query.outline_of(ref, text)
+def outline(ref: str, text: Source, base: str | None = None) -> Outline:
+    """The stored result's tables, each with its columns, row count and a sample — and, its
+    run having told the model its table by ``base``, each one's SQL name (``sql``:
+    ``query.sql_names``), the name the model uses for it."""
+    found = query.outline_of(ref, text)
+    if base is not None:
+        told = {name: sql for sql, name in query.sql_names(names(text), base).items()}
+        for table in found["tables"]:
+            if table["name"] in told:
+                table["sql"] = told[table["name"]]
+    return found
+
+
+def base_of(runtime: Any, ref: str) -> str | None:
+    """The name the run told the model the result ``ref``'s own table by (``query.tables``)."""
+    return query.tables(runtime).get(f"{results.PREFIX}/{ref}")
+
+
+async def told_base(harness: Harness, record: RunRecord, ident: str) -> str | None:
+    """:func:`base_of` the result run ``record`` keeps under ``ident`` (a ref, or the call a
+    cut event names): as the run tells it while it works here, else by the tool its handed-on
+    reference names; ``None``: not known."""
+    run_id = record.run_id
+    runtime = next(
+        (a.running[run_id] for a in harness.agents.values() if run_id in a.running), None
+    )
+    journal = await _journal(harness, record)
+    ref = ident if journal is None else journal.cut_refs.get(ident, ident)
+    if runtime is not None:
+        return base_of(runtime, ref)
+    path = f"{results.PREFIX}/{ref}"
+    held = None if journal is None else journal.result_refs.get(path) or journal.stored.get(path)
+    tool = None if held is None else held.tool
+    return None if tool is None else query.column_names([tool])[0]
 
 
 def names(text: Source) -> list[str]:
