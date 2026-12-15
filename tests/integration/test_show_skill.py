@@ -450,6 +450,21 @@ async def test_a_template_view_shown_again_after_an_action_runs_its_sources_agai
         {"orders": [{"id": n, "total": t} for n, t in enumerate(LIVE["EU"])]}))  # fmt: skip
 
 
+async def test_a_view_shown_again_takes_the_newest_call_of_a_source_that_names_no_args(
+    tmp_path: Path,
+) -> None:
+    """H14: a source names a tool and no arguments; the action calls it with others than the
+    first call had. Shown again, the view takes the newest call's result (the action's), not
+    an ambiguity a first ``show`` would refuse."""
+    LIVE["US"] = [1, 2, 3, 4, 5, 6, 7]
+    view = {**LIVE_VIEW, "sources": {"eu": {"tool": "live_sales"}},
+            "actions": {"refresh": {"tool": "live_sales", "args": {"region": "US"}}}}  # fmt: skip
+    first, again = await acted(tmp_path, view)
+    assert rendered(first)[0]["data"]["rows"]["total"] == 5
+    (after,) = rendered(again)
+    assert after["view_id"] == "board" and after["data"]["rows"]["total"] == 7
+
+
 async def test_a_template_view_whose_root_is_not_shown_after_an_action_is_a_warning(
     tmp_path: Path,
 ) -> None:

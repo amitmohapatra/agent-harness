@@ -54,21 +54,26 @@ _MORE: Final = "…["
 
 @dataclass
 class _Filling:
-    """One template being filled: its skill, its sources' texts by name, their stored refs."""
+    """One template being filled: its skill, its sources' texts by name, their stored refs;
+    ``newest``: made again after an action, a tool's source takes the newest matching call."""
 
     runtime: Runtime
     skill: str
+    newest: bool = False
     texts: dict[str, str] = field(default_factory=dict)
     refs: dict[str, str] = field(default_factory=dict)
 
 
-async def filled(runtime: Runtime, skill: str, view: Any) -> tuple[Any, dict[str, str]]:
+async def filled(
+    runtime: Runtime, skill: str, view: Any, *, newest: bool = False
+) -> tuple[Any, dict[str, str]]:
     """``view``, a template of ``skill``, with its sources found, its nodes kept or repeated
     and its text filled (``None``: its root's ``when`` did not hold), and each source's text
-    by its stored ref, for its bindings."""
+    by its stored ref, for its bindings. ``newest``: made again after an action — a tool's
+    source whose calls differ takes the newest (the action's), not an ambiguity to refuse."""
     if not isinstance(view, dict):
         return view, {}
-    made = _Filling(runtime, skill)
+    made = _Filling(runtime, skill, newest=newest)
     await _sources(made, view.get("sources", {}))
     if "repeat" in view:
         raise BadView(f"{_where('repeat', view, '')}: the root of a view is not repeated")
@@ -130,7 +135,8 @@ async def _of_tool(made: _Filling, source: dict[str, Any]) -> tuple[str, str]:
             raise BadView(_unmatched(made.runtime, tool, None, found, []))
         return "", await _every(made, found)
     matched = [c for c in found if args is None or _made_with(c[2], args)]
-    if len({c[0] if c[2] is None else _said(c[2]) for c in matched}) != 1:
+    alike = len({c[0] if c[2] is None else _said(c[2]) for c in matched}) == 1
+    if not (alike or (made.newest and matched)):
         raise BadView(_unmatched(made.runtime, tool, args, found, matched))
     return results.ref_of(matched[-1][0]), matched[-1][1]  # the same call made again: its newest
 

@@ -190,16 +190,22 @@ ROOT_NOT_SHOWN: Final = (
 
 
 async def _skill_filled(
-    runtime: Runtime, args: dict[str, Any], made: Any, sources: dict[str, Any]
+    runtime: Runtime,
+    args: dict[str, Any],
+    made: Any,
+    sources: dict[str, Any],
+    *,
+    newest: bool = False,
 ) -> Any:
     """A skill's template as it is shown (``tools.templated``: its sources, its derived
     results, its ``when`` checks and repeats, its text from SQL), each of its sources' text put
     in ``sources`` by its stored ref; ``None`` when its root is not shown. A UI service's view
-    as it is."""
+    as it is. ``newest``: made again after an action (``templated.filled``)."""
     template = args.get("template")
     if not template:
         return made
-    shown, found = await templated.filled(runtime, str(template).partition("/")[0], made)
+    skill = str(template).partition("/")[0]
+    shown, found = await templated.filled(runtime, skill, made, newest=newest)
     sources.update(found)
     return shown
 
@@ -306,7 +312,7 @@ async def _made_again(runtime: Runtime, template: str, view_id: str) -> None:
     sources: dict[str, Any] = {}
     try:
         made, catalog = await _made(runtime, args, [])
-        made = await _skill_filled(runtime, args, made, sources)
+        made = await _skill_filled(runtime, args, made, sources, newest=True)
         if made is None:
             raise ToolError(ROOT_NOT_SHOWN)
         if isinstance(made, dict) and "view" in made and "component" not in made:
