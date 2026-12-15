@@ -160,3 +160,34 @@ async def test_an_openai_agent_tools_kept_result_is_the_runs_to_query(harness: H
         if isinstance(i, dict) and i.get("type") == "function_call_output"
     ]
     assert str(told[-1]["output"]).splitlines() == ["n", "800"], told[-1]
+
+
+async def test_a_child_that_paused_hands_on_what_it_kept_before_its_pause(harness: Harness) -> None:
+    """A child's kept result stored by reference as its pause saved it (``Journal.stored``)
+    is its parent's too once the child goes on and ends."""
+
+    async def asker(input: str, agent: Runtime) -> str:
+        path = results.keep(TEXT)
+        assert path is not None
+        await agent.ask("Go on?")
+        return results.ref_of(path)
+
+    child = harness.wrap(asker, id="asker")
+
+    async def lead(input: str, agent: Runtime) -> str:
+        ref = str((await child.run(input, user=agent.user)).answer)
+        await _read_by(agent, ref)
+        return ref
+
+    parent = harness.wrap(lead, id="lead")
+    paused = await parent.run("go", user="ada", thread="t-1")
+    assert paused.status is RunStatus.PAUSED and paused.interrupt is not None
+    result = await parent.resume(
+        paused.interrupt.interrupt_id, "answer", answer="yes", reviewer="ada"
+    )
+    assert result.status is RunStatus.SUCCESS, result.error
+    assert seen["kept_by"] == TEXT and await _stored(harness, result.run_id, ref_of(TEXT)) == TEXT
+
+
+def ref_of(text: str) -> str:
+    return results.content_key("result", text)
