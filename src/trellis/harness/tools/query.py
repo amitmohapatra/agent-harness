@@ -705,6 +705,9 @@ def tables(runtime: Any) -> dict[str, str]:
     order = dict.fromkeys(
         [*journal.result_refs, *earlier, *getattr(journal, "stored", {}), *journal.results, *graph]
     )
+    viewed = getattr(journal, "source_only", None)  # a view's source alone: no table of a query
+    if viewed is not None:
+        order = {p: None for p in order if not viewed(p)}
     for n, path in enumerate(order, start=1):
         if path in named:
             found[path] = named[path]

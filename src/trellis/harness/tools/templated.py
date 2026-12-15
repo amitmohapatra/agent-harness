@@ -35,12 +35,15 @@ from typing import Any, Final
 from trellis.contracts import ToolError
 from trellis.harness.runtime import Runtime
 from trellis.harness.tools import query, results
+from trellis.harness.tools.bound import EMPTY
 from trellis.harness.views import BadView
 
 #: Where a skill keeps its SQL files.
 QUERIES: Final = "queries/"
 #: The keys a source may have.
-SOURCE_KEYS: Final = frozenset({"tool", "args", "all", "ref", "sql"})
+SOURCE_KEYS: Final = frozenset({"tool", "args", "all", "ref", "sql", "optional"})
+#: A tool's result that holds no rows, as a source reads it.
+_NONE: Final = frozenset({"", "[]", "{}", "null"})
 #: The keys of a node the harness reads and does not send.
 OWN_KEYS: Final = ("sources", "when", "repeat")
 _FILE: Final = re.compile(r"queries/[\w./-]+\.sql")
@@ -63,6 +66,9 @@ class _Filling:
     newest: bool = False
     texts: dict[str, str] = field(default_factory=dict)
     refs: dict[str, str] = field(default_factory=dict)
+    #: the sources with no rows (:data:`EMPTY`): an optional one not called yet, or a result
+    #: of none (``[]``, ``{}``, ``null``)
+    empty: set[str] = field(default_factory=set)
 
 
 async def filled(
@@ -79,7 +85,8 @@ async def filled(
     if "repeat" in view:
         raise BadView(f"{_where('repeat', view, '')}: the root of a view is not repeated")
     nodes = await _node(made, view, None, "")
-    return (nodes[0] if nodes else None), {made.refs[n]: made.texts[n] for n in made.refs}
+    texts = {made.refs[n]: made.texts[n] for n in made.refs if n not in made.empty}
+    return (nodes[0] if nodes else None), {**texts, **({EMPTY: EMPTY} if made.empty else {})}
 
 
 # --------------------------------------------------------------------------- sources
@@ -93,13 +100,40 @@ async def _sources(made: _Filling, given: Any) -> None:
         _source_checked(name, source)
         try:
             ref, text = await _source(made, source)
+            if text is not None and "tool" in source:
+                text = _as_source(str(source["tool"]), text)
         except BadView as exc:
             raise BadView(f"source {name}: {exc}") from exc
+        if text is None:  # no rows: what reads it reads none
+            made.empty.add(name)
+            made.refs[name], made.texts[name] = EMPTY, ""
+            continue
         if "sql" in source or source.get("all"):  # derived: kept as any large result is
             kept = results.keep(text, tool=name)
             assert kept is not None  # in a run
             ref = results.ref_of(kept)
         made.refs[name], made.texts[name] = ref, text
+
+
+def _as_source(tool: str, text: str) -> str | None:
+    """A tool's result as a source reads it: one that holds no rows none (``[]``, ``{}``,
+    ``null``); a list of plain values a table of one column, ``value``; one that is no table
+    (no JSON, CSV or rows: a text read as lines) :class:`BadView` naming the tool. What a
+    query reads of the result is not this: the model's tables are as they were."""
+    if text.strip() in _NONE:
+        return None
+    if query.rows_of(text)[0] != ["line"]:
+        return text
+    try:
+        held = json.loads(text)
+    except ValueError:
+        said = f"{tool}'s result is no table (no JSON, CSV or rows): {text[:60]!r}"
+        raise BadView(said) from None
+    if held in (None, [], {}):
+        return None
+    if isinstance(held, list) and not any(isinstance(v, dict | list) for v in held):
+        return json.dumps([{"value": v} for v in held])
+    return text
 
 
 def _source_checked(name: str, source: Any) -> None:
@@ -113,7 +147,7 @@ def _source_checked(name: str, source: Any) -> None:
         raise BadView(f"source {name}: unknown key {', '.join(unknown)}")
 
 
-async def _source(made: _Filling, source: dict[str, Any]) -> tuple[str, str]:
+async def _source(made: _Filling, source: dict[str, Any]) -> tuple[str, str | None]:
     """A source's stored ref (none yet for a derived one) and its text."""
     if "sql" in source:
         return "", await _derived(made, await _sql(made, source["sql"]), {}, ())
@@ -125,12 +159,15 @@ async def _source(made: _Filling, source: dict[str, Any]) -> tuple[str, str]:
     return await _of_tool(made, source)
 
 
-async def _of_tool(made: _Filling, source: dict[str, Any]) -> tuple[str, str]:
-    """A tool's source: the one call of it its ``args`` match, or every one (``all``)."""
+async def _of_tool(made: _Filling, source: dict[str, Any]) -> tuple[str, str | None]:
+    """A tool's source: the one call of it its ``args`` match, or every one (``all``); an
+    ``optional`` one with none yet: none (``None``), its tool being one of the run's."""
     tool, args = str(source.get("tool")), source.get("args")
     if source.get("all") and args is not None:
         raise BadView("args narrows a tool's calls, all takes every one: not both")
     found = _calls(made.runtime, tool)
+    if not found and source.get("optional") is True:
+        return "", _not_yet(made.runtime, tool)
     if source.get("all"):
         if not found:
             raise BadView(_unmatched(made.runtime, tool, None, found, []))
@@ -140,6 +177,48 @@ async def _of_tool(made: _Filling, source: dict[str, Any]) -> tuple[str, str]:
     if not (alike or (made.newest and matched)):
         raise BadView(_unmatched(made.runtime, tool, args, found, matched))
     return results.ref_of(matched[-1][0]), matched[-1][1]  # the same call made again: its newest
+
+
+async def source_tools(runtime: Runtime) -> frozenset[str]:
+    """The tools a view template of the agent's pinned skills (``<skill>/views/*.json``:
+    ``show.TEMPLATES``) names in a source (``{tool}``, with ``args`` or ``all``), at any node:
+    their results are what a view reads, kept whatever their size (``results.keep_source``).
+    Read once a run; a template that is not JSON names none."""
+    if runtime.source_tools is not None:
+        return runtime.source_tools
+    found: set[str] = set()
+    skills = runtime.agent.skills
+    for name in await skills.pinned() if skills is not None else ():
+        assert skills is not None
+        try:
+            files = (await skills.document(name)).files
+            for path in (f for f in files if f.startswith("views/") and f.endswith(".json")):
+                found |= _sourced(json.loads(await skills.read_file(name, path)))
+        except (ToolError, ValueError, RecursionError):
+            continue  # a skill its source no longer serves, a template that is not JSON
+    runtime.source_tools = frozenset(found)
+    return runtime.source_tools
+
+
+def _sourced(node: Any) -> set[str]:
+    """Every tool ``node``'s sources name, its children's too."""
+    if isinstance(node, list):
+        return {t for n in node for t in _sourced(n)}
+    if not isinstance(node, dict):
+        return set()
+    given = node.get("sources")
+    named = {
+        s["tool"]
+        for s in (given.values() if isinstance(given, dict) else ())
+        if isinstance(s, dict) and isinstance(s.get("tool"), str)
+    }
+    return named | {t for v in node.values() for t in _sourced(v)}
+
+
+def _not_yet(runtime: Runtime, tool: str) -> None:
+    """An optional source's tool, not called yet: one of the run's, else :class:`BadView`."""
+    if tool not in runtime.tool_set():
+        raise BadView(f"no tool {tool} in this run: an optional source names one of its tools")
 
 
 def calls(runtime: Runtime) -> list[tuple[str, str, str | None, dict[str, Any] | None]]:
@@ -152,8 +231,9 @@ def calls(runtime: Runtime) -> list[tuple[str, str, str | None, dict[str, Any] |
     refs = runtime.replay.journal.result_refs
     named = getattr(runtime, "kept_from", None) or {}
     saved = query.saved(runtime)
+    viewed = [p for p in saved if runtime.replay.journal.source_only(p)]  # no table: a view's
     found = []
-    for path in query.tables(runtime):
+    for path in [*query.tables(runtime), *viewed]:
         if not path.startswith(f"{results.PREFIX}/"):
             continue  # a file of a graph's own, which no ref names
         if path in made:
@@ -263,13 +343,21 @@ async def _sql(made: _Filling, given: Any) -> str:
 
 async def _answer(made: _Filling, sql: str, params: Any = ()) -> list[list[str]]:
     """``sql``'s rows (its first :data:`~trellis.harness.tools.query.ROWS`), its header first,
-    each value as an answer writes it, run as ``query_result`` runs the model's."""
+    each value as an answer writes it, run as ``query_result`` runs the model's — no rows, no
+    header, where it reads a source with no rows (:func:`_over_empty`)."""
     _limited(sql)
+    if _over_empty(made, sql):
+        return [[]]
     found = _ran(await query.run(None, sql, params, past=made.texts))
     lines = list(csv.reader(io.StringIO(found)))
     if lines and lines[-1] and lines[-1][0].startswith(_MORE):
         raise BadView(f"more than {query.ROWS} rows: aggregate, or LIMIT them")
     return lines
+
+
+def _over_empty(made: _Filling, sql: str) -> bool:
+    """Whether ``sql`` reads a source with no rows (:attr:`_Filling.empty`)."""
+    return any(re.search(rf"\b{re.escape(n)}\b", sql, re.IGNORECASE) for n in made.empty)
 
 
 def _ran(found: Any) -> Any:
@@ -396,6 +484,12 @@ async def _text(made: _Filling, value: Any, row: Mapping[str, str] | None) -> An
     parts, end = [], 0
     for match in _SQL.finditer(value):
         sql, params = _rowed(await _sql(made, match.group(1)), row)
+        if _over_empty(made, sql):  # a source with no rows: null, or nothing in a longer text
+            if match.span() == (0, len(value)):
+                return None
+            parts.append(_ROW.sub(lambda m: _value(m, row), value[end : match.start()]))
+            end = match.end()
+            continue
         _, *rows = await _answer(made, sql, params)
         if not rows or not rows[0]:
             raise BadView("the query returned no row")

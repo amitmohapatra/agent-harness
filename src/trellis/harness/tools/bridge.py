@@ -82,7 +82,7 @@ from trellis.harness.journal import OUTCOME, RECORD, Made, call_key, content_key
 from trellis.harness.runtime import Paused, Runtime, current, reason_of
 from trellis.harness.telemetry import failed, metrics, shell_ended, tool_span
 from trellis.harness.telemetry import output as span_output
-from trellis.harness.tools import actions, bound, tool_view
+from trellis.harness.tools import actions, bound, results, templated, tool_view
 from trellis.harness.tools.base import (
     META,
     META_TRUNCATED,
@@ -1078,6 +1078,9 @@ async def _record(
         runtime.replay.wrote()
     if outcome.status in (ToolStatus.OK, ToolStatus.TIMEOUT):
         runtime.replay.record_call(key, journal_record(outcome), tool=call.tool, stepped=True)
+    if outcome.status is ToolStatus.OK and call.tool in await templated.source_tools(runtime):
+        # a view's source, whatever its size: the model reads it as it does without
+        results.keep_source(text_of(outcome.output), (call.tool, dict(call.args)))
     else:
         runtime.replay.fail(key)  # its stream id taken: the call made again has its own
         if decision.risk != "read":

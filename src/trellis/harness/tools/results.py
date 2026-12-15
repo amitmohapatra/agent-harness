@@ -312,12 +312,28 @@ def keep(text: str, *, tool: str | None = None) -> str | None:
         return None
     path = f"{PREFIX}/{content_key('result', text)}"
     runtime.replay.journal.results[path] = text
+    runtime.replay.journal.own_result(path)  # a table of the run's now, if a source's before
     query.on_disk(path, text, runtime)  # a file where a CLI's own tools open it, if one has
     if tool is not None and getattr(runtime, "kept_from", None) is not None:
         runtime.kept_from.setdefault(path, tool)
     if getattr(runtime, "kept_at", None) is not None:
         runtime.kept_at.setdefault(path, snapshots.now())  # when it was fetched
     return path
+
+
+def keep_source(text: str, call: tuple[str, dict[str, Any]]) -> None:
+    """``text``, a small result of ``call`` (its tool, its arguments), kept only as a view's
+    source (``Journal.keep_source``): read by a skill's view, a binding and the calls route as
+    a result :func:`keep` kept is, never a table a query names; what the model reads is the
+    text, as without it."""
+    runtime = current()
+    if runtime is None:
+        return
+    path = f"{PREFIX}/{content_key('result', text)}"
+    runtime.replay.journal.keep_source(path, text)
+    of_call(path, call)
+    if getattr(runtime, "kept_at", None) is not None:
+        runtime.kept_at.setdefault(path, snapshots.now())
 
 
 def of_call(path: str | None, call: tuple[str, dict[str, Any]] | None) -> str | None:

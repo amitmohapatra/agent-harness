@@ -647,6 +647,17 @@ runs, the filled arguments checked against its schema. A later turn's model
 reads the turn as the conversation keeps it: `Action <name> on view <id>: <tool> <args>`, and the
 call's output.
 
+A template's sources name tools (`{"tool": t}`, with `args` or `all`): a result of a tool any
+template of the agent's skills names is kept for them whatever its size, a small one only as a
+source — the model reads it whole as before and no query names it as a table — and handed on
+with the run, past a pause or its end, as a large result is. A source marked `"optional": true`
+whose tool was not called yet (a level the user has not picked) has no rows: a binding to it
+gets an empty page, a `{{ sql: ... }}` over it is `null` (nothing inside a longer text), and a
+node whose `when` reads it is not shown (`"when": "SELECT 1 FROM stores LIMIT 1"`: shown once
+`stores` has a row). A result that holds none (`[]`, `{}`, `null`) is read so too. An optional
+source naming no tool of the run is an error naming it; one not marked optional still fails
+until its tool was called.
+
 A service whose views are in a format of its own (A2UI, or any other) answers `/compose` with
 an **opaque view**, `{"view": <its payload>, "bind": {"/json/pointer": Binding}, "actions"?:
 {...}}` (no `component`): no catalog is read for it, and its bindings name places in the payload

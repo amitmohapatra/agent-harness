@@ -366,6 +366,10 @@ class ResultRef(BaseModel):
     ref: str | None = None
     size: int | None = None
     parts: list[ArtifactRef] = Field(default_factory=list)
+    #: a small result kept only as a skill view's source (``tools.results.keep_source``): read
+    #: by a view, a binding and the calls route, never a table a query names
+    #: (``tools.query.tables``) — what the model reads is as without it
+    source_only: bool = False
 
 
 class ResultPartError(HarnessError):
@@ -672,6 +676,9 @@ class Journal(BaseModel):
     _segments: tuple[PayloadRef, ...] = PrivateAttr(default=())
     #: what the run keeps of its steps past its end, in this process only (:class:`Seen`)
     _seen: Seen | None = PrivateAttr(default=None)
+    #: the run's own results kept only as a view's source (``ResultRef.source_only``) not
+    #: stored yet: stored as the run saves, whatever their size (:meth:`store_results`)
+    _source_only: set[str] = PrivateAttr(default_factory=set)
     _saved: dict[str, Any] | None = PrivateAttr(default=None)
     #: the segments and journal of the last whole save while a spending save's segment
     #: follows them (:meth:`save_spending`), which the next spending save replaces
@@ -727,6 +734,27 @@ class Journal(BaseModel):
         dumped["results"] = {p: t for p, t in self.results.items() if p not in self.stored}
         return dumped
 
+    def source_only(self, path: str) -> bool:
+        """Whether the result at ``path`` is kept only as a view's source
+        (``ResultRef.source_only``): the run's own, or one handed on."""
+        held = self.stored.get(path) or self.result_refs.get(path)
+        return path in self._source_only or (held is not None and held.source_only)
+
+    def keep_source(self, path: str, text: str) -> None:
+        """``text`` kept at ``path`` only as a view's source (:meth:`source_only`), unless the
+        run keeps it as a result of its own already."""
+        if path not in self.results:
+            self.results[path] = text
+            self._source_only.add(path)
+
+    def own_result(self, path: str) -> None:
+        """The result at ``path`` kept as a result of the run's own (a table it names): no
+        longer only a view's source."""
+        self._source_only.discard(path)
+        for kept in (self.stored, self.result_refs):  # its own, or an earlier turn's
+            if (held := kept.get(path)) is not None and held.source_only:
+                kept[path] = held.model_copy(update={"source_only": False})
+
     def asked_again(self, key: str | None) -> None:
         """A person was asked about the call ``key`` (``None``: a call that is none of
         :attr:`repeats`): the next call of it is decided as any call is."""
@@ -778,16 +806,19 @@ class Journal(BaseModel):
     async def store_results(
         self, artifacts: RunArtifacts, run_id: str, *, worker_id: str | None, tenant: str
     ) -> None:
-        """Each result of :data:`STORED_CHARS` or more not stored yet, stored by reference
+        """Each result of :data:`STORED_CHARS` or more not stored yet, and each kept only as a
+        view's source whatever its size (``ResultRef.source_only``), stored by reference
         (:attr:`stored`); one the store does not take stays in the journal whole, as before,
         and the log says so."""
         for path, text in list(self.results.items()):
-            if path in self.stored or len(text) < STORED_CHARS:
+            source = path in self._source_only
+            if path in self.stored or (len(text) < STORED_CHARS and not source):
                 continue
             try:
-                self.stored[path] = await stored_result(
+                stored = await stored_result(
                     artifacts, run_id, path, text, worker_id=worker_id, tenant=tenant
                 )
+                self.stored[path] = stored.model_copy(update={"source_only": source})
             except Exception as exc:
                 log.warning(
                     "run %s: the result %s is kept in the journal whole, not by reference: %s: %s",

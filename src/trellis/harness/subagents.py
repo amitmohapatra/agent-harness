@@ -314,6 +314,8 @@ def _kept_up(parent: Journal, child: Journal) -> None:
     answered with, through the one resolver every reader uses (``tools.query.saved``,
     ``tools.results.stored``) and in its sandbox (``SandboxSource.with_results``)."""
     for path, text in child.results.items():
+        if child.source_only(path):  # a view's source alone, as it was the child's
+            parent.keep_source(path, text)
         parent.results.setdefault(path, text)
     for path, ref in child.stored.items():
         parent.stored.setdefault(path, ref)

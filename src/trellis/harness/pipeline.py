@@ -924,7 +924,7 @@ async def _handed(
         refs.pop(path, None)
         refs[path] = ref.model_copy(
             update={
-                "tool": tools.get(path),
+                "tool": calls[path][0] if ref.source_only and path in calls else tools.get(path),
                 "args": calls.get(path, ("", None))[1],
                 "fetched_at": fetched.get(path),
             }
@@ -932,12 +932,14 @@ async def _handed(
     for (path, _), artifact in zip(own, stored, strict=True):
         if artifact is not None:
             refs.pop(path, None)  # the newest: last
+            viewed = journal.source_only(path)  # named by its call alone: no table's name
             refs[path] = ResultRef(
                 run_id=identity.run_id,
                 artifact=artifact,
-                tool=tools.get(path),
+                tool=calls[path][0] if viewed and path in calls else tools.get(path),
                 args=calls.get(path, ("", None))[1],
                 fetched_at=fetched.get(path),
+                source_only=viewed,
             )
     newest: list[tuple[str, ResultRef]] = []
     size = 0

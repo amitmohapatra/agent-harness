@@ -77,6 +77,10 @@ _FIELDS: Final[dict[str, tuple[Any, str]]] = {
 }
 
 
+#: The ref a binding to a skill view's source with no rows takes (``templated.EMPTY``).
+EMPTY: Final = "trellis/empty"
+
+
 def bindings(bind: Any) -> dict[str, views.Binding]:
     """A view's bindings, each an object of :data:`BINDING_KEYS` only, each of the right
     type: :class:`~trellis.harness.views.BadView` naming the first that is not."""
@@ -187,6 +191,11 @@ async def filled(
     said = []
     for prop, binding in bind.items():
         ref, table = binding.get("ref"), binding.get("table")
+        if _empty(binding, sources):
+            data[prop] = {"columns": list(binding.get("columns") or []), "rows": [], "total": 0,
+                          "next": None}  # fmt: skip
+            said.append(f"{prop}: no rows yet")
+            continue
         if ref not in sources:
             sources[ref] = await source(runtime, str(ref))
         text = sources[ref]
@@ -201,6 +210,11 @@ async def filled(
             at[key] = page["rows"]
         said.append(f"{prop}: {table} of {ref}, {page['total']} rows")
     return said
+
+
+def _empty(binding: views.Binding, sources: dict[str, Any]) -> bool:
+    """Whether ``binding`` names a skill view's source with no rows (:data:`EMPTY`)."""
+    return binding.get("ref") == EMPTY and sources.get(EMPTY) == EMPTY
 
 
 async def _page(prop: str, binding: views.Binding, text: Any) -> views.TablePage:

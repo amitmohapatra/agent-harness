@@ -591,8 +591,7 @@ async def test_a_view_made_again_finds_a_result_a_deep_agent_with_its_own_checkp
 
 async def test_a_carried_state_without_its_calls_still_loads(tmp_path: Path) -> None:
     """What a conversation carries, kept before its calls were (no
-    ``pipeline.CARRIED_CALLS``): the later turn loads it, and its view is said not made
-    again, as before — no error."""
+    ``pipeline.CARRIED_CALLS``): the later turn loads it, no error."""
     from trellis.harness import pipeline
 
     def without_calls(root: Path) -> None:
@@ -604,10 +603,14 @@ async def test_a_carried_state_without_its_calls_still_loads(tmp_path: Path) -> 
             assert state.pop(pipeline.CARRIED_CALLS), state
             turn.write_text(json.dumps(state))
 
+    from tests.integration.test_show_skill import rendered
+
     _, again = await _turn_then_action_elsewhere(tmp_path, "deepagents", without_calls)
     assert again[-1]["type"] == "RUN_FINISHED", again[-1]
-    warned = [str(e.get("value")) for e in again if e.get("name") == "warning"]
-    assert any("not shown again" in w for w in warned), warned
+    # the source's result is kept for the view by the harness too (``results.keep_source``),
+    # handed on by reference with its call: shown again without the carried calls
+    (after,) = rendered(again)
+    assert after["data"]["rows"]["total"] == len(ORDERS)
 
 
 async def test_carried_calls_past_the_bound_are_said_as_any_carried_state_is(
