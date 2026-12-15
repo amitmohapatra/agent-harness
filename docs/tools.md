@@ -413,7 +413,17 @@ most 4,000 tokens (samples left out first, then columns, then tables; `truncated
 first, and anything unknown is a `views.BadPage` naming it. A kept result is read back by its
 content name (`results.ref_of(path)`, `results.stored(runtime, ref)`).
 
-Not yet: a result is still kept whole in the journal (not by reference), and the whole text is
+A kept result of 80,000 characters or more is stored by reference as the run saves
+(`Journal.save`): its text zstd-compressed, in parts of at most 50 MiB (agent-runs'
+`MAX_ARTIFACT_BYTES`), each an artifact of the run store (GCS or disk, as agent-runs is set up);
+the journal keeps its `ResultRef` (`ref`, `size`, `parts`), never its text, and any worker reads
+it back from its parts. A part missing or not as stored is a `ResultPartError` naming the result
+and the part. If the store does not take it, it stays in the journal whole, as before, and the
+log says so. `results.stored(harness, tenant, run_id, ref)` reads a run's result for a reader
+with no run of its own. While the run works in this process, it is read as the run keeps it
+now; otherwise from the run's saved journal.
+
+Not yet: per-table Parquet parts and the outline are not stored beside it, and the whole text is
 read as one JSON value: 10 MB of nested JSON (measured: 6.6 s to flatten and type, about 700 MB
 peak) loads; 30 MB fails DuckDB's 512 MiB memory limit (`query.DB_BYTES`).
 
