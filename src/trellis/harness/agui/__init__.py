@@ -487,10 +487,10 @@ class _Surface:
         return record
 
     async def stored(self, request: Request, run_id: str, ref: str) -> Source:
-        """The result the user's own run stored as ``ref`` (``shown.source``): 404 for anyone
-        else's run, or a ref it did not store."""
+        """The result the user's own run kept under ``ref``, a stored ref or the call its cut
+        event names (``shown.kept``): 404 for anyone else's run, or one it kept nothing of."""
         record = await self._own_run(request, run_id)
-        text = await shown.source(self.agent.harness, record.tenant_id, run_id, ref)
+        text = await shown.kept(self.agent.harness, record, ref)
         if text is None:
             raise HTTPException(404, f"no result {ref} of run {run_id}")
         return text

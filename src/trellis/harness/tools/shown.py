@@ -109,11 +109,40 @@ async def whole(harness: Harness, record: RunRecord, ident: str) -> str | None:
     its record kept it past its end (``trail.py``). Both of those mask credentials, as the
     record does; a result past the record's budget, or of a run paused on another worker, is
     not kept anywhere. ``None``: none."""
-    journal = await _journal(harness, record)
-    ref = ident if journal is None else journal.cut_refs.get(ident, ident)
-    found = await source(harness, record.tenant_id, record.run_id, ref)
+    journal, found = await _located(harness, record, ident)
     if isinstance(found, str):
         return found
+    return await _unstored(harness, record, journal, ident)
+
+
+async def kept(harness: Harness, record: RunRecord, ident: str) -> Source | None:
+    """The result run ``record`` kept under ``ident`` — a stored ref, or the call a cut
+    ``TOOL_CALL_RESULT`` names (:func:`whole`'s one mapping, whichever engine kept it, at its
+    own limit) — whose tables a screen pages; past the keep limit, one its framework kept
+    itself (Deep Agents, in the graph's state) as :func:`whole` finds it. ``None`` for none,
+    or for a result the model read whole: nothing was kept of it."""
+    journal, found = await _located(harness, record, ident)
+    if found is not None:
+        return found
+    text = await _unstored(harness, record, journal, ident)
+    return None if text is None or results.fits(text, results.MAX_CHARS) else text
+
+
+async def _located(
+    harness: Harness, record: RunRecord, ident: str
+) -> tuple[Journal | None, Source | None]:
+    """Run ``record``'s journal, and the result it stored by reference under ``ident`` (a ref,
+    or a call by the content name ``Journal.cut_refs`` gives it)."""
+    journal = await _journal(harness, record)
+    ref = ident if journal is None else journal.cut_refs.get(ident, ident)
+    return journal, await source(harness, record.tenant_id, record.run_id, ref)
+
+
+async def _unstored(
+    harness: Harness, record: RunRecord, journal: Journal | None, ident: str
+) -> str | None:
+    """Call ``ident``'s whole result where it is not stored by reference: as the run holds it
+    while it works here, else as its record kept it."""
     held = journal.seen_so_far.shown if journal is not None else {}
     if ident in held:
         return await off_loop(lambda: _masked(held[ident]))

@@ -251,3 +251,29 @@ async def test_a_cut_result_kept_by_reference_is_served_from_the_store_past_the_
         whole = await shown.whole(elsewhere, record, call)  # type: ignore[arg-type]
         assert whole is not None and json.loads(whole) == LEDGER
     await harness.aclose()
+
+
+@tool(side_effects="read")
+def note() -> str:
+    """The quarter's note."""
+    return "the quarter went well " * 200  # past the preview, read whole: no table
+
+
+async def test_a_kept_results_tables_and_pages_are_read_by_the_call_its_event_names() -> None:
+    harness = Harness(config=Settings())
+    model = PlannedChat([("ledger", {}), ("note", {})])
+    agent = harness.wrap(ReAct("You read ledgers.", model, tools=[ledger, note]), id="books")
+    async with _served(harness, agent) as http:
+        run_id, events = await _ran(http)
+        kept, read = [
+            e["metadata"]["trellis"]["result"] for e in events if e["type"] == "TOOL_CALL_RESULT"
+        ]
+        route = f"{PATH}/runs/{run_id}/results"
+        (table,) = (await http.get(f"{route}/{kept}/tables")).json()["tables"]
+        assert table["rows"] == len(LEDGER)
+        page = await http.get(f"{route}/{kept}/tables/{table['name']}", params={"limit": "2"})
+        assert page.json()["rows"] == [[0, "q" * 80], [1, "q" * 80]]
+        # read whole by the model, no table: nothing kept to page, the 404 names it
+        refused = await http.get(f"{route}/{read}/tables")
+        assert refused.status_code == 404 and read in refused.json()["detail"]
+    await harness.aclose()

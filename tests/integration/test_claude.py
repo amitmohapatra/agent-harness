@@ -1701,6 +1701,26 @@ async def test_a_team_servers_result_past_claudes_own_limit_is_kept_as_it_is(
     assert done.answer == f"READ:{band}" and kept == [band]
 
 
+async def test_a_team_servers_result_kept_at_claudes_limit_is_paged_by_its_call(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Kept in the 50,000-80,000 band (the model reads what Claude Code gives it): the screen
+    pages it by the call its cut event names (``shown.kept``), as any kept result."""
+    from trellis.harness.events import RESULT
+    from trellis.harness.tools import shown
+
+    band = TEAM_ROWS[:60_000]
+    erp = create_sdk_mcp_server("erp", tools=[_team_band])
+    script = [{"tool": "band", "server": "erp", "args": {}}, {"text": "done"}]
+    target = options(tmp_path, script, mcp_servers={"erp": erp})
+    agent = declaring(harness, **{"mcp__erp__band": "read"}).wrap(target, id="team-band-call")
+    events = [e async for e in agent.stream("go", user="u1", thread="t1")]
+    (event,) = [e for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
+    record = await harness.runs.get(events[-1].run_id, tenant=await harness._tenant())
+    assert record is not None
+    assert await shown.kept(harness, record, event.data[RESULT]) == band
+
+
 @pytest.mark.parametrize("large", [True, False])
 async def test_a_team_servers_large_result_is_kept_and_the_model_reads_the_stub(
     harness: Harness, tmp_path: Path, large: bool

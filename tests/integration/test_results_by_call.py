@@ -1,0 +1,138 @@
+"""The screen's one handle on a large result is the call its cut ``TOOL_CALL_RESULT`` names
+(``metadata.trellis.result``): the tables and page routes take it as the expand route does,
+whichever engine kept the result, at whatever limit (``shown.kept``) — and a later reader of
+the run's record finds the reference its step was kept under."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Final
+
+import pytest
+
+from tests.support.adapters import BUILDERS
+from tests.support.arm import arm
+from tests.support.models import ScriptedChat
+from tests.support.planned import Call
+from trellis import Harness, ReAct, tool
+from trellis.contracts import RunEventType
+from trellis.harness import trail
+from trellis.harness.automatic import JournalBackend
+from trellis.harness.events import RESULT
+from trellis.harness.journal import content_key
+from trellis.harness.tools import results, shown
+
+#: 3,000 rows as a JSON array: about 190,000 characters, past every engine's keep limit.
+ROWS: Final = [{"sku": f"S{n:05d}", "units": n % 97, "note": "y" * 30} for n in range(3000)]
+WHOLE: Final = json.dumps(ROWS)
+#: About 60,000 characters: past Kimi's own cut (50,000) and Claude Code's, under the harness's
+#: 80,000 — kept by the engine's converter at its own limit, the model reading a stub there.
+BAND: Final = json.dumps(ROWS[:900])
+
+
+@tool(side_effects="read")
+def stock() -> str:
+    """Every SKU's units, as JSON."""
+    return WHOLE
+
+
+@tool(side_effects="read")
+def some_stock() -> str:
+    """Nine hundred SKUs' units, as JSON."""
+    return BAND
+
+
+@tool(side_effects="read")
+def one_sku() -> str:
+    """One SKU's units."""
+    return json.dumps(ROWS[:1])
+
+
+async def _ran(
+    harness: Harness, framework: str, tools: list[Any], plan: list[Call], tmp: Path
+) -> tuple[list[Any], Any]:
+    """A turn of a conversation, as a chat surface runs it (its large results stay stored by
+    reference past its end), and its result events and record."""
+    target, own = await BUILDERS[framework](harness, tools, tmp, plan)
+    agent = arm(harness.wrap(target, id=f"by-call-{framework}"), own)
+    events = [e async for e in agent.stream("x", user="u", thread="t1")]
+    assert events[-1].outcome is not None and events[-1].outcome.value == "success", events[-1]
+    ended = [e for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
+    record = await harness.runs.get(events[-1].run_id, tenant=await harness._tenant())
+    assert record is not None
+    return ended, record
+
+
+@pytest.mark.parametrize(
+    ("framework", "name", "text"),
+    [
+        ("react", "stock", WHOLE),
+        ("middleware", "stock", WHOLE),
+        ("openai_agents", "stock", WHOLE),
+        ("claude_agent_sdk", "stock", WHOLE),
+        ("kimi", "stock", WHOLE),
+        ("kimi", "some_stock", BAND),  # its MCP server's own limit (``server.most``)
+    ],
+    ids=["react", "middleware", "openai_agents", "claude_agent_sdk", "kimi", "kimi-band"],
+)
+async def test_a_kept_results_tables_are_paged_by_the_call_its_event_names(
+    harness: Harness, framework: str, name: str, text: str, tmp_path: Path
+) -> None:
+    given = stock if name == "stock" else some_stock
+    ended, record = await _ran(harness, framework, [given], [(name, {})], tmp_path)
+    (event,) = ended
+    call = event.data[RESULT]
+    assert call == event.tool_call_id
+    held = await shown.kept(harness, record, call)
+    assert held == text
+    (table,) = shown.outline(call, held)["tables"]
+    page = shown.page(held, table["name"], limit=2)
+    assert page["total"] == len(json.loads(text)) and page["rows"][0][0] == "S00000"
+    # the run's record: the step names its call and the reference it was kept under
+    saved = await trail.read(harness.runs.artifacts, record)
+    assert saved is not None
+    (step,) = [s for s in saved["steps"] if s.get("call_id") == call]
+    assert step["artifacts"] == [content_key("result", text)]
+
+
+async def test_a_small_results_call_names_no_tables(harness: Harness, tmp_path: Path) -> None:
+    ended, record = await _ran(harness, "react", [one_sku], [("one_sku", {})], tmp_path)
+    (event,) = ended
+    assert RESULT not in event.data
+    assert await shown.kept(harness, record, event.tool_call_id) is None
+
+
+async def test_a_result_read_whole_past_the_preview_is_no_table_of_the_call(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Past the stream's preview (its event names the call, the expand route serves it) but
+    read whole by the model, and no table (a table of rows read whole is kept too, for
+    ``query_result``: ``results.tabled``): nothing kept, no tables offered."""
+    middle = "the quarter went well " * 500
+    assert results.fits(middle, results.MAX_CHARS)
+
+    @tool(side_effects="read")
+    def hundred() -> str:
+        """The quarter's summary."""
+        return middle
+
+    ended, record = await _ran(harness, "react", [hundred], [("hundred", {})], tmp_path)
+    (event,) = ended
+    assert await shown.whole(harness, record, event.data[RESULT]) == middle
+    assert await shown.kept(harness, record, event.data[RESULT]) is None
+
+
+async def test_a_result_deep_agents_saved_itself_is_paged_by_its_call(harness: Harness) -> None:
+    """``ReAct`` given a backend: Deep Agents saves the result in the graph's state, the harness
+    keeps no copy; the screen pages it by the call all the same."""
+    model = ScriptedChat([("stock", {}), "done"])
+    target = ReAct(system_prompt="s", model=model, backend=JournalBackend())
+    agent = arm(harness.wrap(target, id="by-call-deep"), [stock])
+    events = [e async for e in agent.stream("x", user="u", thread="t1")]
+    (event,) = [e for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
+    record = await harness.runs.get(events[-1].run_id, tenant=await harness._tenant())
+    assert record is not None
+    held = await shown.kept(harness, record, event.data[RESULT])
+    assert held == WHOLE
+    assert shown.page(held, "result", limit=1)["total"] == len(ROWS)

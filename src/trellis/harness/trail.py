@@ -120,6 +120,7 @@ def record_of(
         output = seen.whole.get(id(outcome), outcome.output)
         if id(output) in named:  # its event's preview was cut: the call it named
             step["call_id"] = named[id(output)]
+            step["artifacts"] += _kept_as(journal, step["call_id"])
         result, step["size"] = _result(output, budget - size)
         own = json.dumps(step, default=str)
         steps_size += len(own)
@@ -143,6 +144,14 @@ def record_of(
     rest["files"] = _files(journal, str(facts.get("conversation", run_id)), run_id, made)
     head, tail = json.dumps(said, default=str), json.dumps(rest, default=str)
     return f'{head[:-1]}, "offered": {facts.get("offered", "[]")}, {tail[1:]}'.encode()
+
+
+def _kept_as(journal: Journal, call_id: str) -> list[str]:
+    """The content name call ``call_id``'s whole result is kept under (``Journal.cut_refs``),
+    when the run kept it — by any engine, at its own limit: a later reader pages it by that."""
+    ref = journal.cut_refs.get(call_id)
+    kept = {p.rsplit("/", 1)[-1] for p in (*journal.results, *journal.stored)}
+    return [ref] if ref in kept else []
 
 
 def steps_of(journal: Journal, seen: Seen | None = None) -> list[tuple[ToolCall, ToolOutcome]]:
