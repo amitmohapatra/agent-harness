@@ -368,3 +368,35 @@ async def test_a_view_of_a_deep_agents_result_is_paged_by_its_name_after_the_run
     assert str(ended[-1].data["output"]).startswith("charted 50 rows")
     held = await shown.kept(harness, record, "call_1_0")
     assert held is not None and json.loads(str(held)) == ORDERS
+
+
+# --------------------------------------------------------------------------- engines that check first
+@pytest.mark.parametrize("framework", ["claude_agent_sdk", "react"])
+async def test_a_reference_inside_an_object_payload_is_accepted_on_every_engine(
+    harness: Harness, framework: str, tmp_path: Path
+) -> None:
+    reference = {ROWS_KEY: {"ref": content_key("result", json.dumps(ORDERS)), "table": "result"}}
+    plan: list[Call] = [("list_orders", {}), ("chart", {"spec": {"rows": reference}})]
+    ended, _ = await _ran(harness, framework, [list_orders, chart], plan, tmp_path)
+    assert str(ended[-1].data["output"]).startswith("charted 50 rows"), ended[-1].data
+
+
+async def test_claudes_own_check_refuses_a_reference_where_the_schema_says_array(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Claude's SDK checks a harness tool's arguments against its schema before the harness
+    sees the call: a reference where the tool types ``array`` is refused there (the limit
+    docs/tools.md states). The call is not run behind the model's back, and the run says why."""
+    reference = {ROWS_KEY: {"ref": content_key("result", json.dumps(ORDERS)), "table": "result"}}
+    plan: list[Call] = [("list_orders", {}), ("table_rows", {"rows": reference})]
+    target, own = await BUILDERS["claude_agent_sdk"](
+        harness, [list_orders, table_rows], tmp_path, plan
+    )
+    agent = arm(harness.wrap(target, id="claude-typed"), own)
+    events = [e async for e in agent.stream("x", user="u", thread="t1")]
+    outputs = [str(e.data.get("output")) for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
+    assert not any(o.startswith("charted") for o in outputs), outputs  # never run unseen
+    warned = [
+        e.data for e in events if e.type is RunEventType.CUSTOM and e.data.get("name") == "warning"
+    ]
+    assert any("data reference" in str(w.get("message")) for w in warned), warned

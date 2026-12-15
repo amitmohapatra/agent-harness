@@ -652,7 +652,15 @@ never holds:
   (`{"tool_call_id", "bind": {pointer: Binding}, "data": {pointer: {columns, total, next}}}`)
   says where each reference stood and how to page the rest. The model's own request keeps its
   reference. A bad one refuses the call, naming it; the tool is not run. A tool's description
-  (or a skill) tells the model it may write one.
+  (or a skill) tells the model it may write one. A reference is accepted wherever the tool's
+  schema allows an object at that place — a UI tool that takes its payload as an object (an A2UI
+  message list, any nested payload) holds it inside — and the arguments are checked against the
+  schema as the tool gets them, the rows in place. Where a tool types the rows parameter itself
+  as `array` and its engine checks the model's arguments before the harness sees the call —
+  Claude Code's in-process SDK server (a harness tool on Claude), and an OpenAI agent's own
+  `function_tool` (its SDK parses the arguments; in strict mode the provider constrains them) —
+  the engine refuses the call (on Claude the run warns `DATA_REFERENCE_REFUSED`; the call is not
+  run): the tool's author declares that parameter to accept the reference object too.
 
 A ref is the name a large result is kept under: the last part of the path its stub names
 (`/large_tool_results/<ref>`). The service can read a result's tables itself:
