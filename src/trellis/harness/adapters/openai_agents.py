@@ -1543,7 +1543,7 @@ def _options(runtime: Runtime, target: Any, native_input: Any) -> dict[str, Any]
     else:
         asked = _asked_with(runtime, told, _question(native_input, runtime.pushed_context))
     again = native_input.told if isinstance(native_input, _Again) else None
-    return _routed(runtime, target, _steering(runtime, asked, again))
+    return _routed(runtime, target, _usage_asked(_steering(runtime, asked, again), target))
 
 
 def _coerced(config: Any) -> Any:
@@ -1688,7 +1688,7 @@ def _child_config(runtime: Runtime, agent: Any, own: Any) -> Any:
     theirs = runtime.framework_options.get("run_config") if own is None else own
     options: dict[str, Any] = {"run_config": RunConfig() if theirs is None else _coerced(theirs)}
     told = _told_unknown_tools(options, theirs)
-    return _routed(runtime, agent, _dated(runtime, told))["run_config"]
+    return _routed(runtime, agent, _usage_asked(_dated(runtime, told), agent))["run_config"]
 
 
 def _filtered(options: dict[str, Any], change: Callable[[Any, Any], Any]) -> dict[str, Any]:
@@ -1903,6 +1903,24 @@ def _steering(runtime: Runtime, options: dict[str, Any], again: str | None) -> d
         return ModelInputData(input=items, instructions=given.instructions)
 
     return _filtered(options, steered)
+
+
+def _usage_asked(options: dict[str, Any], target: Any) -> dict[str, Any]:
+    """The options asking a streamed reply for its usage (``ModelSettings.include_usage``):
+    the SDK asks only OpenAI's own endpoint for it, and a reply with none counted 0 tokens, so
+    no token or cost budget tripped on a run streamed through any other (a gateway). The run's
+    word, or an agent's, where it says one, is kept."""
+    from agents import Agent, ModelSettings, RunConfig
+
+    config = options.get("run_config") or RunConfig()
+    settings = config.model_settings or ModelSettings()
+    agents = [a for a in reachable(target) if isinstance(a, Agent)]
+    if settings.include_usage is not None or any(
+        a.model_settings.include_usage is not None for a in agents
+    ):
+        return options
+    asked = dataclasses.replace(settings, include_usage=True)
+    return {**options, "run_config": dataclasses.replace(config, model_settings=asked)}
 
 
 def _routed(runtime: Runtime, target: Any, options: dict[str, Any]) -> dict[str, Any]:

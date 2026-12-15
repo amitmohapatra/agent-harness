@@ -1709,3 +1709,45 @@ async def test_a_tool_the_model_made_up_is_an_error_it_reads_and_the_run_goes_on
     assert result.answer == "shipped" and done == ["o1"]
     told = json.dumps(model.inputs[1], default=str)
     assert "Tool 'ship_all' not found" in told, told[-400:]
+
+
+async def test_a_streamed_chat_completions_run_asks_for_its_usage_so_a_budget_trips() -> None:
+    """H16: a run the harness streams (the chat surface's) on a Chat Completions endpoint that
+    is not OpenAI's own: the SDK asks such an endpoint for no usage on a stream, so every reply
+    counted 0 tokens and no token budget tripped. The harness asks for it (``include_usage``)."""
+    import httpx2
+    from agents.models.openai_chatcompletions import OpenAIChatCompletionsModel
+    from openai import AsyncOpenAI
+
+    from tests.support.models import BASE_URL, Script, _streamed
+
+    script = Script([("ship", {"order": "o1"}), "done"])
+    asked: list[Any] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content)
+        asked.append(body.get("stream_options"))
+        reply = script.reply(body)
+        if not body.get("stream"):
+            return httpx2.Response(200, json=reply)
+        if not (body.get("stream_options") or {}).get("include_usage"):
+            reply = {**reply, "usage": None}  # as an endpoint does: no usage unless asked
+        return httpx2.Response(
+            200, headers={"content-type": "text/event-stream"}, content=_streamed(reply)
+        )
+
+    client = AsyncOpenAI(
+        base_url=BASE_URL,
+        api_key="scripted",
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handle)),
+    )
+    model = OpenAIChatCompletionsModel(model="scripted", openai_client=client)
+    async with Harness(config=Settings()) as h:
+        agent = arm(
+            h.wrap(Agent(name="s", model=model), id="s", budget=Budget(max_tokens=10)), [ship]
+        )
+        events = [e async for e in agent.stream("ship o1", user="u1")]
+    assert asked and all(a == {"include_usage": True} for a in asked if a is not None), asked
+    finished = events[-1]
+    assert finished.data["spent"]["tokens"] > 0, finished.data  # counted: was 0
+    assert finished.outcome is not RunOutcome.SUCCESS, finished  # its budget tripped
