@@ -69,6 +69,7 @@ def page_of(
     sums: Sequence[str] = (),
     limit: int = 50,
     cursor: str | None = None,
+    ref: str | None = None,
 ) -> TablePage:
     if table not in text:
         raise BadPage(f"no table {table}")

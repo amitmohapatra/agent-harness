@@ -2719,13 +2719,16 @@ def page_of(
     sums: Sequence[str] = (),
     limit: int = 50,
     cursor: str | None = None,
+    ref: str | None = None,
 ) -> views.TablePage:
     """A page of a stored result's ``table`` (``views.TablePage``): its ``columns`` (all by
     default), the rows matching every ``where`` (``(column, op, value)``, ``op`` one of
     :data:`OPS` or ``contains``) and ``search`` (in any text column), sorted (``(column,
     descending)``, then in the table's order), or grouped by ``group`` with ``sums`` — at most
     ``limit`` (and :data:`ROWS`) from ``cursor`` (the last page's ``next``). No SQL is taken:
-    it is built here, every name checked against the table's first (``views.BadPage``)."""
+    it is built here, every name checked against the table's first (``views.BadPage``). With
+    the result's ``ref``, a row's cell past :data:`CELL_CHARS` is a reference to it
+    (:func:`cell_of` expands it)."""
     if sums and not group:
         raise views.BadPage("a sum is of each group: name the columns to group by (group)")
     asked = _asked(table, columns, where, search, sort, group, sums)
@@ -2747,14 +2750,65 @@ def page_of(
             params,
         ).fetchall()
     after = offset + most
+    if group:
+        served = [[_plain(v) for v in row] for row in rows]
+    else:
+        served = _as_returned(text, table, out, rows)
+        if ref is not None:
+            served = [
+                [_cell(ref, table, row[-1], c, v) for c, v in zip(out, cells, strict=True)]
+                for row, cells in zip(rows, served, strict=True)
+            ]
     return {
         "columns": out,
-        "rows": [[_plain(v) for v in row] for row in rows]
-        if group
-        else _as_returned(text, table, out, rows),
+        "rows": served,
         "total": total,
         "next": _cursor(after, asked) if after < total else None,
     }
+
+
+#: The most characters a cell of a page holds (a text; a nested value as its JSON): a longer one
+#: is served as a reference to it (:data:`CELL`) — its size and its first :data:`CELL_PREFIX`
+#: characters — which the screen expands through the expand route (:func:`cell_of`), so a page,
+#: a filled view and filled arguments fit what is sent at once, whatever a cell holds.
+CELL_CHARS: Final = 100_000
+CELL_PREFIX: Final = 200
+#: A reference to a cell past :data:`CELL_CHARS`: a key with a ``/`` (no field of ordinary data).
+CELL: Final = "trellis/cell"
+#: What a cell's reference names it by: the result's ref, its table, row (from 0) and column.
+CELL_SEP: Final = "~"
+
+
+def _cell(ref: str, table: str, row: int, column: str, value: Any) -> Any:
+    """``value`` as a page serves it: itself, or past :data:`CELL_CHARS` a reference to it —
+    its ``id`` (what the expand route takes), its ``chars``, its ``prefix``, and whether it is
+    JSON (a nested value) rather than text."""
+    said = value if isinstance(value, str) else None
+    if isinstance(value, dict | list):
+        said = json.dumps(value)
+    if said is None or len(said) <= CELL_CHARS:
+        return value
+    ident = CELL_SEP.join((ref, table, str(row), column))
+    held = {"id": ident, "chars": len(said), "prefix": said[:CELL_PREFIX]}
+    return {CELL: {**held, "json": not isinstance(value, str)}}
+
+
+def cell_of(text: Source, place: str) -> str:
+    """The cell a reference names (:func:`_cell`: its ``id`` past the ref, ``place``) whole: a
+    text as it is, a nested value as its JSON; ``views.BadPage`` for no such table, column or
+    row."""
+    table, row, column = place.rsplit(CELL_SEP, 2)
+    with ENGINE.opened() as db:
+        source, types = _typed(db, text, table)
+        _known(table, types, [column], ())
+        found = db.execute(
+            f"SELECT {_name(column)}, file_row_number FROM {source} WHERE file_row_number = ?",
+            [int(row)],
+        ).fetchall()
+    if not found:
+        raise views.BadPage(f"no row {row} in {table}")
+    (value,) = _as_returned(text, table, [column], found)[0]
+    return value if isinstance(value, str) else json.dumps(value)
 
 
 def _typed(db: Any, text: Source, table: str) -> tuple[str, dict[str, str]]:

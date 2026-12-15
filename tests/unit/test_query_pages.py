@@ -177,3 +177,22 @@ def test_a_workbooks_sheets_are_its_tables() -> None:
     outline = query.outline_of("wb", sheets)
     assert [(t["name"], t["rows"]) for t in outline["tables"]] == [("result", 2), ("Notes", 1)]
     assert query.page_of(sheets, "Notes")["rows"] == [["x"]]
+
+
+def test_a_nested_cell_past_the_cell_bound_is_a_reference_to_its_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page given the result's ref serves a nested value past ``CELL_CHARS`` as a reference
+    to its JSON, which ``cell_of`` expands; a row no page has is a ``BadPage``."""
+    monkeypatch.setattr(query, "CELL_CHARS", 20)
+    nested = {"geometry": {"coordinates": list(range(10))}}
+    text = json.dumps([{"id": n, "shape": nested, "small": [n]} for n in range(6)])
+    page = query.page_of(text, "result", limit=1, ref="r")
+    (row,) = page["rows"]
+    cell = row[1][query.CELL]
+    assert row[0] == 0 and row[2] == [0] and cell["json"] is True
+    assert cell["id"] == "r~result~0~shape" and cell["chars"] == len(json.dumps(nested))
+    assert json.loads(query.cell_of(text, "result~0~shape")) == nested
+    assert query.cell_of(text, "result~3~id") == "3"
+    with pytest.raises(views.BadPage, match="no row 9 in result"):
+        query.cell_of(text, "result~9~shape")

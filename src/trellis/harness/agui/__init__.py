@@ -757,6 +757,7 @@ def _paged(ref: str, text: Source, table: str, asked: QueryParams) -> TablePage:
         limit=_limit(asked.get("limit")),
         cursor=asked.get("cursor"),
         rows=asked.get("rows", "arrays"),
+        ref=ref,
     )
 
 

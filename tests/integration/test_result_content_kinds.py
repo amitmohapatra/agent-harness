@@ -12,6 +12,7 @@ verdicts)."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -26,7 +27,7 @@ from tests.support.planned import PlannedChat
 from trellis import Harness, ReAct, Settings, tool
 from trellis.harness.agui.sse import decode
 from trellis.harness.journal import content_key
-from trellis.harness.tools import results
+from trellis.harness.tools import query, results
 from trellis.harness.tools.bound import ROWS_KEY
 
 PATH = "/chat"
@@ -305,9 +306,41 @@ async def test_rows_of_each_shape_reach_the_screen_exactly(screen: Any, name: st
 
 async def test_a_heterogeneous_array_is_served_whole_as_one_line(screen: Any) -> None:
     """Objects mixed with scalars are no rows (the shapes' rule): the result is one ``line``,
-    the tool's text exactly."""
+    the tool's text exactly (past the cell bound, by reference)."""
     items = [{"a": 1}, 2, "x", None, [1], {"a": 3, "b": "y"}] * 3000
     seen = await screen(json.dumps({"items": items}), limit=1)
     page = await seen.get(f"/results/{seen.ref}/tables/result", 1, rows="objects")
-    assert page["rows"] == [{"line": seen.text}]
+    (line,) = [r["line"][query.CELL]["id"] for r in page["rows"]]
+    assert await whole(dataclasses.replace(seen, ref=line), 1) == seen.text
     assert await whole(seen, 1) == seen.text
+
+
+# --------------------------------------------------------------------------- very long cells
+@pytest.mark.parametrize("chars", [query.CELL_CHARS + 1, 1_000_000, 5_000_000])
+async def test_a_cell_past_the_cell_bound_is_a_reference_the_screen_expands_exactly(
+    screen: Any, chars: int
+) -> None:
+    """A text (a base64 file, a document) longer than ``query.CELL_CHARS`` is served on a page,
+    a filled view and filled arguments alike as a reference to it — its size and its start —
+    which the screen expands through the expand route a part at a time, exactly; the cells
+    beside it, and a cell at the bound, as they are. Nothing is refused for its size."""
+    big = [("QUJD" * (chars // 4 + 1))[: chars + n] for n in range(3)]
+    rows = [{"id": n, "blob": big[n], "at_bound": "a" * query.CELL_CHARS, "url": SIGNED_S3}
+            for n in range(3)]  # fmt: skip
+    seen = await screen(json.dumps(rows))
+    served = {
+        "shown": seen.shown[0]["rows"],
+        "view": seen.view["data"]["rows"]["rows"],
+        "page": (await seen.get(f"/results/{seen.ref}/tables/result", 1, rows="objects"))["rows"],
+    }
+    for where, got in served.items():
+        assert [{k: v for k, v in r.items() if k != "blob"} for r in got] == [
+            {k: v for k, v in r.items() if k != "blob"} for r in rows
+        ], where
+        for n, row in enumerate(got):
+            cell = row["blob"][query.CELL]
+            assert cell["chars"] == len(big[n]) and big[n].startswith(cell["prefix"]), where
+            expanded = await whole(dataclasses.replace(seen, ref=cell["id"]), 1)
+            assert expanded == big[n], where
+    route = f"{PATH}/runs/{seen.run_id}/results/nope~result~0~blob"
+    assert (await seen.clients[1].get(route)).status_code == 404

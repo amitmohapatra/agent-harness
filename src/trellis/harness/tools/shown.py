@@ -119,10 +119,13 @@ def page(
     limit: int = PAGE_ROWS,
     cursor: str | None = None,
     rows: str = "arrays",
+    ref: str | None = None,
 ) -> TablePage:
     """One page of ``table``, of at most ``query_result``'s rows, each a list (``rows=
     "arrays"``) or an object keyed by its columns (``"objects"``): :class:`~trellis.harness.
-    views.BadPage` naming an unknown table, column, operator or row shape."""
+    views.BadPage` naming an unknown table, column, operator or row shape. ``ref``: the
+    result's, a cell past ``query.CELL_CHARS`` served as a reference to it (:func:`whole`
+    expands it)."""
     if rows not in ROW_SHAPES:
         raise BadPage(f"rows={rows}: rows is arrays or objects")
     page = query.page_of(
@@ -136,6 +139,7 @@ def page(
         sums=sums,
         limit=min(limit, query.ROWS),
         cursor=cursor,
+        ref=ref,
     )
     if rows == "objects":
         objects = [dict(zip(page["columns"], row, strict=True)) for row in page["rows"]]
@@ -170,7 +174,12 @@ async def whole(harness: Harness, record: RunRecord, ident: str) -> str | None:
     the keep limit, as the run holds it while it works in this process (``Seen.shown``) or as
     its record kept it past its end (``trail.py``). Both of those mask credentials, as the
     record does; a result past the record's budget, or of a run paused on another worker, is
-    not kept anywhere. ``None``: none."""
+    not kept anywhere. A cell a page served by reference (``query.CELL``: ``ident`` its
+    ``id``) is that cell whole. ``None``: none."""
+    ref, cell, place = ident.partition(query.CELL_SEP)
+    if cell:
+        text = await kept(harness, record, ref)
+        return None if text is None else await off_loop(lambda: query.cell_of(text, place))
     journal, found = await _located(harness, record, ident)
     if isinstance(found, str):
         return found

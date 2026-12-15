@@ -217,6 +217,7 @@ async def _page(prop: str, binding: views.Binding, text: Any) -> views.TablePage
                 sort=[(c.removeprefix("-"), c.startswith("-")) for c in binding.get("sort") or ()],
                 limit=int(binding.get("limit") or shown.PAGE_ROWS),
                 rows=binding.get("rows", "arrays"),
+                ref=str(binding.get("ref")),
             )
         )
     except (views.BadPage, shown.Unreadable, shown.Busy) as exc:
