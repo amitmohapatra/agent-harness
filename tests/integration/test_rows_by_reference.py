@@ -25,7 +25,7 @@ from fastapi import FastAPI
 from tests.support.mcp_ui_server import MESSAGES
 from tests.support.planned import PlannedChat
 from tests.support.shown import Stored
-from tests.support.viewed import RESULTS, chat, result_of
+from tests.support.stored_results import RESULTS, chat, result_of
 from trellis import Harness, Hooks, ReAct, Settings, mcp, stdio, tool
 from trellis.harness.agui.sse import decode
 from trellis.harness.tools import bound
@@ -92,6 +92,9 @@ async def test_an_mcp_ui_tool_runs_with_the_rows_and_the_model_keeps_its_referen
     assert ROWS_KEY in said and "3540" not in said  # the model reads its own reference
 
 
+REGIONS_REF: dict[str, Any] = {"ref": "r2", "table": "regions"}
+
+
 @pytest.mark.parametrize(
     ("reference", "said"),
     [
@@ -100,6 +103,15 @@ async def test_an_mcp_ui_tool_runs_with_the_rows_and_the_model_keeps_its_referen
         ({ROWS_KEY: {"ref": "r9", "table": "regions"}}, "no stored result r9 in this run"),
         ({ROWS_KEY: "r2"}, "an object naming its ref and table"),
         ({ROWS_KEY: {"ref": "r2", "table": "regions", "sql": "x"}}, "unknown key sql"),
+        ({ROWS_KEY: {"ref": 1, "table": "regions"}}, "an object naming its ref"),
+        ({ROWS_KEY: {**REGIONS_REF, "where": [["region", "eq"]]}},
+         "where is a list of [column, operator, value]"),
+        ({ROWS_KEY: {**REGIONS_REF, "where": "region=EU"}}, "where is a list"),
+        ({ROWS_KEY: {**REGIONS_REF, "limit": "abc"}}, "limit is a whole number above 0"),
+        ({ROWS_KEY: {**REGIONS_REF, "limit": 0}}, "limit is a whole number"),
+        ({ROWS_KEY: {**REGIONS_REF, "sort": [1]}}, "sort is a list of column names"),
+        ({ROWS_KEY: {**REGIONS_REF, "columns": "id"}}, "columns is a list"),
+        ({ROWS_KEY: {**REGIONS_REF, "rows": "tuples"}}, "rows is arrays or objects"),
     ],
 )  # fmt: skip
 async def test_a_bad_reference_is_the_calls_refusal_and_the_tool_is_not_run(

@@ -1,32 +1,24 @@
-"""A view's bindings to the run's stored results, checked and filled: a tool's own view
-(``tool_view``), and the data references in a call's arguments.
+"""The data references in a call's arguments (``{"trellis/rows": Binding}``): each a binding
+to a stored result, checked and filled with its table's first page.
 
 A binding (``views.Binding``) names a stored result (``ref``), one of its tables and how to
-page it. Its key is a prop (its first page in the view's ``data`` only) or a JSON Pointer
-(``/...``) to a place in the payload the view carries, whose parent is there already (the
-page's rows put there too). Every check names the part or binding it refuses
-(``views.BadView``: a tool error the model reads).
+page it; its key is the JSON Pointer (``/...``) to its place in the arguments, where the page's
+rows are put. Every check names the binding it refuses (``views.BadView``: a tool error the
+model reads).
 """
 
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 from typing import Any, Final
 
 from trellis.harness import views
 from trellis.harness.runtime import Runtime
-from trellis.harness.tools import actions, base, shown
+from trellis.harness.tools import base, shown
 
-#: The ``CUSTOM`` event name a view is sent to the front end as.
-RENDER: Final = "render"
-#: What an opaque view says: its payload (``view``, the UI service's own, read by no one
-#: here), its bindings (``bind``) and the actions its events make (``actions``:
-#: ``tools.actions``); any other key is refused.
-OPAQUE_PARTS: Final = frozenset({"view", "bind", "actions"})
-#: The one key of an object that stands, anywhere in a tool call's arguments or in an opaque
-#: view's payload, for a stored table's rows (a data reference): ``{"trellis/rows": Binding}``.
+#: The one key of an object that stands, anywhere in a tool call's arguments, for a stored
+#: table's rows (a data reference): ``{"trellis/rows": Binding}``.
 #: An object of that key alone, a key no ordinary field is named (a ``/`` in it), so nothing
 #: else is taken for one; it is replaced by the table's first page of rows, each an object
 #: keyed by its columns unless it says ``rows: arrays`` (in place, no column names beside it).
@@ -43,14 +35,8 @@ BOUND_ROWS: Final = "bound_rows"
 PLACED: Final = "rows_placed"
 #: What a binding may say: any other key is refused.
 BINDING_KEYS: Final = frozenset(views.Binding.__annotations__)
-#: The deepest a view may nest (objects and lists in one another), and the most objects and
-#: lists it may hold. A screen's layout is a few levels deep and a few hundred parts; its rows
-#: come from its bindings, not from the view. Well under Python's recursion limit (1,000),
-#: which a deeper one reaches where it is hashed, copied or sent (a ``RecursionError``).
-MAX_DEPTH: Final = 64
-MAX_NODES: Final = 10_000
-#: The most characters of JSON a view sent to the screen, or a call's arguments with the rows
-#: their data references stand for, may be once filled: as much as one part of the whole-result
+#: The most characters of JSON a call's arguments with the rows their data references stand
+#: for may be once filled: as much as one part of the whole-result
 #: route (``agui.WHOLE_CHARS``). Past it, a typed error naming the size, so the model asks for
 #: fewer rows or columns.
 MAX_VIEW_CHARS: Final = 1_000_000
@@ -102,34 +88,6 @@ def _binding(prop: str, binding: Any) -> None:
             raise views.BadView(f"binding {prop}: {key} is {what}")
 
 
-def bounded(view: Any) -> None:
-    """``view`` within :data:`MAX_DEPTH` and :data:`MAX_NODES` (walked without recursion):
-    :class:`~trellis.harness.views.BadView` saying which it is past."""
-    nodes, level = 0, [view]
-    for _ in range(MAX_DEPTH + 1):
-        inner = [v for v in level if isinstance(v, dict | list)]
-        if not inner:
-            return
-        nodes += len(inner)
-        if nodes > MAX_NODES:
-            raise views.BadView(f"a view holds at most {MAX_NODES} objects and lists")
-        level = [c for v in inner for c in (v.values() if isinstance(v, dict) else v)]
-    raise views.BadView(f"a view nests at most {MAX_DEPTH} levels deep")
-
-
-def placed(
-    payload: Any, bind: dict[str, views.Binding], reserved: frozenset[str] = frozenset()
-) -> None:
-    """Each pointer of ``bind`` names a place in ``payload``, not under one of its
-    ``reserved`` keys (the harness's own): :class:`~trellis.harness.views.BadView` naming the
-    first that does not."""
-    for key in bind:
-        if key.startswith("/"):
-            if key[1:].split("/", 1)[0] in reserved:
-                raise views.BadView(f"binding {key}: names the harness's own part of the view")
-            place(payload, key)
-
-
 def place(view: Any, pointer: str) -> tuple[Any, Any]:
     """The object or list a JSON Pointer's last step is in, in ``view``, and that step (a key
     of the object, there or not yet; an index within the list):
@@ -156,14 +114,6 @@ def _step(at: Any, step: str, pointer: str) -> Any:
     raise views.BadView(f"binding {pointer}: no such place in the view")
 
 
-def view_id(made: dict[str, Any]) -> str:
-    """A view's id when it names none: the same for the same view every time (all it says,
-    its children's ids with it), so a later view of it can name the one it replaces."""
-    said = {k: v for k, v in made.items() if k not in ("view_id", "data")}
-    digest = hashlib.sha256(json.dumps(said, sort_keys=True, default=str).encode()).hexdigest()
-    return f"view_{digest[:16]}"
-
-
 async def source(runtime: Runtime, ref: str) -> Any:
     """The result the run stored as ``ref``: :class:`~trellis.harness.views.BadView` when it
     stored none so named."""
@@ -180,11 +130,9 @@ async def filled(
     data: dict[str, views.TablePage],
     payload: Any,
     sources: dict[str, Any],
-) -> list[str]:
-    """Each binding of ``bind`` checked and its first page put in ``data`` (and, a pointer's,
-    its rows at its place in ``payload``); what the model is told of each. ``sources``: the
-    stored results read so far, by ref."""
-    said = []
+) -> None:
+    """Each binding of ``bind`` checked, its first page put in ``data`` and its rows at its
+    place in ``payload``. ``sources``: the stored results read so far, by ref."""
     for prop, binding in bind.items():
         ref, table = binding.get("ref"), binding.get("table")
         if ref not in sources:
@@ -196,11 +144,8 @@ async def filled(
             raise views.BadView(f"binding {prop}: no table {table} in {ref}: its tables are {told}")
         page = await _page(prop, {**binding, "table": named}, text)
         data[prop] = page
-        if prop.startswith("/"):  # a place in the view's own payload: its rows there
-            at, key = place(payload, prop)
-            at[key] = page["rows"]
-        said.append(f"{prop}: {table} of {ref}, {page['total']} rows")
-    return said
+        at, key = place(payload, prop)
+        at[key] = page["rows"]
 
 
 async def _page(prop: str, binding: views.Binding, text: Any) -> views.TablePage:
@@ -222,54 +167,6 @@ async def _page(prop: str, binding: views.Binding, text: Any) -> views.TablePage
         )
     except (views.BadPage, shown.Unreadable, shown.Busy) as exc:
         raise views.BadView(f"binding {prop}: {exc}") from exc
-
-
-async def opaque(
-    runtime: Runtime,
-    made: dict[str, Any],
-    tool_call_id: str | None,
-    sources: dict[str, Any],
-    *,
-    shown_as: str | None = None,
-    binds: str | None = None,
-) -> str:
-    """An opaque view — ``{"view": <payload>, "bind": {...}, "actions"?: {...}}``, the payload
-    the UI service's own (A2UI or any other format), its bindings by prop or by JSON Pointer
-    into it — checked, filled, kept for its actions (``tools.actions.kept_for``: by its id,
-    for the actions route; ``binds``, ``template``: as :func:`~trellis.harness.tools.actions.
-    keep` takes them) and sent to the screen as the ``render`` event ``{"view_id",
-    "tool_call_id", "view", "bind", "data"}`` (and its ``actions``, when it declares any);
-    what the model is told of it. ``shown_as``: the id it is shown again under (else its own,
-    :func:`view_id`). :class:`~trellis.harness.views.BadView` naming what is wrong."""
-    unknown = sorted(set(made) - OPAQUE_PARTS)
-    if unknown:
-        raise views.BadView(
-            f"an opaque view has view and bind only: unknown key {', '.join(unknown)} (and "
-            "actions, if its events make calls)"
-        )
-    bounded(made)
-    bind = bindings(made.get("bind") or {})
-    bind.update(bindings(references(made["view"])))  # a reference in it: a binding of its place
-    payload = copy.deepcopy(made["view"])
-    placed(payload, bind)
-    data: dict[str, views.TablePage] = {}
-    said = await filled(runtime, bind, data, payload, sources)
-    made_id = shown_as or view_id(made)
-    kept = {**made, "view_id": made_id}
-    await actions.kept_for(runtime, kept, [made], binds=binds)
-    view = {"view_id": made_id, "tool_call_id": tool_call_id, "view": payload, "bind": bind}
-    declared = {"actions": made["actions"]} if made.get("actions") else {}
-    send(runtime, {**view, "data": data, **declared})
-    return f"Shown {made_id}" + "".join(f"; {x}" for x in said)
-
-
-def send(runtime: Runtime, view: Any) -> None:
-    """Send ``view`` to the run's front end: the one place a view is sent (a tool's own, one
-    shown again under its id, which replaces it on screen) — the
-    ``render`` event, which the AG-UI surface carries as an activity keyed by the view's id
-    (``agui.translate``) — within :data:`MAX_VIEW_CHARS` (:func:`within`)."""
-    within(view)
-    runtime.events.custom(RENDER, view=view)
 
 
 def within(filled: Any) -> None:

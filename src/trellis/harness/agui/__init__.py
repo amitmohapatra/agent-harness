@@ -21,13 +21,8 @@
 * ``GET {path}/runs/{run_id}/files/{name}`` — a file the run kept for its user (its ``file``
   event names it): a redirect to a link the store signs for :data:`~trellis.harness.files.
   LINK_SECONDS` (GCS, S3, Azure), else its bytes streamed. Only the run's own user.
-* ``POST {path}/runs/{run_id}/views/{view_id}/actions/{name}`` — an event on a view the run
-  showed (``tools.actions``): the action that view declares under ``name``, its arguments
-  filled from the body's ``event``, made as a governed call by a turn of the run's
-  conversation, whose AG-UI events stream back as ``/run``'s do (an approval pauses it; a
-  ``resume`` on ``/run`` answers it). Only the run's own user.
 * ``GET {path}/runs/{run_id}/results/{ref}/tables`` — the tables of a result the run stored
-  by reference (``ref``: a ``TOOL_CALL_RESULT``'s ``artifacts``, a view's binding), and
+  by reference (``ref``: a ``TOOL_CALL_RESULT``'s ``artifacts``, a data reference's), and
   ``.../tables/{table}`` a page of one: ``columns``, ``where`` (``col:op:value``, repeated),
   ``search``, ``sort`` (``col``, ``-col``), ``group`` and ``sum``, ``limit`` (at most
   ``query_result``'s), ``cursor``. Only the run's own user.
@@ -85,7 +80,6 @@ from trellis.harness import pipeline
 from trellis.harness.agent import Throttled
 from trellis.harness.agui.activity import Activity
 from trellis.harness.agui.events import (
-    ActionInput,
     AGUIEvent,
     AGUIEventType,
     CallInput,
@@ -111,7 +105,6 @@ from trellis.harness.runlog import event_log
 from trellis.harness.runtime import answers, run_of
 from trellis.harness.schedules import zone_of
 from trellis.harness.tools import actions, shown
-from trellis.harness.tools.base import arguments_problem
 from trellis.harness.views import BadPage, Outline, TablePage
 from trellis.memory.errors import AuthorizationError, NotFoundError
 from trellis.runs import ConflictError
@@ -193,7 +186,7 @@ def _refusals(*statuses: int) -> dict[int | str, dict[str, Any]]:
     why = {
         401: f"no trusted identity: the {IDENTITY_HEADER} header is missing or refused (or "
         "the deployment's identity(request) named nobody)",
-        404: "no such run, interrupt, artifact, attached document or view action for this caller",
+        404: "no such run, interrupt, artifact, attached document or call for this caller",
         409: "a resume that cannot be read as a decision, that the run refuses, or of a "
         "question assigned to someone else (BAD_RESUME)",
         422: "a runId that is not a fresh identifier, or a file part not attached by its "
@@ -529,39 +522,19 @@ class _Surface:
         ahead = end if end < len(text) else None
         return {"id": ident, "offset": offset, "total": len(text), "text": part, "next": ahead}
 
-    async def action(
-        self, request: Request, run_id: str, view_id: str, name: str, body: ActionInput
-    ) -> tuple[RunBuffer, int]:
-        """The action ``name`` the view ``view_id`` of the user's own run declares, asked of a
-        turn of the run's conversation (``tools.actions``): 404 for anyone else's run, a view
-        it did not keep or an action it does not declare; 422 naming a value the event does
-        not carry or an argument that does not fit the tool."""
-        record = await self._own_run(request, run_id)
-        agent, who = self.agent, RunIdentity.of(record)
-        found = await actions.kept(agent.harness, who, view_id)
-        declared = (found or {}).get("actions", {}).get(name)
-        if found is None or declared is None:
-            raise HTTPException(404, f"no action {name} on view {view_id} of run {run_id}")
-        tool = declared["tool"]
-        args = _action_args(name, declared, found["schemas"][tool], body.event)
-        target = declared["target"] or view_id
-        asked = {"name": name, "tool": tool, "args": args, "target": target, "kept_in": run_id}
-        return await self._acted(record, asked, actions.said(name, view_id, tool, args))
-
     async def call_action(
         self, request: Request, run_id: str, call_id: str, tool: str, body: CallInput
     ) -> tuple[RunBuffer, int]:
-        """An event on what call ``call_id`` of the user's own run put on the screen (a
-        payload the harness reads as no view, its stored rows by data reference:
-        ``tools.actions.keep_call``): a call of the agent's ``tool`` with the arguments the
-        front end gives, asked of a turn of the run's conversation as a view's action is —
-        decided there, at the one decision point, as any call. 404 for anyone else's run, or
-        a call that put no stored rows on its screen."""
+        """An event on what call ``call_id`` of the user's own run put on the screen (its
+        arguments, stored rows in them by data reference: ``tools.actions.keep_call``): a call
+        of the agent's ``tool`` with the arguments the front end gives, asked of a turn of the
+        run's conversation — decided there, at the one decision point, as any call. 404 for
+        anyone else's run, or a call that put no stored rows on its screen."""
         record = await self._own_run(request, run_id)
         found = await actions.kept_call(self.agent.harness, RunIdentity.of(record), call_id)
         if found is None:
             raise HTTPException(404, f"no call {call_id} of run {run_id} put rows on the screen")
-        asked = {"name": tool, "tool": tool, "args": body.args, "target": None, "kept_in": run_id}
+        asked = {"name": tool, "tool": tool, "args": body.args}
         return await self._acted(record, asked, actions.said(tool, call_id, tool, body.args))
 
     async def _acted(
@@ -957,7 +930,7 @@ def _router(surface: _Surface, path: str) -> APIRouter:
     )
     async def tables(request: Request, run_id: str, ref: str) -> Response:
         """The tables of the result the run stored as `ref` (a `TOOL_CALL_RESULT`'s
-        `artifacts`, a view's binding): each its name, path, rows, columns and a sample. Only
+        `artifacts`, a data reference's): each its name, path, rows, columns and a sample. Only
         the run's own user."""
         try:
             return JSONResponse({"tables": (await surface.outline(request, run_id, ref))["tables"]})
@@ -1005,8 +978,7 @@ def _whole_route(router: APIRouter, surface: _Surface) -> None:
 
 
 def _action_route(router: APIRouter, surface: _Surface) -> None:
-    """``POST {path}/runs/{run_id}/views/{view_id}/actions/{name}`` and ``POST {path}/runs/
-    {run_id}/calls/{call_id}/actions/{tool}`` (``tools.actions``)."""
+    """``POST {path}/runs/{run_id}/calls/{call_id}/actions/{tool}`` (``tools.actions``)."""
 
     @router.post(
         "/runs/{run_id}/calls/{call_id}/actions/{tool}",
@@ -1020,28 +992,10 @@ def _action_route(router: APIRouter, surface: _Surface) -> None:
         """An event on the payload call `call_id` put on the screen with stored rows in it
         (a UI tool's own arguments, data references in them): one governed call of the
         agent's `tool` with `args`, made by a turn of the run's conversation whose AG-UI
-        events stream back, as a view's action is; no view is shown again. Only the run's
-        own user, and only a call that put stored rows on its screen."""
+        events stream back. Only the run's own user, and only a call that put stored rows on
+        its screen."""
         return await _streamed(
             request, lambda: surface.call_action(request, run_id, call_id, tool, body)
-        )
-
-    @router.post(
-        "/runs/{run_id}/views/{view_id}/actions/{name}",
-        summary="Make an action of a view the run showed",
-        response_class=EventStream,
-        responses={200: _SSE_DOC, **_refusals(401, 404, 422, 429)},
-    )
-    async def action(
-        request: Request, run_id: str, view_id: str, name: str, body: ActionInput
-    ) -> Response:
-        """The action the view declares under `name` (`{tool, args, target}`), its argument
-        template filled from `event`: one governed call of the agent's tool, made by a turn
-        of the run's conversation whose AG-UI events stream back (a write that needs approval
-        pauses it: answer with a `resume` on `/run`); once it succeeds, the target view is
-        shown again under its id. Only the run's own user."""
-        return await _streamed(
-            request, lambda: surface.action(request, run_id, view_id, name, body)
         )
 
 
@@ -1150,18 +1104,3 @@ def _ending(result: Any, thread_id: str, run_id: str, message: str) -> AGUIEvent
         message=message,
         code=RUN_ABORTED,
     )
-
-
-def _action_args(
-    name: str, declared: dict[str, Any], schema: dict[str, Any], event: Any
-) -> dict[str, Any]:
-    """The arguments action ``name`` (as ``declared``) calls its tool with, filled from the
-    front end's ``event`` and fitting the tool's ``schema``: 422 naming what does not."""
-    try:
-        args = actions.filled(declared["args"], event)
-    except actions.BadAction as exc:
-        raise HTTPException(422, f"action {name}: {exc}") from exc
-    problem = arguments_problem(schema, args)
-    if problem is not None:
-        raise HTTPException(422, f"action {name}: {declared['tool']}: {problem}")
-    return args

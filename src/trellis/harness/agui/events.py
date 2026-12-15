@@ -214,14 +214,6 @@ class Resume(_Wire):
         return value.upper() if isinstance(value, str) else value
 
 
-class ActionInput(_Wire):
-    """The body of a shown view's action (``POST {path}/runs/{run}/views/{view}/actions/
-    {name}``): what the event carries (the row clicked, the box ticked...), which fills the
-    action's argument template (``{{row.region}}``)."""
-
-    event: dict[str, Any] = Field(default_factory=dict)
-
-
 class CallInput(_Wire):
     """The body of an event on what a tool call put on the screen (``POST {path}/runs/{run}/
     calls/{call}/actions/{tool}``): the arguments the front end calls the tool with."""

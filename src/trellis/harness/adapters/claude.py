@@ -2416,11 +2416,7 @@ def _recorded(steps: Steps, shell: Shell) -> Any:
         # its task's id (``agent_id``), which its ``task_started`` tied to its ``Agent`` call
         working = await _working(helpers, given)
         with helpers.working(working):
-            told = await bridge.observed(
-                steps.runtime, spec, args, outcome, ref=call_id, started=started, replaces=mcp
-            )
-        if told is not None:  # a view it carried, shown: the model reads what the harness said
-            stub = [{"type": "text", "text": told}]
+            await bridge.observed(steps.runtime, spec, args, outcome, ref=call_id, started=started)
         # a file its call left in its outputs/ that is not the user's: said, as a sandbox's is
         said = None if failed else sandbox.folder_said(steps.runtime)
         return _ran_answer(said, stub)

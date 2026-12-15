@@ -82,7 +82,7 @@ from trellis.harness.journal import OUTCOME, RECORD, Made, call_key, content_key
 from trellis.harness.runtime import Paused, Runtime, current, reason_of
 from trellis.harness.telemetry import failed, metrics, shell_ended, tool_span
 from trellis.harness.telemetry import output as span_output
-from trellis.harness.tools import actions, bound, tool_view
+from trellis.harness.tools import actions, bound
 from trellis.harness.tools.base import (
     META,
     META_TRUNCATED,
@@ -97,7 +97,7 @@ from trellis.harness.tools.base import (
     not_run,
     retries_of,
 )
-from trellis.harness.tools.convert import NO_TOOL, text_of
+from trellis.harness.tools.convert import NO_TOOL
 
 log = logging.getLogger("trellis.run")
 #: The key of an observed call's metadata saying who of its framework's own made it (a Claude
@@ -582,8 +582,7 @@ async def observed(
     ref: str,
     started: float,
     decided: dict[str, Any] | None = None,
-    replaces: bool = False,
-) -> str | None:
+) -> None:
     """A call its framework ran itself and reported once it ran — a provider's hosted tool (an
     OpenAI agent's file search, web search, code interpreter: run inside the model's step),
     Claude Code's built-ins (after its ``PreToolUse`` decision, ``permitted``): one decided
@@ -597,13 +596,7 @@ async def observed(
     pause, it makes its calls again and reads their results), else as the stream previews it
     (``events.preview``: bounded) — the transcript has the rest. ``decided``: the arguments
     it was decided with before it ran, where its framework showed them otherwise than it
-    reports them (a Kimi sub-agent's call, decided with what Kimi shows its own user of it).
-
-    A view its result carries is shown (``tool_view.shown``). Where its framework lets the
-    harness replace what its model reads (``replaces``: Claude Code's ``PostToolUse``), the
-    model's text in its place is returned and is what is recorded; elsewhere the model has
-    read the result already: it is recorded as it was, and a view that cannot be shown is a
-    warning on the run's stream. ``None``: nothing to replace."""
+    reports them (a Kimi sub-agent's call, decided with what Kimi shows its own user of it)."""
     call = ToolCall(
         tool=spec.name, args=args, task=runtime.task, step=next_number(runtime), idempotency_key=ref
     )
@@ -615,12 +608,6 @@ async def observed(
     if action is not None:
         outcome = await _after_it_ran(runtime, call, outcome)
     action = action or "run"
-    viewed = await tool_view.shown(runtime, ref, outcome)
-    told = None
-    if viewed is not outcome and replaces:
-        outcome, told = viewed, text_of(viewed.output)
-    elif viewed.status is not outcome.status:
-        runtime.events.warning("bad_view", str(viewed.output))
     outcome.latency_ms = round(max(0.0, time.time() - started) * 1000, 3)
     runtime.replay.record_observed(call, outcome, started)  # a step of the run's record
     start_time = int(started * 1e9)
@@ -645,7 +632,6 @@ async def observed(
     _events(runtime, ref, call, outcome)
     metrics.tool_called(spec.name, outcome.status.value)
     await runtime.agent.record_tool(runtime, call, outcome)
-    return told
 
 
 async def _after_it_ran(runtime: Runtime, call: ToolCall, outcome: ToolOutcome) -> ToolOutcome:
@@ -747,7 +733,6 @@ async def _called(
         )
         if (child := runtime.children_made.pop(idempotency_key, None)) is not None:
             outcome.metadata[CHILD_RUN] = child  # the sub-agent's run, named by its step
-        outcome = await tool_view.shown(runtime, ref, outcome)  # a view it carries, on the screen
     except asyncio.CancelledError:
         # the run was cancelled, or ran out of time, while the call was under way
         out = runtime.cancelled is None and runtime.remaining() == 0

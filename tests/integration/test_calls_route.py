@@ -18,7 +18,7 @@ from fastapi import FastAPI, Request
 
 from tests.support.planned import PlannedChat
 from tests.support.shown import Stored
-from tests.support.viewed import PATH, RESULTS
+from tests.support.stored_results import PATH, RESULTS
 from trellis import Harness, ReAct, Settings, tool
 from trellis.harness.agui.sse import decode
 

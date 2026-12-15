@@ -63,8 +63,8 @@ class Frontend:
     stated: bool = field(default=False)
     #: the person's IANA zone, when the app said a valid one
     timezone: str | None = None
-    #: the action of a shown view this turn makes (``tools.actions``): set by the chat
-    #: surface's action route alone, never from what a request's body says
+    #: the call the calls route asks of this turn (``tools.actions``): set by the chat
+    #: surface's calls route alone, never from what a request's body says
     action: Mapping[str, Any] | None = None
 
     @classmethod

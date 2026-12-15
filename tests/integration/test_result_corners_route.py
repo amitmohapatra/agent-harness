@@ -3,7 +3,7 @@ the harness's own readers (no stand-in): every value shape a tool returns is a t
 routes list and page (or one ``line`` table, never a 500); names that look like the harness's
 own columns, SQL or path tricks stay names; a forged cursor, an injected filter or a value
 the engine cannot read is a 4xx or a 503 naming it; and a data value that looks like a marker
-(``{{ }}``, ``trellis/rows``, ``trellis/view``) comes back as the data it is.
+(``{{ }}``, ``trellis/rows``) comes back as the data it is.
 
 Cases are the review's inventory (``R-``, ``G-``, ``S-`` ids); a case the harness does not meet
 yet is a strict xfail naming its finding."""
@@ -356,13 +356,12 @@ async def test_another_user_or_a_forged_ref_is_not_found(stored: dict[str, Any])
         assert (await http.get(_route(stored, ref))).status_code == 404, ref
 
 
-#: Data values that look like the harness's markers: a template's ``{{ }}``, a data reference
-#: and a view. Inside a stored result they are data.
+#: Data values that look like the harness's markers: a template's ``{{ }}`` and a data
+#: reference. Inside a stored result they are data.
 MARKERS = [
     "{{row.key}}",
     "{{ref}}",
     json.dumps({"trellis/rows": {"ref": "r", "table": "result"}}),
-    json.dumps({"trellis/view": {"component": "x"}}),
 ]
 
 
