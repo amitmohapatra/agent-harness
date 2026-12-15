@@ -135,7 +135,7 @@ def convert(tools: Sequence[Tool]) -> Tools:
             outcome = call.result()
         except Paused:  # the run stops here (the adapter reads the pause from the runtime)
             return _result(WAITING, error=True)
-        text = results.readable(outcome.output, tool.name, server.most)
+        text = results.readable(outcome.output, tool.name, server.most, call=(name, dict(args)))
         return _result(text, error=not outcome.ok)
 
     server = Tools(calls, list_tools, called)

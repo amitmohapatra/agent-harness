@@ -208,7 +208,8 @@ def _one(tool: Tool) -> Any:
                 raise
             runtime.stopped_by = exc  # the attempt ends with it (``ClaudeAdapter``)
             return {"content": [{"type": "text", "text": STOPPED}], "is_error": True}
-        content = [{"type": "text", "text": results.readable(outcome.output, tool.name, MOST)}]
+        text = results.readable(outcome.output, tool.name, MOST, call=(tool.name, dict(args)))
+        content = [{"type": "text", "text": text}]
         return {"content": content, "is_error": not outcome.ok}
 
     return sdk_tool(tool.name, tool.spec.description or tool.name, _schema(tool))(handler)

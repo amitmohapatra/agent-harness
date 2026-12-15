@@ -26,7 +26,7 @@ from typing import Any, Final, cast
 from trellis.contracts import ToolError, ToolSpec
 from trellis.harness import views
 from trellis.harness.runtime import Runtime, current
-from trellis.harness.tools import actions, shown
+from trellis.harness.tools import actions, shown, templated
 from trellis.harness.tools.base import Tool, arguments_problem
 
 SHOW: Final = "show"
@@ -181,6 +181,9 @@ async def _show(args: dict[str, Any]) -> str:
     outlines = [shown.outline(ref, text) for ref, text in sources.items()]
     made, catalog = await _made(runtime, args, outlines)
     try:
+        made = await _skill_filled(runtime, args, made, sources)
+        if made is None:
+            return NOT_SHOWN
         view = checked(made, catalog)
     except views.BadView as exc:
         raise ToolError(str(exc)) from exc
@@ -196,6 +199,25 @@ def send(runtime: Runtime, view: views.View) -> None:
     shown again under its id (which replaces it on screen) — the ``render`` event, which the
     AG-UI surface carries as an activity keyed by the view's id (``agui.translate``)."""
     runtime.events.custom(RENDER, view=view)
+
+
+#: What ``show`` says when a template's root is not shown (``when``): nothing was sent.
+NOT_SHOWN: Final = "Not shown: the template's when check of its root did not hold; nothing was sent"
+
+
+async def _skill_filled(
+    runtime: Runtime, args: dict[str, Any], made: Any, sources: dict[str, Any]
+) -> Any:
+    """A skill's template as it is shown (``tools.templated``: its sources, its derived
+    results, its ``when`` checks and repeats, its text from SQL), each of its sources' text put
+    in ``sources`` by its stored ref; ``None`` when its root is not shown. A UI service's view
+    as it is."""
+    template = args.get("template")
+    if not template:
+        return made
+    shown, found = await templated.filled(runtime, str(template).partition("/")[0], made)
+    sources.update(found)
+    return shown
 
 
 async def _made(
