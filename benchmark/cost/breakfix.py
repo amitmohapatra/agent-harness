@@ -1250,6 +1250,7 @@ def derived(w: r.World) -> list[Any]:
     xs = [w.skus[k].price for k in sorted(sold)]
     ys = [sold[k] for k in sorted(sold)]
     b, a = r.regression(xs, ys)
+    # "how many units": a prediction said in whole units is right to the half unit
     out.append(Case(
         "bf4-derive-02", "bf_derive", 3,
         (
@@ -1258,7 +1259,7 @@ def derived(w: r.World) -> list[Any]:
                  "predict for a denim SKU priced £95?",
                  expect=cx.record({"a": a, "b": b, "at_95": a + b * 95},
                                   tol={"a": abs(a) * 0.002, "b": max(abs(b) * 0.005, 0.0005),
-                                       "at_95": max(abs(a + b * 95) * 0.002, 0.05)})),
+                                       "at_95": max(abs(a + b * 95) * 0.002, 0.5)})),
         ),
         ("a formula fitted over a join of 2 tools", "applied to a new value"),
     ))  # fmt: skip

@@ -277,3 +277,16 @@ def test_t8_the_chart_said_done_answers_why_cant_you() -> None:
         "you tell me the task? For example:\n\n- A chart or figure I haven't produced, such as "
         "revenue by store, by category, or by month.",
     )
+
+
+def test_t9_a_whole_unit_prediction_to_how_many_units_is_right() -> None:
+    # langgraph cxD bf4-derive-02 t0: the fit predicts 36.24 units; asked "how many"
+    said = (
+        "**Result:** a \u2248 46.38 and b \u2248 \u22120.107 (units per £1 of price). The fit "
+        "predicts about **36 Q3 units** for a denim SKU priced at £95.\n\n- **Sample:** the 242 "
+        "denim SKUs with Q3 2026 sales (1 Jul to 30 Sep)."
+    )
+    assert _right("bf4-derive-02", 0, said)
+    # a whole unit off is still wrong
+    assert not _right("bf4-derive-02", 0, said.replace("about **36 Q3", "about **37 Q3"))
+    assert not _right("bf4-derive-02", 0, said.replace("about **36 Q3", "about **35 Q3"))
