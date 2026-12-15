@@ -2145,11 +2145,14 @@ class JsonPart:
                 f"records = true, columns = {{{spec}}}, maximum_object_size = {longest + 1})"
             )
         parent = self.parent
+        steps = self.path[len(parent.path) :]  # its field, and the keys within it to the array
         if parent.parent is None:  # its parent's field: a column of JSON
-            held = _name(parent._places[self.path[-1]])
+            held = _name(parent._places[steps[0]])
+            if len(steps) > 1:  # an object's array in it
+                held = f"({held} -> {_quoted(''.join(map(_pointed, steps[1:])))})"
             array, kind = f"CAST({held} AS JSON[])", f"json_type({held})"
         else:
-            field = _pointer(self.path[-1])
+            field = _quoted("".join(map(_pointed, steps)))
             array, kind = f"CAST(r -> {field} AS JSON[])", f"json_type(r, {field})"
         return (
             "SELECT generate_subscripts(a, 1) AS i, s.i AS p, unnest(a) AS r FROM (SELECT i, "
@@ -2428,22 +2431,33 @@ def _children(part: JsonPart) -> list[JsonPart]:
     some row (:class:`JsonPart`), its rows those arrays' objects."""
     node: Any = part.node
     if part.kind == "rows":
-        fields = node.fields
+        found = {(k,): v for k, v in node.fields.items()}
     elif part.kind == "map":
-        fields = {}
+        found = {}
         for value in node.held.values():
-            for key, held in value.held.items():
-                if isinstance(held, jsonread.Arr) and held.n and held.objects:
-                    jsonread.absorb(fields, key, _copied(held))
+            _deeper(found, (), value)
     else:
         return []
+    # a field's own array first, in the fields' order; then those inside a field's object
+    steps = [(f,) for f in part.fields if (f,) in found] + [k for k in found if len(k) > 1]
     out: list[JsonPart] = []
-    for field in part.fields:
-        inside = fields.get(field)
-        if inside is not None:
-            child = JsonPart("rows", (*part.path, field), list(inside.keys), inside, parent=part)
-            out += [child, *_children(child)]
+    for at in steps:
+        inside = found[at]
+        child = JsonPart("rows", (*part.path, *at), list(inside.keys), inside, parent=part)
+        out += [child, *_children(child)]
     return out
+
+
+def _deeper(found: dict[tuple[str, ...], jsonread.Arr], at: tuple[str, ...], value: Any) -> None:
+    """Each array of objects an entry of a map holds (``value``, reached by ``at``), at any
+    depth of objects in it — ``plans.<id>.allocation.rows`` — merged into ``found`` by its
+    keys within the entry: one child table of the map, a row each object, its entry's key its
+    ``parent``."""
+    for key, held in value.held.items():
+        if isinstance(held, jsonread.Arr) and held.n and held.objects:
+            jsonread.absorb(found, (*at, key), _copied(held))  # type: ignore[arg-type]
+        elif isinstance(held, jsonread.Obj):
+            _deeper(found, (*at, key), held)
 
 
 def _copied(arr: jsonread.Arr) -> jsonread.Arr:
