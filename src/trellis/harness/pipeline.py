@@ -2131,6 +2131,7 @@ async def _history_kept(
         return {}
     kept.trail = record
     kept.cut_refs = journal.cut_refs  # which stored result each cut preview stands for
+    kept.named = journal.named  # the names its sub-agents told their tables by (``subagents``)
     checkpoint = await kept.checkpoint(
         agent.harness.runs.artifacts, identity.run_id, worker_id=worker_id, tenant=identity.tenant
     )
