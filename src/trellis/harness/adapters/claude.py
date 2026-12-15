@@ -173,7 +173,11 @@ log = logging.getLogger("trellis.harness")
 
 if TYPE_CHECKING:
     from claude_agent_sdk import ClaudeAgentOptions
-    from claude_agent_sdk.types import PreToolUseHookSpecificOutput, SyncHookJSONOutput
+    from claude_agent_sdk.types import (
+        PostToolUseHookSpecificOutput,
+        PreToolUseHookSpecificOutput,
+        SyncHookJSONOutput,
+    )
 
 #: Claude Code's built-in tools — every one the bundled CLI (2.1.325) has, those its ``init``
 #: message lists and those it offers where it is set up for them — and what each does as
@@ -2363,13 +2367,16 @@ def _recorded(steps: Steps, shell: Shell) -> Any:
         agent = (
             {k: given[k] for k in AGENT_KEYS} if given.get("agent_type") == WORKFLOW_AGENT else {}
         )
+        response = given.get("tool_response")
         outcome = ToolOutcome(
             tool=name,
             status=ToolStatus.ERROR if failed else ToolStatus.OK,
-            output=given.get("error") if failed else _result_text(given.get("tool_response")),
+            output=given.get("error") if failed else _result_text(response),
             error_class="ClaudeToolError" if failed else None,
             metadata={bridge.MADE_BY: agent} if agent else {},
         )
+        # a large result of a team's own MCP server: kept, and the model reads the stub
+        stub = None if failed or not name.startswith("mcp__") else _stub(name, response)
         spec = steps.runtime.native.get(name) or native_spec(name)
         helpers = steps.runtime.helpers
         assert helpers is not None  # the query runs with the attempt's helpers (``_helped``)
@@ -2380,11 +2387,29 @@ def _recorded(steps: Steps, shell: Shell) -> Any:
             await bridge.observed(steps.runtime, spec, args, outcome, ref=call_id, started=started)
         # a file its call left in its outputs/ that is not the user's: said, as a sandbox's is
         said = None if failed else sandbox.folder_said(steps.runtime)
-        if said is None:
-            return {}
-        return {"hookSpecificOutput": {"hookEventName": RAN_EVENT, "additionalContext": said}}
+        answer: PostToolUseHookSpecificOutput = {"hookEventName": RAN_EVENT}
+        if said is not None:
+            answer["additionalContext"] = said
+        if stub is not None:
+            answer["updatedToolOutput"] = stub
+        return {"hookSpecificOutput": answer} if len(answer) > 1 else {}
 
     return harness_matcher(post_tool_use)
+
+
+def _stub(name: str, response: Any) -> Any | None:
+    """What the model reads of an MCP tool's result (``response``, as Claude Code gave it to
+    the call's ``PostToolUse`` hook) in its place: past ``results.MAX_CHARS``, the result is
+    kept in the run as a harness tool's is (``results.readable``: ``query_result`` and
+    ``read_file`` read it) and the model reads the stub naming it, a text block as an MCP
+    tool's result is (Claude Code takes it for an MCP tool's: the contract test); a shorter
+    result is the model's as it was (``None``)."""
+    from trellis.harness.tools import results
+
+    text = _result_text(response)
+    if results.fits(text, results.MAX_CHARS):
+        return None
+    return [{"type": "text", "text": results.readable(text, tool=name)}]
 
 
 async def _unfit(runtime: Runtime, name: str, args: dict[str, Any], call_id: str) -> None:
