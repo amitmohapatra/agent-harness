@@ -165,8 +165,8 @@ def test_a_long_output_is_a_preview_and_nothing_is_built_unheard() -> None:
     events.tool(RunEventType.TOOL_CALL_RESULT, "c1", output=[{"n": i} for i in range(500)])
     args, output = seen[0].data["args"], seen[1].data["output"]
     assert args == long
-    # cut as JSON at an element's end (no longer its repr cut mid-token): a list still
-    assert isinstance(output, list) and output == [{"n": i} for i in range(len(output))]
+    # cut as JSON, its last element cut to the room left (no longer its repr cut mid-token)
+    assert isinstance(output, list) and output[:-1] == [{"n": i} for i in range(len(output) - 1)]
     assert 0 < len(output) < 500 and len(json.dumps(output)) <= PREVIEW_CHARS
     assert seen[1].data["truncated"] is True
     assert events.sequence == 2  # nothing was built while nobody listened
