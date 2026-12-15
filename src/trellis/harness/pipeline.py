@@ -120,6 +120,7 @@ from trellis.harness.journal import (
     Replay,
     ResultRef,
     call_key,
+    content_key,
     governance_held,
 )
 from trellis.harness.line import Line
@@ -1677,6 +1678,9 @@ def _started(
     warning when another version of the agent started it."""
     events = runtime.events
     events.decided = runtime.replay.journal.decisions  # kept past the end (``trail.py``)
+    events.cut = lambda call_id, whole: runtime.replay.cut(  # for the results route
+        call_id, whole, content_key("result", text_of(whole))
+    )
     for watching in agent.watchers(runtime.run_id):
         events.listen(watching)
     events.emit(RunEventType.RUN_STARTED, data={"agent_id": runtime.agent_id})
@@ -2120,6 +2124,7 @@ async def _history_kept(
     else:
         return {}
     kept.trail = record
+    kept.cut_refs = journal.cut_refs  # which stored result each cut preview stands for
     checkpoint = await kept.checkpoint(
         agent.harness.runs.artifacts, identity.run_id, worker_id=worker_id, tenant=identity.tenant
     )

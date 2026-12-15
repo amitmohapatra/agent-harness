@@ -591,6 +591,50 @@ any, and once it succeeds the target view is shown again under its id. A later t
 reads the turn as the conversation keeps it: `Action <name> on view <id>: <tool> <args>`, and the
 call's output.
 
+A service whose views are in a format of its own (A2UI, or any other) answers `/compose` with
+an **opaque view**, `{"view": <its payload>, "bind": {"/json/pointer": Binding}}` (no
+`component`): no catalog is read for it, and its bindings name places in the payload by JSON
+Pointer. A service may serve no catalog (`GET {ui}/catalog` answering `404`): nothing is checked
+against one. A view, a binding or a catalog that is malformed is a `BadView` naming the bad
+part; a view nests at most 64 levels and holds at most 10,000 objects and lists. Checking and
+filling bindings is one implementation (`tools/bound.py`) for `show` and for the two ways below.
+
+### A UI service given to the agent as a tool
+
+The company's UI service may instead be given to the agent as tools of its own (an MCP server,
+an OpenAPI app, functions: their names and arguments are the service's). Two marks, each a key
+with a `/` in it (no field of ordinary data), let such a tool show stored results the model
+never holds:
+
+* **A view in a tool's result**: `{"trellis/view": {"view": <payload>, "bind": {...}}}` at the top
+  of its JSON result (an MCP tool's `structuredContent`, an OpenAPI operation's JSON body, a
+  function's dict, or that object as JSON text), or as an MCP result's `_meta["trellis/view"]`.
+  In a run a front end started it is an opaque view: checked, filled and sent as `render`
+  (`{"view_id", "tool_call_id", "view", "bind", "data"}`, the call's id); the model reads
+  `Shown <view_id>; <key>: <table> of <ref>, <n> rows` in its place (the result's other keys as
+  they were); a bad one is the call's error, naming it. With no front end the result is the
+  tool's, as it returned it.
+* **A data reference in a call's arguments**: wherever rows belong, the model writes
+  `{"trellis/rows": {"ref": "<ref>", "table": "<table>", "columns"?, "where"?, "sort"?,
+  "limit"?, "rows"?}}` (an object of that key alone; inside a `trellis/view` payload too). The
+  call is decided (hooks, governance, the journal) on what the model wrote; then the reference
+  is replaced by the table's first page, each row an object unless it says `rows: "arrays"`,
+  and the tool runs with that. `TOOL_CALL_ARGS` carry the rows; the `CUSTOM` event `bound_rows`
+  (`{"tool_call_id", "bind": {pointer: Binding}, "data": {pointer: {columns, total, next}}}`)
+  says where each reference stood and how to page the rest. The model's own request keeps its
+  reference. A bad one refuses the call, naming it; the tool is not run. A tool's description
+  (or a skill) tells the model it may write one.
+
+A ref is the name a large result is kept under: the last part of the path its stub names
+(`/large_tool_results/<ref>`). The service can read a result's tables itself:
+`GET {path}/runs/{run_id}/results/{ref}/tables` ([surfaces.md](surfaces.md)).
+
+| Engine | A view in a result | A data reference in arguments |
+|---|---|---|
+| Every call the harness runs (`ReAct`, LangGraph, Deep Agents, OpenAI Agents' function tools, MCP, OpenAPI, front-end tools) | yes | yes |
+| Claude Code's own MCP servers | yes: the text it gives `PostToolUse`, replaced (`updatedToolOutput`); not `_meta`, which it does not pass on | yes: `PreToolUse` `updatedInput` (its own permission check then sees the rows) |
+| Kimi Code (ACP) and other calls the harness only observes | shown, but the model has read the result already (a bad view is a `warning` event) | no: ACP's permission answer carries no arguments |
+
 ## The run's tool set
 
 A run's tools are one set: the harness's (the toolbox above) and the framework's own — a graph's

@@ -380,7 +380,7 @@ def _bound(made: _Filling, binding: Any, row: Mapping[str, str] | None) -> Any:
     filled = _rowed_values(binding, row)
     if isinstance(filled, dict) and filled.get("ref") in made.refs:
         filled["ref"] = made.refs[filled["ref"]]
-    return filled  # anything else a view's check refuses (``show._bindings``)
+    return filled  # anything else a view's check refuses (``bound.bindings``)
 
 
 def _rowed_values(value: Any, row: Mapping[str, str] | None) -> Any:

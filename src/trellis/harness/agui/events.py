@@ -111,6 +111,8 @@ class AGUIEvent(_Wire):
     result: Any = None
     message: str | None = None
     code: str | None = None
+    #: extra data on the event (``BaseEvent.metadata``), open by key
+    metadata: dict[str, Any] | None = None
 
     def wire(self) -> dict[str, Any]:
         return self.model_dump(by_alias=True, exclude_none=True)
