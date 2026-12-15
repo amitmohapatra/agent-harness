@@ -288,3 +288,16 @@ async def test_a_page_is_served_of_any_table_not_only_those_the_outline_fits(
     assert "t299" not in {t["name"] for t in listed}  # past the outline's budget
     page = await http.get(f"{route}/t299")
     assert page.status_code == 200 and page.json()["rows"] == [[299]]
+
+
+async def test_a_run_with_no_saved_journal_keeps_nothing_to_serve() -> None:
+    """A run's record that names no checkpoint (it saved none yet) and that works nowhere here:
+    there is no journal to find a result in."""
+    harness = Harness(config=Settings())
+    async with _served(harness, harness.wrap(echo, id="chat")) as http:
+        run_id, _ = await _ran(http)
+        record = await harness.runs.get(run_id, tenant=await harness._tenant())
+        assert record is not None
+        unsaved = record.model_copy(update={"checkpoint": None})
+        assert await shown.kept(harness, unsaved, "call_0") is None
+    await harness.aclose()
