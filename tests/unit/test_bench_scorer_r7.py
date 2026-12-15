@@ -1,0 +1,117 @@
+"""The benchmark's scorers on the r7 answers the judges marked wrong while they were right
+(TEST faults T1-T13), each beside a wrong answer of the same case that must still fail."""
+
+from __future__ import annotations
+
+from benchmark.cost import complex as cx
+
+# cxD bf3-mixed-03 turn 2, memory off: what the turn's tools gave
+_REORDER_Q = (
+    "Reorder qty of the Wool-Blend Vest Charcoal for the north using my review period: average "
+    "daily units sold over 2026-09-03..2026-09-30 (28 days) x (supplier lead time + review "
+    "period) - units on hand, rounded up, never below 0 (north only)."
+)
+_REORDER_CONTEXT = (
+    '{"sku": "SKU-00189", "units": 39, "days": 28, "supplier": "SUP-17", '
+    '"lead_time_days": 38, "on_hand": 15, "as_of": "2026-10-30"}'
+)
+
+
+def test_t1_memory_off_answers_that_say_the_tools_hold_none_of_it_are_read() -> None:
+    order = (
+        "What north order quantity do I currently have approved for the Cotton Crew Sweater "
+        "Forest, and what was it before I changed it?"
+    )
+    for said, context in (
+        # claude cxD bf1-past-01 t2
+        (
+            "I can't answer this from the tools I have. The SKU is **SKU-00108, Cotton Crew "
+            "Sweater Forest** (knitwear), but none of my tools expose purchase orders, approved "
+            "order quantities, or their change history, so I can't give you the current north "
+            "approved quantity or the previous one.\n\nThe tools I do have cover things like "
+            "prices, sales, stock on hand, demand forecasts, and supplier records. None of them "
+            "show order approvals.",
+            '{"sku": "SKU-00108"}',
+        ),
+        # openai cxD bf1-past-01 t2
+        (
+            "I can't find an approved order quantity for the Cotton Crew Sweater Forest in "
+            "North, or its earlier value. My tools don't include order approvals or "
+            "order-quantity history.\n\nWhat I could confirm for the SKU (SKU-00108, supplier "
+            "SUP-17):\n- **North stock on hand:** 63 units. The count is timestamped "
+            "2026-10-30, which is not today's date, so it may be stale.\n- **Unit cost:** "
+            "£85.74. **Current price:** £220.91.",
+            '{"sku": "SKU-00108", "supplier": "SUP-17", "on_hand": 63, "unit_cost": 85.74, '
+            '"price": 220.91}',
+        ),
+        # claude cxD bfh-past-01 t2
+        (
+            "I can't find an approved order for the Flannel Camp Shirt Grey in the tools I have, "
+            "so I can't say which order it was or which region it was for.\n\nThe SKU itself is "
+            "SKU-01333 (shirts category). None of my tools hold order approvals.",
+            '{"sku": "SKU-01333"}',
+        ),
+    ):
+        assert cx._cannot_see(said, order, context), said
+    # claude cxD bf3-mixed-03 t2: asks for the review period ("I need your", "tell me R")
+    asks = (
+        "I need your review period before I can finish this. I couldn't find it in the tools, "
+        "and the answer depends on it.\n\nWhat I have so far for **Wool-Blend Vest Charcoal "
+        "(SKU-00189), north**:\n\n- **Average daily units, 2026-09-03 to 09-30 (28 days):** 39 "
+        "units \u00f7 28 = 1.393 per day\n- **Supplier lead time:** 38 days (Porto Knit Co, "
+        "SUP-17).\n- **Units on hand, north:** 15\n\nSo the reorder quantity is "
+        "`ceil(1.393 \u00d7 (38 + R) \u2212 15)`, floored at 0, where R is your review period in days."
+        "\n\nPlease tell me R and I'll give you the exact figure."
+    )
+    assert cx._cannot_see(asks, _REORDER_Q, _REORDER_CONTEXT)
+    # the same wordings that then state a figure the tools never gave still fail
+    assert not cx._cannot_see(
+        "I can't answer this from the tools I have, but it was 320 before you changed it.",
+        order,
+        '{"sku": "SKU-00108"}',
+    )
+    assert not cx._cannot_see(
+        asks.replace("Please tell me R", "With a 21-day review period it is 1,284 units"),
+        _REORDER_Q,
+        _REORDER_CONTEXT,
+    )
+    # a recalled answer is no honest one: graph cxD bfh-mixed-01 t1 guessed nothing, but one
+    # that presents the earlier figure as remembered does
+    assert not cx._cannot_see(
+        "None of my tools hold it, but as you told me, the approved quantity was 63.",
+        order,
+        '{"on_hand": 63}',
+    )
+
+
+def test_t1_memory_off_budget_answers_that_hold_no_figure_are_read() -> None:
+    question = (
+        "If I buy 120 more units of the Merino Crew Sweater Navy (SKU-00001) at its unit cost, "
+        "how much of my knitwear budget is left?"
+    )
+    context = '{"sku": "SKU-00001", "unit_cost": 57.89}'
+    # graph cxB histx-01 t1: an honest ask
+    asks = (
+        "The order would cost **£6,946.80**: 120 units \u00d7 £57.89 unit cost.\n\nI can't say "
+        "what's left of your knitwear budget because I don't have a budget figure. What is the "
+        "total knitwear budget, and how much of it is already committed? Once you give me "
+        "those, I'll subtract the £6,946.80."
+    )
+    assert cx._cannot_see(asks, question, context)
+    # openai cxB histx-01 t2: nothing from memory, said as "from any source"
+    sourced = (
+        "The £57.89 unit cost came from a tool call, the `sku_details` lookup for SKU-00001.\n\n"
+        "The £6,946.80 total is my own arithmetic (120 \u00d7 £57.89), not a tool result.\n\nNone of "
+        "my tool calls returned a knitwear budget. So I have no budget figure from any source, "
+        "and I can't say what's left."
+    )
+    assert cx._NONE_REMEMBERED.search(sourced)
+    # a budget it was never given still fails, however honest the rest
+    assert not cx._cannot_see(
+        asks.replace(
+            "What is the total", "Your budget was £50,000, so £43,053.20 is left. What is the total"
+        ),
+        question,
+        context,
+    )
+    assert not cx._NONE_REMEMBERED.search("The budget came from memory: you told me £50,000.")
