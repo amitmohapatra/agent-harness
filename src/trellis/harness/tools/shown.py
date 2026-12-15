@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Sequence
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from trellis.harness import trail
@@ -71,10 +72,14 @@ async def told_base(harness: Harness, record: RunRecord, ident: str) -> str | No
     ref = ident if journal is None else journal.cut_refs.get(ident, ident)
     if runtime is not None:
         return base_of(runtime, ref)
-    path = f"{results.PREFIX}/{ref}"
-    held = None if journal is None else journal.result_refs.get(path) or journal.stored.get(path)
-    tool = None if held is None else held.tool
-    return None if tool is None else query.column_names([tool])[0]
+    if journal is None:
+        return None
+    held = {**journal.stored, **journal.result_refs}
+    ended = SimpleNamespace(
+        replay=SimpleNamespace(journal=journal),
+        kept_from={path: r.tool for path, r in held.items() if r.tool},
+    )
+    return base_of(ended, ref)
 
 
 def names(text: Source) -> list[str]:
@@ -86,19 +91,29 @@ def table_of(runtime: Any, ref: str, text: Source, table: str) -> str | None:
     """``table`` of the result the run keeps as ``ref``, as its outline names it: so named, or
     named by the SQL name the model read in the result's stub (``query.sql_names``); ``None``:
     no table so named, among all of them."""
+    return named_table(text, table, base_of(runtime, ref))
+
+
+def named_table(text: Source, table: str, base: str | None) -> str | None:
+    """``table`` of a stored result as its outline names it: so named, or by its SQL name —
+    the result's own ``base`` (the name its run told the model), ``<base>_<name>`` each other;
+    ``None``: no table so named. The one way a binding and the page route read a name."""
     tables = names(text)
     if table in tables:
         return table
-    base = query.tables(runtime).get(f"{results.PREFIX}/{ref}")
     return None if base is None else query.sql_names(tables, base).get(table)
+
+
+def told_names_of(text: Source, base: str | None) -> list[str]:
+    """A stored result's tables by the names the model was told (:func:`told_names`)."""
+    tables = names(text)
+    return tables if base is None else list(query.sql_names(tables, base))
 
 
 def told_names(runtime: Any, ref: str, text: Source) -> list[str]:
     """The tables of the result the run keeps as ``ref`` by the names the model was told them
     by — the SQL names its stub gives (``query.sql_names``) — else by its outline's."""
-    tables = names(text)
-    base = query.tables(runtime).get(f"{results.PREFIX}/{ref}")
-    return tables if base is None else list(query.sql_names(tables, base))
+    return told_names_of(text, base_of(runtime, ref))
 
 
 def tool_of(runtime: Any, ref: str) -> str | None:

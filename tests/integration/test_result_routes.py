@@ -316,3 +316,45 @@ async def test_a_tables_listing_names_each_table_as_the_model_was_told_it_too() 
         (table,) = (await http.get(f"{PATH}/runs/{run_id}/results/{call}/tables")).json()["tables"]
         assert (table["name"], table["sql"]) == ("result", "ledger")
     await harness.aclose()
+
+
+async def test_a_table_is_paged_by_the_name_a_binding_takes_its_sql_name_too() -> None:
+    """H21: a binding takes a table by the SQL name the model was told (``ledger``) as by its
+    outline's (``result``); the page route takes it the same way, through the same names."""
+    harness = Harness(config=Settings())
+    model = PlannedChat([("ledger", {})])
+    agent = harness.wrap(ReAct("You read ledgers.", model, tools=[ledger]), id="books")
+    async with _served(harness, agent) as http:
+        run_id, events = await _ran(http)
+        (result,) = [e for e in events if e["type"] == "TOOL_CALL_RESULT"]
+        route = f"{PATH}/runs/{run_id}/results/{result['metadata']['trellis']['result']}/tables"
+        by_sql = await http.get(f"{route}/ledger", params={"limit": "2"})
+        by_outline = await http.get(f"{route}/result", params={"limit": "2"})
+        assert by_sql.status_code == 200, by_sql.text
+        assert by_sql.json()["rows"] == by_outline.json()["rows"]
+        refused = await http.get(f"{route}/nope")
+        assert refused.status_code == 404 and "ledger" in refused.json()["detail"]
+    await harness.aclose()
+
+
+@tool(side_effects="read")
+def ledger_page(page: int) -> list[dict[str, Any]]:
+    """One page of the ledger, its rows marked with the page number."""
+    return [{**row, "page": page} for row in LEDGER]
+
+
+async def test_a_second_result_of_one_tool_is_paged_by_the_numbered_name_it_was_told() -> None:
+    """H21: an ended run's second ``ledger_page`` result was told as ``ledger_page_2``, as
+    ``query.tables`` numbers it; the page route takes that name, not the first result's."""
+    harness = Harness(config=Settings())
+    model = PlannedChat([("ledger_page", {"page": 1}), ("ledger_page", {"page": 2})])
+    agent = harness.wrap(ReAct("You read ledgers.", model, tools=[ledger_page]), id="books")
+    async with _served(harness, agent) as http:
+        run_id, events = await _ran(http)
+        first, second = [e for e in events if e["type"] == "TOOL_CALL_RESULT"]
+        refs = [e["metadata"]["trellis"]["result"] for e in (first, second)]
+        route = f"{PATH}/runs/{run_id}/results/{{}}/tables/{{}}"
+        assert (await http.get(route.format(refs[1], "ledger_page_2"))).status_code == 200
+        assert (await http.get(route.format(refs[0], "ledger_page"))).status_code == 200
+        assert (await http.get(route.format(refs[1], "ledger_page"))).status_code == 404
+    await harness.aclose()

@@ -508,7 +508,10 @@ class _Surface:
         event loop: 404 for a table it has not, 422 naming what else is wrong (:class:`~
         trellis.harness.views.BadPage`), 400 for a value the reader cannot take."""
         text = await self.stored(request, run_id, ref)
-        return await _read(shown.off_loop(lambda: _paged(ref, text, table, request.query_params)))
+        record = await self._own_run(request, run_id)
+        base = await shown.told_base(self.agent.harness, record, ref)
+        asked = request.query_params
+        return await _read(shown.off_loop(lambda: _paged(ref, text, table, asked, base)))
 
     async def whole(self, request: Request, run_id: str, ident: str) -> dict[str, Any]:
         """A part of the whole result the user's own run has under ``ident`` (``shown.whole``):
@@ -741,13 +744,19 @@ def _version() -> str:
         return "0"
 
 
-def _paged(ref: str, text: Source, table: str, asked: QueryParams) -> TablePage:
-    """A page of ``table``, as the query string ``asked`` says (:meth:`_Surface.page`)."""
-    if table not in shown.names(text):  # every table, not the outline cut to its budget
-        raise HTTPException(404, f"no table {table} in {ref}")
+def _paged(
+    ref: str, text: Source, table: str, asked: QueryParams, base: str | None = None
+) -> TablePage:
+    """A page of ``table`` — by its outline's name or the SQL name the model was told (``base``:
+    ``shown.named_table``, as a binding reads it) — as the query string ``asked`` says
+    (:meth:`_Surface.page`); 404 naming every table the other way."""
+    named = shown.named_table(text, table, base)  # every table, not the outline's budget
+    if named is None:
+        told = ", ".join(shown.told_names_of(text, base))
+        raise HTTPException(404, f"no table {table} in {ref}: its tables are {told}")
     return shown.page(
         text,
-        table,
+        named,
         columns=_listed(asked.get("columns")) or None,
         where=[_condition(w) for w in asked.getlist("where")],
         search=asked.get("search"),
