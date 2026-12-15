@@ -1611,6 +1611,24 @@ async def test_a_run_whose_budget_is_spent_makes_no_closing_call_at_its_turn_lim
     assert len(model.inputs) == 2 and model.turns == ["never asked"]
 
 
+async def test_a_streamed_run_whose_budget_is_spent_ends_at_its_turn_limit_unasked() -> None:
+    """Streamed, a run whose budget is spent at its ``max_turns`` ends as the run awaited does:
+    no call more, ``PARTIAL``."""
+    model = ScriptedModel([("look", {"topic": "a"}), ("look", {"topic": "b"}), "never asked"])
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(
+            Agent(name="looper", instructions="Look.", model=model),
+            id="spent-streamed",
+            budget=Budget(max_tool_calls=1),
+            framework_options={"max_turns": 2},
+        )
+        events = [e async for e in arm(agent, [look]).stream("x", user="u")]
+    done = events[-1]
+    assert done.type is RunEventType.RUN_FINISHED and done.outcome is RunOutcome.PARTIAL
+    assert done.data["result"] is None, done.data
+    assert len(model.inputs) == 2 and model.turns == ["never asked"]
+
+
 @pytest.mark.host_execution  # the SandboxAgent's shell runs on this machine
 async def test_a_sandbox_agent_at_its_turn_limit_answers_with_its_sandboxs_instructions(
     harness: Harness,
