@@ -82,7 +82,7 @@ from trellis.harness.journal import OUTCOME, RECORD, Made, call_key, content_key
 from trellis.harness.runtime import Paused, Runtime, current, reason_of
 from trellis.harness.telemetry import failed, metrics, shell_ended, tool_span
 from trellis.harness.telemetry import output as span_output
-from trellis.harness.tools import bound, tool_view
+from trellis.harness.tools import actions, bound, tool_view
 from trellis.harness.tools.base import (
     META,
     META_TRUNCATED,
@@ -729,7 +729,7 @@ async def _called(
         return _on_record(runtime, tool.spec, tool_call, rejected, key=key)
     if not again:
         budget.count_tool_call(runtime)
-        _begun(runtime, ref, tool.name, tool_call.args, rows)
+        await _begun(runtime, ref, tool.name, tool_call.args, rows)
         if decision.risk != "read":  # what a rewind past this step would make again
             runtime.replay.effected(call_key(tool.name, tool_call.args))
     try:
@@ -794,12 +794,18 @@ def _not_fit(tool: str, problem: str, error_class: str) -> ToolOutcome:
     return ToolOutcome(tool=tool, status=ToolStatus.ERROR, output=said, error_class=error_class)
 
 
-def _begun(runtime: Runtime, ref: str, tool: str, args: dict[str, Any], rows: Rows | None) -> None:
+async def _begun(
+    runtime: Runtime, ref: str, tool: str, args: dict[str, Any], rows: Rows | None
+) -> None:
     """A call's start on the stream, with the rows its data references stand for (the screen
-    told each one's place, binding and page: ``bound.said_bound``)."""
+    told each one's place, binding and page: ``bound.said_bound``) — and, in a run a front end
+    started, the call kept as one that put stored rows on its screen, whose events reach the
+    agent's tools by it (``actions.keep_call``)."""
     _started(runtime, ref, tool, args if rows is None else rows[0])
     if rows is not None:
         bound.said_bound(runtime, ref, rows[1], rows[2])
+        if runtime.frontend is not None:
+            await actions.keep_call(runtime, ref, tool)
 
 
 async def _ran(

@@ -411,7 +411,9 @@ LIVE_VIEW = {"view_id": "board", "sources": {"eu": REFRESH}, "component": "page"
              "bind": {"rows": {"ref": "eu", "table": "orders"}}}  # fmt: skip
 
 
-async def acted(tmp_path: Path, view: Any) -> tuple[list[Any], list[Any]]:
+async def acted(
+    tmp_path: Path, view: Any, view_id: str | None = "board"
+) -> tuple[list[Any], list[Any]]:
     """The events of a turn that shows ``view`` (a template) and of its ``refresh`` action,
     made once the region's orders changed."""
     LIVE["EU"] = [10, 20, 30, 40, 50]  # a table: kept
@@ -427,7 +429,8 @@ async def acted(tmp_path: Path, view: Any) -> tuple[list[Any], list[Any]]:
             body = {"threadId": "t1", "messages": [{"id": "m1", "role": "user", "content": "go"}]}
             first = [e for _, e in decode((await c.post(f"{PATH}/run", json=body)).text)]
             LIVE["EU"] = [10, 20, 30, 40, 50, 60]
-            route = f"{PATH}/runs/{first[-1]['runId']}/views/board/actions/refresh"
+            shown_as = view_id or rendered(first)[0]["view_id"]
+            route = f"{PATH}/runs/{first[-1]['runId']}/views/{shown_as}/actions/refresh"
             again = [e for _, e in decode((await c.post(route, json={"event": {}})).text)]
     return first, again
 
@@ -456,3 +459,15 @@ async def test_a_template_view_whose_root_is_not_shown_after_an_action_is_a_warn
     [warned] = [e["value"] for e in again if e.get("name") == "warning"]
     assert "view board not shown again: Not shown" in warned["message"]
     assert again[-1]["outcome"]["type"] == "success"  # the action's call stands
+
+
+async def test_a_template_in_a_format_of_its_own_is_made_again_after_an_action(
+    tmp_path: Path,
+) -> None:
+    view = {"sources": {"eu": REFRESH}, "view": {"rows": []}, "actions": {"refresh": REFRESH},
+            "bind": {"/rows": {"ref": "eu", "table": "orders"}}}  # fmt: skip
+    first, again = await acted(tmp_path, view, view_id=None)
+    (before,) = rendered(first)
+    (after,) = rendered(again)
+    assert len(before["view"]["rows"]) == 5 and len(after["view"]["rows"]) == 6
+    assert after["view_id"] == before["view_id"]  # under its id: it replaces it on screen

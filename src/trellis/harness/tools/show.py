@@ -162,7 +162,7 @@ async def _show(args: dict[str, Any]) -> str:
     if made is None:
         return ROOT_NOT_SHOWN
     if isinstance(made, dict) and "view" in made and "component" not in made:
-        return await bound.opaque(runtime, made, None, sources)  # its own format
+        return await bound.opaque(runtime, made, None, sources, template=args.get("template"))
     return await _sent(runtime, checked(made, catalog), sources, args.get("template"))
 
 
@@ -176,7 +176,7 @@ async def _sent(
         await bound.filled(runtime, node["bind"], node["data"], node, sources)
         for node in _nodes(view)
     ]
-    await _with_actions(runtime, view, template)
+    await actions.kept_for(runtime, view, _nodes(view), template=template)
     bound.send(runtime, view)
     lines = [line for part in said for line in part]
     return f"Shown {view['component']} ({view['view_id']})" + "".join(f"; {x}" for x in lines)
@@ -240,17 +240,6 @@ async def _template(runtime: Runtime, template: str) -> Any:
 # --------------------------------------------------------------------------- actions (H13)
 
 
-async def _with_actions(runtime: Runtime, view: views.View, template: str | None = None) -> None:
-    """``view`` kept for its actions (``tools.actions``) when its nodes declare any, each a
-    call of a tool the run has: a :class:`ToolError` naming one that is not."""
-    declared = actions.declared(view, _nodes(view))
-    for name, action in declared.items():
-        if action["tool"] not in runtime.toolbox:
-            raise ToolError(f"action {name}: no tool {action['tool']} in this run")
-    if declared:
-        await actions.keep(runtime, view, declared, template=template)
-
-
 async def shown_again(runtime: Runtime, kept_in: str, view_id: str) -> None:
     """The view ``view_id`` kept in the folder of run ``kept_in`` (one that declares actions:
     ``tools.actions.keep``) shown again under its id; kept in this run's folder too. One made
@@ -269,25 +258,43 @@ async def shown_again(runtime: Runtime, kept_in: str, view_id: str) -> None:
     if found.get("template"):
         await _made_again(runtime, str(found["template"]), view_id)
         return
-    view = cast("views.View", copy.deepcopy(found["view"]))
-    binds = str(found["run_id"])
     try:
-        sources: dict[str, Any] = {}
-        for node in _nodes(view):
-            for binding in node["bind"].values():
-                ref = str(binding.get("ref"))
-                if ref not in sources:
-                    text = await shown.source(harness, runtime.tenant, binds, ref)
-                    if text is None:
-                        raise ToolError(f"no stored result {ref} of run {binds}")
-                    sources[ref] = text
-        for node in _nodes(view):
-            await bound.filled(runtime, node["bind"], node["data"], node, sources)
+        await _read_again(runtime, found, view_id)
     except ToolError as exc:
         runtime.events.warning(NOT_SHOWN, f"view {view_id} not shown again: {exc}")
+
+
+async def _read_again(runtime: Runtime, found: dict[str, Any], view_id: str) -> None:
+    """The kept view ``found`` (bound to fixed refs) filled again from the run that showed it
+    and sent under its id ``view_id``: ``show``'s, or an opaque one (``bound.opaque``)."""
+    view = copy.deepcopy(found["view"])
+    binds = str(found["run_id"])
+    if "component" not in view:  # an opaque view: its parts, its references in its payload
+        made = {k: v for k, v in view.items() if k in bound.OPAQUE_PARTS}
+        bind = [*(made.get("bind") or {}).values(), *bound.references(made["view"]).values()]
+        sources = await _read(runtime, binds, bind)
+        await bound.opaque(runtime, made, None, sources, shown_as=view_id, binds=binds)
         return
+    nodes = _nodes(cast("views.View", view))
+    sources = await _read(runtime, binds, [b for n in nodes for b in n["bind"].values()])
+    for node in nodes:
+        await bound.filled(runtime, node["bind"], node["data"], node, sources)
     bound.send(runtime, view)
     await actions.keep(runtime, view, found["actions"], binds=binds)
+
+
+async def _read(runtime: Runtime, binds: str, bind: list[Any]) -> dict[str, Any]:
+    """The stored result each binding of ``bind`` names, read from run ``binds``, by ref:
+    a :class:`ToolError` naming one it keeps no more."""
+    sources: dict[str, Any] = {}
+    for binding in bind:
+        ref = str(binding.get("ref"))
+        if ref not in sources:
+            text = await shown.source(runtime.agent.harness, runtime.tenant, binds, ref)
+            if text is None:
+                raise ToolError(f"no stored result {ref} of run {binds}")
+            sources[ref] = text
+    return sources
 
 
 async def _made_again(runtime: Runtime, template: str, view_id: str) -> None:
@@ -299,8 +306,11 @@ async def _made_again(runtime: Runtime, template: str, view_id: str) -> None:
     try:
         made, catalog = await _made(runtime, args, [])
         made = await _skill_filled(runtime, args, made, sources)
-        if not isinstance(made, dict) or "component" not in made:
-            raise ToolError(ROOT_NOT_SHOWN if made is None else "its own format is not made again")
+        if made is None:
+            raise ToolError(ROOT_NOT_SHOWN)
+        if isinstance(made, dict) and "view" in made and "component" not in made:
+            await bound.opaque(runtime, made, None, sources, shown_as=view_id, template=template)
+            return
         await _sent(runtime, checked({**made, "view_id": view_id}, catalog), sources, template)
     except ToolError as exc:
         runtime.events.warning(NOT_SHOWN, f"view {view_id} not shown again: {exc}")

@@ -599,9 +599,12 @@ reads the turn as the conversation keeps it: `Action <name> on view <id>: <tool>
 call's output.
 
 A service whose views are in a format of its own (A2UI, or any other) answers `/compose` with
-an **opaque view**, `{"view": <its payload>, "bind": {"/json/pointer": Binding}}` (no
-`component`): no catalog is read for it, and its bindings name places in the payload by JSON
-Pointer. A service may serve no catalog (`GET {ui}/catalog` answering `404`): nothing is checked
+an **opaque view**, `{"view": <its payload>, "bind": {"/json/pointer": Binding}, "actions"?:
+{...}}` (no `component`): no catalog is read for it, and its bindings name places in the payload
+by JSON Pointer. Its `actions` are declared as a node's are, and reached the same way under the
+view's id (a tool's own view, below, too). A payload the harness reads as no view — a UI tool's
+own arguments holding data references — declares none: its events reach the agent's tools by
+the call that put its rows on the screen ([surfaces.md](surfaces.md)). A service may serve no catalog (`GET {ui}/catalog` answering `404`): nothing is checked
 against one. A view, a binding or a catalog that is malformed is a `BadView` naming the bad
 part; a view nests at most 64 levels and holds at most 10,000 objects and lists. Checking and
 filling bindings is one implementation (`tools/bound.py`) for `show` and for the two ways below.
