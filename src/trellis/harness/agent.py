@@ -137,10 +137,11 @@ from trellis.harness.runtime import (
 from trellis.harness.schedules import schedule_tools, told
 from trellis.harness.subagents import child_run
 from trellis.harness.telemetry import metrics, output, retrieval_span, trace_hex
-from trellis.harness.tools import ask, query
+from trellis.harness.tools import ask, query, show
 from trellis.harness.tools.ask import ASK_USER
 from trellis.harness.tools.base import Source, Tool, arguments_problem
 from trellis.harness.tools.results import Conversations
+from trellis.harness.tools.show import SHOW
 from trellis.harness.tools.sources import as_source
 from trellis.harness.tools.toolbox import Toolbox, said_undeclared
 from trellis.memory.models import PromptContext
@@ -1413,6 +1414,8 @@ class Agent:
             tools.extend(t for t in built_in if t.name not in named)
             if ASK_USER not in named and runtime.asks_with_ask_user:
                 tools.append(ask.for_run(runtime))
+            if SHOW not in named and await show.offered(runtime):
+                tools.append(show.show_tool())
         tools = [t for t in tools if t.feature is None or runtime.uses(t.feature)]
         if runtime.frontend is not None and runtime.frontend.tools:
             theirs, taken = runtime.frontend.offered({t.name for t in tools})

@@ -101,7 +101,6 @@ from trellis.harness.result import Result
 from trellis.harness.runlog import event_log
 from trellis.harness.runtime import answers, run_of
 from trellis.harness.schedules import zone_of
-from trellis.harness.tools.query import ROWS
 from trellis.harness.views import BadPage, TablePage
 from trellis.memory.errors import AuthorizationError, NotFoundError
 from trellis.runs import ConflictError
@@ -116,8 +115,6 @@ log = logging.getLogger("trellis.agui")
 Identity = Callable[[Request], str | Awaitable[str]]
 #: ``RUN_ERROR`` codes the surface itself emits.
 BAD_RESUME: Final = "BAD_RESUME"
-#: The rows of a stored result's table page when the request names no ``limit``.
-PAGE_ROWS: Final = 50
 RUN_ABORTED: Final = "RUN_ABORTED"
 #: The longest a followed run's stream (``_launch``) waits, once the run's event log said its
 #: attempt ended, for the run store to say so too: agent-runs' log takes an attempt's last
@@ -504,7 +501,7 @@ class _Surface:
                 sort=[(c.removeprefix("-"), c.startswith("-")) for c in _listed(asked.get("sort"))],
                 group=_listed(asked.get("group")),
                 sums=_listed(asked.get("sum")),
-                limit=min(_limit(asked.get("limit")), ROWS),
+                limit=_limit(asked.get("limit")),
                 cursor=asked.get("cursor"),
             )
         except BadPage as exc:
@@ -686,7 +683,7 @@ def _condition(value: str) -> tuple[str, str, str]:
 def _limit(value: str | None) -> int:
     """The ``limit`` parameter: a positive number of rows (50 when not given)."""
     if value is None:
-        return PAGE_ROWS
+        return shown.PAGE_ROWS
     if not value.isdigit() or int(value) < 1:
         raise BadPage(f"limit={value}: say a number of rows, 1 or more")
     return int(value)

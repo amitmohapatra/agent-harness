@@ -24,9 +24,11 @@ OPS = {
 
 
 class Stored:
-    """Results stored by ref, for one run: ``{ref: {table: [row, ...]}}``."""
+    """Results stored by ref, for one run (``None``: any): ``{ref: {table: [row, ...]}}``."""
 
-    def __init__(self, run_id: str, results: dict[str, dict[str, list[dict[str, Any]]]]) -> None:
+    def __init__(
+        self, run_id: str | None, results: dict[str, dict[str, list[dict[str, Any]]]]
+    ) -> None:
         self.run_id, self.results = run_id, results
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -35,7 +37,7 @@ class Stored:
         monkeypatch.setattr(query, "page_of", page_of, raising=False)
 
     async def stored(self, harness: Any, tenant: str, run_id: str, ref: str) -> Any:
-        return self.results.get(ref) if run_id == self.run_id else None
+        return self.results.get(ref) if self.run_id in (None, run_id) else None
 
 
 def outline_of(ref: str, text: Any) -> Outline:
