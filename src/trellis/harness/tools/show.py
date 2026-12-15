@@ -163,17 +163,20 @@ async def _show(args: dict[str, Any]) -> str:
         return ROOT_NOT_SHOWN
     if isinstance(made, dict) and "view" in made and "component" not in made:
         return await bound.opaque(runtime, made, None, sources)  # its own format
-    return await _sent(runtime, checked(made, catalog), sources)
+    return await _sent(runtime, checked(made, catalog), sources, args.get("template"))
 
 
-async def _sent(runtime: Runtime, view: views.View, sources: dict[str, Any]) -> str:
-    """A checked ``view`` filled, kept for its actions and sent to the screen; what the model
-    is told of it."""
+async def _sent(
+    runtime: Runtime, view: views.View, sources: dict[str, Any], template: str | None = None
+) -> str:
+    """A checked ``view`` filled, kept for its actions (with the skill's ``template`` it was
+    made from, which shows it again: :func:`shown_again`) and sent to the screen; what the
+    model is told of it."""
     said = [
         await bound.filled(runtime, node["bind"], node["data"], node, sources)
         for node in _nodes(view)
     ]
-    await _with_actions(runtime, view)
+    await _with_actions(runtime, view, template)
     bound.send(runtime, view)
     lines = [line for part in said for line in part]
     return f"Shown {view['component']} ({view['view_id']})" + "".join(f"; {x}" for x in lines)
@@ -237,7 +240,7 @@ async def _template(runtime: Runtime, template: str) -> Any:
 # --------------------------------------------------------------------------- actions (H13)
 
 
-async def _with_actions(runtime: Runtime, view: views.View) -> None:
+async def _with_actions(runtime: Runtime, view: views.View, template: str | None = None) -> None:
     """``view`` kept for its actions (``tools.actions``) when its nodes declare any, each a
     call of a tool the run has: a :class:`ToolError` naming one that is not."""
     declared = actions.declared(view, _nodes(view))
@@ -245,19 +248,26 @@ async def _with_actions(runtime: Runtime, view: views.View) -> None:
         if action["tool"] not in runtime.toolbox:
             raise ToolError(f"action {name}: no tool {action['tool']} in this run")
     if declared:
-        await actions.keep(runtime, view, declared)
+        await actions.keep(runtime, view, declared, template=template)
 
 
 async def shown_again(runtime: Runtime, kept_in: str, view_id: str) -> None:
     """The view ``view_id`` kept in the folder of run ``kept_in`` (one that declares actions:
-    ``tools.actions.keep``) shown again under its id, its bindings read again from the run
-    that showed it; kept in this run's folder too. A view not kept, or one that cannot be
-    shown now, is a warning on the run's stream: the action's call stands."""
+    ``tools.actions.keep``) shown again under its id; kept in this run's folder too. One made
+    from a skill's template is made again in this run — its sources found again, the newest
+    result of the call each names (an action's call that returned one is the newest), its SQL
+    run again — so it shows what the action changed; any other's bindings name fixed stored
+    results (content-named, never changed), read again from the run that showed it. A view not
+    kept, or one that cannot be shown now, is a warning on the run's stream: the action's call
+    stands."""
     harness = runtime.agent.harness
     where = runtime.identity.model_copy(update={"run_id": kept_in})
     found = await actions.kept(harness, where, view_id)
     if found is None:
         runtime.events.warning(NOT_SHOWN, f"no view {view_id} of run {kept_in} to show again")
+        return
+    if found.get("template"):
+        await _made_again(runtime, str(found["template"]), view_id)
         return
     view = cast("views.View", copy.deepcopy(found["view"]))
     binds = str(found["run_id"])
@@ -278,3 +288,19 @@ async def shown_again(runtime: Runtime, kept_in: str, view_id: str) -> None:
         return
     bound.send(runtime, view)
     await actions.keep(runtime, view, found["actions"], binds=binds)
+
+
+async def _made_again(runtime: Runtime, template: str, view_id: str) -> None:
+    """The view ``view_id`` made from the skill's ``template`` again in this run, as ``show``
+    makes it, and sent under its id (:func:`shown_again`); one that cannot be, or whose root
+    is not shown now, is a warning."""
+    args = {"template": template}
+    sources: dict[str, Any] = {}
+    try:
+        made, catalog = await _made(runtime, args, [])
+        made = await _skill_filled(runtime, args, made, sources)
+        if not isinstance(made, dict) or "component" not in made:
+            raise ToolError(ROOT_NOT_SHOWN if made is None else "its own format is not made again")
+        await _sent(runtime, checked({**made, "view_id": view_id}, catalog), sources, template)
+    except ToolError as exc:
+        runtime.events.warning(NOT_SHOWN, f"view {view_id} not shown again: {exc}")

@@ -393,3 +393,66 @@ async def test_a_derived_results_rows_that_cannot_be_read_whole_are_said(
     view = {"sources": {"s": {"sql": "SELECT * FROM range(3)"}}, "component": "p"}
     events = await shown_by(harness, skill_folder(tmp_path, view), calls=[])
     assert "source s: the query failed: took too long" in said(events)
+
+
+LIVE: dict[str, list[int]] = {}
+
+
+@tool(side_effects="read")
+def live_sales(region: str) -> str:
+    """The orders of a region as they are now."""
+    return json.dumps({"orders": [{"id": n, "total": t} for n, t in enumerate(LIVE[region])]})
+
+
+REFRESH = {"tool": "live_sales", "args": {"region": "EU"}}
+LIVE_VIEW = {"view_id": "board", "sources": {"eu": REFRESH}, "component": "page",
+             "props": {"title": "{{ sql: SELECT sum(total) FROM eu }}"},
+             "actions": {"refresh": REFRESH},
+             "bind": {"rows": {"ref": "eu", "table": "orders"}}}  # fmt: skip
+
+
+async def acted(tmp_path: Path, view: Any) -> tuple[list[Any], list[Any]]:
+    """The events of a turn that shows ``view`` (a template) and of its ``refresh`` action,
+    made once the region's orders changed."""
+    LIVE["EU"] = [10, 20, 30, 40, 50]  # a table: kept
+    model = PlannedChat([("live_sales", {"region": "EU"}), SHOW])
+    async with Harness(config=Settings(files_url=(tmp_path / "files").as_uri())) as h:
+        agent = h.wrap(
+            ReAct("x", model, tools=[live_sales], skills=skill_folder(tmp_path, view)), id="rv"
+        )
+        app = FastAPI()
+        agent.serve_chat(app, path=PATH, identity=lambda request: "u1")
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://a") as c:
+            body = {"threadId": "t1", "messages": [{"id": "m1", "role": "user", "content": "go"}]}
+            first = [e for _, e in decode((await c.post(f"{PATH}/run", json=body)).text)]
+            LIVE["EU"] = [10, 20, 30, 40, 50, 60]
+            route = f"{PATH}/runs/{first[-1]['runId']}/views/board/actions/refresh"
+            again = [e for _, e in decode((await c.post(route, json={"event": {}})).text)]
+    return first, again
+
+
+async def test_a_template_view_shown_again_after_an_action_runs_its_sources_again(
+    tmp_path: Path,
+) -> None:
+    """An action's call returns a newer result of the call a template's source names: the view
+    shown again runs the template's sources and SQL again, on the newest matching call."""
+    first, again = await acted(tmp_path, LIVE_VIEW)
+    (before,) = rendered(first)
+    (after,) = rendered(again)
+    assert before["data"]["rows"]["total"] == 5 and before["props"]["title"] == "150"
+    assert after["view_id"] == "board" and after["data"]["rows"]["total"] == 6
+    assert after["props"]["title"] == "210"
+    assert after["bind"]["rows"]["ref"] == content_key("result", json.dumps(
+        {"orders": [{"id": n, "total": t} for n, t in enumerate(LIVE["EU"])]}))  # fmt: skip
+
+
+async def test_a_template_view_whose_root_is_not_shown_after_an_action_is_a_warning(
+    tmp_path: Path,
+) -> None:
+    view = {**LIVE_VIEW, "when": "SELECT count(*) < 6 FROM eu"}
+    first, again = await acted(tmp_path, view)
+    assert len(rendered(first)) == 1 and rendered(again) == []
+    [warned] = [e["value"] for e in again if e.get("name") == "warning"]
+    assert "view board not shown again: Not shown" in warned["message"]
+    assert again[-1]["outcome"]["type"] == "success"  # the action's call stands

@@ -16,9 +16,12 @@ governed call of one of the run's tools, its arguments filled in from what the e
   result as any (kept and cut as any). A turn needs no new run lifecycle: one sent while the
   conversation's turn works waits for it (``conversation.Mode.QUEUE``), one sent after the run
   ended is the conversation's next turn.
-* **Re-rendered**: once the call succeeds, the target view is shown again (its bindings read
-  again, ``show.shown_again``) under its id (``bound.send``): on AG-UI the
-  ``ACTIVITY_SNAPSHOT`` that replaces it on screen (``agui.translate``).
+* **Re-rendered**: once the call succeeds, the target view is shown again under its id
+  (``show.shown_again``, ``bound.send``): on AG-UI the ``ACTIVITY_SNAPSHOT`` that replaces it
+  on screen (``agui.translate``). One made from a skill's template is made again — its
+  sources found again (the newest result of each call they name: the action's call's own, if
+  it returned one), its SQL run again; one bound to fixed refs reads the same stored results
+  (content-named, they never change), so only a new ``show`` shows other data.
 """
 
 from __future__ import annotations
@@ -106,14 +109,18 @@ async def keep(
     actions: Mapping[str, Any],
     *,
     binds: str | None = None,
+    template: str | None = None,
 ) -> None:
     """Keep ``view``, which declares ``actions``, in this run's folder for the actions route:
-    with the schema of each tool its actions call, as the run has it now, and the run whose
+    with the schema of each tool its actions call, as the run has it now, the run whose
     stored results its bindings read (``binds``: this one unless another run showed it
-    first)."""
+    first), and the skill's ``template`` it was made from, if one was (made again when it is
+    shown again: ``show.shown_again``)."""
     schemas = {a["tool"]: runtime.toolbox[a["tool"]].spec.input_schema for a in actions.values()}
     bound = binds or runtime.run_id
     kept = {"run_id": bound, "view": view, "actions": actions, "schemas": schemas}
+    if template is not None:
+        kept["template"] = template
     data = json.dumps(kept, default=str).encode()
     files = runtime.agent.harness.files
     await files.put(folder(runtime.identity), _name(str(view["view_id"])), data, source="show")
@@ -161,14 +168,19 @@ async def turn(runtime: Runtime) -> Any:
     made — in place of the framework's step: its call's output, the turn's answer — and the
     target view shown again once it succeeds. The call is the bridge's, as any: one that needs
     approval pauses the turn."""
-    from trellis.harness.tools import bridge, show  # noqa: PLC0415 - they import the runtime
+    from trellis.harness.tools import bridge, results, show  # noqa: PLC0415 - import cycle
 
     assert runtime.frontend is not None and runtime.frontend.action is not None  # asked()
     action = runtime.frontend.action
     tool = runtime.toolbox.get(action["tool"])
     if tool is None:  # the agent has it no more
         raise ConfigurationError(f"action {action['name']}: no tool {action['tool']} in this run")
-    outcome = await bridge.call(tool, dict(action["args"]))
-    if outcome.status is ToolStatus.OK:
-        await show.shown_again(runtime, action["kept_in"], action["target"])
-    return outcome.output
+    args = dict(action["args"])
+    outcome = await bridge.call(tool, args)
+    if outcome.status is not ToolStatus.OK:
+        return outcome.output
+    # kept as any call's result the model reads (a table, a large one), with its call: what a
+    # template's source names, which the view shown again reads
+    told = results.readable(outcome.output, tool.name, call=(tool.name, args))
+    await show.shown_again(runtime, action["kept_in"], action["target"])
+    return told
