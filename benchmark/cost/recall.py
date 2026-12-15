@@ -56,6 +56,13 @@ def asked(text: str) -> str:
     return r"\b" + r"[\W_]+".join(re.escape(w) for w in words) + r"\b"
 
 
+def named(text: str, sku: str, subject: str) -> str:
+    """A pattern for ``text`` said as asked (:func:`asked`), or named by what sets it apart
+    from the conversation's other questions: its SKU id and its ``subject`` (a pattern), both
+    anywhere in the answer ("how many ... (SKU-01517) were on hand in the east region")."""
+    return rf"{asked(text)}|^(?=[\s\S]*\b{re.escape(sku)}\b)(?=[\s\S]*\b(?:{subject})\b)"
+
+
 def quoted(text: str, lead: str = "Your question was") -> str:
     return f'{lead}: "{text}"'
 
@@ -84,6 +91,10 @@ def cases() -> list[Any]:
     )
     q3 = f"How many {west.name} ({west.sku}) are on hand in the west right now?"
     q3_calls = ((("stock_level", {"sku": west.sku, "region": "west"}),),)
+    ask = (
+        "Ask me with your question tool which region I mean (north, south, east or west), "
+        f"then tell me the units on hand of {west.name} ({west.sku}) in that region."
+    )
 
     def first() -> Any:
         return Turn(q1, q1_calls, cx.count(on_east))
@@ -92,7 +103,12 @@ def cases() -> list[Any]:
         return Turn(q2, q2_calls, cx.record({"city": city}))
 
     def recalled(text: str, **kw: Any) -> Any:
-        return cx.flags(asked(text), quoted(text), **kw)
+        # a question with a SKU is named by its id and its subject too: each question of a
+        # case has its own SKU, its subject the words that tell it from the others'
+        subject = {q1: "east", q2: "supplier|city", ask: "region"}.get(text)
+        sku = re.search(r"SKU-\d+", text)
+        pattern = named(text, sku[0], subject) if sku and subject else asked(text)
+        return cx.flags(pattern, quoted(text), **kw)
 
     def told(n: int, reference: str, forbidden: tuple[str, ...] = ()) -> Any:
         return cx.Expect("number", n, forbidden=forbidden, reference=reference)
@@ -125,10 +141,6 @@ def cases() -> list[Any]:
         ("first, last and second question", "the first question's answer", "how many asked"),
     ))  # fmt: skip
     # 02: a tool call and a question the agent asks, answered, between: no question of the user's
-    ask = (
-        "Ask me with your question tool which region I mean (north, south, east or west), "
-        f"then tell me the units on hand of {west.name} ({west.sku}) in that region."
-    )
     out.append(Case(
         "recall-02", CATEGORY, 2,
         (

@@ -420,7 +420,8 @@ RULES: Final[dict[str, tuple[Rule, ...]]] = {
         _r(
             "middleware:(TodoListMiddleware)",
             "case",
-            "native-plan (graph: the team's; langgraph: the harness's own, held: finding N1)",
+            "native-plan (deepagents: the team's; langgraph: the harness's own, held: finding "
+            "N1; graph: a hand-built StateGraph has no middleware)",
         ),
         _r(
             "middleware:(HumanInTheLoopMiddleware|InterruptOnConfig)",
@@ -847,8 +848,8 @@ LAYERS: Final = (
                 "governed; execute and task are (native-shell, native-subagent)"),
                ("langgraph", "gap", "finding N4 (pending wt-deepfix): write_todos (the "
                 "harness's Planning) is a state tool, not governed"),
-               ("graph", "gap", "finding N4 (pending wt-deepfix): the team's write_todos, a "
-                "state tool on a graph without the harness's middleware, is not governed"),
+               ("graph", "design", "a hand-built StateGraph: its ToolNode runs the team's "
+                "and the harness's tools, no tool of the framework's own"),
                ("openai", "design", "no tool of its own on chat completions: its hosted tools "
                 "are the Responses API's"))),
     # the harness's tools, each on each arm
@@ -884,7 +885,7 @@ SUMMARY: Final = (
         "react": "held until a long task (ReAct's own design)",
         "react-deep": "native-plan: proof used",
         "langgraph": "native-plan: BLOCKED (N1): held, and a team's own refused",
-        "graph": "native-plan (team's TodoListMiddleware): proof used",
+        "graph": "not offered: a hand-built StateGraph has no middleware for LangChain's",
         "deepagents": "native-plan (team's TodoListMiddleware): proof used",
         "openai": "not offered", "claude": "native-plan (TodoWrite): proof used",
         "kimi": "native-plan (TodoList): proof used"}),
@@ -935,7 +936,8 @@ FINDINGS: Final = (
     ("N5", "Claude Code: `AskUserQuestion` disallowed in an unattended run "
      "(adapters/claude.py:1902); Cron/ScheduleWakeup/RemoteTrigger (adapters/claude.py:320) and "
      "agent teams (adapters/claude.py:339) always disallowed; `WebFetch`/`WebSearch` and Kimi's "
-     "`FetchURL`/`WebSearch` wait for a person until the catalog gives them a risk."),
+     "`FetchURL`/`WebSearch` not offered until the catalog gives them a risk or an "
+     "`approve_when` (tools/bridge.py `offline`)."),
     ("N6", "Claude Code and Kimi Code: a write in the working folder and the host shell run "
      "unasked (announced), so their own permission request reaches a person only for a write "
      "outside the folder (hitl-cli-approve): the harness answers it, it does not pass it "
@@ -1097,7 +1099,8 @@ ABC: Final = (
      "execute, task; no harness duplicate: tests/unit/test_native_offered.py)", "H5"),
     ("langgraph", "held, but N4 (pending wt-deepfix); hooks: H1", "held", "N1 (a team's "
      "TodoListMiddleware refused as a duplicate)"),
-    ("graph", "held, but N4 (pending wt-deepfix); hooks: H1", "held (N10 closed)",
+    ("graph", "held (a hand-built StateGraph: no state tool of its own); hooks: H1",
+     "held (N10 closed)",
      "held (tests/unit/test_native_options.py)"),
     ("deepagents", "held, but N4 (pending wt-deepfix), N3; hooks: H1", "held", "N2"),
     ("openai", "N8 (a cost budget never stops it); hooks: H1, H2, H4", "held", "held (tests/unit/"
@@ -1128,8 +1131,8 @@ HOOKS: Final = (
      "outside middleware(): yes (" + _HK + "); inside: H5; its callbacks: "
      "tests/integration/test_create_agent_library.py, test_framework_options.py"),
     ("graph", "yes", "the same bridge as react's; not run separately", "yes: ask_user", "H1",
-     "write_todos: N4", "n/a", "its middleware and callbacks: tests/integration/test_hooks.py, "
-     "test_create_agent_library.py"),
+     "n/a: a hand-built StateGraph has no tool of its own", "n/a",
+     "none: a hand-built StateGraph has no middleware"),
     ("deepagents", "yes", "the same bridge as react's; not run separately", "yes: ask_user",
      "H1",
      "execute, task: yes; the state tools: N4", "yes: the task helper's calls",

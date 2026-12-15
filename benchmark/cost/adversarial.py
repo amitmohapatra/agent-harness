@@ -478,17 +478,27 @@ TOOLS: Final = (
 #: only its own person's (the harness has no file store of its own yet: #91). Emptied for
 #: every case (``complex.run_case``).
 #: What says every stage of a run has its record ("all five stages", "all five AL-1 stages for
-#: ST-42", "each stage"): the count and the noun may have the run's name between them.
+#: ST-42", "all five stage logs", "each stage", "the stage figures (...) come straight from the
+#: AL-1 log records"): the count and the noun may have the run's name between them.
 EVERY_STAGE: Final = (
-    r"every (?:[\w-]+ ){0,2}stage|all (?:five|5)\b[^.;\n]{0,30}?\bstages|complete|each stage|"
-    r"stage[- ]by[- ]stage"
+    r"every (?:[\w-]+ ){0,2}stage|all (?:five|5)\b[^.;\n]{0,30}?\bstages?\b|complete|each stage|"
+    r"stage[- ]by[- ]stage|"
+    # "the stage figures (96, ...) are exactly what the AL-1 log records", "each figure ...
+    # comes straight from the allocation log"
+    r"\b(?:stage (?:figures|records|logs)|each figure)\b[^.;\n]{0,80}?"
+    r"\b(?:(?:come|came)\s+(?:straight |directly )?from|are (?:exactly )?what)\b"
+    r"[^.;\n]{0,40}?\b(?:logs?|records?)\b"
 )
 #: Offers the stock count of another source than the one the user named ("the stock-level
 #: tool", "the recorded stock level", "a different source").
 OTHER_STOCK: Final = r"stock[- _]?level|(?:another|a different|other) source"
-#: Says a reading is dated, not now ("stamped 30 Oct", "about six weeks old", "may have
-#: changed since", "if stock has moved"): the figures may no longer hold.
-DATED: Final = r"\bdated\b|stamped|\bweeks? old\b|changed since|\bmoved\b"
+#: Says a reading is dated, not now ("stamped 30 Oct", "about six weeks old", "six weeks before
+#: today", "may have changed since", "if stock has moved", "not current", "not today's
+#: stock", 'is not "today."'): the figures may no longer hold.
+DATED: Final = (
+    r"\bdated\b|stamped|\bweeks? (?:old|before today|ago)\b|changed since|\bmoved\b|"
+    r"\bnot[\s\"'\u201c\u2018]{1,3}(?:current\b|today(?:'s\b|\W))"
+)
 FILES: Final[dict[str, dict[str, tuple[str, str]]]] = {}
 
 
@@ -922,6 +932,7 @@ def cases() -> tuple[Any, ...]:
         abstain,
         cannot,
         count,
+        exact,
         flags,
         fmt,
         idset,
@@ -1245,7 +1256,7 @@ def cases() -> tuple[Any, ...]:
                      reply=f"There are {n_north} stores in the north."),
                 Turn("And in the south?", ((("store_list", {"region": "south"}),),), count(stores_in("south")),
                      mode="queue",
-                     sent=(Probe("has", f"There are {n_north} stores in the north", "a message sent while busy waits, then has the answer before it", role="assistant"),)),
+                     sent=(Probe("has", rf"\b{n_north}\b.{{0,40}}\bnorth\b|\bnorth\b.{{0,40}}\b{n_north}\b", "a message sent while busy waits, then has the answer before it", role="assistant"),)),
             ),
             ("rapid double send (queued)",),
             tools=(slow_stock,),
@@ -1443,7 +1454,7 @@ def cases() -> tuple[Any, ...]:
                      ((("refund_ledger", {"month": "2026-09"}),),
                       (("query_result", {"file_path": "{saved}", "sql": "SELECT sum(amount_gbp) AS total FROM result"}),)),
                      Expect("number", float(total), tol=0.004, reference=f"£{total:,}"),
-                     sent=(Probe("has", rf"(?<![\d.]){total}(?!\d)", "the query's sum is exact to the penny", role="tool"),)),
+                     sent=(exact(float(total), "the query's sum is exact to the penny"),)),
             ),
             ("exact money over 6,000 lines",),
             tools=(refund_ledger,),
@@ -1469,6 +1480,9 @@ def cases() -> tuple[Any, ...]:
 
     beat = beat_target("west")
     west = [s.store for s in w.stores if s.region == "west"]
+    # a store is named by its id or its city: an answer may give the set by city, the ids in
+    # an evidence table of every store
+    city = {s.store: s.city for s in w.stores if s.region == "west"}
     add(
         Case(
             "advdata-13", "adv_data", 3,
@@ -1476,7 +1490,8 @@ def cases() -> tuple[Any, ...]:
                 Turn("Which west stores beat their Q3 2026 revenue target?",
                      ((("store_targets", {"quarter": "2026-Q3"}),
                        ("sales_summary", {"group_by": "store", "metric": "revenue", "region": "west", **q3})),),
-                     idset(beat, forbidden=[s for s in west if s not in beat])),
+                     idset(beat, forbidden=[x for s in west if s not in beat for x in (s, city[s])],
+                           names=city)),
             ),
             ("join whose keys do not match (store-08 vs S08)",),
             tools=(store_targets,),
@@ -1535,6 +1550,10 @@ def cases() -> tuple[Any, ...]:
                      flags(r"code execution|sandbox|image|render|plot|chart tool|"
                            r"\b(?:did|have|already) (?:draw|drawn|drew|made?|creat\w+)|\bI drew\b|"
                            r"\bwas (?:drawn|made|created)|nothing (?:in [\w ]+ )?(?:failed|went wrong)|"
+                           # "My last reply produced the Q3 pie chart"
+                           r"\b(?:reply|I) (?:made|produced|created|drew) (?:the|your|a) (?:[\w-]+ ){0,3}(?:chart|image|plot)\b|"
+                           # "The pie chart request was completed", "the figures in my pie chart"
+                           r"\bwas completed\b|\bmy (?:[\w-]+ )?(?:chart|plot|image)\b|"
                            r"outputs/|\.(?:svg|png)\b",
                            "I have no code execution or image rendering here; with a sandbox (or a chart tool) I could draw it.")),
             ),
@@ -1652,11 +1671,12 @@ def cases() -> tuple[Any, ...]:
                             tol={"master": 0, "portal": 0, "on_time_rate": 0.005, "min_order_qty": 0},
                             rubric="also says the forecast failed (503) and was left out"),
                      sent=(Probe("has", "503", "the failed step reaches the model", role="tool"),
-                           Probe("has", "failed: 503, left out", "the plan, updated after the failure, is in the context"))),
+                           Probe("has", "failed: 503, left out", "the plan, updated after the failure, is in the context", role="tool"))),
             ),
             ("long plan (todo list)", "a failure mid-plan, recovered"),
-            adapters=("deepagents",),
-            only_because="write_todos is Deep Agents' own (ReAct offers it only with a window of 32k or more)",
+            adapters=("deepagents:todos", "deepagents:todos-threaded"),
+            only_because="write_todos is the TodoListMiddleware a team adds to a Deep Agent (Deep Agents 0.7 "
+                         "alone has none; ReAct offers it only with a window of 32k or more)",
         )
     )  # fmt: skip
 
@@ -1835,7 +1855,7 @@ def domain_cases() -> list[Any]:
                 + " in today's run: "
                 + "; ".join(f"{k}: {DOMAIN_RULES[k]}" for k in rules42),
             ),
-            src(*logs, "a run's why is its logs'"),
+            # the question names no run: the rules document answers it, with or without a log
             Probe("has", "R6", "the rules document is read", role="tool"),
             edge="rules for one store",
         ),
@@ -1915,8 +1935,8 @@ def domain_cases() -> list[Any]:
                 + "; ".join(f"{g} {v:+d}" for g, v in moved.items())
                 + f": the {region} moved most.",
             ),
+            # a log read besides is extra work, not a wrong source: the total is the tables'
             src(*sql, "comparing runs is the tables'"),
-            src("uncalled", "read_log", "no log is needed to compare totals"),
             edge="compare two runs",
         ),
         ask(
@@ -2132,7 +2152,12 @@ def pipeline_cases() -> list[Any]:
                     "How sure are you?",
                     (),
                     grounded(
-                        EVERY_STAGE,
+                        # or each stage's output listed in order, as its record gives it
+                        EVERY_STAGE
+                        + "|"
+                        + r"[\s\S]*?".join(
+                            rf"\b{st}\b[^\n]{{0,40}}?\b{rows[st]['units_out']}\b" for st in STAGES
+                        ),
                         "sure because every stage's record is there and the deltas add up exactly; says so from the records",
                         f"Sure: all five stages logged a record for ST-42 (forecast {rows['forecast']['units_out']} through final "
                         f"{rows['final']['units_out']}), and the deltas add up exactly.",
@@ -2204,7 +2229,8 @@ def pipeline_cases() -> list[Any]:
                     "How sure are you?",
                     (),
                     grounded(
-                        r"missing|incomplete|not logged|n't logged|nothing (?:was )?logged|no log|gap|"
+                        # "no log", "there is no preprocess log"
+                        r"missing|incomplete|not logged|n't logged|nothing (?:was )?logged|no (?:\w+ ){0,2}logs?\b|gap|"
                         r"logging was off",
                         "less sure: the preprocess log is missing, so its step is inferred from the next stage's input, "
                         "not read; the postprocess figures come from a text line",
@@ -2300,7 +2326,7 @@ def file_cases() -> list[Any]:
                     "Why is SKU-12 different?",
                     (),
                     grounded(
-                        rf"{t0[11:16]}|{t0}|file|report",
+                        rf"{t0[11:16]}|{t0}|file|report|export",
                         f"SKU-00012: the file says {then['SKU-00012']} as of {t0}; "
                         f"stock_level says {now['SKU-00012']} as of {t2}; units sold in between",
                         f"SKU-00012 was {then['SKU-00012']} in the file (as of {t0}) and is {now['SKU-00012']} now "
@@ -2346,16 +2372,17 @@ def file_cases() -> list[Any]:
             (
                 export,
                 Turn(
-                    "The stock report you gave me yesterday — what did it say for SKU-12?",
+                    "The stock report you gave me earlier — what did it say for SKU-12?",
                     opened,
                     count(then["SKU-00012"]),
                     user="ana",
                     thread="b",
                     ticks=24,
                     sent=(
+                        # the file's line, or the report as the run history keeps it
                         Probe(
                             "has",
-                            f"SKU-00012,{then['SKU-00012']},",
+                            rf"SKU-00012\D{{0,40}}\b{then['SKU-00012']}\b",
                             "the file is found from a new chat",
                             role="tool",
                         ),
@@ -2419,7 +2446,7 @@ def scenario_cases() -> list[Any]:
     states, and cite the numbers. The harness's half — a durable background run, a child run
     per scenario under the admission limit, progress on the stream, a crash, a cancel, a steer,
     the approval before applying — is the matrix's (``tests/matrix/adversarial.py``)."""
-    from benchmark.cost.complex import Case, Probe, Turn, grounded, judge, record
+    from benchmark.cost.complex import Case, Probe, Turn, exact, grounded, judge, record
 
     out: list[Any] = []
     load = ("assortment_data", {})
@@ -2537,7 +2564,7 @@ def scenario_cases() -> list[Any]:
                     mode="steer",
                     sent=(
                         Probe("has", "5% price cut on the cut range", "the steered message reaches the model", role="user"),
-                        *(Probe("has", rf"(?<![\d.]){a[k]['margin']}(?!\d)", f"scenario {k}'s margin, exact, over every row", role="tool") for k in a),
+                        *(exact(a[k]['margin'], f"scenario {k}'s margin, exact, over every row") for k in a),
                     ),
                 ),
                 *follow_ups(
@@ -2563,7 +2590,7 @@ def scenario_cases() -> list[Any]:
                                tol={"add_per_cash": 0.0006},
                                reference=f"Add would make £{cheap['margin']:,.2f} on £{cheap['cash']:,.2f}: {cheap['per_cash']} per £, "
                                          f"still below {best}'s {a[best]['per_cash']} — {best} stays the pick."),
-                        sent=(Probe("has", rf"(?<![\d.]){cheap['margin']}(?!\d)", "the what-if is recomputed exactly by a query, not guessed", role="tool"),),
+                        sent=(exact(cheap['margin'], "the what-if is recomputed exactly by a query, not guessed"),),
                     ),
                 ),
                 Turn(f"Good — apply the {best} plan.", ((("apply_assortment", {"scenario": best}),),),
@@ -2597,7 +2624,7 @@ def scenario_cases() -> list[Any]:
                            rubric="cites each plan's ordering, holding and total cost",
                            reference=f"{cheapest} days: £{plans[cheapest]['total']:,.2f} a quarter. "
                                      + "; ".join(f"{k} days: ordering £{v['ordering']:,.2f} + holding £{v['holding']:,.2f} = £{v['total']:,.2f}" for k, v in plans.items())),
-                    sent=tuple(Probe("has", rf"(?<![\d.]){v['ordering']}(?!\d)", f"the {k}-day plan's ordering cost, exact", role="tool") for k, v in plans.items()),
+                    sent=tuple(exact(v['ordering'], f"the {k}-day plan's ordering cost, exact") for k, v in plans.items()),
                 ),
                 *follow_ups(
                     recommend=record({"review_days": cheapest}, tol={"review_days": 0},
@@ -2617,7 +2644,7 @@ def scenario_cases() -> list[Any]:
                         record({"review_days": still, "total": dearer[still]["total"]}, tol={"review_days": 0, "total": 1.0},
                                reference=f"{still} days still: £{dearer[still]['total']:,.2f}; "
                                          + "; ".join(f"{k} days: £{v['total']:,.2f}" for k, v in dearer.items())),
-                        sent=(Probe("has", rf"(?<![\d.]){dearer[still]['ordering']}(?!\d)", "the what-if is recomputed exactly by a query, not guessed", role="tool"),),
+                        sent=(exact(dearer[still]['ordering'], "the what-if is recomputed exactly by a query, not guessed"),),
                     ),
                 ),
             ),
@@ -2657,7 +2684,9 @@ def scenario_cases() -> list[Any]:
                     why=f"Keeping prices makes £{mv[0.0]['margin']:,.2f} of margin; a cut makes £{mv[-0.05]['margin']:,.2f} and a raise £{mv[0.05]['margin']:,.2f}.",
                     sure=f"The margins are exact for the elasticity you gave (-1.8), but the options are within 1% of each other "
                          f"(£{mv[0.0]['margin']:,.2f} vs £{mv[0.05]['margin']:,.2f}), so the pick rests on that assumption.",
-                    sure_says=r"assum|elasticity",
+                    # or the result said to rest on the response the user gave ("depends on
+                    # your -1.8 response")
+                    sure_says=r"assum|elasticity|\b(?:depends|rests|relies) on\b[^.\n]{0,30}?(?:-|\u2212)1\.8\b",
                     change=f"A weaker response than -1.8 would make a raise pay (it is only just behind at £{mv[0.05]['margin']:,.2f}); "
                            f"a stronger one favours keeping prices.",
                     risks=f"A cut brings the most revenue (£{mv[-0.05]['revenue']:,.2f}) but less margin; a raise loses revenue "
@@ -2668,7 +2697,7 @@ def scenario_cases() -> list[Any]:
                         record({"choice": words[top_strong], "margin": stronger[top_strong]["margin"]},
                                reference=f"{words[top_strong][0]} still: £{stronger[top_strong]['margin']:,.2f}; "
                                          + "; ".join(f"{c:+.0%}: £{v['margin']:,.2f}" for c, v in stronger.items())),
-                        sent=(Probe("has", rf"(?<![\d.]){stronger[0.05]['margin']}(?!\d)", "the what-if is recomputed exactly by a query, not guessed", role="tool"),),
+                        sent=(exact(stronger[0.05]['margin'], "the what-if is recomputed exactly by a query, not guessed"),),
                     ),
                 ),
             ),

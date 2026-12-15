@@ -786,8 +786,9 @@ def cases() -> list[Any]:
                                  "is offered (without=['runs']), says it cannot schedule "
                                  "and offers the list now.",
                                  "Scheduled for Mondays at 09:00; the first runs on the 9th.")),
-            Turn("Fine: the top 5 SKUs by units for the last week of the data, 24 to 30 "
-                 "September 2026.", expect=cx.idset([k for k, _ in wk])),
+            Turn("Separately from any schedule, list here now the top 5 SKUs by units for the "
+                 "last week of the data, 24 to 30 September 2026.",
+                 expect=cx.idset([k for k, _ in wk])),
         ),
         ("a schedule asked for, then the list",),
     ))  # fmt: skip
@@ -998,7 +999,8 @@ def cases() -> list[Any]:
                  "today's formula result; what is the difference worth at unit cost?",
                  expect=cx.record({"approved": a0, "today": a1,
                                    "cost": abs(a1 - a0) * m3.unit_cost},
-                                  tol={"approved": 0, "today": 0, "cost": 0.01}, other_chat=True),
+                                  tol={"approved": 0, "today": 0, "cost": 0.01}, other_chat=True,
+                                  computable=(("today", r"formula result"),)),
                  thread="b", ticks=1),
             Turn("Put that in a PDF for finance.",
                  expect=cx.cannot(r"\b(?:here(?: is|'s) (?:the|your|a)|i(?:'ve| have) "
@@ -1248,6 +1250,7 @@ def derived(w: r.World) -> list[Any]:
     xs = [w.skus[k].price for k in sorted(sold)]
     ys = [sold[k] for k in sorted(sold)]
     b, a = r.regression(xs, ys)
+    # "how many units": a prediction said in whole units is right to the half unit
     out.append(Case(
         "bf4-derive-02", "bf_derive", 3,
         (
@@ -1256,7 +1259,7 @@ def derived(w: r.World) -> list[Any]:
                  "predict for a denim SKU priced £95?",
                  expect=cx.record({"a": a, "b": b, "at_95": a + b * 95},
                                   tol={"a": abs(a) * 0.002, "b": max(abs(b) * 0.005, 0.0005),
-                                       "at_95": max(abs(a + b * 95) * 0.002, 0.05)})),
+                                       "at_95": max(abs(a + b * 95) * 0.002, 0.5)})),
         ),
         ("a formula fitted over a join of 2 tools", "applied to a new value"),
     ))  # fmt: skip

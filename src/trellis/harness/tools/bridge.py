@@ -463,11 +463,24 @@ async def outbound(spec: ToolSpec) -> str | None:
     the model reads of the call it refuses (:data:`OUTBOUND`): the default is closed."""
     runtime = current()
     assert runtime is not None  # a framework asks inside the run it works for
+    return None if await _let_out(runtime, spec.name) else OUTBOUND.format(tool=spec.name)
+
+
+async def offline(runtime: Runtime, names: Iterable[str]) -> list[str]:
+    """Of a framework's own tools that reach the network outside the deployment, those
+    :func:`outbound` refuses every call of in ``runtime``: it decides by the tool alone, never
+    by a call's arguments, so this is known before the model is called. Its adapter does not
+    offer them — the model is never offered a tool that cannot run; a call made all the same
+    (a process started before the catalog changed) is refused as ever."""
+    return [name for name in names if not await _let_out(runtime, name)]
+
+
+async def _let_out(runtime: Runtime, name: str) -> bool:
+    """Whether the tool catalog has a word on ``name`` — a risk or an ``approve_when`` — that
+    governance then decides its calls by (:func:`outbound`)."""
     governance = runtime.agent.harness._governance(runtime.tenant)
-    rule = (await governance.rules([spec.name], agent_id=runtime.agent_id))[spec.name]
-    if rule is not None and (rule.risk is not None or rule.approve_when is not None):
-        return None
-    return OUTBOUND.format(tool=spec.name)
+    rule = (await governance.rules([name], agent_id=runtime.agent_id))[name]
+    return rule is not None and (rule.risk is not None or rule.approve_when is not None)
 
 
 async def _catalog_decides(runtime: Runtime, spec: ToolSpec, args: dict[str, Any]) -> bool:
@@ -565,6 +578,7 @@ async def observed(
     *,
     ref: str,
     started: float,
+    decided: dict[str, Any] | None = None,
 ) -> None:
     """A call its framework ran itself and reported once it ran — a provider's hosted tool (an
     OpenAI agent's file search, web search, code interpreter: run inside the model's step),
@@ -577,7 +591,9 @@ async def observed(
     (``Journal.used``) — so that made again it is not run twice (:func:`permitted`): whole
     while a subagent works in the foreground (``Helpers.begun_again``: started again after a
     pause, it makes its calls again and reads their results), else as the stream previews it
-    (``events.preview``: bounded) — the transcript has the rest."""
+    (``events.preview``: bounded) — the transcript has the rest. ``decided``: the arguments
+    it was decided with before it ran, where its framework showed them otherwise than it
+    reports them (a Kimi sub-agent's call, decided with what Kimi shows its own user of it)."""
     call = ToolCall(
         tool=spec.name, args=args, task=runtime.task, step=next_number(runtime), idempotency_key=ref
     )
@@ -585,7 +601,7 @@ async def observed(
     # governance's word on it before it ran (``permitted``), its hooks' after it ran; a call
     # nothing decided before it ran (a provider's hosted tool, inside the model's step) ran as
     # its framework ran it, and no hook saw it begin
-    action = runtime.governed.pop(key, None)
+    action = runtime.governed.pop(call_key(spec.name, decided) if decided else key, None)
     if action is not None:
         outcome = await _after_it_ran(runtime, call, outcome)
     action = action or "run"
@@ -1076,7 +1092,8 @@ def rejected_on_resume(call: ToolCall, reason: str | None, occurrence: int | Non
 async def _hooked(runtime: Runtime, call: ToolCall, key: str) -> tuple[ToolCall, Deny | Ask | None]:
     """What the run's ``before_tool`` hooks decide about this occurrence of the call: its
     arguments (rewritten, perhaps) and a denial or a question. Journaled: a re-run reads it
-    rather than asking the hooks again."""
+    rather than asking the hooks again. A denial is the call's decision: its ``decision``
+    entry on the run's stream, said when the hooks decide it."""
     hooks = runtime.agent.hooks
     if not hooks:
         return call, None
@@ -1088,6 +1105,10 @@ async def _hooked(runtime: Runtime, call: ToolCall, key: str) -> tuple[ToolCall,
         kept = {"args": hooked.args, "verdict": noted(verdict)}
         with runtime.replay.by_content():
             runtime.replay.record_call(journaled, kept, stepped=True)
+        if isinstance(verdict, Deny):  # what was refused and why, as a notice says its call
+            # as every decision entry, without the call's arguments (kept past the run's end)
+            why = {"reason": verdict.reason}
+            runtime.events.custom(DECISION, tool=call.tool, decision="REJECT", hook=True, **why)
     return call.model_copy(update={"args": kept["args"]}), read(kept["verdict"])
 
 

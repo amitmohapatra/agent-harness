@@ -10,6 +10,7 @@ and the files in the graph's state: ``test_react_long_tasks``; ``interrupt_on``:
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,7 @@ from deepagents.backends import (
     StateBackend,
     StoreBackend,
 )
+from deepagents.backends.protocol import ExecuteResponse, SandboxBackendProtocol
 from deepagents.middleware import create_summarization_tool_middleware
 from langchain.agents import create_agent
 from langchain.agents.middleware import TodoListMiddleware
@@ -39,11 +41,11 @@ from langgraph.prebuilt import ToolRuntime
 from langgraph.store.memory import InMemoryStore
 from pydantic import BaseModel
 
-from tests.support.arm import Governed
+from tests.support.arm import Governed, arm
 from tests.support.chat_model import ScriptedChatModel
 from tests.support.memory import FakeMemoryService
 from tests.support.runlog import LoggedRuns
-from trellis import Harness, Settings, middleware
+from trellis import Harness, Settings, middleware, tool
 from trellis.contracts import ConfigurationError, RunEventType, RunStatus
 from trellis.harness.adapters.langgraph import graph_tools
 from trellis.harness.history import MARKED_OFF
@@ -912,3 +914,79 @@ async def test_a_harness_profile_takes_tools_away_and_adds_to_the_prompt(harness
     offered = set(model.requests[0]["tools"])
     assert offered >= {"ls", "read_file", "task"} and not offered & {"execute", "grep"}
     assert "Answer briefly." in str(model.seen[0][0].content)
+
+
+#: A table the run keeps (its rows past what a result shows: ``tools.results``).
+CATALOG = "sku,price\n" + "\n".join(f"SKU-{i:05d},{i % 250 + 0.99}" for i in range(300))
+#: Where the note of a kept result says its whole file is in the run's sandbox.
+IN_SANDBOX = re.compile(r"also the file (\S+) in your sandbox.*?Read that file in code with (\w+)")
+
+
+class OwnSandbox(StateBackend, SandboxBackendProtocol):
+    """A sandbox of a team's own (not the harness's): its commands see only its own files."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.files: dict[str, str] = {}
+
+    @property
+    def id(self) -> str:
+        return "own-sandbox"
+
+    def execute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
+        path = command.removeprefix("cat ").strip()
+        if path in self.files:
+            return ExecuteResponse(output=self.files[path], exit_code=0)
+        return ExecuteResponse(output=f"cat: {path}: No such file or directory", exit_code=1)
+
+    async def aexecute(
+        self,
+        command: str,
+        *,
+        timeout: int | None = None,  # noqa: ASYNC109 - Deep Agents' signature
+    ) -> ExecuteResponse:
+        return self.execute(command, timeout=timeout)
+
+
+class ReadsTheNote(ScriptedChatModel):
+    """Reads the catalogue, then the file the note of its result names, with the tool the
+    note names, then answers."""
+
+    def _generate(self, messages: list[Any], stop: Any = None, run_manager: Any = None,
+                  **kwargs: Any) -> Any:  # fmt: skip
+        said = IN_SANDBOX.search(str(messages[-1].content), re.DOTALL)
+        if len(self.seen) == 1 and said is not None:
+            self.turns.insert(0, (said.group(2), {"command": f"cat {said.group(1)}"}))
+        return super()._generate(messages, stop, run_manager, **kwargs)
+
+
+@pytest.mark.parametrize("stack", ["alone", "middleware"])
+async def test_a_kept_result_is_said_to_be_in_a_sandbox_only_where_it_is(
+    harness: Harness, stack: str
+) -> None:
+    """A Deep Agents graph on a sandbox of a team's own (``execute`` on it): the harness keeps
+    a large result, but writes it into its own sandboxes only — never into that one. Its note
+    said the result was "also the file ... in your sandbox", to read with ``execute``: the
+    command found no such file."""
+
+    @tool(side_effects="read")
+    def catalog() -> str:
+        """The whole catalogue as CSV."""
+        return CATALOG
+
+    backend = OwnSandbox()
+    model = ReadsTheNote(turns=[("catalog", {}), "done"])
+    graph = create_deep_agent(
+        model=model,
+        tools=[],
+        backend=backend,
+        middleware=middleware() if stack == "middleware" else (),
+    )
+    agent = arm(harness.wrap(graph, id="own-sandbox"), [catalog])
+    done = await agent.run("read the catalogue", user="u")
+    assert done.answer == "done", done.error
+    told = [m for m in model.seen[1] if isinstance(m, ToolMessage)][-1].text
+    assert "query_result" in told  # the result is kept, its table offered to a query
+    read = [m for m in model.seen[-1] if isinstance(m, ToolMessage) and m.name == "execute"]
+    said = IN_SANDBOX.search(told, re.DOTALL)
+    assert said is None or (read and read[-1].text.startswith("sku,price")), (said, read)

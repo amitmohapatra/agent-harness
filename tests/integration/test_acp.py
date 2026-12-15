@@ -947,6 +947,37 @@ async def test_a_foreground_sub_agents_own_call_is_recorded_once_in_its_child_ru
     assert own == [(*made, kid.run_id)]
 
 
+class SeenHooks(Hooks):
+    """The tool hooks the run's calls had, in order."""
+
+    def __init__(self) -> None:
+        self.seen: list[tuple[str, str]] = []
+
+    async def before_tool(self, call: ToolCall) -> None:
+        self.seen.append(("before", call.tool))
+
+    async def after_tool(self, call: ToolCall, outcome: Any) -> Any:
+        self.seen.append(("after", call.tool))
+        return outcome
+
+
+async def test_a_foreground_sub_agents_call_decided_on_its_request_has_both_its_hooks(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """A foreground sub-agent's own call, decided on Kimi's permission request, has its
+    ``before_tool`` hooks and, once it ran, its ``after_tool`` hooks: a team's audit or
+    redaction sees what a sub-agent ran, as it sees the main agent's calls. Before, it was
+    decided with what Kimi shows its user of it and recorded with its log's arguments, so the
+    decision was not found for its ``after_tool`` hooks."""
+    hooks = SeenHooks()
+    asks = {"asks": {"builtin": "Bash", "args": {"command": "ls"}, "output": "a b"}}
+    look = {"agent": {"description": "look", "prompt": "find tea"}, "result": "found", **asks}
+    agent = harness.wrap(fake(tmp_path, [look, {"text": "done"}]), id="fg-hooks", hooks=[hooks])
+    done = await agent.run("find tea", user="u1")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert [s for s in hooks.seen if s[1] == "Bash"] == [("before", "Bash"), ("after", "Bash")]
+
+
 @pytest.mark.parametrize("background", [False, True], ids=["foreground", "background"])
 async def test_a_sub_agent_whose_arguments_stream_is_a_child_run_of_its_whole_arguments(
     harness: Harness, tmp_path: Path, background: bool
@@ -1048,10 +1079,10 @@ async def test_each_user_has_a_home_of_the_agents_own_an_overlay_of_the_teams(
     assert homes == [kimi_home_of("ada"), kimi_home_of("bob")]
     for home in homes:
         assert (home / "credentials").resolve() == team / "credentials"
-        # the team's config, Kimi's own [tools] taking its schedule tools off the list (its
-        # question stays: nothing declares ask_user), its [mcp] holding a call as long as a
-        # person takes to answer, then asks
-        given = acp.mcp_held(acp.cron_hidden(rules))
+        # the team's config, Kimi's own [tools] taking its schedule tools and the network no
+        # catalog allows off the list (its question stays: nothing declares ask_user), its
+        # [mcp] holding a call as long as a person takes to answer, then asks
+        given = acp.mcp_held(acp.cron_hidden(rules, sorted(acp.KIMI_NETWORK)))
         asked = (home / "config.toml").read_text().removeprefix(given)
         assert asked == "".join(
             f'\n[[permission.rules]]\ndecision = "ask"\npattern = "{pattern}"\n'
@@ -1112,10 +1143,10 @@ async def test_a_config_written_inline_is_asked_over_where_toml_lets_a_rule_foll
     if asked is None:
         assert done.status is RunStatus.ERROR and done.error is not None
         assert "Bash(rm *)" in done.error.message and "prompts" not in recorded(tmp_path)
-        assert own == acp.mcp_held(acp.cron_hidden(given))
+        assert own == acp.mcp_held(acp.cron_hidden(given, sorted(acp.KIMI_NETWORK)))
     else:
         assert done.status is RunStatus.SUCCESS, done.error
-        assert own == acp.mcp_held(acp.cron_hidden(given)) + asked
+        assert own == acp.mcp_held(acp.cron_hidden(given, sorted(acp.KIMI_NETWORK))) + asked
 
 
 async def test_a_failed_sub_agent_ends_its_child_run_failed(

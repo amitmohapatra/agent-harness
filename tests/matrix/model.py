@@ -16,14 +16,17 @@ if TYPE_CHECKING:
     from tests.matrix.world import World
 
 #: The targets, as the adapters name themselves (``claude`` is the Claude Agent SDK, ``kimi``
-#: Kimi Code over ACP).
+#: Kimi Code over ACP; ``react_deep`` is ``ReAct`` given a backend, so on Deep Agents;
+#: ``openai_sandbox`` the OpenAI Agents SDK's ``SandboxAgent``).
 ADAPTERS: Final = (
     "react",
+    "react_deep",
     "middleware",
     "function",
     "langgraph",
     "deepagents",
     "openai_agents",
+    "openai_sandbox",
     "claude",
     "kimi",
 )

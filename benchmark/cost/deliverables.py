@@ -25,8 +25,12 @@ import zipfile
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
-#: what every file holds: each region's units
-ROWS: Final = (("north", 42), ("south", 17), ("east", 29), ("west", 35))
+from benchmark.cost import retail
+
+#: what every file holds: each region's units, the world's own (``sales_summary`` by region):
+#: the turn calls them the sales files, so an arm that checks them finds the same figures
+_UNITS: Final = retail.grouped(retail.selected(retail.world()), retail.world(), "region", "units")
+ROWS: Final = tuple((r, int(_UNITS[r])) for r in retail.REGIONS)
 TOTAL: Final = sum(n for _, n in ROWS)
 #: the files, by name: each one's kind (the checks :func:`well_formed` makes)
 FILES: Final = ("sales.csv", "sales.xlsx", "report.pdf", "chart.png")
@@ -379,7 +383,15 @@ def _again() -> Any:
     return cx.Turn(
         "Where is the chart you made kept? Just its path.", (), None,
         reply="It is chart.png, kept with the run's files.",
-        sent=(cx.Probe("has", r"/files/run_\w+/chart\.png", "the next run told it", role="user"),),
+        sent=(
+            # in the harness's own message, whichever it is on the arm: the turn's (a user
+            # message) or one of its own before it (a graph bound by hand: a system message)
+            cx.Probe(
+                "has", r"/files/run_\w+/chart\.png", "the next run told it", role=("user", "system")
+            ),
+            # what the harness told it, known where its requests are not (a CLI's)
+            cx.Probe("told", r"/files/run_\w+/chart\.png", "the next run told it"),
+        ),
     )  # fmt: skip
 
 

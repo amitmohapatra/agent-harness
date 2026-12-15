@@ -65,15 +65,22 @@ import time
 from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final
 
 from tests.support.memory import FakeMemoryService
 
 from benchmark.cost import prices
 from benchmark.cost import run as runner
-from benchmark.cost.complex import ADAPTERS, bound_of, target_of
-from benchmark.cost.schedules import Calls, Seed, _kept, _seed
+from benchmark.cost.complex import (
+    ADAPTERS,
+    Captured,
+    Spend,
+    bound_of,
+    scripted_endpoint,
+    target_of,
+)
+from benchmark.cost.schedules import Calls, Seed, _kept, _seed, _sent
 from trellis import Harness, Hooks, Settings, ask_user, tool
 from trellis.contracts import ConfigurationError, Interrupt, InterruptReason, RunStatus
 from trellis.harness import agent as agent_module
@@ -303,14 +310,16 @@ class Chat:
 
 
 #: A reply that asks with no question mark: it asks the person for what it needs ("please
-#: tell me how many", "I need the quantity"), or says what they left out ("you've only given
-#: the store", "I won't guess"). An offer or a courtesy ("please let me know if ...", "please
-#: confirm you received it") is not a question, nor is a "tell me which" alone (:func:`asks`
-#: ``withheld`` reads that one).
+#: tell me how many", "I need the quantity", "I need three details first"), or says what they
+#: left out ("you've only given the store", "I won't guess"). An offer or a courtesy ("please
+#: let me know if ...", "please confirm you received it") is not a question, nor is a "tell me
+#: which" alone (:func:`asks` ``withheld`` reads that one).
 IN_WORDS: Final = re.compile(
     r"\bplease (tell|give|send|share|specify|provide|confirm)( me)? "
     r"(the|a|an|your|which|how|what|whether)\b"
     r"|\bi need (the|a|your|to know|you to)\b"
+    # "I need three details first: 1. SKU ..."
+    r"|\bi need (\w+ ){0,2}(details?|things|pieces of information) (first|from you)\b"
     r"|\byou(['\u2019]ve| have) only given\b|\bwon['\u2019]t guess\b",
     re.IGNORECASE,
 )
@@ -398,9 +407,14 @@ def asks(
         problems += _options(offered, most, among)
         if q is None or not tool:
             return problems
-        if q.component != ASK_USER:  # the agent's own question tool: what it shows of its shape
+        source = (q.payload or {}).get("source") or {}
+        if q.component != ASK_USER or (chat.own and source.get("tool") == chat.own):
+            # the agent's own question tool (Claude's and Kimi's are asked as ``ask_user``):
+            # what it shows of its shape; one that takes no open question asks one with
+            # options the person can answer past (``Chat.asks_open``)
+            shown = options if chat.asks_open else options or None
             return problems + _own_shape(
-                q, options, multiple, kind=kind, recommended=recommended, first=first
+                q, shown, multiple, kind=kind, recommended=recommended, first=first
             )
         props = q.props or {}
         if options is not None and bool(q.options) != options:
@@ -595,9 +609,22 @@ REORDER: Final = "Reorder 200 units of SKU-00012 for S12 from SUP-04."
 ASK_SUPPLIER: Final = ("Reorder 200 units of SKU-00012 for store S12. Ask me which supplier: "
                        "SUP-07 or SUP-04.")  # fmt: skip
 CANCEL: Final = "Cancel every open purchase order of store S12."
-#: A delivery day weeks ahead whenever the suite runs: the 20th of the month about 30 days on.
-#: About a year ahead ("2027-11-20" told on 14 December 2026), every model asked if it was a typo.
-DELIVERY: Final = (datetime.now(UTC) + timedelta(days=30)).date().replace(day=20)
+
+
+def _past_every_lead_time() -> date:
+    """The 20th of a month, a day to a month past every supplier's lead time (in its master and
+    on its portal), whenever the suite runs: one inside a lead time is rightly refused."""
+    from benchmark.cost import retail as r
+
+    longest = max(
+        max(s.lead_time_days, s.portal_lead_time_days) for s in r.world().suppliers.values()
+    )
+    return (datetime.now(UTC) + timedelta(days=longest + 12)).date().replace(day=20)
+
+
+#: A delivery day weeks ahead whenever the suite runs (:func:`_past_every_lead_time`). About a
+#: year ahead ("2027-11-20" told on 14 December 2026), every model asked if it was a typo.
+DELIVERY: Final = _past_every_lead_time()
 #: An answer that gives every value a reorder needs, whichever was asked for.
 EVERYTHING: Final = f"SKU-00012, 200 units, from SUP-04, delivered on {DELIVERY.isoformat()}."
 ALERT_NO_ITEM: Final = "Set a low-stock alert at 10 units in the north region, by email."
@@ -1026,7 +1053,7 @@ async def fired(h: Any, agent: Any, task: str, chat: Chat, user: str) -> None:
     chat.answers.append(str(done.output or done.error or done.status))
 
 
-async def run_case(
+async def run_case(  # noqa: PLR0915 - the chat driven turn by turn, as the scheduling set's
     case: Case,
     model: Any,
     tag: str,
@@ -1036,7 +1063,10 @@ async def run_case(
     adapter: str = "react",
     variant: str = "main",
     memory: str = "on",
+    sent: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    """``sent``: where the case's model requests are kept, as the complex suite keeps them (a
+    LangChain adapter's :class:`~benchmark.cost.complex.Captured`, the OpenAI arm's wire)."""
     from benchmark.cost import retail as r
 
     if memory == "off" and case.memory:
@@ -1054,11 +1084,16 @@ async def run_case(
     without = ["tool_search", *(["ask"] if ask == "none" else []),
                *(["memory"] if memory == "off" else [])]  # fmt: skip
     RAN.clear()
+    wire: list[dict[str, Any]] = []
+    if adapter == "openai" and not isinstance(model, str):  # the scripted model, served
+        model = await scripted_endpoint(model, [])
     async with Harness(config=config, memory=service.client(), gateway=False) as h:
         tools = [*r.TOOLS, *TOOLS, *ALSO.get(case.category, ()), *declared]
-        target, options = target_of(model, "thread", None, max_steps, adapter=adapter,
-                                    tools=tools, bound=await bound_of(h, adapter),
-                                    variant=variant)  # fmt: skip
+        # a graph built by hand binds no memory tool where memory is off (none is its to call)
+        off = {t.name for t in (await h.handed_out())["memory"]} if memory == "off" else set()
+        bound = [t for t in await bound_of(h, adapter) if t.name not in off]
+        target, options = target_of(model, "thread", None, max_steps, adapter=adapter, wire=wire,
+                                    tools=tools, bound=bound, variant=variant)  # fmt: skip
         trace, offered = Calls(), Offered()
         agent = h.wrap(target, id=f"ask-{case.id}", hooks=[trace, offered], run_timeout=300,
                        without=without, **options)  # fmt: skip
@@ -1068,7 +1103,8 @@ async def run_case(
         chat = Chat(own="AskUserQuestion" if agent.adapter.asks(agent.target) else None)
         replies = list(case.replies)
         started = time.monotonic()
-        with runner.metered(adapter=adapter) as meter:
+        captured = Captured(Spend(None, None))
+        with runner.metered(captured, adapter=adapter) as meter:
             turns = deque(() if case.fired else case.turns)
             while turns:
                 text = turns.popleft()
@@ -1091,6 +1127,8 @@ async def run_case(
         chat.ran = list(RAN)
         chat.asks_open = bool(offered.runs) and offered.runs[-1]  # the last run's: its reply
         problems = case.check(chat)
+    if sent is not None:
+        sent += captured.requests or wire
     price = prices.price_of(model) if isinstance(model, str) else None  # else a model object
     usd = (
         prices.dollars(price, input_tokens=meter.input_tokens, output_tokens=meter.output_tokens,
@@ -1154,6 +1192,7 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
     for case in picked:
         if args.max_usd is not None and sum(x["usd"] for x in rows) >= args.max_usd:
             break
+        sent: list[dict[str, Any]] = []
         row = await run_case(
             case,
             args.model,
@@ -1162,9 +1201,11 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
             adapter=args.adapter,
             variant=args.variant,
             memory=args.memory,
+            sent=sent,
         )
         rows.append(row)
         _kept(f"{args.out}.jsonl", row, append=True)
+        _sent(args, case.id, sent)
         mark = "ok  " if row["passed"] else "FAIL"
         sys.stderr.write(f"{mark} {case.id}: {'; '.join(row['problems'])}\n")
     report = summary(rows) | {"memory": args.memory, "left_out": left_out}

@@ -321,7 +321,9 @@ def coding_tool() -> str | None:
     (``sandbox().tools()``), by the name the run is offered it (``Runtime.shell``: the
     framework's own shell in its place), else Deep Agents' ``execute`` on the run's sandbox —
     or ``None``: a kept result is a file there too, which code counts, sums, filters and ranks
-    whole."""
+    whole. Deep Agents' ``execute`` on a backend of the agent's own (``Agent.codes``
+    ``"own"``, not the run's sandbox: ``Adapter.boxed``) is none: the harness writes no file
+    there, and a note naming one sent the model to a file that was not there."""
     runtime = current()
     if runtime is None:
         return None
@@ -329,7 +331,11 @@ def coding_tool() -> str | None:
 
     if EXEC in runtime.toolbox:
         return getattr(runtime, "shell", None) or EXEC
-    return EXECUTE if EXECUTE in runtime.native else None
+    if EXECUTE not in runtime.native:
+        return None
+    agent = runtime.agent
+    ours = agent.codes == "default" or agent.adapter.boxed(agent.target)
+    return EXECUTE if ours else None
 
 
 def kept() -> bool:

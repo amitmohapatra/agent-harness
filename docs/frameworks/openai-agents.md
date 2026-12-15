@@ -83,7 +83,10 @@ as a copy whose own tools are governed like the wrapped agent's — hooks, the c
 the journal — and that answers in the wrapped agent's place, so after its own tools it has the
 harness's: the memory tools, the scheduling tools, `list_runs`, `ask_user` and the shell, as the
 wrapped agent has them (not the tools you gave the wrapped agent through the harness); your
-agents are not changed. An agent your agent calls as a tool has the memory tools. A `Handoff` object
+agents are not changed. What each agent is told of the run's working folder (where commands
+start, which files the user is given) is said only to an agent offered the tool that runs the
+run's commands: one handed off to with none (a sandbox you gave the wrapped agent through the
+harness, `sandbox().tools()`) is told nothing of it. An agent your agent calls as a tool has the memory tools. A `Handoff` object
 (`handoff(agent, ...)`, with its name, `input_filter`, `on_handoff` and input type kept) hands
 off to the governed copy of its agent the same way; its agent is read from the SDK's
 `Handoff` where the agent is wrapped, and an SDK release whose `Handoff` no longer says it is
@@ -239,7 +242,7 @@ record).
 | Sandbox | its own: a `SandboxAgent`, its sandbox given as `framework_options={"run_config": RunConfig(sandbox=...)}` ([above](#using-an-existing-openai-agents-project)) |
 | Skills | a `SandboxAgent` takes the SDK's `Skills` capability, `capabilities=[*Capabilities.default(), skills.openai(src)]`, each run reading its pinned skills (a skill copied into the sandbox by its `load_skill`; give it `Shell()` to read the files); a plain `Agent` takes `tools=[*yours, *skills.function_tools(src)]`: `list_skills` and `load_skill` and the listing after its instructions and before the day on every model call, as the SDK's `Skills` capability lists them — not in the user's turn with the question ([skills.md](../skills.md#what-each-framework-does-with-them)) |
 | Hooks | `h.wrap(hooks=[...])`: the run and tool hooks ([hooks.md](../hooks.md)); a model call is the SDK's: the agent's `AgentHooks` (`Agent(hooks=...)`), or the run's `RunHooks` (`framework_options={"hooks": ...}`: every event the SDK reports, beside the harness's own) |
-| Limits | `budget=Budget(...)` (`h.wrap` or `run`) is the one cross-engine cap: tokens, dollars and harness tool calls over the whole run, sub-agents included ([api.md](../api.md#budget)) (its tokens; its dollars where the run's model settings keep the provider's usage, `ModelSettings(preserve_raw_usage=True)`, and the gateway put a cost in it); its native turn limit is `framework_options={"max_turns": n}`; a run that reaches it ends `PARTIAL` with what the SDK produced — no model call past the limit, its answer the last message the model wrote (none: `None`), a `step_limit` warning (as Claude's and Kimi's limits say theirs) and its error `BUDGET_EXCEEDED` naming `max_turns`, so an app can offer "continue"; your own `error_handlers={"max_turns": ...}` answers it instead, as in the SDK; a model looping on one call is told to answer (`bridge.STALLED`) and offered no tool on the turn after, so its reply ends the run before that limit |
+| Limits | `budget=Budget(...)` (`h.wrap` or `run`) is the one cross-engine cap: tokens, dollars and harness tool calls over the whole run, sub-agents included ([api.md](../api.md#budget)) (its tokens; its dollars where the run's model settings keep the provider's usage, `ModelSettings(preserve_raw_usage=True)`, and the gateway put a cost in it); its native turn limit is `framework_options={"max_turns": n}`; a run that reaches it ends `PARTIAL`: the SDK stops it after a reply that called tools, so the harness's `error_handlers["max_turns"]` asks the model once more, offered no tool and told the limit is reached (as `ReAct`'s step limit tells it), and its reply is the answer (a reply that still calls a tool is not run, and a run whose budget is spent is not asked: the answer is the last message the model wrote, none: `None`), a `step_limit` warning (as Claude's and Kimi's limits say theirs) and its error `BUDGET_EXCEEDED` naming `max_turns`, so an app can offer "continue"; your own `error_handlers={"max_turns": ...}` answers it instead, as in the SDK; a model looping on one call is told to answer (`bridge.STALLED`) and offered no tool on the turn after, so its reply ends the run before that limit |
 
 ## Native or ours: skills, prompts, sandbox
 
@@ -325,6 +328,13 @@ after yours) ([runs.md](../runs.md#a-message-to-a-busy-conversation-mode)).
 
 ## Limits
 
+* **Not supported through the public API.** The harness's tool sources (`openapi(...)`,
+  `mcp(...)`, `a2a(...)`, `sandbox().tools()`) are not the SDK's tools: an `Agent(tools=[...])`
+  given one is built, and its run ends in error (an untyped `AttributeError`: the source has
+  no tool's `name`).
+  Add them as the run starts with `trellis.current().tools.use(...)` in a hook's
+  `on_run_start`: the agent (a `SandboxAgent` too) is offered them with the rest of the run's
+  tools ([tools.md](../tools.md)).
 * A resume after a harness approval re-runs the conversation: the model is asked again for the
   steps before the pause (their tool calls replay from the journal).
 * No background agents: openai-agents 0.24 has no background run, no background agent tool or

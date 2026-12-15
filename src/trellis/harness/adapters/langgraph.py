@@ -401,7 +401,7 @@ class LangGraphAdapter(Keeps):
                         values = part["data"]
                         interrupts.extend(part["interrupts"])
             except Exception as exc:
-                values, interrupts[:] = await _asked_again(graph, config, exc)
+                values, interrupts[:] = await _asked_again(graph, config, exc, values, run.runtime)
             _ended_with(target, run.runtime, values)
             return GraphOutput(value=values, interrupts=tuple(interrupts))
 
@@ -435,7 +435,7 @@ class LangGraphAdapter(Keeps):
                     else:  # "values"
                         values, interrupts = data, tuple(held) or interrupts
             except Exception as exc:
-                values, again = await _asked_again(graph, config, exc)
+                values, again = await _asked_again(graph, config, exc, values, run.runtime)
                 interrupts = tuple(again)
         _ended_with(target, run.runtime, values)
         yield Output(GraphOutput(value=values, interrupts=interrupts))
@@ -707,19 +707,56 @@ def _custom_mode() -> Any:
     return CustomMode
 
 
-async def _asked_again(graph: Any, config: Any, error: Exception) -> tuple[Any, list[Any]]:
+async def _asked_again(
+    graph: Any, config: Any, error: Exception, values: Any, runtime: Runtime
+) -> tuple[Any, list[Any]]:
     """The graph's state and its pauses, still open, after the answer a resume gave a pause
     was not one its ``response_schema`` takes (``is_invalid_resume``: a check the schema's
     JSON form, checked first, could not make — a validator of its own): LangGraph saved
-    nothing, so the question is asked again rather than the run failing on it. Any other
-    error is raised as it was."""
-    from langgraph.errors import is_invalid_resume
+    nothing, so the question is asked again rather than the run failing on it. At LangGraph's
+    recursion limit, the state its last step left (``values``) as a run at its step limit
+    ends (:func:`_at_limit`). Any other error is raised as it was."""
+    from langgraph.errors import GraphRecursionError, is_invalid_resume
 
+    if isinstance(error, GraphRecursionError):
+        return _at_limit(config, error, values, runtime), []
     if not is_invalid_resume(error):
         raise error
     log.warning("an answer was not one the graph's interrupt takes, asked again: %s", error)
     state = await graph.aget_state(config)
     return state.values, list(state.interrupts)
+
+
+def _at_limit(config: Any, error: Exception, values: Any, runtime: Runtime) -> Any:
+    """The state a graph's last step left when it reached LangGraph's recursion limit
+    (``error``), ended as the harness ends a run its framework's own limit stopped (as the
+    OpenAI Agents SDK's ``max_turns``): ``PARTIAL`` — the limit the run's budget of steps,
+    said as a ``step_limit`` warning and the budget's — with no model call of the harness's,
+    its answer the last text the model wrote in the turn (none: no answer), what came after it
+    left out of what is read for it. Never LangGraph's bare error."""
+    from langgraph._internal._config import DEFAULT_RECURSION_LIMIT
+
+    limit = config.get("recursion_limit", DEFAULT_RECURSION_LIMIT)
+    stopped = f"the graph's recursion limit ({limit}) was reached"
+    log.warning("run %s stopped: %s (%s)", runtime.run_id, stopped, error)
+    runtime.events.warning("step_limit", f"stopped: {stopped}")
+    runtime.budget_spent = stopped
+    state = fields_of(values)
+    messages = state.get("messages") if isinstance(state, Mapping) else None
+    if not isinstance(messages, list):
+        return values
+    return {**state, "messages": _said_last(messages)}
+
+
+def _said_last(messages: list[Any]) -> list[Any]:
+    """The turn's messages (from the user's last) up to the last text its model wrote in it:
+    the question alone where it wrote none."""
+    asked = max(
+        (n for n, m in enumerate(messages) if getattr(m, "type", None) == "human"), default=0
+    )
+    turn = messages[asked:]
+    said = [n for n, m in enumerate(turn) if getattr(m, "type", None) == "ai" and _text(m)]
+    return turn[: said[-1] + 1 if said else 1]
 
 
 def _written(runtime: Runtime, value: Any) -> None:
@@ -784,8 +821,10 @@ def _without_middleware(name: str, offered: bool) -> None:
     log.warning(
         "the graph %s is wrapped without the harness's middleware: its tools are governed and "
         "narrowed, %s, and its results kept for read_file and query_result as ReAct's are, but "
-        "it has no step limit or stall guard, no model spans or call_timeout, no answer asked "
-        "for once its budget is spent (its tool calls are refused then and the run ends "
+        "it has no step limit or stall guard (no answer asked for at a limit), no prompt cache, "
+        "no fitting of its requests to the model's window, no check of an answer's figures, no "
+        "model spans or call_timeout, no answer asked for once its budget is spent (its tool "
+        "calls are refused then and the run ends "
         "PARTIAL), and no checkpoint in the run — build it with middleware=trellis.middleware() "
         "(its checkpoint is then kept in the run)",
         name,

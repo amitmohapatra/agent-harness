@@ -270,6 +270,9 @@ class Ran:
     failed: bool
     #: when its start was read (``time.time``)
     started: float
+    #: what its permission request was decided with (what Kimi showed its own user of the
+    #: call: ``ACPSession.request_permission``), when it asked; ``None``: it asked nothing
+    asked: dict[str, Any] | None = None
 
 
 class Calls:
@@ -279,7 +282,10 @@ class Calls:
     no call it refused), nor a harness tool's, made through the harness's MCP server, whose
     record it is (:meth:`ACPSession.call`)."""
 
-    def __init__(self) -> None:
+    def __init__(self, shown: LRU[str, tuple[str, dict[str, Any] | None]]) -> None:
+        #: what Kimi showed its own user of each call asked about, by its id in its log
+        #: (``ACPSession._asked``): what the call was decided with
+        self._shown = shown
         #: Kimi's word on the approval of each call the sub-agent asked about (its decision),
         #: by the call's id in its log, until the call's start is read
         self._decided: dict[str, str] = {}
@@ -302,7 +308,9 @@ class Calls:
         elif event.get("type") == TOOL_RESULT and raw in self._calls:
             ref, name, args, started = self._calls.pop(raw)
             result = event.get("result") or {}
-            return Ran(ref, name, args, result.get("output"), bool(result.get("isError")), started)
+            asked = (self._shown.get(raw) or (None, None))[1]
+            failed = bool(result.get("isError"))
+            return Ran(ref, name, args, result.get("output"), failed, started, asked)
         return None
 
 
@@ -326,7 +334,7 @@ class Background(Kept):
         self.session: ACPSession = session
         #: its sub-agent's id: whose its requests, its usage and its calls are, in Kimi's log
         self.agent_id = agent_id
-        self.calls = Calls()
+        self.calls = Calls(session._asked)
 
     def logged(self, entry: Mapping[str, Any]) -> None:
         """A line of its sub-agent's own log (ACP shows none of its work): what a model
@@ -818,7 +826,7 @@ class ACPSession(Keeper[Background]):
         turns = self.turn.options.calls if self.turn is not None else {}
         call_id = next((c for c in turns if _raw(c) == parent), None)
         if call_id is not None and not entry.get("runInBackground"):
-            self._helped[agent] = (call_id, Calls())
+            self._helped[agent] = (call_id, Calls(self._asked))
             for early in self._early.pop(agent, []):
                 await self._helping(agent, early)
         elif call_id is not None and self.keeps:

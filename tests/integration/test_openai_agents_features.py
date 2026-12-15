@@ -668,7 +668,7 @@ async def test_a_runs_own_hooks_and_context_objects_survive_a_governance_pause_i
 
 async def test_run_hooks_do_not_stand_in_for_the_harnesss_budget_or_its_turn_limit() -> None:
     """With the run's own ``RunHooks``: a token budget still stops the run, and a run at its
-    turn limit ends ``PARTIAL`` with the SDK's outcome, no model call past it."""
+    turn limit ends ``PARTIAL`` answered by one call more, which their hooks are told of."""
     seen = Seen()
     model = ScriptedModel(
         [("look", {"order": "o1"}), "never"], usage=Usage(input_tokens=50, output_tokens=10)
@@ -689,8 +689,8 @@ async def test_run_hooks_do_not_stand_in_for_the_harnesss_budget_or_its_turn_lim
             id="limited",
             framework_options={"hooks": seen, "max_turns": 1},
         ).run("where is o1?", user="u")
-    assert limited.status is RunStatus.PARTIAL and limited.answer is None
-    assert [e for e in seen.events if e[0] == "llm_start"] == [("llm_start", "desk")]
+    assert limited.status is RunStatus.PARTIAL and limited.answer == "o1 shipped, as far as I got"
+    assert [e for e in seen.events if e[0] == "llm_start"] == [("llm_start", "desk")] * 2
 
 
 # --------------------------------------------------------------------------- guardrails

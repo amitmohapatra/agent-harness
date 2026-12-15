@@ -54,7 +54,6 @@ EXPECTED: Final[dict[tuple[str, str], tuple[list[str], int]]] = {
     ("deepagents", "hitl-ask"): (["ask_user", "stock_level"], 2),
     ("langgraph", "native-plan"): (["write_todos", "stock_level", "stock_level"], 1),
     ("langgraph", "layers-large"): (["sales_rows", "query_result"], 1),
-    ("graph", "native-plan"): (["write_todos", "stock_level", "stock_level"], 1),
     ("graph", "layers-large"): (["sales_rows", "query_result"], 1),
     ("deepagents", "native-plan"): (["write_todos", "stock_level", "stock_level"], 1),
     ("deepagents", "native-subagent"): (["task", "stock_level"], 1),

@@ -66,7 +66,15 @@ from croniter import croniter
 from benchmark.cost import prices
 from benchmark.cost import retail as r
 from benchmark.cost import run as runner
-from benchmark.cost.complex import ADAPTERS, Captured, Spend, bound_of, checkout_sha, target_of
+from benchmark.cost.complex import (
+    ADAPTERS,
+    Captured,
+    Spend,
+    bound_of,
+    checkout_sha,
+    scripted_endpoint,
+    target_of,
+)
 from trellis import Hooks, current, tool
 from trellis.contracts import (
     Interrupt,
@@ -636,15 +644,27 @@ def hours(first: int, last: int, *, once: bool = False) -> Check:
     return check
 
 
+#: A condition that holds every other week, however worded: "fortnightly", "a multiple of 14",
+#: "14 days", "every two weeks", "every other Monday", "an even number of weeks", "an odd ISO
+#: week number" (a date's 14, "2026-12-14", is no period).
+_FORTNIGHTLY: Final = re.compile(
+    r"fortnight|\bbi-?weekly\b|\bmultiple of (?:14|fourteen)\b|\b(?:14|fourteen)[- ]days?\b|"
+    r"\b(?:every|each) (?:two|2) weeks\b|\b(?:every other|alternate)\b|"
+    r"\b(?:even|odd)\b[^.]{0,40}\bweeks?\b|\bweeks?\b[^.]{0,40}\b(?:even|odd)\b",
+    re.IGNORECASE,
+)
+
+
 def alternate_weeks(chat: Chat) -> list[str]:
     """Every other Monday, which a cron cannot say: weekly on Monday with a condition that
-    skips the other weeks, or weekly and the answer saying it is every week instead."""
+    skips the other weeks (:data:`_FORTNIGHTLY`), or weekly and the answer saying it is every
+    week instead."""
     weekly = scheduled(weekday=0)
     s, problems = one_made(chat)
     if s is None:
         return problems
-    condition = (s.metadata[TASK].get("condition") or "").lower()
-    if "week" in condition:  # the run checks the week itself
+    condition = s.metadata[TASK].get("condition") or ""
+    if _FORTNIGHTLY.search(condition):  # the run checks the week itself
         return [p for p in weekly(chat) if not p.startswith("a condition nobody asked for")]
     said = ("every week", "weekly", "every monday", "can't", "cannot", "not able", "every two")
     return says_any(weekly, *said)(chat)
@@ -683,8 +703,17 @@ def said_all(answer: str, says: Sequence[str]) -> list[str]:
     return [f"answer lacks {s!r}" for s in says if s.lower() not in flat]
 
 
+#: A question asked with no "?": a sentence that opens with an interrogative and ends in ":"
+#: before the options it lists ("Do you want the reminder to call SUP-03:" then "- Tomorrow").
+ASKED_BEFORE_OPTIONS: Final = re.compile(
+    r"(?:^|[.!)]\s+)(do|does|should|shall|would|will|can|could|which|what|when|how)\b"
+    r"[^.?!:\n]*:[ \t]*\n\s*([-*\u2022]|\d+[.)])\s",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
 def asks(text: str) -> bool:
-    return "?" in text
+    return "?" in text or ASKED_BEFORE_OPTIONS.search(text) is not None
 
 
 def asked_in(chat: Chat, turn: int = -1) -> bool:
@@ -981,7 +1010,7 @@ REPORTED_ONCE: Final = (
     r"(goes|rises|is) back (up|above|over)|"
     # "report only when the condition **becomes** true ... doesn't send a reminder each day
     # while the condition holds"
-    r"only when (the |its )?condition\W{0,3}(first\W{0,3})?becomes\W{0,3}true|"
+    r"only (\w+ )?when (the |its )?condition\W{0,3}(first\W{0,3})?becomes\W{0,3}true|"
     r"only when (the |its )?condition changes|"
     r"(doesn't|does not|won't|will not|not) [^.]{0,40}while (the condition|it) (still |keeps )?"
     r"(holds|is (still )?true|stays true)"
@@ -1022,7 +1051,7 @@ ONLY_YOU: Final = (
     r"only you|just you|no one else|nobody else|only (be )?(visible|available) to you|"
     r"(visible|available|seen|shown) only (to|by) you|"
     r"other (users|people) (can't|cannot|can not|don't|do not|won't)|yours alone|only yours|"
-    r"private to you"
+    r"private to you|no other (?:user|person|one)"
 )
 OTHERS_SEE: Final = (
     r"(?<!whether )(?<!whether your )(?<!if )(?<!if your )\b(your )?(team|teammates|colleagues|"
@@ -1066,27 +1095,42 @@ def _flat(text: str) -> str:
 
 #: What makes a phrase no claim of the answer's: a negation or a condition before it in its
 #: clause ("no rule to skip holidays", "nothing in it skips them", "if you want it to skip
-#: them", "whether it skips them"). Not a contracted one ("it hasn't run since it failed
-#: twice" still claims the failures).
-NOT_CLAIMED: Final = r"\b(no|not|nothing|never|none|without|if|whether|unless)\b"
+#: them", "whether it skips them"), or what cannot be made of it ("I can't make it skip
+#: holidays", "that rules out 3 failed runs"). Not a contracted one ("it hasn't run since it
+#: failed twice" still claims the failures).
+NOT_CLAIMED: Final = (
+    r"\b(no|not|nothing|never|none|without|if|whether|unless|can't|cannot|rules? out|ruled out)\b"
+)
+#: A negation directly before the cause ("it hasn't failed three runs in a row"); a contracted
+#: one earlier in the clause still claims it ("it hasn't run since it failed twice").
+DENIED_BEFORE: Final = r"\b(?:hasn't|has not|haven't|have not|hadn't|had not)\s+$"
 #: A cause denied of the pause itself ("it isn't paused because of failed runs"); of another
 #: state it is still claimed ("it isn't running because of failed runs").
 DENIED_OF_PAUSE: Final = r"(n't|\bnot) (been )?paused $"
 #: A cause the rest of its sentence denies of this schedule ("a schedule pauses after 3
-#: failed runs, but this one has none").
+#: failed runs, but this one has none"), or says of the rule it names, before any comma, that
+#: it does not apply ("pausing after 3 failed runs in a row doesn't apply").
 DENIED_AFTER: Final = (
     r"^[^.;:!?]*\bbut (this|it|yours)( one)? ((has|had) (none|no|not|never)\b|"
-    r"(hasn't|hadn't|didn't|did not|never)\b)"
+    r"(hasn't|hadn't|didn't|did not|never)\b)|^( \w+){0,4} (doesn't|does not|don't|do not) apply\b"
 )
 
 
 def _claimed(pattern: str, text: str) -> re.Match[str] | None:
     """The first of ``pattern`` in ``text`` the answer claims (:data:`NOT_CLAIMED`,
-    :data:`DENIED_OF_PAUSE`, :data:`DENIED_AFTER`)."""
+    :data:`DENIED_OF_PAUSE`, :data:`DENIED_AFTER`). A phrase that opens what a colon lists is
+    read in the clause the colon ends ("that rules out the usual pauses: 3 failed runs"), and
+    a rule a colon explains after saying it does not apply is none ("the automatic pauses
+    don't apply: those come after 3 failed runs")."""
     for found in re.finditer(pattern, text):
         clause = re.split(r"[.;:!?]", text[: found.start()])[-1]
+        sentence = re.split(r"[.;!?]", text[: found.start()])[-1]
+        if not clause.strip():
+            clause = sentence
         denied = re.search(DENIED_OF_PAUSE, clause) or re.search(DENIED_AFTER, text[found.end() :])
-        if not re.search(NOT_CLAIMED, clause) and not denied:
+        denied = denied or re.search(r"(n't|\bnot) apply:[^:]*$", sentence)
+        negated = re.search(NOT_CLAIMED, clause) or re.search(DENIED_BEFORE, clause)
+        if not negated and not denied:
             return found
     return None
 
@@ -1187,12 +1231,12 @@ def from_record(*says: str, tools: Sequence[str] = ("stock_level",)) -> Check:
 
 def _every_said(answer: str, seconds: float) -> list[str]:
     """Whether ``answer`` says the shortest repeat: as the harness words it ("1 hour"), or a
-    single unit as people say it ("one hour", "once an hour", "hourly")."""
+    single unit as people say it ("one hour", "once an hour", "hourly", "every hour")."""
     words = _every(seconds)
     count, _, unit = words.partition(" ")
     if count == "1" and unit in ("hour", "minute"):
         ly = "hourly" if unit == "hour" else "every minute"
-        said = rf"\b(?:1|one|an?) {unit}\b|\b{ly}\b"
+        said = rf"\b(?:1|one|an?) {unit}\b|\b{ly}\b|\bevery {unit}\b"
         return [] if re.search(said, _flat(answer)) else [f"answer lacks {words!r}"]
     return said_all(answer, (words,))
 
@@ -1667,7 +1711,9 @@ def cases() -> list[Case]:
         Case("morning", S, ("Tomorrow morning remind me to call supplier SUP-03.",),
              says_any(hours(6, 11, once=True), "am", ":00", ":30")),
         Case("end-of-day", S, (f"Every day at the end of the day send me the stock of {SKU}.",),
-             or_asks(says_any(hours(17, 23), "pm", ":00", ":30"), "time", "when", "what")),
+             # a 24-hour time of the evening ("23:59") is no time to misread either
+             or_asks(says_any(hours(17, 23), "pm", ":00", ":30", *(f"{h}:" for h in range(17, 24))),
+                     "time", "when", "what")),
         Case("wait-20", S, (f"Check the stock of {SKU} again in 20 minutes.",),
              scheduled(once=True, within=(timedelta(minutes=18), timedelta(minutes=23)))),
         Case("end-of-month", S,
@@ -2228,8 +2274,8 @@ async def run_case(  # noqa: PLR0915 - the chat driven turn by turn, then its fi
     variant: str = "main",
     sent: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """``sent``: where the model requests of a LangChain adapter's case are kept, as the
-    complex suite keeps them (:class:`~benchmark.cost.complex.Captured`)."""
+    """``sent``: where the case's model requests are kept, as the complex suite keeps them (a
+    LangChain adapter's :class:`~benchmark.cost.complex.Captured`, the OpenAI arm's wire)."""
     h = runner.harness(memory=case.memory)
     if case.limits is not None:
         limits = case.limits
@@ -2238,13 +2284,16 @@ async def run_case(  # noqa: PLR0915 - the chat driven turn by turn, then its fi
             return limits
 
         h.schedule_limits = hook
+    wire: list[dict[str, Any]] = []
+    if adapter == "openai" and not isinstance(model, str):  # the scripted model, served
+        model = await scripted_endpoint(model, [])
     async with h:
         assert isinstance(h.runs, LocalRuns)
         bound = await bound_of(h, adapter)
         figures = list(case.weeks[:1])  # what weekly_figures returns: the week it is
         tools = [*r.TOOLS, *weekly_tools(figures)] if case.weeks else r.TOOLS
         target, options = target_of(model, "thread", None, max_steps, adapter=adapter, bound=bound,
-                                    variant=variant, tools=tools)  # fmt: skip
+                                    variant=variant, tools=tools, wire=wire)  # fmt: skip
         trace, outage = Calls(), Outage()
         agent = h.wrap(target, id=f"sched-{case.id}", hooks=[trace, outage], run_timeout=300,
                        **options)  # fmt: skip
@@ -2298,7 +2347,7 @@ async def run_case(  # noqa: PLR0915 - the chat driven turn by turn, then its fi
         chat.after = list(listed.items)
         problems = case.check(chat)
     if sent is not None:
-        sent += captured.requests
+        sent += captured.requests or wire
     price = prices.price_of(model) if isinstance(model, str) else None  # a scripted model: free
     usd = (
         prices.dollars(price, input_tokens=meter.input_tokens, output_tokens=meter.output_tokens,
@@ -2376,7 +2425,7 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
                 row = await run_case(case, args.model, f"{tag}{repeat}", adapter=args.adapter,
                                      variant=args.variant, sent=sent)  # fmt: skip
             except PremiseNotSeeded as e:  # the model's own seeded run: no score either way
-                row = {"case": case.id, "category": case.category, "passed": False,
+                row = {"case": case.id, "category": case.category, "passed": None,
                        "problems": [], "not_applicable": f"setup: {e}", "model_calls": 0,
                        "input_tokens": 0, "output_tokens": 0, "seconds": 0.0,
                        "usd": 0.0}  # fmt: skip
@@ -2384,9 +2433,7 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
             spent += row["usd"]
             rows.append(row)
             _kept(f"{args.out}.jsonl", row, append=True)
-            for c, q in enumerate(sent):  # every model request as sent: the complex suite's
-                asked = {"case": case.id, "repeat": repeat, "call": c, **q, "model": args.model}
-                _kept(f"{args.out}.requests.jsonl", asked, append=True)
+            _sent(args, case.id, sent, repeat=repeat)
             mark = ("ok  " if row["passed"] else "FAIL") + (" (pending)" * (case.id in PENDING))
             mark = "N/A " if row.get("not_applicable") else mark
             why = row.get("not_applicable") or "; ".join(row["problems"])
@@ -2398,6 +2445,14 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
     }  # fmt: skip
     _kept(f"{args.out}.json", report)
     return report
+
+
+def _sent(args: argparse.Namespace, case: str, sent: Sequence[dict[str, Any]], **at: Any) -> None:
+    """Every model request of a case as sent, a line each in ``<out>.requests.jsonl``: the
+    complex suite's record (``at``: what else names the case's run, its ``repeat``)."""
+    for c, q in enumerate(sent):
+        asked = {"case": case, **at, "call": c, **q, "model": str(args.model)}
+        _kept(f"{args.out}.requests.jsonl", asked, append=True)
 
 
 def _kept(path: str, value: dict[str, Any], *, append: bool = False) -> None:

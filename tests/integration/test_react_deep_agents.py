@@ -283,6 +283,24 @@ async def test_a_graph_wrapped_without_the_middleware_is_said_once(
     assert not [r for r in caplog.records if "without the harness's" in r.getMessage()]
 
 
+def test_the_warning_says_what_a_graph_without_the_middleware_does_not_get(
+    harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    """What a graph wrapped without ``trellis.middleware()`` does not get, each said: no answer
+    asked for at a limit, no prompt cache, no fitting to the model's window, no check of an
+    answer's figures (a graph arm's request grew from 6.7k to 132.7k tokens in one chat)."""
+    caplog.set_level(logging.WARNING, "trellis.harness")
+    harness.wrap(create_agent(ScriptedChatModel(turns=[]), name="said-graph"), id="said")
+    [said] = [r.getMessage() for r in caplog.records if "said-graph" in r.getMessage()]
+    for lacks in (
+        "no answer asked for at a limit",
+        "no prompt cache",
+        "no fitting of its requests to the model's window",
+        "no check of an answer's figures",
+    ):
+        assert lacks in said, (lacks, said)
+
+
 # --------------------------------------------------------------------------- tools, sub-agents
 def test_a_sandbox_is_a_backend_and_an_agent_a_sub_agent(harness: Harness) -> None:
     model = ScriptedChatModel(turns=[])

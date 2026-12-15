@@ -77,8 +77,8 @@ from trellis.contracts import (
     ToolSpec,
     ToolStatus,
 )
+from trellis.harness import budget, schedules, snapshots
 from trellis.harness import sandbox as boxes
-from trellis.harness import schedules, snapshots
 from trellis.harness.adapters.base import (
     Code,
     Extracted,
@@ -108,6 +108,7 @@ from trellis.harness.tools import bridge
 from trellis.harness.tools.base import arguments_of
 from trellis.harness.tools.convert.openai_local import through
 from trellis.harness.tools.mcp import data_of_listed, side_effects_of
+from trellis.harness.tools.results import coding_tool
 
 log = logging.getLogger("trellis.harness")
 
@@ -492,6 +493,7 @@ class OpenAIAgentsAdapter(Keeps):
         runtime = run.runtime
         options = _options(runtime, target, native_input)
         hooks = _hooks(options.pop("hooks", None))
+        options = _answered_at_limit(runtime, options, hooks)
         return await _gated(run), hooks, options, _turn(runtime, native_input)
 
     def _own_shell(self, target: Any, run: Invocation) -> tuple[str, str] | None:
@@ -1487,7 +1489,9 @@ def _options(runtime: Runtime, target: Any, native_input: Any) -> dict[str, Any]
     skills = runtime.skills_said
     # what it is told of schedules, then the day (``schedules.dated``): the run's own agent's
     told = _instructed(
-        _instructed(_told_unknown_tools(options, given), skills), schedules.dated(runtime)
+        _instructed(_told_unknown_tools(options, given), skills),
+        schedules.dated(runtime),
+        schedules.dated(runtime, commands=False),
     )
     if _yours(runtime):
         asked = _instructed(told, apart(runtime.pushed_context or "", skills))
@@ -1507,10 +1511,11 @@ def _coerced(config: Any) -> Any:
 
 @dataclass(frozen=True, slots=True)
 class TurnLimit:
-    """A run the SDK stopped at its turn limit (``MaxTurnsExceeded``), as its outcome: what it
-    did up to there (``new_items``, the SDK's ``run_data``) and no final output of the SDK's —
-    the run ends ``PARTIAL`` (:func:`_at_turn_limit`), its answer the last thing its model
-    said, if it said anything."""
+    """A run the SDK stopped at its turn limit (``MaxTurnsExceeded``) with no answer of its
+    closing call (:func:`_answered_at_limit`), as its outcome: what it did up to there
+    (``new_items``, the SDK's ``run_data``) and no final output of the SDK's — the run ends
+    ``PARTIAL`` (:func:`_at_turn_limit`), its answer the last thing its model said, if it said
+    anything."""
 
     final_output: Any
     new_items: list[Any]
@@ -1519,21 +1524,86 @@ class TurnLimit:
 
 def _at_turn_limit(runtime: Runtime, error: Any, options: Mapping[str, Any]) -> TurnLimit:
     """The SDK's outcome of a run that reached its ``max_turns`` (``error``: its
-    ``MaxTurnsExceeded``; an ``error_handlers`` entry of the run's own answers it before this),
-    as the harness ends it: ``PARTIAL`` — the turn limit is the run's budget of turns, said as
-    a ``step_limit`` warning (as Claude's and Kimi's own limits are) and the budget's — with no
-    model call of the harness's, its answer the last message the model wrote (``None`` when it
-    wrote none)."""
+    ``MaxTurnsExceeded``) and was not answered at it (:func:`_answered_at_limit`), as the
+    harness ends it: ``PARTIAL`` (:func:`_limited`), its answer the last message the model
+    wrote (``None`` when it wrote none)."""
+    items = list(error.run_data.new_items)  # the SDK's, set wherever it raises the error
+    said = [s.content for s in said_in(items) if s.role is Speaker.ASSISTANT and s.content]
+    _limited(runtime, options)
+    return TurnLimit(final_output=said[-1] if said else None, new_items=items)
+
+
+def _limited(runtime: Runtime, options: Mapping[str, Any]) -> None:
+    """A run stopped at its ``max_turns``, said: the turn limit is the
+    run's budget of turns, a ``step_limit`` warning (as Claude's and Kimi's own limits are) and
+    the budget's — the run ends ``PARTIAL``."""
     from agents.run_config import DEFAULT_MAX_TURNS
 
     limit = options.get("max_turns", DEFAULT_MAX_TURNS)
-    items = list(error.run_data.new_items)  # the SDK's, set wherever it raises the error
-    said = [s.content for s in said_in(items) if s.role is Speaker.ASSISTANT and s.content]
     stopped = f"its turn limit (max_turns={limit}) was reached"
     log.warning("run %s stopped: the turn limit (%s) was reached", runtime.run_id, limit)
     runtime.events.warning("step_limit", f"stopped: {stopped}")
     runtime.budget_spent = stopped
-    return TurnLimit(final_output=said[-1] if said else None, new_items=items)
+
+
+def _answered_at_limit(runtime: Runtime, options: dict[str, Any], hooks: Any) -> dict[str, Any]:
+    """The options with a run that reaches its ``max_turns`` answering: the SDK's own
+    ``error_handlers["max_turns"]`` — unless the run gives its own, which answers it as in the
+    SDK — makes one call more of the model, told the limit is reached (``budget.LIMIT``, as
+    ``ReAct``'s step limit tells it) and offered no tool, and its reply is the run's answer
+    (``PARTIAL``: :func:`_limited`). The SDK stops a run there only after a reply that called
+    tools, so the run has no answer yet, as Claude's and Kimi's limits ask theirs once more when
+    nothing answers. That call is made as the run's next one would be: the instructions its last
+    call was given before the run's input filter (a ``SandboxAgent``'s as its sandbox made
+    them), everything the run said and did, its filter, model route and hooks; a reply that
+    still calls a tool is not run, and the run ends as at the limit (:func:`_at_turn_limit`),
+    as it does with no call where the run's budget is spent (``budget.reached``)."""
+    from agents import Agent, RunConfig, Runner
+    from agents.exceptions import MaxTurnsExceeded, ModelBehaviorError
+    from agents.run_config import DEFAULT_MAX_TURNS
+
+    theirs = options.get("error_handlers") or {}
+    if "max_turns" in theirs:
+        return options
+    config = options.get("run_config") or RunConfig()
+    given: Any = config.call_model_input_filter  # the harness's own, always (:func:`_options`)
+    instructions: list[str | None] = [None]
+
+    async def kept(data: Any) -> Any:  # the instructions as the SDK gives the run's call
+        instructions[0] = data.model_data.instructions
+        filtered = given(data)
+        return await filtered if inspect.isawaitable(filtered) else filtered
+
+    async def answered(data: Any) -> Any:
+        if budget.reached(runtime) is not None:
+            return None  # its budget spent: no call more (:func:`_at_turn_limit`)
+        agent = data.run_data.last_agent
+        closing = Agent(
+            name=agent.name,
+            instructions=instructions[0],
+            model=agent.model,
+            model_settings=dataclasses.replace(agent.model_settings, tool_choice=None),
+            output_type=agent.output_type,
+        )
+        limit = options.get("max_turns", DEFAULT_MAX_TURNS)
+        told: Any = {"role": "user", "content": budget.LIMIT.format(limit=limit)}
+        try:
+            result = await Runner.run(
+                closing,
+                [*data.run_data.history, told],
+                hooks=hooks,
+                max_turns=1,
+                context=options.get("context"),
+                run_config=dataclasses.replace(config, sandbox=None),
+            )
+        except (MaxTurnsExceeded, ModelBehaviorError):
+            return None  # it called a tool: ended at the limit (:func:`_at_turn_limit`)
+        _limited(runtime, options)
+        return result.final_output
+
+    handled = {**theirs, "max_turns": answered}
+    kept_config = dataclasses.replace(config, call_model_input_filter=kept)
+    return {**options, "run_config": kept_config, "error_handlers": handled}
 
 
 def _told_unknown_tools(options: dict[str, Any], given: Any) -> dict[str, Any]:
@@ -1576,11 +1646,11 @@ def _child_config(runtime: Runtime, agent: Any, own: Any) -> Any:
     return _routed(runtime, agent, _dated(runtime, told))["run_config"]
 
 
-def _filtered(options: dict[str, Any], change: Callable[[Any], Any]) -> dict[str, Any]:
+def _filtered(options: dict[str, Any], change: Callable[[Any, Any], Any]) -> dict[str, Any]:
     """The options with ``change`` made to the input of each model call (its
-    ``ModelInputData``: the items and the instructions), after the run's own filter
-    (``RunConfig.call_model_input_filter``). Only the model's input changes; the input a
-    session keeps does not."""
+    ``ModelInputData``: the items and the instructions; and the agent making it), after the
+    run's own filter (``RunConfig.call_model_input_filter``). Only the model's input changes;
+    the input a session keeps does not."""
     from agents import RunConfig
 
     config = options.get("run_config") or RunConfig()
@@ -1592,7 +1662,7 @@ def _filtered(options: dict[str, Any], change: Callable[[Any], Any]) -> dict[str
             given = theirs(data)
             if inspect.isawaitable(given):
                 given = await given
-        return change(given)
+        return change(given, data.agent)
 
     return {**options, "run_config": dataclasses.replace(config, call_model_input_filter=changed)}
 
@@ -1638,7 +1708,7 @@ def _asked_with(runtime: Runtime, options: dict[str, Any], question: Any = None)
         return options
     memory = runtime.run_memory is not None
 
-    def asked(given: Any) -> Any:
+    def asked(given: Any, _agent: Any) -> Any:
         items: list[Any] = list(given.input)
         at = next(
             (
@@ -1741,17 +1811,24 @@ def _dated(runtime: Runtime, options: dict[str, Any]) -> dict[str, Any]:
     return _instructed(options, snapshots.today(runtime))
 
 
-def _instructed(options: dict[str, Any], said: str | None) -> dict[str, Any]:
+def _instructed(
+    options: dict[str, Any], said: str | None, uncommanded: str | None = None
+) -> dict[str, Any]:
     """The options with ``said`` after each agent's instructions on every model call (the
     SDK's own per-call instructions, ``ModelInputData.instructions``), the input as it is;
-    the options as they are when there is nothing to say."""
+    the options as they are when there is nothing to say. An agent offered no tool that runs
+    the run's commands (``results.coding_tool``: one a run hands off to may have none) is told
+    ``uncommanded`` in its place, where given: ``said`` without what speaks of commands."""
     from agents.run_config import ModelInputData
 
     if not said:
         return options
 
-    def instructed(given: Any) -> Any:
-        told = "\n\n".join(part for part in (given.instructions, said) if part)
+    def instructed(given: Any, agent: Any) -> Any:
+        commands = uncommanded is None or coding_tool() in {t.name for t in agent.tools}
+        told = "\n\n".join(
+            part for part in (given.instructions, said if commands else uncommanded) if part
+        )
         return ModelInputData(input=given.input, instructions=told)
 
     return _filtered(options, instructed)
@@ -1770,7 +1847,7 @@ def _steering(runtime: Runtime, options: dict[str, Any], again: str | None) -> d
     kept: list[tuple[int, dict[str, Any]]] = []
     said = [again] if again else []
 
-    def steered(given: Any) -> Any:
+    def steered(given: Any, _agent: Any) -> Any:
         items: list[Any] = list(given.input)
         said.extend(s.text for s in runtime.steered())
         said.extend(unsaid(runtime))  # computer actions not run since: why (the bridge's words)

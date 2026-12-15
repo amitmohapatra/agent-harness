@@ -16,7 +16,9 @@ administrator's (``docs/governance.md#who-decides-what``).
 from __future__ import annotations
 
 import json
+import os
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -27,11 +29,13 @@ from tests.support.adapters import CLI
 from tests.support.memory import FakeMemoryService
 from tests.support.sandbox import FakeSandboxes
 from trellis import Deny, Harness, Hooks, Settings, sandbox
-from trellis.contracts import ConfigurationError, RunEventType, RunStatus, ToolCall
+from trellis.contracts import ConfigurationError, RunEventType, RunOutcome, RunStatus, ToolCall
 from trellis.harness.adapters.acp import KIMI, ACPAgent
 from trellis.harness.adapters.claude import SANDBOX_NETWORK
+from trellis.harness.budget import SPENT, Budget
 from trellis.harness.events import DECISION, NOTICE
 from trellis.harness.governance.decision import ALWAYS, CONVERSATION, DENY, ONCE
+from trellis.harness.tools import bridge
 
 FAKE_ACP = str(Path(__file__).resolve().parents[1] / "support" / "fake_acp_agent.py")
 #: Claude Code's sandbox with no command let out of it: no host execution to allow.
@@ -53,6 +57,18 @@ def claude(tmp: Path, *steps: dict[str, Any], **fields: Any) -> ClaudeAgentOptio
         },
         **fields,
     )
+
+
+def recorded(tmp: Path, *steps: dict[str, Any]) -> ClaudeAgentOptions:
+    """:func:`claude`, recording what the CLI is started with (:func:`disallowed`)."""
+    options = claude(tmp, *steps)
+    options.env["FAKE_CLAUDE_RECORD"] = str(tmp / "cli.json")
+    return options
+
+
+def disallowed(tmp: Path) -> list[str]:
+    """The tools the last Claude Code started (the scripted CLI) was not offered."""
+    return str(json.loads((tmp / "cli.json").read_text())["disallowed_tools"] or "").split(",")
 
 
 def ran(tmp: Path) -> list[str]:
@@ -150,37 +166,57 @@ async def test_claude_shell_on_the_host_is_the_administrators_never_the_users(
 
 @pytest.mark.parametrize("name", ["WebFetch", "WebSearch"])
 async def test_claude_network_out_is_refused_until_the_catalog_allows_it(
-    tmp_path: Path, name: str
+    tmp_path: Path, name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The network out is the administrator's policy in the tool catalog, not a question to
-    the user: with no word there (no catalog, or no risk and no rule for the tool) the call is
-    refused and the model reads why; a risk lets it run unasked; an ``approve_when`` that holds
-    asks, as the administrator's rule says."""
+    the user: with no word there (no catalog, or no risk and no rule for the tool) every call
+    would be refused, so Claude Code is not offered the tool (``disallowed_tools``) and the
+    model never promises what cannot run; a risk lets it run unasked; an ``approve_when`` that
+    holds asks, as the administrator's rule says — both keep it offered."""
     step = {"builtin": name, "args": {"url": "https://example.com/x"}}
     async with Harness(config=Settings(), memory=False) as h:
-        done = await h.wrap(claude(tmp_path, step), id="off").run("fetch", user="ada")
+        done = await h.wrap(recorded(tmp_path, step), id="off").run("fetch", user="ada")
     assert done.status is RunStatus.SUCCESS and done.interrupt is None, done
-    assert UNLISTED in str(done.answer) and ran(tmp_path) == []
+    assert name in disallowed(tmp_path) and ran(tmp_path) == []
+
+    async def anyway(h: Harness, id: str) -> Any:
+        """The call made all the same (a CLI that offers the tool anyway): still refused."""
+        with monkeypatch.context() as m:
+            m.setattr(bridge, "offline", _none_offline)
+            return await h.wrap(recorded(tmp_path, step), id=id).run("fetch", user="ada")
+
+    async with Harness(config=Settings(), memory=False) as h:
+        made = await anyway(h, "off-anyway")
+    assert name not in disallowed(tmp_path) and made.interrupt is None, made
+    assert UNLISTED in str(made.answer) and ran(tmp_path) == [], made
 
     service = FakeMemoryService()
     async with Harness(config=Settings(), memory=service.client()) as h:
-        unlisted = await h.wrap(claude(tmp_path, step), id="unlisted").run("fetch", user="ada")
-        assert UNLISTED in str(unlisted.answer) and ran(tmp_path) == [], unlisted
+        unlisted = await h.wrap(recorded(tmp_path, step), id="unlisted").run("fetch", user="ada")
+        assert name in disallowed(tmp_path) and ran(tmp_path) == [], unlisted
+        made = await anyway(h, "unlisted-anyway")
+        assert UNLISTED in str(made.answer) and ran(tmp_path) == [], made
         service.catalog[name] = {"name": name, "side_effects": "read"}
-        allowed = await h.wrap(claude(tmp_path, step), id="allowed").run("fetch", user="ada")
+        allowed = await h.wrap(recorded(tmp_path, step), id="allowed").run("fetch", user="ada")
         assert allowed.status is RunStatus.SUCCESS and allowed.interrupt is None, allowed
-        assert ran(tmp_path) == [name]
+        assert name not in disallowed(tmp_path) and ran(tmp_path) == [name]
         service.catalog[name] = {"name": name, "approve_when": "url != ''"}
-        asked = await h.wrap(claude(tmp_path, step), id="ruled").run("fetch", user="ada")
+        asked = await h.wrap(recorded(tmp_path, step), id="ruled").run("fetch", user="ada")
         assert asked.interrupt is not None and asked.interrupt.tool_call is not None, asked
         assert asked.interrupt.tool_call.tool == name
+        assert name not in disallowed(tmp_path)
+
+
+async def _none_offline(runtime: Any, names: Any) -> list[str]:
+    """``bridge.offline`` saying no tool is refused outright: each is offered."""
+    return []
 
 
 def connections(events: list[Any]) -> list[tuple[str, str]]:
     """The decisions on a sandboxed command's connections recorded on a run's stream: each one's
-    decision and host."""
+    decision and host (``None``: a hook's denial, whose host is the call's arguments')."""
     return [
-        (e.data["decision"], e.data["host"])
+        (e.data["decision"], e.data.get("host"))
         for e in events
         if e.data.get("name") == DECISION and e.data.get("tool") == SANDBOX_NETWORK
     ]
@@ -269,9 +305,29 @@ async def test_claude_sandbox_network_out_the_catalog_allows_is_refused_by_a_hoo
         agent = h.wrap(target, id="hooked", hooks=[Offline()])
         events = [e async for e in agent.stream("fetch", user="ada")]
     assert events[-1].error is None, events[-1].error
+    assert connections(events) == [("REJECT", None)]  # a hook's: no arguments of the call
+    [refused] = [e for e in events if e.data.get("tool") == SANDBOX_NETWORK]
+    assert "no network here" in refused.data["reason"] and "args" not in refused.data
+
+
+async def test_claude_sandbox_network_out_past_the_runs_budget_is_refused_and_recorded(
+    tmp_path: Path,
+) -> None:
+    """With the catalog's word on it, a sandboxed command's connection past the run's budget is
+    refused as any call is (``BUDGET_EXCEEDED``): the command does not connect, and the refusal
+    is recorded once, its host named, with the budget's reason."""
+    service = FakeMemoryService()
+    service.catalog[SANDBOX_NETWORK] = {"name": SANDBOX_NETWORK, "side_effects": "read"}
+    async with Harness(config=Settings(), memory=service.client()) as h:
+        agent = h.wrap(claude(tmp_path, {"network": "example.com"}), id="spent")
+        spent = Budget(max_tool_calls=0)
+        events = [e async for e in agent.stream("fetch", user="ada", budget=spent)]
+    done = events[-1]
+    assert done.outcome is RunOutcome.PARTIAL, done
+    assert done.data["result"] == "done: could not connect to example.com", done.data
     assert connections(events) == [("REJECT", "example.com")]
     [refused] = [e for e in events if e.data.get("tool") == SANDBOX_NETWORK]
-    assert "no network here" in refused.data["reason"]
+    assert SPENT in refused.data["reason"] and "max_tool_calls 0" in refused.data["reason"]
 
 
 async def test_claude_mcp_servers_and_permission_modes_are_the_deployments(
@@ -406,16 +462,26 @@ async def test_kimi_network_out_is_refused_until_the_catalog_allows_it(
     tmp_path: Path, name: str
 ) -> None:
     """Kimi is configured to ask about its network tools (its own policy runs them unasked),
-    so the catalog decides: refused with no word there; a risk lets them run unasked."""
+    so the catalog decides: with no word there every call would be refused, so they are off
+    its model's list (its config's ``[tools] disabled``), and a call is refused all the same;
+    a risk keeps them listed and lets them run unasked."""
     step = {"builtin": name, "args": {"url": "https://example.com/x"}, "ask": True, "output": "p"}
     service = FakeMemoryService()
+
+    def hidden() -> list[str]:
+        home = Path(os.environ["XDG_DATA_HOME"]) / "trellis" / "kimi"  # ``acp.kimi_home``
+        (config,) = (tomllib.loads(c.read_text()) for c in home.glob("*/config.toml"))
+        return config["tools"]["disabled"]
+
     async with allowing_host(service) as h:
         refused = await h.wrap(kimi_fake(tmp_path, step), id="unlisted").run("f", user="ada")
         assert refused.status is RunStatus.SUCCESS and refused.interrupt is None, refused
         assert UNLISTED in json.loads((tmp_path / "record.json").read_text())["prompts"][-1]
+        assert name in hidden()
         service.catalog[name] = {"name": name, "side_effects": "read"}
         allowed = await h.wrap(kimi_fake(tmp_path, step), id="allowed").run("f", user="ada")
         assert allowed.status is RunStatus.SUCCESS and allowed.answer == "done: p", allowed
+        assert name not in hidden()
     config = next((tmp_path / "home").parent.glob("**/trellis/kimi/*/config.toml"), None)
     assert config is None or f'"{name}"' in config.read_text()
 

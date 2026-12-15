@@ -99,10 +99,10 @@ QUERY_RESULT_SCHEMA: Final[dict[str, Any]] = {
         "results": {
             "type": "array",
             "items": {"type": "string"},
-            "description": "Past tool results to load too, by the id an earlier conversation's "
-            "steps name (result msg_...), or by an earlier run's address (/runs/<run>/results/"
-            "<n>, /files/...): the tables t1, t2... in this order (without "
-            f"file_path, t1 is also {TABLE}). This run's own results are tables already.",
+            "description": "Past tool results to load, by an id or address shown to you, never "
+            "made up (result msg_<id>, /runs/<run>/results/<n>, /files/...). The n-th is table "
+            f"t<n>, with or without file_path; {TABLE} is file_path's table, else t1. This "
+            "run's own results are tables already.",
         },
     },
     "required": ["sql"],
@@ -762,8 +762,16 @@ async def _remembered(memory: Any, ref: str, own: Mapping[str, str]) -> tuple[st
     and when it was said; or what is wrong."""
     from trellis.memory import AuthorizationError, NotFoundError  # noqa: PLC0415
 
-    if memory is None:
-        return "Error: past results are read from memory, which this run does not have."
+    ours = (
+        f"Error: {ref} is no past result. This run's own results are tables "
+        f"already: {', '.join(own.values())}; name them in the SQL. Nothing was run."
+    )
+    if memory is None:  # what it can name instead: the run's own tables, if it keeps any
+        return (
+            ours
+            if own
+            else "Error: past results are read from memory, which this run does not have."
+        )
     try:
         found = await memory.past_result(ref)
     except AuthorizationError:
@@ -772,10 +780,7 @@ async def _remembered(memory: Any, ref: str, own: Mapping[str, str]) -> tuple[st
         )
     except NotFoundError:
         if own:
-            return (
-                f"Error: {ref} is no past result. This run's own results are tables "
-                f"already: {', '.join(own.values())}; name them in the SQL. Nothing was run."
-            )
+            return ours
         return (
             f"Error: past result {ref} is no longer kept (deleted, or past its retention): "
             f"call the tool again. Nothing was run."

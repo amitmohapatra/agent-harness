@@ -302,6 +302,7 @@ KIMI_BUILTINS: Final[dict[str, SideEffects]] = {
 #: or an ``approve_when``), never a question to the run's user; they declare no risk of the
 #: harness's (:func:`_risk`), so the catalog's is an administrator's. Kimi's own policy
 #: runs them unasked: a run's Kimi is configured to ask about them (:data:`KIMI_ASKED`).
+#: Refused for every call, they are not offered (``bridge.offline``: :func:`hidden_for`).
 KIMI_NETWORK: Final = frozenset({"FetchURL", "WebSearch"})
 #: What Kimi Code is called when a person is asked about a call it asks about.
 KIMI_CODE: Final = "Kimi Code"
@@ -846,13 +847,15 @@ def cron_hidden(given: str, also: Sequence[str] = ()) -> str:
     return f"{given}\n[tools]\ndisabled = {json.dumps(hidden)}\n"
 
 
-def hidden_for(runtime: Runtime, profile: Profile) -> list[str]:
+async def hidden_for(runtime: Runtime, profile: Profile) -> list[str]:
     """The agent's own tools a run's configuration takes off its model's list: its question
     tool where the agent declares ``ask_user``, the run's one ask (``Runtime.asks_declared``:
     ``Agent._one_ask``), which a call of is declined all the same (``Deciding._unasked``).
     Nothing declared, it stays listed: in a run that may not ask, a call of it is declined,
-    and Kimi tells its model so in its own words."""
-    return sorted(profile.questions) if runtime.asks_declared else []
+    and Kimi tells its model so in its own words. Its network tools the tool catalog refuses
+    every call of (``bridge.offline``: :data:`KIMI_NETWORK`), refused all the same if called."""
+    questions = sorted(profile.questions) if runtime.asks_declared else []
+    return [*questions, *await bridge.offline(runtime, sorted(KIMI_NETWORK))]
 
 
 async def asked_for(runtime: Runtime, profile: Profile) -> list[str]:
@@ -1323,7 +1326,7 @@ class ACPAdapter(Keeps):
                 team,
                 target.cwd or os.getcwd(),
                 owner,
-                hidden_for(runtime, profile),
+                await hidden_for(runtime, profile),
                 await asked_for(runtime, profile),  # its own tools Kimi asks about
             )
             target = dataclasses.replace(target, env={**target.env, profile.home: homed})
@@ -1739,7 +1742,15 @@ class _Records:
     shell: Shell
     boxed: Sandboxed | None
 
-    async def _observed(self, call: _Call, ref: str, output: Any, *, failed: bool) -> None:
+    async def _observed(
+        self,
+        call: _Call,
+        ref: str,
+        output: Any,
+        *,
+        failed: bool,
+        decided: dict[str, Any] | None = None,
+    ) -> None:
         """``call``, which the agent ran itself (``ref``: its id), ended with ``output``:
         recorded as the run's, with its duration (``tools.bridge.observed``) — an MCP server's
         tool joins the agent's tool set (``ACPAdapter.observed``), and a file it wrote directly
@@ -1753,13 +1764,15 @@ class _Records:
             error_class="ACPToolError" if failed else None,
         )
         spec = self.runtime.native.get(call.name) or native_spec(call.name, self.profile)
-        await bridge.observed(self.runtime, spec, call.args, outcome, ref=ref, started=call.started)
+        await bridge.observed(
+            self.runtime, spec, call.args, outcome, ref=ref, started=call.started, decided=decided
+        )
 
     async def ran(self, call: Ran) -> None:
         """A call a sub-agent ran itself, as its own log tells it (``acp_live.Ran``): recorded
         as an attempt records a call ACP showed it end (:meth:`_observed`)."""
         made = _Call(name=call.name, args=call.args, started=call.started)
-        await self._observed(made, call.ref, call.output, failed=call.failed)
+        await self._observed(made, call.ref, call.output, failed=call.failed, decided=call.asked)
 
     async def _wrote(self, call: _Call, failed: bool) -> None:
         """A call the agent ran that wrote a file directly in the folder it works in
@@ -2468,9 +2481,19 @@ class Attempt(_Records):
 # --------------------------------------------------------------------------- a sandboxed run
 #: Where a sandboxed run's agent keeps its state and works, on this machine (per run).
 SANDBOXED_ROOT: Final = "trellis-acp"
+#: How this machine reaches the network: its proxies and the certificate authorities it trusts
+#: (a company's, an egress gateway's). A sandboxed agent's process still runs here and calls its
+#: model from here, so it keeps those that are set: a route and a trust, no credential of the
+#: app's (a proxy's URL can carry a user and password of its own). Kimi's ``Bash`` does not
+#: pass its process's environment on to the commands it runs in the sandbox.
+NETWORK_ENV: Final = (
+    "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
+    "NO_PROXY", "no_proxy",
+    "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+)  # fmt: skip
 #: The variables a sandboxed agent's process gets from this one's environment (no other: no
 #: credential of the host's reaches it; the model's and the gateway's come from the profile).
-SANDBOXED_ENV: Final = ("PATH", "LANG", "LC_ALL", "TZ")
+SANDBOXED_ENV: Final = ("PATH", "LANG", "LC_ALL", "TZ", *NETWORK_ENV)
 #: What every sandboxed run of an agent is told, once per agent in the log and on each run's
 #: stream: its reads are not in the sandbox.
 READS_NOT_ISOLATED: Final = (
@@ -2519,7 +2542,8 @@ class RunHome:
       the usual home: the conversation's next turn resumes the session this run ends in
       (``sessions``), where a home removed with its run would have taken the session with it;
     * **a sandboxed run** (:class:`Sandboxed`) gets an environment of :data:`SANDBOXED_ENV`
-      and the agent's own ``env`` only, its ``HOME`` the run's too, nothing linked: no
+      (how this machine reaches the network among it: :data:`NETWORK_ENV`) and the agent's
+      own ``env`` only, its ``HOME`` the run's too, nothing linked: no
       credential of this machine's reaches it (its model comes through the gateway, or from
       ``env``), and its session ends with it (:meth:`closed`)."""
 
@@ -2551,6 +2575,8 @@ class RunHome:
         self.usual: Path | None = None
         #: its own tools a sandboxed run's configuration asks about (:func:`asked_for`)
         self.asked: Sequence[str] = KIMI_ASKED
+        #: and takes off its model's list (:func:`hidden_for`)
+        self.hidden: Sequence[str] = ()
         #: a home of a set of skills is held by the attempt (:meth:`skills`, :meth:`closed`)
         self._held = False
 
@@ -2572,6 +2598,7 @@ class RunHome:
         home = cls(target, runtime)
         if target.profile is not None:  # what its configuration asks about (a sandboxed run's)
             home.asked = await asked_for(runtime, target.profile)
+            home.hidden = await hidden_for(runtime, target.profile)
         return home
 
     @staticmethod
@@ -2605,8 +2632,7 @@ class RunHome:
             # a configuration of its own, none of the team's: asking about the network, skills
             # and the searches Kimi runs in its process on this machine (:data:`KIMI_ASKED`),
             # and what else the run's hooks and catalog name (:func:`asked_for`)
-            hidden = hidden_for(self.runtime, profile) if profile is not None else []
-            asked_config(self.agent_home, cron_hidden("", hidden), list(self.asked))
+            asked_config(self.agent_home, cron_hidden("", self.hidden), list(self.asked))
         else:
             env = {**os.environ, **self.target.env}
             if variable is not None and self.shared:

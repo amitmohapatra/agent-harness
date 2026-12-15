@@ -502,7 +502,8 @@ gaps (the input lacked what the answer needs) and model gaps (it did not).
 
 Every adapter is given the same limits, each in its own slot (`complex.target_of`):
 `--max-steps` (12) model calls a turn — the harness's step limit on the LangChain adapters,
-LangGraph's recursion limit (twice the steps, and one) on a graph built by hand, `max_turns`
+LangGraph's recursion limit (twice the steps: a model step and a tool step each) on a graph
+built by hand, `max_turns`
 for the OpenAI Agents SDK and Claude Code, Kimi's steps per turn
 (`KIMI_LOOP_MAX_STEPS_PER_TURN`) — and the route's reply limit (`complex.reply_limit`: the
 LangChain model's own, the OpenAI `Agent`'s `max_tokens`, Kimi's `KIMI_MODEL_MAX_OUTPUT_SIZE`,

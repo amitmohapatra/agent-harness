@@ -20,8 +20,10 @@ from claude_agent_sdk import (
     PermissionResultDeny,
 )
 
+from tests.conftest import deployment
 from tests.support.arm import arm, with_governance
 from tests.support.catalog import FakeCatalog
+from tests.support.gateway import FakeGateway
 from tests.support.memory import MEMORY_TOOLS, FakeMemoryService, pushed
 from tests.support.today import noted
 from trellis import Deny, Harness, Hooks, Rewrite, Settings, current, tool
@@ -33,6 +35,7 @@ from trellis.contracts import (
     ToolCall,
     ToolSpec,
 )
+from trellis.harness import pipeline
 from trellis.harness.adapters import claude as claude_adapter
 from trellis.harness.adapters.claude import (
     TRANSCRIPT_DAYS,
@@ -40,6 +43,7 @@ from trellis.harness.adapters.claude import (
 )
 from trellis.harness.agent import APPROVALS_ASKED, HOW_TO_ASK, WHEN_TO_ASK
 from trellis.harness.bridges.resumed import RESUMED_ASKED, RESUMED_CALL, RESUMED_DENIED
+from trellis.harness.frontend import Frontend
 from trellis.harness.governance import Governance
 from trellis.harness.governance.catalog import Rule
 from trellis.harness.journal import content_key
@@ -1462,8 +1466,10 @@ async def test_the_hints_leave_claudes_skills_slot_and_its_other_built_ins_allow
 ) -> None:
     """Claude Code's ``Skill`` tool is its skills slot: what a skill source's plugin and its own
     skill folders reach it through. The hints naming none of its built-ins disallow none of
-    them: ``Skill``, ``WebFetch`` and the rest stay Claude Code's to use."""
+    them: ``Skill``, ``WebFetch`` (the catalog allowing it) and the rest stay Claude Code's to
+    use."""
     memory_service.candidates = ["t2", "t5"]
+    memory_service.catalog["WebFetch"] = {"name": "WebFetch", "side_effects": "read"}
     target = options(tmp_path, [{"text": "done"}])
     await arm(memory_harness.wrap(target, id="n", without={"runs"}), lookups(6)).run("x", user="u1")
     disallowed = (started_with(tmp_path)["disallowed_tools"] or "").split(",")
@@ -1669,6 +1675,74 @@ async def test_the_harness_tools_are_left_to_claude_codes_own_tool_search(
     servers = json.loads(started["mcp_config"])["mcpServers"]
     assert servers["trellis"] == {"type": "sdk", "name": "trellis"}
     assert servers["erp"] == erp
+
+
+@pytest.mark.parametrize("thread", [None, "t1"])
+async def test_every_tool_the_harness_serves_is_listed_loaded_and_a_teams_server_as_it_is(
+    harness: Harness, tmp_path: Path, thread: str | None
+) -> None:
+    """Every tool the harness's server lists in a run — the app's front end's (its own
+    controls), the agent's builder's, and the harness's own (a kept result's readers; in a
+    conversation, the schedule tools and ``list_runs``, which its note names) — is listed with
+    Claude Code's own per-tool switch, ``_meta`` ``anthropic/alwaysLoad``: described to the
+    model up front, as every other adapter offers them, never left to a tool search it may not
+    make. The server's config says nothing of it, and a team's own server keeps its config as
+    it gave it — a query's process and a conversation's live one alike."""
+    erp = {"type": "stdio", "command": "erp-mcp", "args": []}
+    picker = {"name": "pick_date", "description": "Show the person a date picker in the app."}
+    target = options(tmp_path, [{"text": "done"}], mcp_servers={"erp": erp})
+    agent = arm(harness.wrap(target, id="app-tools"), [tool(refund.fn, side_effects="write")])
+    app = Frontend(tools=(picker,))
+    record = await agent._opened("go", user="u1", thread=thread, tenant=None, app=app)
+    assert (await pipeline.attempt(agent, record, "go")).answer == "done"
+    started = started_with(tmp_path)
+    served = {"pick_date", "refund", "read_file", "query_result"}
+    if thread is not None:
+        served |= {"schedule_task", "list_schedules", "list_runs"}
+    assert served <= set(started["tools"]), started["tools"]
+    assert sorted(started["always_load"]) == sorted(started["tools"])
+    servers = json.loads(started["mcp_config"])["mcpServers"]
+    assert servers["trellis"] == {"type": "sdk", "name": "trellis"}
+    assert servers["erp"] == erp
+
+
+@pytest.mark.parametrize("thread", [None, "t1"])
+async def test_the_gateways_mcp_tools_are_left_to_claude_codes_tool_search(
+    request: pytest.FixtureRequest, tmp_path: Path, thread: str | None
+) -> None:
+    """The virtual key's MCP tools (a deployment's gateway may serve 40 and more) are neither
+    the harness's own nor the app's: on the harness's server they are left to Claude Code's
+    tool search, as a team's own servers' are, while the rest of what it serves is listed
+    loaded — a query's process and a conversation's live one (its relayed server) alike."""
+    remote = [f"g{i}" for i in range(40)]
+    picker = {"name": "pick_date", "description": "Show the person a date picker in the app."}
+    gateway = FakeGateway(tools=remote).gateway()
+    async with Harness(config=deployment(request), gateway=gateway) as h:
+        target = options(tmp_path, [{"text": "done"}])
+        agent = arm(h.wrap(target, id="keyed"), [tool(refund.fn, side_effects="write")])
+        app = Frontend(tools=(picker,))
+        record = await agent._opened("go", user="u1", thread=thread, tenant=None, app=app)
+        assert (await pipeline.attempt(agent, record, "go")).answer == "done"
+    started = started_with(tmp_path)
+    loaded = {"pick_date", "refund", "read_file", "query_result"}
+    if thread is not None:
+        loaded |= {"schedule_task", "list_schedules", "list_runs"}
+    assert set(remote) <= set(started["tools"]), started["tools"]
+    assert loaded <= set(started["always_load"]), started["always_load"]
+    assert sorted(started["always_load"]) == sorted(set(started["tools"]) - set(remote))
+
+
+async def test_a_part_the_run_is_without_is_not_served_so_not_listed_loaded(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """A conversation's run ``without=["runs"]`` is served no schedule tool and no
+    ``list_runs``: none is listed, loaded or otherwise; what it is served is listed loaded."""
+    target = options(tmp_path, [{"text": "done"}])
+    agent = arm(harness.wrap(target, id="no-runs", without={"runs"}), [stock])
+    assert (await agent.run("go", user="u1", thread="t1")).answer == "done"
+    started = started_with(tmp_path)
+    assert not {"schedule_task", "list_schedules", "list_runs"} & set(started["tools"])
+    assert sorted(started["always_load"]) == sorted(started["tools"]) != []
 
 
 async def test_with_memory_claude_codes_tool_search_takes_every_tool_as_it_is(

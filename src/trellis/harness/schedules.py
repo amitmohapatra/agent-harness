@@ -428,15 +428,17 @@ def told(runtime: Runtime) -> str | None:
     return " ".join(p for p in said if p)
 
 
-def dated(runtime: Runtime) -> str:
+def dated(runtime: Runtime, *, commands: bool = True) -> str:
     """What a run's model is told after its instructions, where the harness says the day:
     what it is told of schedules (:func:`told`, of the tools this run is offered: a
     sub-agent's run is told them where it is offered them, as any run) and of the folder its
-    commands work in (``sandbox.worked_in``), text that never changes, ahead of the day line
-    that does (``snapshots.today``). The OpenAI Agents SDK's
+    commands work in (``sandbox.worked_in``; not for an agent offered no tool that runs them:
+    ``commands=False``), text that never changes, ahead of the day line that does
+    (``snapshots.today``). The OpenAI Agents SDK's
     agent tool (``Agent.as_tool``) works inside its caller's run and is given none of the
     schedule tools: it is told the day alone (``adapters.openai_agents._child_config``)."""
-    said = (told(runtime), sandbox.worked_in(runtime), snapshots.today(runtime))
+    folder = sandbox.worked_in(runtime) if commands else None
+    said = (told(runtime), folder, snapshots.today(runtime))
     return "\n\n".join(p for p in said if p)
 
 
@@ -1172,7 +1174,7 @@ def _unending(ends: datetime | None, when: str, zone: str) -> str | None:
         or croniter(when, datetime.now(place)).get_next(datetime) < ends
     ):
         return None
-    first = runs_said(when, zone, once=True).removeprefix("next ")
+    first = runs_said(when, zone, once=True, now=_now_told()).removeprefix("next ")
     return (
         f"It would never run: its first run, {first}, is not before its end, "
         f"{_ends_said(ends, zone)}: say a later end or another time."
@@ -2003,16 +2005,28 @@ def _month_said(day: str, weekdays: str) -> str | None:
     return None
 
 
-def runs_said(when: str, zone: str, *, once: bool = False, after: datetime | None = None) -> str:
+def runs_said(
+    when: str,
+    zone: str,
+    *,
+    once: bool = False,
+    after: datetime | None = None,
+    now: datetime | None = None,
+) -> str:
     """When a schedule runs, as the model and the user read it — never its cron, which stays
     inside (handoff 2.4): a one-time run by its day, date and hour in its zone; a repeating one
     by how it repeats, in words (:func:`_repeats`), and its next run — or, a shape not said in
     words, by its next two runs "and so on". Said by its next two dates alone, a daily check
     read as one that runs on those two days: models told users so, and one changed a daily
-    schedule to run on those two dates only. A run today or tomorrow in its zone says which
-    ("next today, Mon 14 Dec, 07:30"): told only its date at 07:00-07:59 that Monday, small
-    models told users a daily check starts "tomorrow, Monday 14 December". A cron that does not
-    parse is said as it is."""
+    schedule to run on those two dates only. A run today or tomorrow says which ("next today,
+    Mon 14 Dec, 07:30"): told only its date at 07:00-07:59 that Monday, small models told users
+    a daily check starts "tomorrow, Monday 14 December". Today and tomorrow are the user's, as
+    the "It is now" line the same model is told says them (``now``: that line's time, in its
+    zone, the user's or UTC, :func:`_now_told`; by default the cron's start in UTC), said only
+    where the run's date in the schedule's zone is that same date in the user's: a run on
+    "Mon 14 Dec, 09:00 (Asia/Kolkata)" is still Sunday in New York, and its date alone is said —
+    told "today" against "It is now Sun 2026-12-13", models told a New York user "tomorrow".
+    So the word can never contradict that line. A cron that does not parse is said as it is."""
     try:
         start = (after or snapshots.now()).astimezone(ZoneInfo(zone))
         cursor = croniter(when, start)
@@ -2020,10 +2034,13 @@ def runs_said(when: str, zone: str, *, once: bool = False, after: datetime | Non
     except (ValueError, KeyError, ZoneInfoNotFoundError):
         return f"'{when}' ({zone})"
     year = start.year  # a date in another year says its year
+    users = now or start.astimezone(UTC)
 
     def day(at: datetime) -> str:
         dated = f"{at:%a} {at.day} {at:%b}" + (f" {at.year}" if at.year != year else "")
-        relative = {0: "today, ", 1: "tomorrow, "}.get((at.date() - start.date()).days, "")
+        same = at.astimezone(users.tzinfo).date() == at.date()  # the user's date is the one said
+        ahead = (at.date() - users.date()).days if same else -1
+        relative = {0: "today, ", 1: "tomorrow, "}.get(ahead, "")
         return f"{relative}{dated}, {at:%H:%M}"
 
     if once:
@@ -2034,8 +2051,18 @@ def runs_said(when: str, zone: str, *, once: bool = False, after: datetime | Non
     return f"repeating: next {day(first)}, then {then}, and so on ({zone})"
 
 
+def _now_told() -> datetime | None:
+    """The time the current run's model is told it is (``snapshots.today``): as its run started,
+    in the user's zone, or UTC; ``None`` outside a run (:func:`runs_said`'s default)."""
+    if (runtime := current()) is None:
+        return None
+    place = ZoneInfo(snapshots.zone(runtime) or "UTC")
+    return (runtime.started_at or snapshots.now()).astimezone(place)
+
+
 def _said(about: dict[str, Any], when: str, zone: str) -> str:
-    said = f"{about.get('task')}, {runs_said(when, zone, once=bool(about.get('once')))}"
+    runs = runs_said(when, zone, once=bool(about.get("once")), now=_now_told())
+    said = f"{about.get('task')}, {runs}"
     return f"{said}, only when {about['condition']}" if about.get("condition") else said
 
 
@@ -2047,10 +2074,11 @@ def _shown(schedule: Schedule) -> dict[str, Any]:
     about = schedule.metadata[TASK]
     due = schedule.next_fire_at if schedule.enabled else None
     once = bool(about.get("once", False))
+    runs = runs_said(schedule.cadence, schedule.timezone, once=once, now=_now_told())
     return {
         "id": schedule.schedule_id,
         "task": about["task"],
-        "runs": runs_said(schedule.cadence, schedule.timezone, once=once) if due else None,
+        "runs": runs if due else None,
         "timezone": schedule.timezone,
         "condition": about.get("condition"),
         "once": once,

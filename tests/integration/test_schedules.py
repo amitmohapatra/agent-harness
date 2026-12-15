@@ -14,6 +14,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Final
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -250,39 +251,146 @@ def test_a_one_time_run_says_its_one_date_and_its_year_when_not_this_one() -> No
     assert runs_said("not a cron", "UTC") == "'not a cron' (UTC)"
 
 
+#: Mon 14 Dec, 03:06 UTC: Sun 22:06 in New York, Mon 08:36 in Kolkata
+LATE_SUNDAY = datetime(2026, 12, 14, 3, 6, tzinfo=UTC)
+IST, NYC = "Asia/Kolkata", "America/New_York"
+
+
 @pytest.mark.parametrize(
-    ("after", "when", "said_"),
+    ("after", "when", "zone", "user", "said_"),
     [
-        # Mon 07:15 in Kolkata: 07:30 is still ahead, today
-        (datetime(2026, 12, 14, 1, 45, tzinfo=UTC), "30 7 * * *", "next today, Mon 14 Dec, 07:30"),
+        # the same zone: Mon 07:15 in Kolkata, 07:30 is still ahead, today
+        (
+            datetime(2026, 12, 14, 1, 45, tzinfo=UTC),
+            "30 7 * * *",
+            IST,
+            IST,
+            "next today, Mon 14 Dec, 07:30",
+        ),
         # Mon 07:45 in Kolkata: 07:00 has passed, tomorrow
         (
             datetime(2026, 12, 14, 2, 15, tzinfo=UTC),
             "0 7 * * *",
+            IST,
+            IST,
             "next tomorrow, Tue 15 Dec, 07:00",
         ),
         # a later day: its day and date alone
-        (datetime(2026, 12, 14, 2, 15, tzinfo=UTC), "0 9 * * 3", "next Wed 16 Dec, 09:00"),
-        # Sun 20:00 UTC is Mon 01:30 in Kolkata: today is the zone's Monday, not UTC's Sunday
-        (datetime(2026, 12, 13, 20, tzinfo=UTC), "0 7 * * *", "next today, Mon 14 Dec, 07:00"),
+        (
+            datetime(2026, 12, 14, 2, 15, tzinfo=UTC),
+            "0 9 * * 3",
+            IST,
+            IST,
+            "next Wed 16 Dec, 09:00",
+        ),
+        # Sun 20:00 UTC is Mon 01:30 in Kolkata: today is the user's Monday, not UTC's Sunday
+        (
+            datetime(2026, 12, 13, 20, tzinfo=UTC),
+            "0 7 * * *",
+            IST,
+            IST,
+            "next today, Mon 14 Dec, 07:00",
+        ),
         # just after midnight (Mon 00:05 in Kolkata): the coming midnight is tomorrow's
         (
             datetime(2026, 12, 13, 18, 35, tzinfo=UTC),
             "0 0 * * *",
+            IST,
+            IST,
             "next tomorrow, Tue 15 Dec, 00:00",
         ),
-        (datetime(2026, 12, 13, 18, 35, tzinfo=UTC), "30 0 * * *", "next today, Mon 14 Dec, 00:30"),
+        (
+            datetime(2026, 12, 13, 18, 35, tzinfo=UTC),
+            "30 0 * * *",
+            IST,
+            IST,
+            "next today, Mon 14 Dec, 00:30",
+        ),
+        # the schedule's zone ahead of the user's: Mon 09:00 in Kolkata is Sun 22:30 in New
+        # York, which the user is told it is: neither "today" (Monday) nor "tomorrow" (Sunday)
+        (LATE_SUNDAY, "0 9 * * *", IST, NYC, "next Mon 14 Dec, 09:00"),
+        (LATE_SUNDAY, "0 12 * * *", IST, NYC, "next tomorrow, Mon 14 Dec, 12:00"),  # Mon 01:30 NY
+        # around the user's midnight: Mon 11:00 in Kolkata is Mon 00:30 in New York
+        (
+            datetime(2026, 12, 14, 4, 55, tzinfo=UTC),
+            "0 11 * * *",
+            IST,
+            NYC,
+            "next tomorrow, Mon 14 Dec, 11:00",
+        ),
+        (
+            datetime(2026, 12, 14, 5, 5, tzinfo=UTC),
+            "0 11 * * *",
+            IST,
+            NYC,
+            "next today, Mon 14 Dec, 11:00",
+        ),
+        # around the schedule's midnight: Mon 00:30 in Kolkata is Sunday in New York
+        (
+            datetime(2026, 12, 13, 18, 25, tzinfo=UTC),
+            "30 0 * * *",
+            IST,
+            NYC,
+            "next Mon 14 Dec, 00:30",
+        ),
+        # the schedule's zone behind the user's: Mon 09:00 in New York is Mon 19:30 in Kolkata,
+        # today for a user told it is Monday — not "tomorrow" as New York's Sunday has it
+        (LATE_SUNDAY, "0 9 * * *", NYC, IST, "next today, Mon 14 Dec, 09:00"),
+        (LATE_SUNDAY, "0 20 * * *", NYC, IST, "next Mon 14 Dec, 20:00"),  # Tue 06:30 Kolkata
+        # the user's zone not known: the day is UTC's, as the "It is now" line says it
+        (LATE_SUNDAY, "0 9 * * *", IST, None, "next today, Mon 14 Dec, 09:00"),  # 03:30 UTC
+        (LATE_SUNDAY, "0 9 * * *", NYC, None, "next today, Mon 14 Dec, 09:00"),  # 14:00 UTC
+        (LATE_SUNDAY, "0 22 * * *", NYC, None, "next Mon 14 Dec, 22:00"),  # Tue 03:00 UTC
     ],
 )
-def test_a_next_run_today_or_tomorrow_in_its_zone_says_so(
-    after: datetime, when: str, said_: str
+def test_a_next_run_today_or_tomorrow_for_the_user_says_so(
+    after: datetime, when: str, zone: str, user: str | None, said_: str
 ) -> None:
     """Told "next Mon 14 Dec, 07:30" at 07:00-07:59 on Monday, small models told users the daily
-    check starts "tomorrow, Monday 14 December": the run today or tomorrow, in the schedule's
-    zone, says which; a later day says its day and date alone."""
-    assert runs_said(when, "Asia/Kolkata", after=after).endswith(said_)
-    once = runs_said(when, "Asia/Kolkata", once=True, after=after)
-    assert once == f"{said_} (Asia/Kolkata)", once
+    check starts "tomorrow, Monday 14 December": a run today or tomorrow says which. Today is
+    the user's, as the "It is now" line says it (in UTC where their zone is not known): told
+    "next today, Mon 14 Dec, 09:00" of a run in Kolkata beside "It is now Sun 2026-12-13" in New
+    York, models told the user "tomorrow". A run whose date in its zone is not its date in the
+    user's says its date alone; a later day too."""
+    now = after.astimezone(ZoneInfo(user)) if user else None
+    assert runs_said(when, zone, after=after, now=now).endswith(said_)
+    once = runs_said(when, zone, once=True, after=after, now=now)
+    assert once == f"{said_} ({zone})", once
+
+
+async def test_a_schedule_tool_says_the_relative_day_of_the_users_now_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The schedule tools say a run's day against the "It is now" line their model is told (the
+    user's zone, from their app; UTC where it says none), never the schedule's own day."""
+    monkeypatch.setattr(snapshots, "now", lambda: LATE_SUNDAY)
+    chat = Chat()
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(chat, id="desk")
+        for zone, said_ in ((IST, "next Mon 14 Dec, 09:00"), (NYC, "tomorrow, Mon 14 Dec, 09:00")):
+            args = {"task": f"report in {zone}", "when": "0 9 * * *", "timezone": zone}
+            chat.calls.extend([("list_schedules", {}), ("schedule_task", args)])
+            result = await in_app(agent, "Every day at 9am, the report.", zone=NYC)
+            assert said_ in str(result.answer), result.answer
+            assert "It is now Sun 2026-12-13" in chat.told[-1], chat.told[-1]
+        chat.calls.append(("list_schedules", {}))
+        listed = str((await in_app(agent, "What do I have?", zone=NYC)).answer)
+        assert "next Mon 14 Dec, 09:00" in listed and "next tomorrow, Mon 14 Dec" in listed
+        listed = await said(agent, chat, "ada", ("list_schedules", {}))  # no app: UTC's Monday
+        assert listed.count("next today, Mon 14 Dec, 09:00") == 2, listed
+
+
+def test_a_schedule_said_outside_a_run_says_its_day_against_utc(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Outside a run no model is told an "It is now" line: no time is told
+    (``_now_told``), and a run's day is said against UTC's, as by :func:`runs_said`'s
+    default — today for UTC, though it is still Sunday in New York."""
+    monkeypatch.setattr(snapshots, "now", lambda: LATE_SUNDAY)
+    assert schedules._now_told() is None
+    assert schedules._said({"task": "report"}, "0 9 * * *", NYC) == (
+        "report, every day at 09:00 (America/New_York), next today, Mon 14 Dec, 09:00"
+    )
 
 
 @pytest.mark.parametrize(

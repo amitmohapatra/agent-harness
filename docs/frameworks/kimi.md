@@ -142,7 +142,7 @@ The run's user decides only the actions taken in their name; the rest is the dep
 | `Write`, `Edit` of any other file (a path that leaves the folder, its `..` and links followed) | the user, under the one rule | asked: allow once, for this conversation, always (with memory), deny |
 | `Bash` in the run's sandbox (`kimi(sandbox=sandbox())`) | the deployment | runs unasked, announced (`tool_notice`) and recorded |
 | `Bash` on the host (no sandbox) | the deployment | runs as the service's user, **without the harness's isolation**, unasked and announced; `TRELLIS_HOST_EXECUTION=deny` refuses it at `h.wrap`. To isolate it: `kimi(sandbox=sandbox())` |
-| `FetchURL`, `WebSearch` | the administrator, in the tool catalog | Kimi's own policy runs them unasked, so a run's Kimi is configured to ask about them (an `ask` rule in its `config.toml`, as for `Skill`) and the catalog decides: refused (Kimi is told why) until it gives the tool a risk or an `approve_when`. A sandboxed run's Kimi has no config of the team's: its own holds the same `ask` rules, so the catalog decides there too (Kimi fetches from this machine's network either way). A sub-agent's, in the foreground or the background, is decided as the main agent's |
+| `FetchURL`, `WebSearch` | the administrator, in the tool catalog | Kimi's own policy runs them unasked, so a run's Kimi is configured to ask about them (an `ask` rule in its `config.toml`, as for `Skill`) and the catalog decides. While the catalog has no risk and no `approve_when` for one (with memory off there is no catalog), it refuses every call, so the tool is not offered: it is taken off Kimi's model's list with the schedule tools (`[tools] disabled` of the run's config, where the team's config has no `[tools]` of its own: `acp.hidden_for`). Given a risk or an `approve_when`, it is offered again and each call decided as the catalog says. A call made anyway (a team's own `[tools]`, a process started before the catalog changed) is refused, Kimi told why. A sandboxed run's Kimi has no config of the team's: its own holds the same `ask` rules, so the catalog decides there too (Kimi fetches from this machine's network either way). A sub-agent's, in the foreground or the background, is decided as the main agent's |
 | MCP servers, the session mode | the deployment | `kimi(mcp_servers=)` or `h.wrap(framework_options=)`; a run's own `mcp_servers` that change them are refused, and `auto` and `yolo` are refused everywhere |
 
 ## Native or ours: sandbox, skills, hooks
@@ -164,7 +164,10 @@ The run's user decides only the actions taken in their name; the rest is the dep
   folder, where Kimi saves its own tools' long outputs (a `Bash` call's over 50,000 characters)
   and tells its model to search them with `Grep`; a sandboxed Kimi gets a home and a working directory of the run's own, both empty but for the
   results the run keeps (`.results/<id>`, [tools.md](../tools.md#large-results)), and an
-  environment of `PATH`, `LANG`, `LC_ALL`, `TZ` and your `env` only — no secret of this machine's
+  environment of `PATH`, `LANG`, `LC_ALL`, `TZ`, this machine's proxy and certificate-authority
+  variables that are set (`HTTPS_PROXY`, `NO_PROXY`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and
+  the rest of `acp.NETWORK_ENV`: Kimi calls its model from this machine, and its `Bash` does not
+  pass them on to the sandbox's commands) and your `env` only — no secret of this machine's
   — and each sandboxed run says on its stream that reads are not isolated (`acp_sandbox`). To
   isolate reads, run the harness itself in a container.
 * **Skills:** given as `kimi(..., skills=src)` — the run's pinned skills ([skills.md](../skills.md)) are
@@ -185,7 +188,10 @@ The run's user decides only the actions taken in their name; the rest is the dep
 * **Hooks:** the run's hooks (`h.wrap(hooks=[...])`: `before_tool`, `after_tool`,
   `on_run_start`, `on_run_end`, `on_error`, `on_output`) apply to the harness's tools and to every
   call Kimi asks permission for (once one ran, `after_tool` words what is recorded: Kimi has
-  read its own result; one that raises records the call as failed and the run goes on). Kimi's
+  read its own result; one that raises records the call as failed and the run goes on) — a
+  sub-agent's call too, in the foreground or the background: it is decided with what Kimi
+  shows of it on its permission request and recorded from the sub-agent's log, and
+  `after_tool` sees it under the decision it was made with. Kimi's
   own hooks (`hooks` in its `config.toml`: shell commands
   on `PreToolUse`, `Stop`...) stay Kimi's. ACP shows no model call, so there is no model hook.
 
@@ -371,6 +377,11 @@ once ([runs.md](../runs.md#a-message-to-a-busy-conversation-mode)).
 
 ## Models, swarms and limits
 
+* **Not supported through the public API.** The harness's tool sources (`openapi(...)`,
+  `mcp(...)`, `a2a(...)`, `sandbox().tools()`) cannot be given to `kimi(...)`: it takes Kimi's
+  own `mcp_servers` (ACP's server descriptions). Add them as the run starts with
+  `trellis.current().tools.use(...)` in a hook's `on_run_start`: they are served on the
+  harness's MCP server with the rest of the run's tools.
 * **Through Bifrost.** With Bifrost the route (`LLM_GATEWAY=bifrost`) and `model=` named (and no `KIMI_MODEL_BASE_URL`
   in `env`), `kimi` gets `KIMI_MODEL_PROVIDER_TYPE=openai`, Bifrost's URL, the virtual key, and
   the deny-all MCP scope, the run's dimensions and its `traceparent` as

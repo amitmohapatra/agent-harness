@@ -1556,37 +1556,109 @@ def look(topic: str) -> str:
     return f"facts about {topic}"
 
 
-async def test_at_its_turn_limit_a_run_ends_partial_with_the_sdks_outcome(
+async def test_at_its_turn_limit_a_run_answers_once_more_without_tools(
     harness: Harness,
 ) -> None:
-    """``max_turns`` reached: the SDK stops the run (``MaxTurnsExceeded``) and the harness
-    ends it ``PARTIAL`` with what it did — no model call of the harness's, the last thing the
-    model said as its answer — its warnings a ``step_limit`` one, as Claude's and Kimi's limits
-    say theirs (an app or a bench tells a run its agent's own limit stopped alike on every
-    adapter), then the budget's (the turn limit is the run's budget of turns)."""
+    """``max_turns`` reached: the SDK stops the run after a reply that called tools, so it has
+    no answer yet, and its own ``error_handlers["max_turns"]`` asks the model once more —
+    told the limit is reached (``budget.LIMIT``, as ``ReAct``'s step limit tells it), offered
+    no tool, given the same instructions — and that reply is the answer. The run ends
+    ``PARTIAL``, its warnings a ``step_limit`` one, as Claude's and Kimi's limits say theirs
+    (an app or a bench tells a run its agent's own limit stopped alike on every adapter), then
+    the budget's (the turn limit is the run's budget of turns)."""
     turns: list[Any] = [
         [("look", {"topic": "t0"})],
         ("look", {"topic": "t1"}),
         ("look", {"topic": "t2"}),
     ]
-    model = ScriptedModel([*turns, "never asked"])
+    model = ScriptedModel([*turns, "what I found"])
     target = Agent(name="looper", instructions="Look.", model=model)
     agent = arm(harness.wrap(target, id="turns", framework_options={"max_turns": 3}), [look])
     events = [e async for e in agent.stream("x", user="u")]
     assert events[-1].type is RunEventType.RUN_FINISHED and events[-1].outcome is RunOutcome.PARTIAL
-    assert len(model.inputs) == 3  # the SDK's three turns, none past them
+    assert len(model.inputs) == 4 and model.bare  # the SDK's three turns, then one answering
+    assert model.system[-1] == model.system[-2]
+    assert model.inputs[-1][-1] == {"role": "user", "content": budget.LIMIT.format(limit=3)}
+    assert model.outputs() == [f"facts about t{n}" for n in range(3)]  # all it did, read
+    assert events[-1].data["result"] == "what I found"
+    assert events[-1].data["spent"]["model_calls"] == 4  # the closing call counted
     warned = [e.data for e in events if e.type is RunEventType.CUSTOM and e.data.get("code")]
     assert [w["code"] for w in warned[-2:]] == ["step_limit", "budget"], warned
     assert all("max_turns=3" in w["message"] for w in warned[-2:]), warned
-    model.turns[:] = [("look", {"topic": "t3"})]
+    model.turns[:] = [("look", {"topic": "t3"}), "done"]
     result = await agent.run("x", user="u", framework_options={"max_turns": 1})
-    assert result.status is RunStatus.PARTIAL and result.answer is None  # it said nothing
+    assert result.status is RunStatus.PARTIAL and result.answer == "done"
     assert result.error is not None and result.error.code == budget.BUDGET_EXCEEDED
+
+
+async def test_a_run_whose_budget_is_spent_makes_no_closing_call_at_its_turn_limit() -> None:
+    """A run whose budget is spent when it reaches its ``max_turns`` is not asked once more:
+    it ends ``PARTIAL`` as the SDK left it, its error the budget's."""
+    model = ScriptedModel(
+        [("look", {"topic": "a"}), ("look", {"topic": "b"}), "never asked"],
+        usage=Usage(input_tokens=50, output_tokens=10),
+    )
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(
+            Agent(name="looper", instructions="Look.", model=model),
+            id="spent",
+            budget=Budget(max_tokens=10),
+            framework_options={"max_turns": 2},
+        )
+        result = await arm(agent, [look]).run("x", user="u")
+    assert result.status is RunStatus.PARTIAL and result.answer is None
+    assert result.error is not None and result.error.code == budget.BUDGET_EXCEEDED
+    assert len(model.inputs) == 2 and model.turns == ["never asked"]
+
+
+async def test_a_streamed_run_whose_budget_is_spent_ends_at_its_turn_limit_unasked() -> None:
+    """Streamed, a run whose budget is spent at its ``max_turns`` ends as the run awaited does:
+    no call more, ``PARTIAL``."""
+    model = ScriptedModel([("look", {"topic": "a"}), ("look", {"topic": "b"}), "never asked"])
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(
+            Agent(name="looper", instructions="Look.", model=model),
+            id="spent-streamed",
+            budget=Budget(max_tool_calls=1),
+            framework_options={"max_turns": 2},
+        )
+        events = [e async for e in arm(agent, [look]).stream("x", user="u")]
+    done = events[-1]
+    assert done.type is RunEventType.RUN_FINISHED and done.outcome is RunOutcome.PARTIAL
+    assert done.data["result"] is None, done.data
+    assert len(model.inputs) == 2 and model.turns == ["never asked"]
+
+
+@pytest.mark.host_execution  # the SandboxAgent's shell runs on this machine
+async def test_a_sandbox_agent_at_its_turn_limit_answers_with_its_sandboxs_instructions(
+    harness: Harness,
+) -> None:
+    """A ``SandboxAgent``'s closing call is given the instructions its sandbox made for its
+    last call (the SDK's base prompt and its capabilities'), offered no tool."""
+    from agents import RunConfig
+    from agents.sandbox import SandboxAgent, SandboxRunConfig
+    from agents.sandbox.capabilities import Shell
+    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+
+    model = ScriptedModel([("exec_command", {"cmd": "echo hi"}), "it said hi"])
+    target = SandboxAgent(name="box", model=model, capabilities=[Shell()])
+    box = RunConfig(sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()))
+    options = {"run_config": box, "max_turns": 1}
+    agent = declaring(harness, exec_command="read").wrap(
+        target, id="box", framework_options=options
+    )
+    result = await agent.run("say hi", user="u")
+    assert result.status is RunStatus.PARTIAL and result.answer == "it said hi"
+    assert model.tools[0] and model.bare and model.system[-1] == model.system[0]
+    assert "exec_command" in str(model.system[-1])
 
 
 async def test_a_turn_limit_keeps_the_last_thing_the_model_said_and_a_teams_handler(
     harness: Harness,
 ) -> None:
+    """A closing reply that still calls a tool is not run: the run ends at its limit with the
+    last thing its model said. A team's own ``error_handlers["max_turns"]`` answers it, as in
+    the SDK, with no call of the harness's."""
     from agents import ModelResponse, Usage
     from openai.types.responses import ResponseFunctionToolCall
 
@@ -1600,11 +1672,12 @@ async def test_a_turn_limit_keeps_the_last_thing_the_model_said_and_a_teams_hand
             )
 
     call = ("look", {"topic": "a"})
-    model = Says([call, "looking at a", call, "looking again"])
+    model = Says([call, "looking at a", call, "looking again", call, "still looking"])
     target = Agent(name="looper", instructions="Look.", model=model)
     agent = arm(harness.wrap(target, id="said", framework_options={"max_turns": 2}), [look])
     result = await agent.run("x", user="u")
     assert result.status is RunStatus.PARTIAL and result.answer == "looking again"
+    assert len(model.inputs) == 3 and model.bare
     assert isinstance(ResponseFunctionToolCall, type)
 
     model = ScriptedModel([("look", {"topic": f"t{n}"}) for n in range(5)])
@@ -1618,6 +1691,7 @@ async def test_a_turn_limit_keeps_the_last_thing_the_model_said_and_a_teams_hand
     )
     result = await agent.run("x", user="u")
     assert result.status is RunStatus.SUCCESS and result.answer == "ours, not the harness's"
+    assert len(model.inputs) == 2
 
 
 @pytest.mark.usefixtures("writes_unasked")  # not about the write's approval

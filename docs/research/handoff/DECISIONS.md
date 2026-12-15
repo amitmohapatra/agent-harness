@@ -24,6 +24,17 @@ Legend: **Rec** = my recommendation.
 - Code standard (ARCHITECT_BRIEF.md): enterprise framework; no unused code; no duplication; SOLID; existing design patterns.
 - Open: A3 (Kimi telemetry / auto-update env) — recommendation stands, applied unless you say otherwise.
 
+## Decided (user, 2026-12-14)
+- **D1** reversed to **(a)** for OpenAI Agents (`openai`, `openai-sandbox`): at `max_turns` the
+  harness's `error_handlers["max_turns"]` asks the model once more, offered no tool and told
+  `budget.LIMIT` (the step limit's words), and the run ends `PARTIAL` with that answer and the
+  `step_limit` warning; a run whose budget is spent is not asked. Evidence: on
+  `benchmark/cost` complex case `advres-03` the four LangChain arms (step limit of the harness's
+  middleware) made a 13th tool-less call and answered, while the OpenAI arm ended `PARTIAL`
+  with no answer. Claude and Kimi keep (b) (asked once more only when they said nothing). A
+  hand-built LangGraph `StateGraph` (the `graph` arm, `GraphRecursionError`) is still open: the
+  harness cannot reach its model call.
+
 ## A. Security fixes that would change a library default
 
 | ID | Library | What happens today | Option | Rec |

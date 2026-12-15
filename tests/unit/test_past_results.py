@@ -32,6 +32,7 @@ class Run:
         self.toolbox: dict[str, object] = {}
         self.native: dict[str, object] = {}
         self.run_memory = memory
+        self.frontend = None
 
 
 @pytest.fixture
@@ -157,10 +158,52 @@ def test_a_ref_to_what_is_no_tool_result_is_said(run: Run, service: FakeMemorySe
     )
 
 
+def test_the_description_numbers_the_tables_as_the_query_does(
+    run: Run, service: FakeMemoryService
+) -> None:
+    """What ``results`` is told of its tables is what a query names them: the n-th ``t<n>``
+    with ``file_path`` (whose table is ``result``) or without it (``t1`` is ``result`` too) —
+    in r5, models given a ``file_path`` counted it as ``t1`` and asked for a ``t3`` of two."""
+    told = query.QUERY_RESULT_SCHEMA["properties"]["results"]["description"]
+    assert "The n-th is table t<n>, with or without file_path" in told, told
+    assert "result is file_path's table, else t1" in told, told
+    first, second = _said(service, "ann", MONDAY), _said(service, "ann", TODAY)
+    path = results.keep("sku,price\n" + "\n".join(f"S{n},{n + 5}" for n in range(30)))
+    assert path is not None
+    sql = (
+        "SELECT max(t1.units) AS a, max(t2.stock) AS b, max(result.price) AS c FROM t1, t2, result"
+    )
+    assert ask(file_path=path, sql=sql, results=[first, second]).endswith("a,b,c\n100,58,34")
+    sql = (
+        "SELECT max(t1.units) AS a, max(t2.stock) AS b, max(result.units) AS c FROM t1, t2, result"
+    )
+    assert ask(sql=sql, results=[first, second]).endswith("a,b,c\n100,58,100")
+
+
+def test_ids_are_never_given_as_a_usable_example() -> None:
+    """The description's example id is a placeholder, and an id is one shown, never made up:
+    in r5, ``result msg_category`` was written in the example's own shape."""
+    told = query.QUERY_RESULT_SCHEMA["properties"]["results"]["description"]
+    assert "msg_..." not in told and "result msg_<id>" in told, told
+    assert "never made up" in told, told
+
+
 def test_no_memory_no_past_results(run: Run) -> None:
     run.run_memory = None  # type: ignore[assignment]
     said = ask(sql="SELECT 1", results=["msg_1"])
     assert said == "Error: past results are read from memory, which this run does not have."
+
+
+def test_no_memory_a_ref_is_said_with_the_runs_own_tables(run: Run) -> None:
+    """A run with no memory that keeps results answers a ref it cannot read with its tables:
+    in r5, ``results=["t1", "t2"]`` got only that memory is off, and no table to use."""
+    run.run_memory = None  # type: ignore[assignment]
+    assert results.keep(TODAY) is not None
+    said = ask(sql="SELECT 1", results=["t1"])
+    assert said == (
+        "Error: t1 is no past result. This run's own results are tables already: result_1; "
+        "name them in the SQL. Nothing was run."
+    ), said
 
 
 def test_the_refs_a_context_names_are_found() -> None:
@@ -236,7 +279,7 @@ def test_an_earlier_turns_kept_path_given_as_a_result_is_said_to_be_that_turns(
     assert said.endswith("gap\n97"), said
     assert "this run's" not in said, said
     assert (
-        f"t2 is an earlier turn's result {path} (run run_before), fetched 2026-10-01 09:00 UTC"
+        f"t2 is an earlier turn's result {path} (run run_before), fetched Thu 2026-10-01 09:00:00 UTC"
         in said
     ), said
 
@@ -261,4 +304,7 @@ def test_a_kept_result_named_by_the_path_the_model_was_told_is_that_table(
         assert said.endswith("gap\n97"), said
         assert f"t1 is this run's result {second}" in said, said
     said = ask(sql="SELECT 1", results=[f"{folder}/nothing"])
-    assert said == "Error: past results are read from memory, which this run does not have."
+    assert said == (
+        f"Error: {folder}/nothing is no past result. This run's own results are tables already: "
+        "result_1, result_2; name them in the SQL. Nothing was run."
+    ), said

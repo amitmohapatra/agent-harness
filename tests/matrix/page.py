@@ -25,6 +25,10 @@ PAGE: Final = Path(__file__).resolve().parents[2] / "docs" / "matrix.md"
 #: The frameworks as the docs name them, in the matrix's order, with their pages.
 NAMES: Final = {
     "react": ("ReAct", "frameworks/react.md"),
+    "react_deep": (
+        "ReAct on Deep Agents (backend=)",
+        "frameworks/react.md#where-sandbox-skills-and-hooks-go",
+    ),
     "middleware": (
         "middleware() on create_agent",
         "frameworks/react.md#middleware-on-your-own-graph",
@@ -33,6 +37,10 @@ NAMES: Final = {
     "langgraph": ("LangGraph", "frameworks/langgraph.md"),
     "deepagents": ("Deep Agents", "frameworks/deepagents.md"),
     "openai_agents": ("OpenAI Agents", "frameworks/openai-agents.md"),
+    "openai_sandbox": (
+        "OpenAI SandboxAgent",
+        "frameworks/openai-agents.md#native-or-ours-skills-prompts-sandbox",
+    ),
     "claude": ("Claude Agent SDK", "frameworks/claude-agent-sdk.md"),
     "kimi": ("Kimi Code (ACP)", "frameworks/kimi.md"),
 }

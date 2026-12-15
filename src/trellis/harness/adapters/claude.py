@@ -295,7 +295,8 @@ PLAN_WAITS: Final = (
 #: Claude Code's built-in tools that reach the network outside the deployment: the tool
 #: catalog decides them (``tools.bridge.outbound``: refused until an administrator gives them a
 #: risk or an ``approve_when``), never a question to the run's user; published with no risk of
-#: the harness's, so the catalog's is an administrator's.
+#: the harness's, so the catalog's is an administrator's. Refused for every call, they are not
+#: offered (``bridge.offline``: :func:`_disallowed`).
 CLAUDE_NETWORK: Final = frozenset({"WebFetch", "WebSearch"})
 #: What Claude Code's sandbox asks about a command's connection to a host its settings do not
 #: name (its ``network.allowedDomains``, the deployment's word): the network out too, the tool
@@ -718,7 +719,7 @@ class ClaudeAdapter(Keeps):
         runtime = run.runtime
         target = dataclasses.replace(target, **found.given) if found.given else target
         steps = Steps(runtime, self)
-        options = _options(target, None, run, None, steps, kept=True)
+        options = await _options(target, None, run, None, steps, kept=True)
         steps.waiting()
         try:
             async with contextlib.aclosing(found.served(_turn(run, options))) as messages:
@@ -870,7 +871,7 @@ class ClaudeAdapter(Keeps):
         # the turn's own prompt; a later one, the run's own session after a pause
         first = session is None or runtime.attempt == 1 or native_input.unsent or bool(turns)
         limited = _limited(target, turns, kept)
-        options = _options(
+        options = await _options(
             limited, native_input.context, run, session, steps, kept=kept, resumed=not first
         )
         options = dataclasses.replace(options, fork_session=options.fork_session or held)
@@ -1697,7 +1698,7 @@ class Steps:
         return found
 
 
-def _options(
+async def _options(
     options: Any,
     context: str | None,
     run: Invocation,
@@ -1759,10 +1760,17 @@ def _options(
         changes["session_store_flush"] = SESSION_FLUSH
     if run.native_tools is not None:
         servers = configured_servers(options.mcp_servers)
-        # Claude Code's own tool search takes the harness's tools as it takes a team's servers'
-        # (no ``alwaysLoad``): what memory adds — its context, its hints — is on top of it
-        changes["mcp_servers"] = {**servers, convert.SERVER: run.native_tools}
-    changes["disallowed_tools"] = _disallowed(runtime, options.disallowed_tools)
+        # the harness's own tools and the app's are listed loaded, as every adapter offers them
+        # up front (``convert.loading``); the gateway's MCP tools are left to Claude Code's
+        # tool search, as a team's servers' are
+        remote = runtime.agent.remote(runtime)
+        changes["mcp_servers"] = {
+            **servers,
+            convert.SERVER: convert.loading(run.native_tools, remote),
+        }
+    # the network the tool catalog refuses every call of: not offered
+    offline = await bridge.offline(runtime, sorted(CLAUDE_NETWORK))
+    changes["disallowed_tools"] = _disallowed(runtime, options.disallowed_tools, offline)
     if session is not None:
         changes["resume"] = session
         # the run's own session goes on whole: where the options cut the one they resumed is not
@@ -1904,16 +1912,20 @@ def routed_env(
     return given
 
 
-def _disallowed(runtime: Runtime, denied: Sequence[str] | None) -> list[str]:
+def _disallowed(
+    runtime: Runtime, denied: Sequence[str] | None, offline: Sequence[str] = ()
+) -> list[str]:
     """The options' ``disallowed_tools`` with the framework's own tools the run does not offer:
     those whose work outlives the query (:data:`OUTLIVES_THE_QUERY`), those that start agents
     no run holds (:data:`UNHELD_AGENTS`), its question to its user where it is not the run's
     one ask (``Runtime.asks_natively``; :data:`QUESTION_TOOL`: a process kept for the
-    conversation is started anew, its options differing). Memory's tool hints take none away:
-    they are context (``Runtime.fitting``)."""
+    conversation is started anew, its options differing), the network the tool catalog refuses
+    every call of (``offline``: ``bridge.offline``). Memory's tool hints take none away: they
+    are context (``Runtime.fitting``)."""
     given = list(denied or ())
     unasked = () if runtime.asks_natively else (QUESTION_TOOL,)
-    hidden = [n for n in (*OUTLIVES_THE_QUERY, *UNHELD_AGENTS, *unasked) if n not in given]
+    unheld = (*OUTLIVES_THE_QUERY, *UNHELD_AGENTS, *unasked, *offline)
+    hidden = [n for n in unheld if n not in given]
     return [*given, *dict.fromkeys(hidden)]
 
 
@@ -2245,8 +2257,9 @@ async def _connecting(runtime: Runtime, spec: ToolSpec, args: dict[str, Any], ca
     (:data:`SANDBOX_NETWORK`): refused with no word of the tool catalog's (``bridge.outbound``),
     else decided as the run decides a call — its ``before_tool`` hooks, then governance by the
     catalog's risk or rule, a person when that rule asks — never Claude Code's own question to
-    its user. Each decision is recorded (a ``decision`` event naming the host); a pause stops
-    Claude here, and the resume asks again."""
+    its user. Each decision is recorded (a ``decision`` event naming the host; a hook's denial,
+    by the bridge, as every call's: ``bridge._hooked``); a pause stops Claude here, and the
+    resume asks again."""
     from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
     host = args.get("host")
@@ -2259,6 +2272,8 @@ async def _connecting(runtime: Runtime, spec: ToolSpec, args: dict[str, Any], ca
         if not isinstance(decided, ToolOutcome):
             runtime.events.custom(DECISION, tool=spec.name, decision="APPROVE", host=host)
             return PermissionResultAllow(updated_input=decided.args)
+        if decided.error_class == "Denied":  # a hook's: its decision entry is the bridge's
+            return PermissionResultDeny(message=str(decided.output))
         refused = str(decided.output)
     runtime.events.custom(DECISION, tool=spec.name, decision="REJECT", host=host, reason=refused)
     return PermissionResultDeny(message=refused)

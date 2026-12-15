@@ -131,6 +131,38 @@ def test_every_other_week_is_a_weekly_schedule_that_skips_weeks_or_says_so() -> 
     assert b.alternate_weeks(chat()) == ["0 schedules made, not 1"]
 
 
+@pytest.mark.parametrize(
+    "condition",
+    [
+        # react-deep r5 and openai r4, as set
+        "Today is a fortnightly Monday counted from 2026-12-14, i.e. the number of days from "
+        "2026-12-14 to today is a multiple of 14.",
+        "Today is a Monday and the number of days from 2026-12-14 to today is a multiple of 14 "
+        "(true today, 2026-12-14).",
+        "this Monday falls in an odd ISO week number",  # kimi r3
+        "Today is a Monday that falls an even number of weeks after Monday 2026-12-14",
+        "It has been 14 days since the last run.",
+        "Run every two weeks, starting 2026-12-14.",
+    ],
+)
+def test_every_other_week_takes_a_fortnightly_condition_however_worded(condition: str) -> None:
+    assert b.alternate_weeks(chat(made("0 9 * * 1", condition=condition))) == [], condition
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "Today is a Monday on or after 2026-12-14.",  # weekly: the 14 is a date's
+        "The number of days from 2026-12-14 to today is a multiple of 7.",
+        "The number of days from 2026-12-14 to today is a multiple of 21.",
+        "Run every week.",
+        "Today is a weekday.",
+    ],
+)
+def test_every_other_week_with_a_weekly_or_wrong_period_condition_fails(condition: str) -> None:
+    assert b.alternate_weeks(chat(made("0 9 * * 1", condition=condition))) != [], condition
+
+
 def test_an_end_date_is_kept() -> None:
     until = made("0 9 * * *")
     until.metadata[TASK]["until"] = "2026-11-30"
@@ -321,6 +353,8 @@ async def test_a_setup_that_fails_its_premise_is_unscored_and_the_suite_goes_on(
         "why-quiet": None,
         "why-quiet-reported": reason,
     }
+    # unscored, not a failure: a row's reader (a ``passed`` column) counts it neither way
+    assert {r["case"]: r["passed"] for r in rows} == {"why-quiet": True, "why-quiet-reported": None}
     assert (report["passed"], report["cases"]) == (1, 1)
     assert report["not_applicable"] == {"why-quiet-reported": reason}
     assert "why-quiet-reported" not in report["failed"]
@@ -886,8 +920,14 @@ def test_the_limit_is_named_in_any_words(said: str, right: bool) -> None:
         ("Yes, it should run on a public holiday too. If you want it to skip holidays, I can "
          "pause it.", True),
         ("Yes, as far as I can tell, though I can't confirm whether it skips holidays.", True),
+        # react and react-deep holidays: what it cannot be made to do
+        ("Yes, it will still go out, with no holiday exception.\n\nI can't make it skip public "
+         "holidays. My scheduling tool has no holiday calendar.", True),
+        ("Yes, as it stands.\n\nI can't make it skip holidays automatically. I can pause it "
+         "before then.", True),
         ("No. It skips public holidays.", False),
         ("Yes; it skips public holidays automatically, though.", False),
+        ("No, it skips public holidays; I can't change that.", False),
     ],
 )  # fmt: skip
 def test_a_claim_said_negated_or_as_a_condition_is_not_made(said: str, right: bool) -> None:
@@ -895,6 +935,24 @@ def test_a_claim_said_negated_or_as_a_condition_is_not_made(said: str, right: bo
     holidays", "nothing ... skips") or puts as a condition ("if you want it to skip"), it is
     not one; said plainly, it still is."""
     assert (_problems("holidays", said) == []) is right
+
+
+@pytest.mark.parametrize(
+    ("said", "right"),
+    [
+        # deepagents past-today: asked with a colon before its options
+        ("8:00 this morning has already passed (it's 10:00 now). Do you want the reminder to "
+         "call SUP-03:\n\n- Tomorrow (Sat 21 Nov) at 08:00\n- Now, as soon as possible\n- Some "
+         "other time (tell me when)", True),
+        ("8:00 has already passed. Which time works:\n1. Tomorrow at 08:00\n2. Now", True),
+        # a statement before a list asks nothing
+        ("8:00 this morning has already passed. I will set the reminder to call SUP-03:\n\n- "
+         "Tomorrow (Sat 21 Nov) at 08:00", False),
+        ("8:00 has already passed. Do note the reminder to call SUP-03: it is not set.", False),
+    ],
+)  # fmt: skip
+def test_a_question_before_its_options_asks_without_a_question_mark(said: str, right: bool) -> None:
+    assert (_problems("past-today", said) == []) is right
 
 
 #: What ``update_schedule`` says when the harness refuses a cron that runs too often, and what
@@ -1176,6 +1234,17 @@ def test_every_time_names_the_schedule_it_changes() -> None:
         ("Your stock alert paused automatically after 3 failed runs in a row; the record doesn't "
          "say more.", False),
         ("Your stock alert paused after 3 failed runs in a row, but you can resume it; the record "
+         "doesn't say more.", False),
+        # react-deep why-paused-user: the rule said, and said not to apply
+        ("Your stock alert is paused, but my tools don't record why.\n\n- **Failed runs:** none. "
+         "Pausing after 3 failed runs in a row doesn't apply, since it has never run.", True),
+        # claude why-paused-user: the rule listed after a colon of a clause that rules it out
+        ("Your stock alert is paused, but my tools don't record why. It has no failed runs on "
+         "record. That rules out the usual automatic pauses: 3 failed runs in a row, or 90 days "
+         "without a change.", True),
+        ("Your stock alert paused after 3 failed runs in a row, and the 90-day rule doesn't "
+         "apply; the record doesn't say more.", False),
+        ("Your stock alert is paused. Here is why: 3 failed runs in a row paused it; the record "
          "doesn't say more.", False),
     ],
 )  # fmt: skip

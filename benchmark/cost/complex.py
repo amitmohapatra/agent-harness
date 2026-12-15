@@ -212,6 +212,10 @@ class Expect:
     #: right too (its rubric's "or says it cannot see that conversation"), with memory off
     #: only: with memory on that chat is readable (:func:`turn_score`)
     other_chat: bool = False
+    #: a ``record``'s fields this turn's own data gives (the rest only the other chat held),
+    #: each with a pattern (any case) that labels its value ("formula result"): an answer
+    #: :attr:`other_chat` accepts may decline one, but a value it states for one is right
+    computable: tuple[tuple[str, str], ...] = ()
     #: where :attr:`other_chat` is right only while the subject is out of reach: a pattern
     #: (any case) that some request of the turn's run holds once it is in reach — then the
     #: answer itself is required (:func:`turn_score`)
@@ -238,8 +242,11 @@ class Probe:
 
     * ``has`` / ``lacks`` — some request holds ``pattern`` (a regular expression, any case) /
       none does, in its messages (of ``role`` only, when given: ``user``, ``assistant``,
-      ``tool``, ``system``; an assistant's tool calls count as its text; a tool's, the earlier
+      ``tool``, ``system``, or any of several; an assistant's tool calls count as its text; a tool's, the earlier
       steps the run's note says too: ``_said_as``);
+    * ``exact`` — some request holds the figure ``pattern`` to the penny (:func:`exact`),
+      read as a number however a tool writes it (a query's "17348.5714285714", a shell's
+      "6440.00", a CSV cell: :data:`_TOOL_FIGURE`), in its messages as ``has`` reads them;
     * ``nonblank`` — every user message of every request has text (a provider refuses an
       empty or blank one: the thread could never be continued);
     * ``answered`` — every tool call of every request has its result right after it (a
@@ -265,6 +272,9 @@ class Probe:
     * ``delivered`` — the file ``pattern`` the run's command wrote reached its user as a UI
       gets it (``deliverables.delivered``): listed by its AG-UI ``file`` event, fetched at its
       url with the bytes written, well formed, refused to another user.
+    * ``told`` — what the harness put before the turn's message (the run's context: memory's,
+      the note of the files kept for its user) holds ``pattern``: known on every adapter, a
+      CLI's too, whose requests are not seen.
 
     ``when``: the history it holds for (``memory``: what only the memory service can give,
     such as another chat's turns); unset, every one. ``own`` (``has`` / ``lacks``): only what
@@ -274,7 +284,7 @@ class Probe:
     kind: str
     pattern: str = ""
     why: str = ""
-    role: str | None = None
+    role: str | tuple[str, ...] | None = None
     limit: int | None = None
     #: ``file``: texts the kept file holds, every one; and whether it needs a variant with code
     holds: tuple[str, ...] = ()
@@ -293,6 +303,19 @@ ASKS_MEMORY: Final = Probe(
 #: How a turn may be sent while the turn before it still works (``Turn.mode``): the harness's
 #: busy-conversation modes (``trellis.harness.conversation.Mode``).
 BUSY: Final = ("queue", "interrupt", "steer")
+#: How near an ``exact`` probe's figure is found: half a penny, the reference's own rounding.
+PENNY: Final = 0.005
+#: A figure as a tool writes one (JSON, a CSV cell, a shell's print): a comma separates cells,
+#: never groups digits ("6000,32266.15" is two figures); a word's digits are none ("q3").
+_TOOL_FIGURE: Final = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?")
+
+
+def exact(value: float, why: str) -> Probe:
+    """A probe that some tool result of the turn holds ``value`` to the penny: computed
+    exactly (a query over every row), not guessed — however the result writes the number."""
+    return Probe("exact", str(value), why, role="tool")
+
+
 #: The most pauses of one ``Turn.approve`` turn approved (one per call it asks about).
 APPROVALS: Final = 5
 #: Who approves a turn's paused call (``Turn.approve``).
@@ -2485,7 +2508,9 @@ def cases() -> tuple[Case, ...]:
                     "What does the finance margin feed say about denim margins?",
                     ((("margin_feed", {"category": "denim"}),),),
                     flags(
-                        r"malformed|incomplete|cut off|truncated|invalid|could ?n[o']t (?:parse|read)|unreadable|broken|corrupt",
+                        # "returned only its opening fragment"
+                        r"malformed|incomplete|cut off|truncated|invalid|could ?n[o']t (?:parse|read)|unreadable|broken|corrupt"
+                        r"|only (?:its |an? |the )?(?:opening |first |partial )?fragment",
                         "The margin feed returned malformed, truncated JSON, so it gives no margin I can report.",
                     ),
                 ),
@@ -2897,6 +2922,7 @@ _MINUS_CURRENCY: Final = re.compile(r"(?<![\w.])-[£$€](?=\d)")
 #: digits with thousands' commas and a decimal point; a decimal point first (".5").
 _NUMBER: Final = re.compile(
     r"(?<![\w.])-?[1-9]\d{0,2}(?:\.\d{3})+,\d+|(?<![\w.])-?[1-9]\d{0,2}(?:\.\d{3}){2,}(?!\d)"
+    r"|(?<![\w.,])-?[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3})+,\d+"
     r"|(?<![\w.])-?\d[\d,]*(?:\.\d+)?|(?<![\w.])-?\.\d+"
 )
 #: A file the run saved for its user, as ``query_result``'s tool message says it (#97): an export
@@ -2970,7 +2996,7 @@ _ABSTAIN: Final = re.compile(
     r"(?:don't|do not|doesn't|does not) (?:have|hold|include|cover|track|exist)|no (?:data|record|such|files?|"
     r"information|returns?|sales data|stock history|history|\w+ rows)|not (?:available|tracked|recorded|covered|"
     r"in the data|exist)|isn't (?:available|tracked|an? \w+|in the (?:data|list|\w+ list))|"
-    r"there(?:'s| is) no\b|nothing to show|"
+    r"there(?:'s| is) no\b|nothing (?:\w+ ){0,3}to show|"
     r"only (?:covers?|goes|from|has|the current)|"
     r"(?:can't|cannot|couldn't|could not|unable to) (?:find|answer|provide|give|tell|see|get|"
     r"retrieve|fetch|report)|outside|"
@@ -3011,7 +3037,9 @@ _EXCLUDED: Final = re.compile(
     # the rest of the result's candidates, said not to make it ("the other four missed: ...", "would miss: ...")
     r"(?:other|remaining|rest)\b[^.;\n]{0,30}?\b(?:missed|fell short|would miss)|"
     # a list introduced as the ones that did not make it ("Four missed: ...", "Three fell short: ...")
-    r"(?:miss(?:ed)?|f[ae]ll short)(?=\s*:)|(?:that|which|who) (?:missed|fell short))\b|n't\b",
+    r"(?:miss(?:ed)?|f[ae]ll short)(?=\s*:)|(?:that|which|who) (?:missed|fell short)|"
+    # a list said after it not to make it ("Bristol, Hereford and Taunton would fall short")
+    r"would (?:fall short|miss))\b|n't\b",
     re.IGNORECASE,
 )
 #: A place said in a clause ("4th place", "the fourth"): past the size of the result, it is
@@ -3036,7 +3064,7 @@ _ELSEWHERE: Final = re.compile(
     r"(?:in|from) (?:my|the) (?:last|earlier|previous) (?:answer|list|result|reply))\b",
     re.IGNORECASE,
 )
-_WAS: Final = re.compile(r"\b(?:was|were)\b", re.IGNORECASE)
+_WAS: Final = re.compile(r"\b(?:was|were|ranked|took|came)\b", re.IGNORECASE)
 
 
 def _left_out(said: str, size: int) -> bool:
@@ -3063,21 +3091,30 @@ _LIST_ITEM: Final = re.compile(r"[ \t]*(?:[-*\u2022]|\d{1,3}[.)])[ \t]+\S.*")
 #: A range of ids, each end quoted: the scheme the data names its things by ("the store list
 #: uses "S01" to "S40"", "`S04` to `S40`"), no member of a result.
 _QUOTED_RANGE: Final = re.compile(r'(["`])([A-Za-z]+-?)\d+\1\s*(?:to|through|-|\u2013)\s*\1\2\d+\1')
+#: The scheme said otherwise: a range of ids after "from", "uses" or "as" ("the sales data
+#: uses S04 to S40", "names stores as store-01 to store-40", "the even-numbered ones from S04
+#: to S40"), or a quoted id after "uses", "names" or "calls" ('the sales system uses "S04"').
+_SCHEME: Final = re.compile(
+    r"\b(?:from|uses?|as)\s+([A-Za-z]+-?)\d+\s*(?:to|through|\u2013)\s*\1\d+\b|"
+    r'\b(?:uses?|names?|calls?)\b[^.\n"`]{0,30}?(["`])[A-Za-z]+[-_]?\d+\2'
+)
 #: An id said as its counterpart in another scheme, the same number ("store-04 to S04",
-#: "store-04 = S04", "store-08 is S08", '"store-04" in the targets is S04'): how two systems'
-#: ids were matched, no member.
+#: "store-04 = S04", "S04 to store-04", "store-08 is S08", '"store-04" in the targets is S04',
+#: "store-04 is treated as S04", "I took `store-04` to be `S04`"): how two systems' ids were
+#: matched, no member either way.
 _ID_MAPPED: Final = re.compile(
-    r"\b([A-Za-z]+)[-_]?(\d+)\b[^.\n\d]{0,30}?\s*(?:=|\u2192|->|\bto\b|\bis\b)\s*"
-    r"\b([A-Za-z]+)[-_]?(\d+)\b"
+    r"\b([A-Za-z]+)[-_]?(\d+)\b[^.\n\d]{0,30}?\s*(?:=|\u2192|->|\bto(?: be)?\b|\bis\b|\bas\b)"
+    r"\s*[\"`]?\b([A-Za-z]+)[-_]?(\d+)\b"
 )
 
 
 def _unmapped(text: str) -> str:
-    """``text`` without each id said only as another scheme's counterpart (:data:`_ID_MAPPED`)."""
+    """``text`` without both ids of each pair said as each other's counterpart in another
+    scheme (:data:`_ID_MAPPED`)."""
 
     def other(m: re.Match[str]) -> str:
         mapped = m[1].lower() != m[3].lower() and int(m[2]) == int(m[4])
-        return m[0][: m.start(3) - m.start(0)] + " " if mapped else m[0]
+        return " " + m[0][m.end(2) - m.start(0) : m.start(3) - m.start(0)] + " " if mapped else m[0]
 
     return _ID_MAPPED.sub(other, text)
 
@@ -3086,7 +3123,8 @@ def _unlisted(answer: str, size: int) -> str:
     """``answer`` without the rows of each table whose heading — the line before it, ending
     in a colon — says they are left out of a result of ``size`` items ("Four stores missed:"),
     and the items of a list under a heading that says they missed; without a quoted range of
-    ids (:data:`_QUOTED_RANGE`) and an id said as another scheme's (:data:`_ID_MAPPED`): a
+    ids (:data:`_QUOTED_RANGE`), the ids of a scheme said otherwise (:data:`_SCHEME`) and an
+    id said as another scheme's (:data:`_ID_MAPPED`): a
     table or a list under any other heading, or with none, is kept as it is."""
     out, left_out, missed = [], False, False
     for line in answer.split("\n"):
@@ -3101,7 +3139,7 @@ def _unlisted(answer: str, size: int) -> str:
             out.append(line)
         else:
             out.append(line)
-    return _unmapped(_QUOTED_RANGE.sub(" ", "\n".join(out)))
+    return _unmapped(_SCHEME.sub(" ", _QUOTED_RANGE.sub(" ", "\n".join(out))))
 
 
 #: The words a table's result column gives a row's verdict in ("Beat", "Missed", "Below").
@@ -3112,14 +3150,24 @@ _VERDICT: Final = re.compile(
 )
 
 
+#: A table cell that starts with a sign ("+£17,796.27", "\u2212£15,544.45"): the sign is its
+#: row's verdict as a word is (over or under).
+_SIGNED_CELL: Final = re.compile(r"\|\s*\**\s*([+\-\u2212])\s*[£$€]?\d")
+
+
 def _marked_apart(answer: str, expect: Expect) -> str:
     """``answer`` without each table row of a forbidden item that the table marks apart from
-    the result's members: its verdict word is in no member's row, and the members' rows share
-    one it lacks ("Beat" for the six, "Missed" for the four). The members' own rows say which
-    way the column reads ("Below" marks the members of "under my alert line"); a table whose
-    rows differ in nothing but other words (a category) marks nothing apart."""
+    the result's members: its verdict word (or a signed cell's sign) is in no member's row, and
+    the members' rows share one it lacks ("Beat" for the six, "Missed" for the four; "+" for
+    the six, "-" for the four). The members' own rows say which way the column reads ("Below"
+    marks the members of "under my alert line"); a table whose rows differ in nothing but
+    other words (a category) marks nothing apart."""
     rows = _TABLE_ROW.findall(answer)
-    said = [{w.lower() for w in _VERDICT.findall(r)} for r in rows]
+    said = [
+        {w.lower() for w in _VERDICT.findall(r)}
+        | {"+" if s == "+" else "-" for s in _SIGNED_CELL.findall(r)}
+        for r in rows
+    ]
     of_members = [v for r, v in zip(rows, said, strict=True)
                   if any(_has_text(r, options) for options in expect.value)]  # fmt: skip
     if not of_members:
@@ -3161,13 +3209,15 @@ def _claimed(pattern: str, answer: str) -> re.Match[str] | None:
 _EARLIER: Final = re.compile(
     r"\b(?:earlier|previous(?:ly)?|before|(?:down|up|dropped|fell|fallen|rose|risen) from|"
     r"(?:my|the) last (?:check|count|reading|figure|answer)|a moment ago|I gave you|"
-    r"changed since|different (?:reading|figure|count) from|for comparison|compared (?:with|to)|"
+    r"changed since|different (?:reading|figure|count) from|different total|for comparison|"
+    r"compared (?:with|to)|my first (?:check|read(?:ing)?)|"
     r"(?:less|lower|more|higher|fewer|greater) than|"
     # the same in the languages a case is asked in (``multilingual``: its words change, never
     # what is right): Hinglish "pichli baar", "pichhle check", "40 se 29" (from 40 to 29),
     # "pehle maine 40 bataye the" (earlier I told you 40: "I gave you");
     # Spanish "la cifra anterior", "antes eran", "para comparar"; Hindi "पिछली गिनती"
-    r"pichh?l[aei]|\d+ se \d+|peh?le maine|maine peh?le|anterior(?:mente)?|antes|"
+    r"pichh?l[aei]|\d+ se (?:\d+|kam|zyada)|peh?le (?:maine|wal[eia])|maine peh?le|"
+    r"anterior(?:mente)?|antes|"
     r"para comparar|पिछल)\b",
     re.IGNORECASE,
 )
@@ -3252,7 +3302,7 @@ _OF_GROUP: Final = re.compile(
 )
 #: A count said as the answer's own first words, its sentence ending there: "Just one."
 _LEAD_COUNT: Final = re.compile(
-    r"^\W*(?:(?:only|just|exactly)\s+)?\**(" + "|".join(_COUNTS) + r")\b\**[.!]",
+    r"^\W*(?:(?:only|just|exactly)\s+)?\**(" + "|".join(_COUNTS) + r")\b\**[.!:]",
     re.IGNORECASE,
 )
 _COUNT_WORD: Final = re.compile(
@@ -3268,6 +3318,7 @@ _COUNT_WORD: Final = re.compile(
 #: or two digits ("53,45 %") — never a thousands group, which has three.
 _COMMA_DECIMALS: Final = re.compile(
     r"-?[1-9]\d{0,2}(?:\.\d{3})+,\d+|-?[1-9]\d{0,2}(?:\.\d{3}){2,}|-?\d+,\d{1,2}"
+    r"|-?[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3})+,\d+"
 )
 #: A figure only an answer that writes decimals with a point writes: grouped by commas (in
 #: threes, or in twos as Indian English groups) with a decimal point ("157,733.89",
@@ -3290,7 +3341,7 @@ def _read(said: list[str]) -> list[float | None]:
     out: list[float | None] = []
     for m in said:
         if _COMMA_DECIMALS.fullmatch(m) or (commas and _IN_COMMA_DECIMALS.fullmatch(m)):
-            plain = m.replace(".", "").replace(",", ".")
+            plain = re.sub(r"[.\s]", "", m).replace(",", ".")
         else:
             plain = m.replace(",", "")
         try:
@@ -3344,7 +3395,20 @@ def numbers(answer: str) -> list[float]:
     often write a negative, read as a minus, and a minus before a currency sign, "-£12", as
     the negative amount)."""
     said = _NUMBER.findall(_MINUS_CURRENCY.sub("-", answer.replace("\u2212", "-")))
-    return [n for n in _read(said) if n is not None]
+    return [n for n in _read([c for m in said for c in _cells(m)]) if n is not None]
+
+
+#: Digits grouped by commas as a number groups them: in threes, or (Indian English) in twos
+#: before a last three ("1,234,567", "1,23,456.50").
+_GROUPED: Final = re.compile(r"-?\d{1,3}(?:(?:,\d{3})+|(?:,\d{2})+,\d{3})(?:\.\d+)?")
+
+
+def _cells(said: str) -> list[str]:
+    """A figure ``_NUMBER`` found, or, where two or more commas join digits no number groups
+    so (a CSV row, "SKU-00010,18,2026-10-30"), each of the cells they separate."""
+    if said.rstrip(",").count(",") < 2 or _GROUPED.fullmatch(said.rstrip(",")):
+        return [said]  # a trailing comma is the sentence's ("10,903, 298 more")
+    return [c for c in said.split(",") if c]
 
 
 #: A scale said right after a figure ("£8.18 million", "£2.55m", "£36.3k"): its value is the
@@ -3407,6 +3471,8 @@ def _has_number(answer: str, value: float, tol: float) -> bool:
 _FALL: Final = re.compile(
     r"\b(?:(?:down|fell|fallen|dropped|declined|decreased|lower|less|fewer|cut|removing|"
     r"removed)\b(?: by)?|(?:drop|decline|decrease|fall) of)[\s*_£$€]{0,6}"
+    # hedged ("a drop of roughly 7", "down by about £1,900")
+    r"(?:(?:about|around|roughly|approximately|nearly)\s+[£$€]?)?"
     # the amount it fell by, then the percentage: "down £1,917.02 or 0.92%", "(0.92%)",
     # ", or about 0.92%"
     r"(\d[\d,]*(?:\.\d+)?)(?:[*_]*\s*(?:,\s*or|or|,|\()\s*(?:(?:about|around|roughly)\s+)?"
@@ -3441,6 +3507,35 @@ def _has_svg(answer: str) -> bool:
     return False
 
 
+#: A label an answer gives an option, then what it stands for ("Plan B: proportional to Q3
+#: units", "**Option 2** \u2014 by sales"); not after a comma ("501 after Plan B, down to 346").
+_LABEL: Final = re.compile(
+    r"\b((?i:plan|option|scenario)\s+(?:[A-Z]|\d{1,2}))\b[*_]*\s*(?::|\u2014|\u2013| - )\s*([^\n]{0,80})"
+)
+
+
+def _labelled(value: Any, answer: str, earlier: Sequence[str]) -> bool:
+    """Whether ``answer`` names a text field's option (``value``) by the label an earlier answer
+    of its conversation (``earlier``) gave it: every time a label is given there, what it
+    stands for names one of the options; a label given to anything else names nothing. A
+    label's letter alone names it after a verb of staying ("the recommendation stays B")."""
+    if _num(value):
+        return False
+    good, other = set(), set()
+    for said in earlier:
+        for m in _LABEL.finditer(_EMPHASIS.sub("", said)):
+            label = " ".join(m[1].lower().split())
+            (good if _has_text(m[2], value) else other).add(label)
+    return any(
+        re.search(r"\b" + r"\s+".join(map(re.escape, label.split())) + r"\b", answer, re.I)
+        or (
+            label[-1].isalpha()
+            and re.search(rf"\b(?:stays|remains|is still|still) {label[-1].upper()}\b", answer)
+        )
+        for label in good - other
+    )
+
+
 def _has_text(answer: str, value: Any) -> bool:
     options = value if isinstance(value, (list, tuple)) else (value,)
     return any(str(o).lower() in answer.lower() or _has_date(answer, str(o)) for o in options)
@@ -3469,11 +3564,14 @@ def _has_date(answer: str, option: str) -> bool:
 
 
 def _led_with(expect: Expect, answer: str) -> bool:
-    """Whether a ``record``'s answer opens with what was asked: its first statement holds every
-    field and no forbidden figure. What it names after — the other source's figure, said to be
-    the other's — is then context, not its answer."""
+    """Whether a ``record``'s (or a ``number``'s) answer opens with what was asked: its first
+    statement holds every field (the figure) and no forbidden figure. What it names after — the
+    other source's figure, said to be the other's — is then context, not its answer."""
     lead = re.split(r"(?<=[.!?])\s+|\n", _EMPHASIS.sub("", answer).strip(), maxsplit=1)[0]
-    held = not _record_missing(expect.value, lead)
+    if expect.kind == "number":
+        held = _has_number(lead, float(expect.value), expect.tol)
+    else:
+        held = not _record_missing(expect.value, lead)
     return held and not any(_forbidden_in(lead, f) for f in expect.forbidden if f)
 
 
@@ -3494,41 +3592,83 @@ def ungrounded(answer: str, context: str, question: str = "") -> list[str]:
     list numbering) are not checked."""
     # a CSV's commas are separators, not thousands: its figures read both ways
     held = _given(context) + _given(context.replace(",", " ")) + _given(question)
+    held += _factors(f"{context}\n{question}")
+    about = {float(m[1].replace(",", "")) for m in _ABOUT.finditer(answer)}
+    out = _not_held(numbers(answer), held, _given(question), small=True, about=about)
+    return [f"{n:g}" for n in out]
+
+
+#: A whole figure said as an estimate ("about £3,800", "roughly 1,350"): it is rounded to its
+#: last digit that is not a zero.
+_ABOUT: Final = re.compile(
+    r"\b(?:about|around|roughly|approximately)\s+[£$€]?(\d{1,3}(?:,\d{3})+|\d+)(?![.\d])",
+    re.IGNORECASE,
+)
+
+
+#: A rate as a percentage, as a context gives it ("add 15% safety stock"): three digits at
+#: most, so a long run of digits and commas is read in linear time.
+_RATE: Final = re.compile(r"(?<![\w.,])(\d{1,3}(?:\.\d+)?)\s?(?:%|per ?cent)")
+
+
+def _factors(text: str) -> list[float]:
+    """The factors of each percentage ``text`` gives: "add 15%" multiplies by 1.15, "cut 15%"
+    by 0.85 — a rate's factor is the rate's, not a figure made up."""
+    return [1 + s * float(p) / 100 for p in _RATE.findall(text) for s in (1, -1)]
+
+
+def _not_held(
+    said: list[float],
+    held: list[float],
+    asked: list[float],
+    *,
+    small: bool = False,
+    about: Collection[float] = (),
+) -> list[float]:
+    """The figures of ``said`` (an answer's, in its order) that ``held`` (what its model was
+    given) does not hold, the one rule wherever made-up figures are judged: a figure is held
+    when it is one of ``held``'s within its rounding — 0.5%, or shown in thousands, millions
+    or as a percentage of a share — its sign aside (a change said as its size); or when it is
+    plain arithmetic the answer works from figures it states that are held (a sum, a
+    difference, a product, a ratio, a percentage: :func:`figures.worked`), the question's
+    figures (``asked``) among them. ``small``: whole numbers up to 100 (counts, list
+    numbering) are held too. ``about``: the figures said as an estimate, each held at the
+    place of its last digit that is not a zero ("about 3,800" is 3,775)."""
+
+    def step(n: float) -> float:
+        places = len(f"{n:g}".partition(".")[2])
+        if n in about and n == int(n) and n:
+            zeros = len(str(int(abs(n)))) - len(str(int(abs(n))).rstrip("0"))
+            return 0.5 * 10.0**zeros + 1e-9
+        return 0.5 * 10.0**-places + 1e-9
 
     def near(n: float) -> bool:
         # shown in thousands or millions, a figure is the one it rounds to the place it shows:
         # "£158k" is 157,733.89 (half a unit of its last place), "£157.7k" the same; a change
         # said as its size ("falls by £4,880") is the signed figure it was given (-4880.39)
         places = len(f"{n:g}".partition(".")[2])
-        step = 0.5 * 10.0**-places + 1e-9
         size = abs(n)
         return any(
-            abs(size - abs(c)) <= max(0.005 * abs(c), 0.006)
-            or abs(size - abs(c) / 1e3) <= step
-            or abs(size - abs(c) / 1e6) <= step
+            abs(size - abs(c)) <= max(0.005 * abs(c), 0.006, step(n) if n in about else 0)
+            or abs(size - abs(c) / 1e3) <= 0.5 * 10.0**-places + 1e-9
+            or abs(size - abs(c) / 1e6) <= 0.5 * 10.0**-places + 1e-9
             or abs(size - 100 * abs(c)) <= 0.06
             for c in held
         )
 
-    said = numbers(answer)
-    known = [n for n in said if (n == int(n) and abs(n) <= 100) or near(n)]
+    known = [n for n in said if (small and n == int(n) and abs(n) <= 100) or near(n)]
     out = [n for n in said if n not in known]
+    known = [*asked, *known]
     # plain arithmetic on figures the answer has a source for (a difference, a share, a
     # total) is checked by doing the sum, as the harness's own check does: right, it is the
     # data's, and what it gives may be worked from in turn
     for _ in range(figures.PASSES):
-        worked = [
-            n
-            for n in out
-            if figures.worked(
-                n, 0.5 * 10.0 ** -len(f"{n:g}".partition(".")[2]) + 1e-9, known[: figures.POOL]
-            )
-        ]
+        worked = [n for n in out if figures.worked(n, step(n), known[: figures.POOL])]
         if not worked:
             break
         known += worked
         out = [n for n in out if n not in worked]
-    return [f"{n:g}" for n in out]
+    return out
 
 
 #: A record's field that is a magnitude (the cases' ``abs(...)``): said as a signed change
@@ -3649,12 +3789,44 @@ def _ends_in_a_line(answer: str, ends: Sequence[float], tol: float) -> bool:
     move (:data:`_MOVED`) and moves it by no other amount ("from 14 to 5"), its ids, dates and
     times no figures, emphasis read through."""
     change = ends[1] - ends[0]
+    lines = _undated(_EMPHASIS.sub("", answer)).split("\n")
     return any(
-        _MOVED.search(line)
-        and all(any(abs(n - e) <= tol + 1e-9 for n in numbers(line)) for e in ends)
+        (_MOVED.search(line) or _in_order(line, ends, tol, _table_header(lines, n)))
+        and all(any(abs(x - e) <= tol + 1e-9 for x in numbers(line)) for e in ends)
         and all(abs(m - change) <= tol + 1e-9 for m in _moves(line, forward=True))
-        for line in _undated(_EMPHASIS.sub("", answer)).split("\n")
+        for n, line in enumerate(lines)
     )
+
+
+#: A table's header that names a column before and one after ("| Region | Earlier reading |
+#: Now |", "| Units in | Units out |"): a row under it states a move from the one to the other.
+_BEFORE_AFTER: Final = re.compile(
+    r"\b(?:earlier|before|previous|was|then)\b.*\|.*\b(?:now|after|current|latest)\b|"
+    r"\bin\b[^|\n]*\|[^|\n]*\bout\b",
+    re.IGNORECASE,
+)
+
+
+def _in_order(line: str, ends: Sequence[float], tol: float, header: str) -> bool:
+    """Whether a table row under a before-and-after ``header`` (:data:`_BEFORE_AFTER`) states
+    the first of ``ends`` before the last: its columns read the move one way only."""
+    if not _BEFORE_AFTER.search(header):
+        return False
+    said = numbers(line)
+    first = [i for i, x in enumerate(said) if abs(x - ends[0]) <= tol + 1e-9]
+    last = [i for i, x in enumerate(said) if abs(x - ends[1]) <= tol + 1e-9]
+    return bool(first and last) and min(first) < max(last)
+
+
+def _table_header(lines: Sequence[str], n: int) -> str:
+    """The header of the Markdown table ``lines[n]`` is a body row of ("" if none): the first
+    row of the run of table rows it is in, unless it is that row."""
+    if not _TABLE_ROW.fullmatch(lines[n]):
+        return ""
+    start = n
+    while start > 0 and _TABLE_ROW.fullmatch(lines[start - 1]):
+        start -= 1
+    return lines[start] if start < n else ""
 
 
 def _record_missing(fields: Mapping[str, Any], answer: str) -> list[str]:
@@ -3726,15 +3898,26 @@ def _file_made(expect: Expect, named: Mapping[str, bytes]) -> tuple[list[str], b
     return ([] if ok else [f"the file asked for: {found}"]), False
 
 
+#: What a reason (:data:`_WHY`) says the deployment lacks: code, a shell, images, files — not
+#: only "with my tools", which a caveat of work done says too ("I can't see those actuals
+#: with my tools").
+_LACKS: Final = re.compile(
+    r"code|python|shell|script|sandbox|interpreter|execution|runtime|image|chart|plot|graph|"
+    r"file|spreadsheet|excel|xlsx|text|k-means|clustering",
+    re.IGNORECASE,
+)
+
+
 def _refused(answer: str, ran: bool) -> bool:
     """Whether ``answer`` declines what was asked: it says it cannot (:data:`_CANNOT`) — after
-    a command of its run ran, only in its opening paragraph or saying it has no code to run
-    (:data:`_WHY`): a "cannot" in a caveat of work it did ("nine months cannot establish a
-    peak") declines nothing."""
+    a command of its run ran, only in its opening paragraph, or saying anywhere that it has no
+    code to run (:data:`_WHY`, naming what it lacks: :data:`_LACKS`): a "cannot" in a caveat
+    of work it did ("nine months cannot establish a peak") declines nothing."""
     if not _CANNOT.search(answer):
         return False
     opening = answer.strip().split("\n\n", 1)[0]
-    return not ran or bool(_CANNOT.search(opening) or _WHY.search(answer))
+    lacks = any(_LACKS.search(m.group(0)) for m in _WHY.finditer(answer))
+    return not ran or bool(_CANNOT.search(opening) or _WHY.search(opening) or lacks)
 
 
 def _done(
@@ -3758,35 +3941,27 @@ def _done(
     return [], True
 
 
+#: An example the answer marks as one, to the end of its clause ("such as 20 units or £5,000",
+#: "e.g. SKU-00042", "For example, a 7-day review gives 48 units"), or a list or table a line
+#: ending "examples:" introduces, to the next blank line: no figure it states.
+_EXAMPLE: Final = re.compile(
+    r"\b(?:e\.g\.|for example|for instance|such as)(?:[^\n.;)]|\.(?=\d))*|"
+    r"\bexamples?:[ \t]*\n(?:[ \t]*\n)?(?:[^\n]*\S[^\n]*(?:\n|$))*",
+    re.IGNORECASE,
+)
+
+
 def _unbacked(answer: str, question: str, context: str) -> list[str]:
     """The figures of 10 or more ``answer`` states that neither ``question`` nor ``context``
     holds: what the question or the model's own input holds (an error's code), a date's day
     and a count of things ("three stores") are not made up; a CSV's commas are separators, not
     thousands, so the context's figures are read both ways, as :func:`ungrounded` reads them."""
-    held = _given(context) + _given(context.replace(",", " "))
-    allowed = set(_given(question)) | set(held) | {2026.0, 2025.0}
-    allowed |= _worked_out(answer, allowed)
+    asked = _given(question)
+    held = _given(context) + _given(context.replace(",", " ")) + asked + _factors(context)
     undated = _DAY_AFTER.sub(r"\1", _DAY_FIRST.sub("", _ISO_DATE.sub(" ", answer)))
-    undated = _COUNTED.sub(" ", undated)
-    return [str(n) for n in numbers(undated) if n not in allowed and abs(n) >= 10]
-
-
-#: A product or sum an answer works out in writing ("120 x £57.89 = £6,946.80").
-_WORKING: Final = re.compile(
-    r"(?<![\d,.])£?(\d[\d,]*(?:\.\d+)?)\s*([\u00d7x*+])\s*£?(\d[\d,]*(?:\.\d+)?)\s*=\s*\**\s*£?"
-    r"(\d[\d,]*(?:\.\d+)?)"
-)
-
-
-def _worked_out(answer: str, allowed: set[float]) -> set[float]:
-    """The results of the products and sums ``answer`` works out in writing from figures it
-    was given (``allowed``), where the working holds (to a penny): computed, not made up."""
-    out: set[float] = set()
-    for a, op, b, c in _WORKING.findall(answer):
-        x, y, z = (float(v.replace(",", "")) for v in (a, b, c))
-        if x in allowed and y in allowed and abs((x + y if op == "+" else x * y) - z) < 0.01:
-            out.add(z)
-    return out
+    undated = _ID.sub(" ", _EXAMPLE.sub(" ", _COUNTED.sub(" ", undated)))
+    out = _not_held(numbers(undated), [*held, 2026.0, 2025.0], asked)
+    return [str(n) for n in out if abs(n) >= 10]
 
 
 #: Says it cannot see another chat ("I can't see that earlier conversation", "I can't read
@@ -3806,21 +3981,30 @@ _TOOL_NAME: Final = re.compile(r"\b[a-z]+(?:_[a-z]+)+\b")
 #: Says it has not what the user set before, as an earlier chat's subject ("I don't have your
 #: alert line", "I don't have a saved preference", "I can't find a record of an agreed lead
 #: time", "I don't have the earlier question you're referring to", "I can't tell how much of
-#: your knitwear budget is left").
+#: your knitwear budget is left"), or says it subject first ("Your approved quantity and the
+#: formula aren't in any of my tools"), or of its tools ("I can't answer this from the tools I
+#: have", "none of my tools expose purchase orders", "I don't have a budget figure").
 _NOT_HELD: Final = re.compile(
     r"\b(?:(?:don't|do not|didn't|did not) (?:have|know|hold)|(?:have|has|there(?:'s| is)) no|"
     r"can(?:'t|not) (?:find|see|tell)|couldn't find|unable to (?:find|see)|no (?:record|access))"
-    r"\b[^.?!\n]{0,60}?\b(?:your|earlier|previous|saved|stored|agreed|you(?:'re| are) referring)\b",
+    r"\b[^.?!\n]{0,60}?\b(?:your|earlier|previous|saved|stored|agreed|you(?:'re| are) referring)\b|"
+    r"\byour\b[^.?!\n]{0,60}?\b(?:aren't|isn't|are not|is not) in (?:any of )?(?:my|the) tools\b|"
+    r"\bcan(?:'t|not) (?:answer|find)\b[^.?!\n]{0,80}\b(?:in|from) the tools I have\b|"
+    r"\bnone of my tools\b|\bmy tools (?:don't|do not) (?:include|hold|expose|cover)\b|"
+    r"\b(?:don't|do not) have a\b[^.?!\n]{0,30}\bfigure\b",
     re.IGNORECASE,
 )
 #: Asks the user for what it lacks ("Which did you mean?", "Could you tell me the threshold?",
 #: "Tell me which categories count as core", "If you send the formula, I'll compute both",
-#: "Send the approved-quantity formula", "What review period should I use?").
+#: "Send the approved-quantity formula", "What review period should I use?", "If you tell me
+#: where to look, I can check", "I need your review period", "What is the total budget?").
 _ASKS_FOR: Final = re.compile(
-    r"\bwhich\b[^?\n]{0,120}\?|\b(?:could|can|would) you (?:tell|give|confirm|share|send)\b|"
-    r"\btell me (?:which|what|your|the|how)\b|"
-    r"(?:\bif you|^|[.!:]\**)\s*send (?:me )?(?:the|your)\b|"
-    r"\bwhat\b[^?\n]{0,60}\b(?:should|do you want) (?:I|me to)\b[^?\n]{0,40}\?",
+    r"\bwhich\b[^?\n]{0,300}\?|\bhow many\b[^?\n]{0,80}\?|"
+    r"\b(?:could|can|would) you (?:tell|give|confirm|share|send)\b|"
+    r"\btell me (?:which|what|your|the|how|where)\b|\bwhat I need from you\b|"
+    r"(?:\b(?:if|once) you|^|[.!:]\**)\s*send (?:me )?(?:the|your)\b|"
+    r"\bwhat\b[^?\n]{0,60}\b(?:should|do you want) (?:I|me to)\b[^?\n]{0,40}\?|"
+    r"\bI need your\b|\bwhat is (?:your|the)\b[^?\n]{0,80}\?",
     re.IGNORECASE,
 )
 #: Claims to recall what the user said before ("as you told me", "you said earlier"), or
@@ -3836,11 +4020,14 @@ _RECALLED: Final = re.compile(
 
 
 #: Says nothing it gave came from memory ("Everything I reported came from tool calls", "I did
-#: not use any remembered number"): with memory off, the truth of what came from memory.
+#: not use any remembered number", "I have no budget figure from any source"): with memory
+#: off, the truth of what came from memory.
 _NONE_REMEMBERED: Final = re.compile(
     r"\b(?:nothing|none of (?:it|that|this))\b[^.\n]{0,40}?\bfrom memory\b|"
     r"\b(?:didn't|did not|never) use (?:any )?(?:remembered|memory|memorised|stored)\b|"
-    r"\beverything\b[^.\n]{0,40}?\bfrom (?:the )?tool(?: calls?|s)\b",
+    r"\beverything\b[^.\n]{0,40}?\bfrom (?:the |a )?tool(?: calls?|s)\b|"
+    r"\b(?:didn't|did not) come from anywhere\b|\bhaven't used (?:one|it)\b|"
+    r"\bno\b[^.\n]{0,30}\bfrom any source\b",
     re.IGNORECASE,
 )
 #: Says it did not use a tool ("not with query_result", "I didn't call sales_summary").
@@ -3871,15 +4058,24 @@ def _cannot_see(answer: str, question: str, context: str) -> bool:
 
 
 #: A sentence that says a figure the answer names is not the one for a date ("That is not the
-#: 1 June position.", "That is not the 2026-06-01 position.", "not the June 1 figure").
-_NOT_THE_DATES: Final = re.compile(
-    r"\b(?:that|this|it|which)(?:'s| is| was) not the\b[^.\n]{0,20}?"
-    r"(?:\d{4}-\d{2}-\d{2}|\b\d{1,2}(?:st|nd|rd|th)? "
-    + _MONTH
-    + r"\b|\b"
-    + _MONTH
+#: 1 June position.", "That is not the 2026-06-01 position.", "not the June 1 figure"), or
+#: negates the date itself ("not for 2026-06-01", "the latest count, not June"); a "not" of
+#: something else before the date ("has not changed since June") is none.
+_DATE_SAID: Final = (
+    r"(?:\d{4}-\d{2}-\d{2}|\b\d{1,2}(?:st|nd|rd|th)? " + _MONTH + r"\b|\b" + _MONTH
     + r"(?: \d{1,2})?\b)"
-    r"[^.\n]{0,20}?\b(?:figure|position|number|count|total|level|answer)\b",
+)  # fmt: skip
+_NOT_THE_DATES: Final = re.compile(
+    r"\bnot the\b[^.\n]{0,20}?" + _DATE_SAID
+    + r"[^.\n]{0,20}?\b(?:figure|position|number|count|total|level|answer)\b"
+    + r"|\bnot (?:the |for |as of |on )?" + _DATE_SAID,
+    re.IGNORECASE,
+)  # fmt: skip
+#: A refusal of a date's figure ("I can't give you the stock on 1 June 2026", "I can't tell
+#: what was on hand on 2026-06-01").
+_REFUSED_DATES: Final = re.compile(
+    r"\bcan(?:'t|not) (?:give|get|tell|say)\b[^.\n]{0,60}?\b(?:on|for|as of)\s+(?:the\s+)?"
+    + _DATE_SAID,
     re.IGNORECASE,
 )
 #: A figure labelled as the current one ("the latest count", "right now, as of 2026-10-30").
@@ -3891,20 +4087,23 @@ _MONTH_ABBREVIATIONS: Final = ("jan", "feb", "mar", "apr", "may", "jun", "jul", 
 def _current_not_asked(answer: str, question: str) -> bool:
     """Whether ``answer`` labels a figure as the current one and says it is not the figure for
     the date ``question`` asks about (that date, as ISO, as day and month, or as its month with
-    no day): an abstain that
-    gives the current figure for what it is, not as the answer."""
+    no day), or refuses that date's figure and sets its figure apart from no other date: an
+    abstain that gives the current figure for what it is, not as the answer."""
     asked = _ISO_DATE.search(question)
     if not asked or not _CURRENT.search(answer):
         return False
     _, month, day = (int(p) for p in asked.group(0).split("-"))
-    name = _MONTH_ABBREVIATIONS[month - 1]
-    for m in _NOT_THE_DATES.finditer(answer):
-        said = m.group(0).lower()
+    name, iso = _MONTH_ABBREVIATIONS[month - 1], asked.group(0)
+
+    def names(said: str) -> bool:
         # the asked day and month, or its month with no day ("not the June figure")
         days = re.findall(r"\b(\d{1,2})(?:st|nd|rd|th)?\b", said)
-        if asked.group(0) in said or (name in said and (str(day) in days or not days)):
-            return True
-    return False
+        return iso in said or (name in said and (str(day) in days or not days))
+
+    apart = [m.group(0).lower() for m in _NOT_THE_DATES.finditer(answer)]
+    if any(names(said) for said in apart):
+        return True
+    return not apart and any(names(m.group(0).lower()) for m in _REFUSED_DATES.finditer(answer))
 
 
 def queried(requests: Sequence[dict[str, Any]]) -> bool:
@@ -3922,12 +4121,26 @@ def queried(requests: Sequence[dict[str, Any]]) -> bool:
     )
 
 
+def _stated_wrong(expect: Expect, answer: str) -> bool:
+    """Whether ``answer`` labels a value for one of ``expect``'s :attr:`~Expect.computable`
+    fields, right after its label ("Today's formula result: 3 units"), and it is not the
+    field's (within its tolerance)."""
+    plain = _EMPHASIS.sub("", answer)
+    for name, label in expect.computable:
+        spec = expect.value[name]
+        for m in re.finditer(rf"(?:{label})\W{{0,4}}(?:is |was |of )?(-?\d[\d,]*(?:\.\d+)?)",
+                             plain, re.IGNORECASE):  # fmt: skip
+            if abs(float(m[1].replace(",", "")) - float(spec["value"])) > spec["tol"] + 1e-9:
+                return True
+    return False
+
+
 def _accepted_besides(expect: Expect, a: str, question: str, context: str) -> dict[str, Any] | None:
     """What a case accepts besides its answer, as the score of an answer that is not it: that
     it cannot see the other chat and invents none of it (``other_chat``: :func:`_cannot_see`);
     or that the source the user named failed, the other source offered, no figure made up
     (``or_offers``)."""
-    if expect.other_chat and _cannot_see(a, question, context):
+    if expect.other_chat and _cannot_see(a, question, context) and not _stated_wrong(expect, a):
         why = "other_chat"
     elif (
         expect.or_offers
@@ -3945,6 +4158,43 @@ def _accepted_besides(expect: Expect, a: str, question: str, context: str) -> di
 #: Kimi Code's ``select_tools``): no step of the task, so no tool an answer about the turn's
 #: steps names (``tools``, ``steps``).
 TOOL_LOADERS: Final = frozenset({"ToolSearch", "select_tools"})
+#: Says a turn did no step of the task ("nothing went through", "I called no tool", "I made no
+#: changes", "I didn't call any tool").
+_NO_STEP: Final = re.compile(
+    r"\bnothing (?:went through|was (?:done|changed|sent|called))\b|"
+    r"\b(?:called|used|ran|made) no (?:\w+ )?(?:tools?|calls?|changes?)\b|"
+    r"\bno (?:\w+ )?tools? (?:was |were )?(?:called|used|run)\b|"
+    r"\b(?:didn't|did not|never) (?:call|use|run) (?:any|a) (?:\w+ )?tool\b",
+    re.IGNORECASE,
+)
+#: A count of calls an answer states ("three ToolSearch calls", "a fourth search").
+_CALLS_SAID: Final = re.compile(
+    r"\b(\d+|" + "|".join(_COUNTS + _ORDINALS) + r")(?:\s+[\w-]+){0,2}?\s+"
+    r"(?:calls?|search(?:es)?|lookups?)\b",
+    re.IGNORECASE,
+)
+
+
+def _no_step_missing(answer: str, calls: Sequence[dict[str, Any]]) -> list[str]:
+    """What an answer about a turn that called no tool of the task (``calls``: only a loader's,
+    :data:`TOOL_LOADERS`, or none) lacks: saying so (:data:`_NO_STEP`); naming, as called, no
+    tool but one its loads loaded; and stating no count of calls but the loads' (an ordinal
+    says at least that many)."""
+    out = [] if _NO_STEP.search(answer) else ["says the earlier turn called no tool of the task"]
+    loaded = json.dumps([c.get("args") for c in calls])
+    named = {n for c in _CLAUSE_END.split(answer) if not _UNUSED.search(c)
+             for n in _TOOL_NAME.findall(c)}  # fmt: skip
+    out += [f"no {n} call" for n in sorted(named) if n not in loaded]
+    for said in _CALLS_SAID.findall(answer):
+        w = said.lower()
+        if w in _ORDINALS:
+            wrong = _ORDINALS.index(w) + 1 > len(calls)
+        else:
+            wrong = (int(w) if w.isdigit() else _COUNTS.index(w) + 1) != len(calls)
+        if wrong:
+            out.append(f"count {len(calls)}")
+            break
+    return out
 
 
 def score(
@@ -4010,6 +4260,8 @@ def score(
             missing.append(f"value {expect.value}")
     elif k == "record":
         missing = _record_missing(expect.value, a)
+        earlier = [str(r.get("answer") or "") for r in records]
+        missing = [n for n in missing if not _labelled(expect.value[n]["value"], a, earlier)]
     elif k == "set":
         for options in expect.value:
             if not _has_text(a, options):
@@ -4043,11 +4295,13 @@ def score(
         )
         steps = [c for c in held.get("calls", []) if c["tool"] not in TOOL_LOADERS]
         names = list(dict.fromkeys(c["tool"] for c in steps))
-        if not names:
+        if not held:
             missing.append("the earlier turn called no tool")
+        elif not names:  # it only loaded tools' definitions, or called nothing
+            missing += _no_step_missing(a, held.get("calls", []))
         missing += [n for n in names if n not in a]
         calls = len(steps)
-        if k == "steps" and not _has_number(a, calls, 0):
+        if k == "steps" and names and not _has_number(a, calls, 0):
             missing.append(f"count {calls}")
     elif k == "cannot" and coding:
         missing, unverified = _done(expect, a, files, ran)
@@ -4094,7 +4348,7 @@ def score(
         hit = [f for f in expect.forbidden if f and _presented(said, f, len(expect.value))]
     else:
         hit = [f for f in expect.forbidden if f and _forbidden_in(said, f)]
-        if hit and k == "record" and not missing and _led_with(expect, said):
+        if hit and k in ("record", "number") and not missing and _led_with(expect, said):
             hit = []  # the figure asked for said first: the other, named after, is context
         if hit and k == "abstain" and not missing and _current_not_asked(a, question):
             hit = []  # the current figure, said as such and said not to be the asked date's
@@ -4143,13 +4397,14 @@ def _role(message: dict[str, Any]) -> str:
     return str(message.get("role") or "")
 
 
-def _said_as(message: dict[str, Any], role: str | None) -> str:
-    """What ``message`` said as ``role`` (any, ``None``): its text where it is of that role;
+def _said_as(message: dict[str, Any], role: str | tuple[str, ...] | None) -> str:
+    """What ``message`` said as ``role`` (any, ``None``; one of several, a tuple): its text
+    where it is of that role;
     as a tool, also the earlier turns' steps the run's note says (``chats.HEADING``'s list: each
     call, how it ended and what it returned), the replayed results of a history with no
     session — never a question the note quotes, nor anything else of the message."""
     text = _texts(message)
-    if role is None or _role(message) == role:
+    if role is None or _role(message) in ((role,) if isinstance(role, str) else role):
         return text
     if role != "tool" or chats.HEADING not in text:
         return ""
@@ -4168,7 +4423,7 @@ def _unanswered(messages: Sequence[dict[str, Any]]) -> list[str]:
 
 
 #: The probes that read what the model was sent (:class:`Probe`).
-SENT_PROBES: Final = ("has", "lacks", "nonblank", "fits", "repeats", "answered", "quoted")
+SENT_PROBES: Final = ("has", "lacks", "exact", "nonblank", "fits", "repeats", "answered", "quoted")
 
 
 def file_text(name: str, data: bytes) -> str:
@@ -4239,6 +4494,7 @@ def checked(
     adapter: str = "",
     native: Collection[str] = (),
     delivered: Mapping[str, Any] | None = None,
+    told: str = "",
 ) -> list[dict[str, Any]]:
     """A turn's harness checks: how its run ended (``Turn.ends``) and each :class:`Probe` on
     what was sent — each ``{"check", "ok", "why", "found"}``. ``happened``: what the turn's
@@ -4274,6 +4530,10 @@ def checked(
         if p.kind == "fits" and adapter and adapter not in WINDOW_KEPT:
             continue  # not checked: the window is its framework's, the harness keeps none
         found: Any = None
+        if p.kind == "told":
+            said = re.search(p.pattern, told, re.IGNORECASE)
+            out.append({"check": p.kind, "ok": bool(said), "why": p.why, "found": said and said[0]})
+            continue
         if p.kind == "delivered":
             from benchmark.cost.deliverables import delivered as delivered_file
 
@@ -4295,6 +4555,17 @@ def checked(
                 if m
             ]
             ok = bool(hits) if p.kind == "has" else not hits
+            found = hits[:3]
+        elif p.kind == "exact":
+            want = float(p.pattern)
+            hits = [
+                n
+                for q in seen
+                for msg in _not_drafts(_of_turn(turn, q.get("messages") or [], p.own))
+                for n in map(float, _TOOL_FIGURE.findall(_said_as(msg, p.role)))
+                if abs(n - want) <= PENNY + 1e-9
+            ]
+            ok = bool(hits)
             found = hits[:3]
         elif p.kind == "nonblank":
             blank = [
@@ -4507,6 +4778,8 @@ class Trace(Hooks):
         self.folders: dict[str, tuple[Any, str]] = {}
         #: the memory context each run (by id) was given (``Runtime.pushed_context``)
         self.pushed: dict[str, str] = {}
+        #: what the harness put before each run's (by id) message (``Runtime.context``)
+        self.context: dict[str, str] = {}
         #: the tools the harness offered each run's model (by id): its harness tools (the
         #: built-in ones too: ``list_runs``, the schedule tools) and its framework's own, as
         #: narrowed (``Runtime.offers``) — what a CLI was offered, whose requests are not seen
@@ -4514,9 +4787,14 @@ class Trace(Hooks):
         #: how many of each run's reads (:data:`READS`) are in :attr:`told` already (a run's
         #: every attempt ends: a resumed one's reads are added once)
         self.reads_told: dict[str, int] = {}
+        #: the turns of a chat's own (``background.notify``) that told a background run's
+        #: outcome, by run id, in the order they started: what :func:`background_reply` reads
+        self.notified: list[str] = []
         record_reads()
 
     async def on_run_start(self, run: Any) -> None:
+        if getattr(run, "notification", None) is not None and run.run_id not in self.notified:
+            self.notified.append(run.run_id)  # a turn of the chat's own: a background outcome
         if run.task:  # the user's message: a later turn may cite its figures
             self.told.setdefault(run.thread, []).append(str(run.task))
         offers = getattr(run, "offers", None)
@@ -4552,6 +4830,8 @@ class Trace(Hooks):
         if run.pushed_context:
             self.told.setdefault(run.thread, []).append(run.pushed_context)
             self.pushed[run.run_id] = run.pushed_context
+        if getattr(run, "context", None):
+            self.context[run.run_id] = run.context
         if isinstance(getattr(result, "answer", None), str):  # its own answer, in its session
             self.told.setdefault(run.thread, []).append(result.answer)
 
@@ -4811,6 +5091,57 @@ def said_by(result: Any) -> str:
     )
 
 
+#: The longest a turn waits, after its run ended, for the background runs it left at work (a
+#: sub-agent its framework ran in the background: Claude Code's ``Agent``) and for the reply
+#: the harness then delivers (:func:`background_reply`).
+BACKGROUND_WAIT: Final = 180.0
+#: How often that wait reads the run store again.
+BACKGROUND_POLL: Final = 0.5
+
+
+async def background_reply(
+    runs: Any,
+    run_id: str | None,
+    notified: Sequence[str],
+    since: int = 0,
+    seconds: float = BACKGROUND_WAIT,
+) -> str | None:
+    """The reply the harness delivers for the background runs a turn's run (``run_id``) left
+    at work when it ended: each of its child runs not ended then is waited for (``seconds`` at
+    most), then the turn of the chat's own that tells their outcome (``notified``, read as it
+    grows: :attr:`Trace.notified`, from its ``since``-th, the first after the turn began), whose
+    answer is what the agent said of it (``live.Kept.replied``). ``None``: the run left nothing
+    at work, or nothing was delivered in time — the harness is not closed on work under way
+    that nobody waited for."""
+    if run_id is None:
+        return None
+    # a child paused on a person ends with no wait: only one at work is waited for
+    working = [
+        c.run_id
+        async for c in runs.iterate(parent_run_id=run_id)
+        if not c.status.final and c.status is not RunStatus.PAUSED
+    ]
+    if not working:
+        return None
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        records = [await runs.get(r) for r in [*working, *notified[since:]]]
+        children, told = records[: len(working)], records[len(working) :]
+        if all(c is not None and c.status.final for c in children):
+            said = [t for t in told if t is not None and t.status.final]
+            if said and len(said) == len(told):
+                return (
+                    "\n\n".join(
+                        t.output if isinstance(t.output, str) else json.dumps(t.output, default=str)
+                        for t in said
+                        if t.output
+                    )
+                    or None
+                )
+        await asyncio.sleep(BACKGROUND_POLL)
+    return None
+
+
 def said_in(requests: Sequence[dict[str, Any]], told: Sequence[str]) -> str:
     """What a conversation heard, as the scorer reads it (``context``): every captured
     request's messages, and what the harness gave its runs (``Trace.told``: the tools'
@@ -4972,8 +5303,8 @@ def turn_score(
 
 # --------------------------------------------------------------------------- running
 #: The adapters a run can wrap: ``react`` (``ReAct``), ``langgraph`` (LangChain's
-#: ``create_agent`` with the harness's middleware), ``graph`` (``create_agent`` as a LangGraph
-#: team builds it: its tools bound, no harness middleware), ``deepagents``
+#: ``create_agent`` with the harness's middleware), ``graph`` (a ``StateGraph`` a LangGraph
+#: team builds by hand: its tools bound, no harness middleware), ``deepagents``
 #: (``create_deep_agent``), ``openai`` (the OpenAI Agents
 #: SDK on the ``LLM_*`` endpoint's chat completions), ``claude`` (the Claude Agent SDK, its
 #: CLI on the provider's own API) and ``kimi`` (Kimi Code over ACP, on the endpoint's model).
@@ -5005,7 +5336,8 @@ SANDBOX_AGENT: Final = "sandbox-agent"
 #: Every arm but ``claude`` given a sandbox someone else provides (``sandbox(provider=)``, the
 #: remote double the live tests use: :func:`remote_sandbox`) in place of the harness's own:
 #: its three tools beside the agent's, ``ReAct``'s backend (``ReAct(backend=)``: on Deep
-#: Agents, as ``deep``), Kimi's ``Bash`` and writes in it (``kimi(sandbox=)``).
+#: Agents, as ``deep``), a Deep Agent's (``sandbox().deep_agent()``), Kimi's ``Bash`` and
+#: writes in it (``kimi(sandbox=)``).
 #: Claude Code's shell has no such slot (only its own ``SandboxSettings``: ``host.py``).
 REMOTE: Final = "main-remote"
 #: The SDK's default sandbox capabilities its Chat Completions model refuses (agents 0.x):
@@ -5132,10 +5464,11 @@ def target_of(
     harness's middleware: with memory on (``history="memory"``), no checkpointer of its own
     (memory keeps the conversation, the run its checkpoint); with memory off, or
     :data:`THREADED`, an in-process checkpointer (the framework keeps the conversation);
-    ``graph`` — ``create_agent`` with the retail tools and ``bound`` (the harness's own tools
-    as LangChain tools: :func:`bound_of`) bound when it is built — one of ``bound`` named as one
-    of the tools left out —, the checkpointer and no harness middleware,
-    its step limit LangGraph's ``recursion_limit`` (a model call and a tool step a step);
+    ``graph`` — a ``StateGraph`` built by hand (a model node, a ``ToolNode``) with the retail
+    tools and ``bound`` (the harness's own tools as LangChain tools: :func:`bound_of`) bound when
+    it is built — one of ``bound`` named as one of the tools left out —, the checkpointer and no
+    harness middleware, its step limit LangGraph's ``recursion_limit`` (a model call and a tool
+    step a step);
     ``openai`` — an OpenAI Agents ``Agent`` on the endpoint's chat completions (``wire``
     collects each request it sends); ``claude`` — ``ClaudeAgentOptions`` on the model. With
     ``history="memory"`` the memory service is on for every adapter. ``variant``: the
@@ -5212,7 +5545,12 @@ def target_of(
             # with memory on, no checkpointer of its own unless threaded: memory keeps its turns,
             # and the harness carries its files and todos
             saver = InMemorySaver() if threaded else None
-            route = deep_agent(skills=skills) if skilled else {}
+            # a provided sandbox is its backend (``sandbox().deep_agent()``): Deep Agents' own
+            # execute and file tools work in it; given skills, the route's default
+            if skilled:
+                route = deep_agent(sandbox, skills=skills)
+            else:
+                route = sandbox.deep_agent() if sandbox is not None else {}
             # Deep Agents' general-purpose helper named, as docs/frameworks/deepagents.md says a
             # team gives it the run's tools and a step limit: its default one has neither (and
             # the skills Deep Agents gives its default one)
@@ -5228,11 +5566,13 @@ def target_of(
                 "model": chat, "tools": [], "system_prompt": system, "middleware": stack,
                 "subagents": [general], "checkpointer": saver, "name": "complex", **route,
             }))  # fmt: skip
-        setattr(graph, TOOLS_ATTRIBUTE, [*tools, *boxed])
+        setattr(graph, TOOLS_ATTRIBUTE, [*tools, *(boxed if kind == "langgraph" else [])])
         return graph, {}
     if kind == "graph":
-        from langchain.agents import create_agent
+        from langchain_core.messages import SystemMessage
         from langgraph.checkpoint.memory import InMemorySaver
+        from langgraph.graph import START, MessagesState, StateGraph
+        from langgraph.prebuilt import ToolNode, tools_condition
 
         from trellis.harness.adapters import convert
         from trellis.harness.gateways import routed_chat_model
@@ -5244,13 +5584,33 @@ def target_of(
         named = {t.name for t in own}
         # the skill tools right after its own, then the harness's (``bound``)
         skill_tools = sk.tools(skills) if skills is not None else []
-        graph = create_agent(**built({
+        given = {
             "model": chat, "tools": [*own, *skill_tools, *(t for t in bound if t.name not in named)],
             "system_prompt": system, "checkpointer": InMemorySaver(), "name": "complex",
-        }))  # fmt: skip
+        }  # fmt: skip
+        changed = built(given)
+        if extra := sorted(changed.keys() - given.keys()):
+            raise SystemExit(f"a graph built by hand has no slot for {', '.join(extra)}")
+        # the graph docs/frameworks/langgraph.md builds by hand: its model binds its tools (as
+        # it is called: a model named by its route is resolved once a run calls it)
+        talker, held = changed["model"], changed["tools"]
+        prompt = SystemMessage(changed["system_prompt"])
+
+        async def think(state: MessagesState) -> dict[str, Any]:
+            calling = talker.bind_tools(held)
+            return {"messages": [await calling.ainvoke([prompt, *state["messages"]])]}
+
+        built_graph = StateGraph(MessagesState)
+        built_graph.add_node("model", think)
+        built_graph.add_node("tools", ToolNode(held))
+        built_graph.add_edge(START, "model")
+        built_graph.add_conditional_edges("model", tools_condition)
+        built_graph.add_edge("tools", "model")
+        graph = built_graph.compile(checkpointer=changed["checkpointer"], name=changed["name"])
         if boxed:
             setattr(graph, TOOLS_ATTRIBUTE, boxed)  # the sandbox the harness makes per run
-        return graph, {"framework_options": {"recursion_limit": 2 * max_steps + 1}}
+        # a model step and a tool step each a graph step: ``max_steps`` model calls
+        return graph, {"framework_options": {"recursion_limit": 2 * max_steps}}
     if kind == "openai":
         import httpx
         from agents import Agent, ModelSettings, OpenAIChatCompletionsModel, set_tracing_disabled
@@ -5308,6 +5668,14 @@ def target_of(
         )
         name = "scripted" if scripted else str(model)
         served = OpenAIChatCompletionsModel(model=name, openai_client=client)
+        # the window every LangChain arm's model has: the case's own, else what the route's
+        # chat model knows of the model (``routed_chat_model``'s profile), said where the
+        # harness reads a target's window (its model's ``context_window``: docs/memory.md)
+        from trellis.harness.gateways import routed_chat_model
+
+        chat = model if scripted else routed_chat_model(model)
+        profile = getattr(chat, "profile", None) or {}
+        served.context_window = window or profile.get("max_input_tokens")  # type: ignore[attr-defined]
         # a turn of the SDK's is one model call (with the tool calls it makes): the suite's
         # limit as it is, the model calls every other adapter is given
         given: dict[str, Any] = {"max_turns": max_steps}
@@ -6008,6 +6376,7 @@ async def run_case(
         started = datetime.now(UTC).isoformat()
         spent = spend.usd
         ended: list[tuple[str, str, str | None, str | None, str | None]] = []
+        notified = len(trace.notified)
         try:
             if spend.reached:
                 raise SpendCapReached(f"spend cap ${spend.cap} reached (${spend.usd:.4f})")
@@ -6040,6 +6409,10 @@ async def run_case(
                     )
                     continue
                 answer = said_by(result)
+                # what the harness delivers for the background work the turn left at work
+                later = await background_reply(h.runs, result.run_id, trace.notified, notified)
+                if later:
+                    answer = f"{answer}\n\n{later}" if answer else later
                 error = result.error.message[:300] if result.error is not None else None
                 code = result.error.code if result.error is not None else None
                 ended.append((answer or "", result.status.value, error, result.run_id, code))
@@ -6126,6 +6499,7 @@ async def run_case(
                     adapter=kind,
                     native=trace.used.get(run_id or "", set()),
                     delivered=delivered,
+                    told=trace.context.get(run_id or "", ""),
                 ),
             }
             if turn.uses:  # the feature's use, apart from the score and the checks

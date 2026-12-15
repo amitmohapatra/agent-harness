@@ -32,7 +32,7 @@ import statistics
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from functools import cache
 from typing import Any, Final
 
@@ -234,7 +234,7 @@ class World:
 
     def as_of(self, version: int | None = None) -> str:
         v = self.version if version is None else version
-        return f"2026-10-30T{9 + v:02d}:00:00Z"
+        return f"{datetime(2026, 10, 30, 9) + timedelta(hours=v):%Y-%m-%dT%H:%M:%SZ}"
 
     def tick(self) -> None:
         """An hour passes: stock moves."""

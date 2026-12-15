@@ -144,3 +144,43 @@ async def test_a_saved_result_is_read_by_a_command_at_every_path_it_is_told(
     assert counted.split()[: len(paths)] == ["9000"] * len(paths), counted
     assert "in your sandbox, for what a query cannot make" in stub  # the code sentence
     assert "Read that file in code with execute" in stub
+
+
+@pytest.mark.parametrize(
+    "call", [("sandbox_exec", "command", "[ -f {path} ]"), ("sandbox_read", "path", "{path}")]
+)
+async def test_a_saved_result_is_in_the_sandbox_its_tools_run_code_and_read_in(
+    harness: Harness, call: tuple[str, str, str]
+) -> None:
+    """A Deep Agents graph whose files are its state (no ``execute``) with a sandbox among its
+    tools: the stub of a result Deep Agents saved says the file is in the sandbox for
+    ``sandbox_exec`` — so that sandbox holds it, every row, whether a command runs there or a
+    file is read there first."""
+    from deepagents import create_deep_agent
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from tests.support.sandbox import FakeSandboxes
+
+    boxes = FakeSandboxes()
+    told: list[str] = []
+    name, arg, value = call
+
+    def use(messages: list[BaseMessage], _: dict[str, str]) -> Any:
+        told.append(last(messages))
+        [path] = set(SAVED_AT.findall(told[0]))
+        return (name, {arg: value.format(path=path)})
+
+    model = Told(turns=[("catalog", {}), use, "done"])
+    graph = create_deep_agent(
+        model=model, tools=[], system_prompt="Work.", checkpointer=InMemorySaver(),
+        middleware=middleware(max_steps=12, context_window=200_000), name="deep",
+    )  # fmt: skip
+    setattr(graph, TOOLS_ATTRIBUTE, [catalog, sandbox(boxes).tools()])
+    done = await harness.wrap(graph, id="deepsandbox").run("go", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    [stub] = told
+    assert "Read that file in code with sandbox_exec" in stub, stub[:2_000]
+    [path] = set(SAVED_AT.findall(stub))
+    answered = said(model)[-1]
+    assert "failed" not in answered, answered[:1_000]
+    assert boxes.contents[path].decode() == ROWS

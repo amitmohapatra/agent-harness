@@ -1260,6 +1260,8 @@ async def _worked(
     if unresumable is not None:
         raise unresumable
     await agent.hooks.started(runtime)
+    # what its hooks added as it starts (``tools.use``) is offered with the rest
+    tools = list(runtime.toolbox.values())
     paused = await schedules.stale(runtime)  # its schedule paused before it began: said
     input = schedules.expiring(runtime, input)
     if paused is not None or await background.stale(runtime):  # else told already: nothing

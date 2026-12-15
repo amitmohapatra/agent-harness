@@ -371,7 +371,12 @@ has to. In order of preference:
 3. **code, when configured** — `ReAct(..., backend=sandbox())` (Deep Agents saves the large
    result in the sandbox, and `execute` runs code over it), or `agent.tools.use(sandbox().tools())`
    on any adapter (`sandbox_exec`): every result the run keeps is written into the run's sandbox
-   at the path the model was given, before a command runs there, and the preview says so; or
+   at the path the model was given, before a command runs there, and the preview says so — a
+   result a Deep Agents graph saved in its state (`/large_tool_results/<id>`) too, for whatever
+   runs code or reads a file in that sandbox (`execute`, `sandbox_exec`, `sandbox_read`). The
+   preview says the file is in a sandbox only where the harness gives it (the default shell's
+   working folder, `ReAct`'s backend, a `sandbox()` backend or tools): a graph whose `execute` runs on a sandbox of your own is not
+   told so, as the harness writes nothing there; or
    **Code Mode** for a gateway's read-only MCP tools ([Code Mode](#code-mode)): the Starlark
    script calls the tool and computes over what it returns inside the gateway.
 
@@ -644,7 +649,10 @@ it was set, within the 30 s the rules are kept ([governance.md](governance.md#wa
 
 `trellis.current().tools.call(tool, **args)` calls one of the run's tools through the bridge —
 by name, or a tool itself (`tool(fn)`, `mcp(...)`, `a2a(url)`...: it joins the run first);
-`tools.use(*sources)` adds a function target's own tools to the run;
+`tools.use(*sources)` adds a function target's own tools to the run — called in a hook's
+`on_run_start`, it adds them to any target's run, offered to its model with the rest of the
+run's tools (an OpenAI agent or `SandboxAgent`, Claude Code, Kimi, a LangChain graph offered
+the run's tools per call): the one way to give a tool source to a wrapped framework agent;
 `tools.hints(task)` asks the memory service which of them fit (every tool stays offered).
 Inside a tool call, `trellis.current().idempotency_key` is that call's key and
 `trellis.current().remaining()` the seconds it may still take (`None`: no limit).

@@ -63,7 +63,7 @@ EXPECTED: Final[dict[str, dict[str, tuple[Any, ...]]]] = {
     "react-deep": {**EVERY_ARM, "native-plan": USED, "native-subagent": USED,
                    "native-files": USED},
     "langgraph": {**EVERY_ARM, **NATIVE_APPROVAL, "native-plan": USED},
-    "graph": {**EVERY_ARM, **NATIVE_APPROVAL, "native-plan": USED},
+    "graph": EVERY_ARM,
     "deepagents": {**EVERY_ARM, **NATIVE_APPROVAL, "native-plan": USED, "native-subagent": USED,
                    "native-files": USED},
     "openai": {**EVERY_ARM, "hitl-native-approve": OK, "hitl-native-reject": OK,

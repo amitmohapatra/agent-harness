@@ -95,6 +95,7 @@ from langchain.agents.middleware.types import (
     PrivateStateAttr,
     hook_config,
 )
+from langchain_core.exceptions import ModelRefusalError
 from langchain_core.messages import (
     AIMessage,
     AnyMessage,
@@ -754,8 +755,7 @@ async def governed_call(
         raised.clear()
         reported.clear()
         try:
-            with _for_commands(runtime, request):
-                return await handler(request.override(tool_call={**call, "args": args}))
+            return await handler(request.override(tool_call={**call, "args": args}))
         except Exception as exc:
             raised.append(exc)
             raise
@@ -1372,11 +1372,15 @@ def _graph_results(
         and (text := _state_file(held, str(p))) is not None
         and (runtime is None or _kept_copy(runtime, text) is None)
     }
+    if not files:  # none saved: no message is read (every tool call asks, ``_for_commands``)
+        return {}, {}
+    ids = {p[len(prefix) :] for p in files}
     calls = {
         str(c["id"]): _table(m, c)
         for m in held.get("messages") or ()
         if isinstance(m, AIMessage)
         for c in m.tool_calls
+        if str(c["id"]) in ids
     }
     tools = {p: calls[p[len(prefix) :]] for p in files if p[len(prefix) :] in calls}
     return files, tools
@@ -1384,13 +1388,13 @@ def _graph_results(
 
 @contextlib.contextmanager
 def _for_commands(runtime: Runtime, request: ToolCallRequest) -> Iterator[None]:
-    """While Deep Agents' ``execute`` runs, the results Deep Agents saved in the graph's state
-    (:func:`_graph_results`) are results of the run's (``query.graph_results``), so the shell
-    is given each at the path its stub names (``SandboxSource.with_results``), as the run's
-    own are: a command reads the file the model was told of. Any other call as it is."""
-    if request.tool_call["name"] != EXECUTE:
-        yield
-        return
+    """While a tool node's call runs (:func:`govern_tool_nodes`), the results Deep Agents
+    saved in the graph's state (:func:`_graph_results`) are results of the run's
+    (``query.graph_results``), so whatever runs code or reads a file in the sandbox — Deep
+    Agents' ``execute``, ``sandbox_exec``, ``sandbox_read``: the tool a stub names
+    (:func:`_coded`) among them — is given each at the path its stub names
+    (``SandboxSource.with_results``), as the run's own are: it reads the file the model was
+    told of."""
     with query.graph_results(*_graph_results(request.state, runtime)):
         yield
 
@@ -1675,18 +1679,7 @@ def govern_tool_nodes() -> None:
         async def handler(given: ToolCallRequest) -> Any:
             return await execute(self, given, input_type, config)
 
-        name = str(request.tool_call["name"])
-        # a harness tool's call ``HarnessTools`` handed down its graph's wrappers, decided and
-        # run here as they left it (a gate's edit); or one offered to a graph built without
-        # the middleware (:func:`_harness`): run as ``HarnessTools`` runs it, through the bridge
-        handed = _HANDED.get() or (GIVEN if _given(runtime, name) else None)
-        if request.tool is None and handed is not None and name in runtime.toolbox:
-            return await handed.answer(runtime, runtime.toolbox[name], request)
-        calling = _under_way()
-        calling.entries += 1  # the graph running the call: again, its own retry
-        if calling.entries > 1:
-            await calling.ended_try()  # its earlier try a call of its own, ended first
-        return await governed_call(request, handler)
+        return await _node_call(runtime, request, handler)
 
     run_one = ToolNode._arun_one
 
@@ -1722,6 +1715,28 @@ def govern_tool_nodes() -> None:
     setattr(governed, _INSTALLED, True)
     ToolNode._execute_tool_async = governed  # type: ignore[method-assign]
     ToolNode._arun_one = called  # type: ignore[method-assign]
+
+
+async def _node_call(
+    runtime: Runtime,
+    request: ToolCallRequest,
+    handler: Callable[[ToolCallRequest], Awaitable[Any]],
+) -> Any:
+    """A tool node's call inside a harness run, past the readers (:func:`govern_tool_nodes`):
+    answered by the harness's tools where they are its, else governed (:func:`governed_call`)."""
+    name = str(request.tool_call["name"])
+    # a harness tool's call ``HarnessTools`` handed down its graph's wrappers, decided and
+    # run here as they left it (a gate's edit); or one offered to a graph built without
+    # the middleware (:func:`_harness`): run as ``HarnessTools`` runs it, through the bridge
+    handed = _HANDED.get() or (GIVEN if _given(runtime, name) else None)
+    with _for_commands(runtime, request):
+        if request.tool is None and handed is not None and name in runtime.toolbox:
+            return await handed.answer(runtime, runtime.toolbox[name], request)
+        calling = _under_way()
+        calling.entries += 1  # the graph running the call: again, its own retry
+        if calling.entries > 1:
+            await calling.ended_try()  # its earlier try a call of its own, ended first
+        return await governed_call(request, handler)
 
 
 async def _until_ended(
@@ -2180,6 +2195,30 @@ def _unbroken(request: ModelRequest[Any]) -> ModelRequest[Any]:
     return request.override(messages=messages)
 
 
+def _paired(request: ModelRequest[Any]) -> ModelRequest[Any]:
+    """The request as it is sent, checked as a provider checks it: each tool result answers a
+    call of the assistant message before it. One that does not is never sent (a provider
+    refuses the request: Anthropic's "unexpected tool_use_id"): a :class:`ModelError` names the
+    step (the model call of the graph's state about to be made) and the call."""
+    called: set[str] = set()
+    for message in request.messages:
+        if isinstance(message, AIMessage):
+            calls = [*message.tool_calls, *message.invalid_tool_calls]
+            called = {str(c.get("id")) for c in calls if c.get("id")}
+        elif not isinstance(message, ToolMessage):
+            called = set()
+        elif message.tool_call_id not in called:
+            made = request.state.get("messages", [])
+            step = 1 + sum(isinstance(m, AIMessage) for m in made)
+            raise ModelError(
+                f"the request of step {step} sends the result of call "
+                f"{message.tool_call_id} ({message.name}) without the call: not sent",
+                source="langgraph",
+                details={"step": step, "tool_call_id": message.tool_call_id},
+            )
+    return request
+
+
 def _offered(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequest[Any]:
     """The request with only the tools the run offers now: a graph's are bound when it is
     built, so a part turned off afterwards (``h.wrap(without=)``, a run's
@@ -2192,7 +2231,7 @@ def _offered(request: ModelRequest[Any], runtime: Runtime | None) -> ModelReques
     the run's set alike; a tool outside the set (the graph's state tools) stays."""
     if runtime is None:
         return request
-    now = _said_now(runtime, request.tools)
+    now = {**_said_now(runtime, request.tools), **_read_now(request.tools)}
     kept = [now.get(_named(t), t) for t in request.tools if _offers(runtime, t)]
     unchanged = len(kept) == len(request.tools) and not now
     return request if unchanged else request.override(tools=kept)
@@ -2225,6 +2264,16 @@ def _said_now(
         for name, tool in bound.items()
         if (spec := run.get(name)) is not None and spec.description != tool.description
     }
+
+
+def _read_now(tools: Sequence[BaseTool | dict[str, Any]]) -> dict[str, BaseTool]:
+    """The harness's readers a graph was built with (``h.harness_tools()``: the plain ones) as
+    the run offers them now, by name, where they differ: the run's (``results.readers()``,
+    as :func:`_readers` offers them), ``query_result`` saving its result as a file in a run
+    with no tool that runs code."""
+    run = _OFFERED[id(results.readers())]
+    bound = [r for r in _OWN_READERS if any(t is r for t in tools)]
+    return {r.name: run[r.name] for r in bound if run[r.name] is not r}
 
 
 def _offers(runtime: Runtime, tool: BaseTool | dict[str, Any]) -> bool:
@@ -2465,7 +2514,7 @@ class ModelHooks(AgentMiddleware):
         handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
     ) -> ModelResponse[Any]:
         runtime = current()
-        request = _with_task(noted(_unbroken(_offered(request, runtime)), runtime), runtime)
+        request = _task_fitted(noted(_unbroken(_offered(request, runtime)), runtime), runtime)
         skills = runtime.skills_said if runtime is not None else None
         request = self._in_order(
             with_question(request, skills, memory=_remembers(runtime)), runtime
@@ -2474,7 +2523,7 @@ class ModelHooks(AgentMiddleware):
         if prompt is not None:
             request = self._prompted(request, prompt)
         request = _held_named(runtime, _dated(_skills_after(request, skills), runtime))
-        request = _skills_in_shell(request, runtime)
+        request = _paired(_skills_in_shell(_shell_unsaid(request), runtime))
         name = _model_name(request.model)
         extra = prompt.attributes() if prompt is not None else None
         with model_span(name or "model", lambda: _said(request), extra=extra) as span:
@@ -2599,6 +2648,31 @@ def _dated(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequest[
 UNREACHABLE: Final = "Virtual mounts without a host path mapping (not accessible from the shell):"
 SKILLS_UNREACHABLE: Final = f"- `{SKILLS_ROOT}`"
 SHELL_PATHS: Final = "## Shell paths vs. virtual paths"
+#: Deep Agents' whole section on shell paths, the blank lines before it: from its title to its
+#: text's last line, and the lists of its routes after it (each a line ending in ``:`` and its
+#: ``- `` lines).
+SHELL_SECTION: Final = re.compile(
+    rf"\n*{re.escape(SHELL_PATHS)}\n.*?"
+    + re.escape(
+        "Do not assume that a path returned by a file tool can be used directly in a shell command."
+    )
+    + r"(?:\n\n[^\n]*:(?:\n- `[^\n]*)+)*",
+    re.DOTALL,
+)
+
+
+def _shell_unsaid(request: ModelRequest[Any]) -> ModelRequest[Any]:
+    """The request of a Deep Agents graph that offers no ``execute`` without Deep Agents'
+    section on shell paths (:data:`SHELL_SECTION`), which names it: Deep Agents says it where
+    it is given ``execute``, and the harness may take ``execute`` out after it (commands off,
+    held back to fit the window). As it is where ``execute`` is offered or nothing says it."""
+    system = request.system_message
+    if system is None or any(_named(t) == EXECUTE for t in request.tools):
+        return request
+    content = _texts(system.content, lambda text: SHELL_SECTION.sub("", text, count=1))
+    if content is system.content:
+        return request
+    return request.override(system_message=system.model_copy(update={"content": content}))
 
 
 def _skills_in_shell(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequest[Any]:
@@ -2650,12 +2724,17 @@ def _reachable(content: Any, folders: Collection[str], skills: bool) -> Any:
     the routes the shell reaches in Deep Agents' list (:func:`_unlisted`), and without a block
     that held nothing else (Deep Agents adds its section as a block of its own, and a provider
     refuses an empty one); ``content`` itself where nothing is taken out."""
+    return _texts(content, lambda text: _unlisted(text, folders, skills))
+
+
+def _texts(content: Any, edit: Callable[[str], str]) -> Any:
+    """``content`` (a text, or content blocks: each text block's text) edited by ``edit``,
+    without a block it left empty (a provider refuses an empty one); ``content`` itself where
+    nothing is changed."""
     if isinstance(content, str):
-        return _unlisted(content, folders, skills)
+        return edit(content)
     read = [
-        {**b, "text": _unlisted(b["text"], folders, skills)}
-        if isinstance(b, dict) and b.get("type") == "text"
-        else b
+        {**b, "text": edit(b["text"])} if isinstance(b, dict) and b.get("type") == "text" else b
         for b in content
     ]
     blocks = [b for b, was in zip(read, content, strict=True) if b == was or b["text"]]
@@ -2717,6 +2796,14 @@ def _with_task(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequ
     return request.override(messages=[*kept, *messages]) if kept else request
 
 
+def _task_fitted(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequest[Any]:
+    """The request with the task kept ahead of a summary (:func:`_with_task`), what it puts back
+    after the window's fit fitted with it (:data:`_FIT`)."""
+    put = _with_task(request, runtime)
+    fit = _FIT.get()
+    return put if put is request or fit is None else fit(put)
+
+
 def _led(message: BaseMessage) -> bool:
     """Whether ``message`` is a system message of the graph's own (not a note a checkpoint
     kept from before: :func:`noted`)."""
@@ -2748,6 +2835,16 @@ def _asked_again(messages: Sequence[BaseMessage], runtime: Runtime | None) -> Hu
 _NOTES: weakref.WeakKeyDictionary[Runtime, tuple[str, SystemMessage]] = weakref.WeakKeyDictionary()
 
 
+#: The run's note as the window's fit (:class:`FitWindow`) sent it, for the model call under
+#: way: what the stack after it sends of the note (:func:`_note`), never the note whole again.
+_FITTED_NOTE: ContextVar[SystemMessage | None] = ContextVar("trellis_fitted_note", default=None)
+#: The window's fit (:class:`FitWindow`) of the model call under way, to its budget: what the
+#: stack after it puts back once a summary is made (:func:`_with_task`) is fitted with it.
+_FIT: ContextVar[Callable[[ModelRequest[Any]], ModelRequest[Any]] | None] = ContextVar(
+    "trellis_fit", default=None
+)
+
+
 def _note(runtime: Runtime | None) -> SystemMessage | None:
     """The run's per-turn note (``Runtime.pushed_context``: memory's context, or with memory off
     what the harness says of the conversation) as the system message
@@ -2771,7 +2868,7 @@ def _note(runtime: Runtime | None) -> SystemMessage | None:
         text = screened(runtime.agent.target, context)
         found = _NOTES[runtime] = (context, SystemMessage(content=text, id=CONTEXT_MESSAGE_ID))
     runtime.context_read = True  # it reaches the model: not said to reach nothing
-    return found[1]
+    return _FITTED_NOTE.get() or found[1]
 
 
 def noted(request: ModelRequest[Any], runtime: Runtime | None) -> ModelRequest[Any]:
@@ -3195,6 +3292,7 @@ class StallGuard(AgentMiddleware):
         request: ModelRequest[Any],
         handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
     ) -> ModelResponse[Any]:
+        handler = functools.partial(_first_if_refused, handler)
         history = request.state.get("messages", [])
         failing = _failing(history)
         if failing >= ERROR_STREAK:
@@ -3291,16 +3389,56 @@ async def figures_checked(
     return again if answer.tool_calls else _agreed(runtime, again, str(answer.text))
 
 
+#: What a run whose model was refused after its answer was sent back for its figures says (a
+#: warning: the first answer is the run's).
+REFUSED_AFTER: Final = (
+    "the provider refused the model's reply after its answer was sent back for its figures: "
+    "the first answer is the run's, its figures unchecked"
+)
+
+
+async def _first_if_refused(
+    handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
+    request: ModelRequest[Any],
+) -> ModelResponse[Any]:
+    """The model's reply to ``request`` — or, while the run holds an answer sent back for its
+    figures (``Runtime.figures_sent_back``), that answer, as it was, when the provider refuses
+    the reply (a refusal block: Deep Agents' ``ModelRefusalMiddleware`` raises it as
+    ``ModelRefusalError``, a ``create_agent`` graph returns it with what was streamed before),
+    said so (:data:`REFUSED_AFTER`, a ``refused`` warning). The check is the harness's: the run
+    it sent back ended with no answer, or with the fragment refused."""
+    runtime = current()
+    try:
+        reply = await handler(request)
+    except ModelRefusalError:
+        if runtime is None or runtime.figures_sent_back is None:
+            raise
+    else:
+        message = _ai(reply)
+        if runtime is None or runtime.figures_sent_back is None or message is None:
+            return reply
+        if not any(block["type"] == "refusal" for block in message.content_blocks):
+            return reply
+    (first, _), runtime.figures_sent_back = runtime.figures_sent_back, None
+    _warned("refused", REFUSED_AFTER)
+    return first
+
+
 def _agreed(runtime: Runtime, reply: ModelResponse[Any], text: str) -> ModelResponse[Any]:
     """``reply``, the model's answer after its first was sent back for its figures
     (``Runtime.figures_sent_back``) — or that first answer, as it was, when ``text`` states
-    each of those figures again (``figures.restated``): the check agreed, and a correct answer
-    is not replaced (its format, a table, kept)."""
+    each of those figures again (``figures.restated``) and no figure the first does not
+    (``figures.stated``): the check agreed, and a correct answer is not replaced (its format,
+    a table, kept). A figure ``text`` changed, flagged or not, makes ``reply`` the run's."""
     sent_back, runtime.figures_sent_back = runtime.figures_sent_back, None
     if sent_back is None:
         return reply
     first, found = sent_back
-    if not figures.restated(text, found):
+    answer = _ai(first)
+    assert answer is not None  # an answer: it was sent back
+    if not figures.restated(text, found) or not figures.restated(
+        str(answer.text), figures.stated(text)
+    ):
         return reply
     log.debug("run %s: the figure check agreed: the first answer is kept", runtime.run_id)
     return first
@@ -3843,6 +3981,34 @@ def _cleared(message: AnyMessage) -> TypeGuard[ToolMessage]:
     )
 
 
+class StateKept(AgentMiddleware):
+    """Sends the summarization after it (Deep Agents') the request's messages each where the
+    graph's state holds it: without the run's note (:func:`noted`), which the state does not
+    hold. That summarization keeps its cut as an index of the state, counted in what it is
+    sent: the note ahead put the first summary's cut one message later, and every later call
+    was sent the results of the step the summary kept without the message that called them
+    (a provider refuses that). ``ModelHooks`` after it sends the note again. The latest step's
+    results go as the state holds them, never a result the run cleared (:func:`_cleared`):
+    over its budget, that summarization offloads each of them as it is sent it and puts its
+    stub in the state in its place — sent the mark, it saved the mark, and the result was
+    nowhere."""
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest[Any],
+        handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
+    ) -> ModelResponse[Any]:
+        messages = [m for m in request.messages if m.id != CONTEXT_MESSAGE_ID]
+        held = {m.id: m for m in request.state.get("messages", []) if isinstance(m, ToolMessage)}
+        step = len(messages)
+        while step and isinstance(messages[step - 1], ToolMessage):
+            step -= 1
+        messages[step:] = [held.get(m.id, m) if _cleared(m) else m for m in messages[step:]]
+        if any(a is not b for a, b in itertools.zip_longest(messages, request.messages)):
+            request = request.override(messages=messages)
+        return await handler(request)
+
+
 class FitWindow(AgentMiddleware):
     """A model call never fails because its request does not fit the window. Before each call,
     when the request (its messages, instructions and tools, counted as Deep Agents counts them)
@@ -3889,10 +4055,11 @@ class FitWindow(AgentMiddleware):
     ratio is also learned from what each reply says its request was, so a request that fits by
     the model's own count is sent as it is.
 
-    When the instructions and the user's own message alone do not fit, the call fails with a
-    :class:`ContextTooLarge` naming the window and the size. A request that fits is sent as it
-    is, the same object. ``window``: the model's input window in tokens, else its LangChain
-    profile's; neither known, it steps aside."""
+    When the instructions and the user's own message alone do not fit (once a summary the
+    stack after it made puts the question back, they and the summary: :meth:`_sending`), the
+    call fails with a :class:`ContextTooLarge` naming the window and the size. A request that
+    fits is sent as it is, the same object. ``window``: the model's input window in tokens,
+    else its LangChain profile's; neither known, it steps aside."""
 
     @removed(optional="it dropped the tool guidance, which is gone: nothing else is optional")
     def __init__(
@@ -3937,6 +4104,7 @@ class FitWindow(AgentMiddleware):
         request: ModelRequest[Any],
         handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
     ) -> ModelResponse[Any]:
+        handler = _note_fitted(handler)
         shown, summarized = self._sent(request)
         told = todos_shown(shown)  # no write_todos call in what the model is sent
         request = request if told is shown else _in_place(told, summarized)
@@ -3950,7 +4118,7 @@ class FitWindow(AgentMiddleware):
         if sent is request:
             self._forget(current())  # every tool offered: the run's narrowed set is over
         try:
-            return await handler(sent)
+            return await self._sending(handler, sent, within)
         except Exception as exc:
             real = _refused_size(exc)
             if real is None:
@@ -3971,7 +4139,29 @@ class FitWindow(AgentMiddleware):
         )
         FITTED["refit"] += 1
         log.info("the model's server refused %s tokens: fitted again", real or "too many")
-        return await handler(self._within(request, int(now / learned), refit=True)[0])
+        again = int(now / learned)
+        return await self._sending(handler, self._within(request, again, refit=True)[0], again)
+
+    async def _sending(
+        self,
+        handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
+        request: ModelRequest[Any],
+        budget: int,
+    ) -> ModelResponse[Any]:
+        """``request`` sent, what the stack after it puts back fitted to ``budget`` too
+        (:data:`_FIT`): the request the model is sent is the fitted one."""
+
+        def fit(final: ModelRequest[Any]) -> ModelRequest[Any]:
+            room = _told_size(final)
+            if _size(final) + room <= budget:
+                return final
+            return self._fitted(final, budget - room, final=True)
+
+        token = _FIT.set(fit)
+        try:
+            return await handler(request)
+        finally:
+            _FIT.reset(token)
 
     def _forget(self, runtime: Runtime | None) -> None:
         """The run's narrowed set ended: a call offered every tool, so the next narrowing of the
@@ -4163,8 +4353,10 @@ class FitWindow(AgentMiddleware):
         return {"tools": found, "said": FINDER_FOUND if found else FINDER_NONE}
 
     def _fitted(
-        self, request: ModelRequest[Any], budget: int, *, refit: bool = False
+        self, request: ModelRequest[Any], budget: int, *, refit: bool = False, final: bool = False
     ) -> ModelRequest[Any]:
+        """``request`` made to fit ``budget``; ``final``: as the model is sent it, a summary
+        already made (:meth:`_sending`), none after it to make it fit."""
         runtime = current()
         before = self._kept.get(runtime, frozenset()) if runtime is not None else frozenset()
         held = self._held.get(runtime, frozenset()) if runtime is not None else frozenset()
@@ -4180,13 +4372,13 @@ class FitWindow(AgentMiddleware):
                 ),
             ),
             lambda r, b: r.override(tools=[t if _deferred(t) else _compact(t) for t in r.tools]),
-            lambda r, b: self._results(r, b, refit=refit),
+            lambda r, b: self._results(r, b, refit=refit or final),
             lambda r, b: self._turns(r, b, runtime, (before, held), given, refit=refit),
             lambda r, b: _steps_said(r, b) if self.turns else r,
-            lambda r, b: _remembered_less(r, b, after=None if self.turns else _latest),
+            lambda r, b: _remembered_less(r, b, after=None if self.turns or final else _latest),
         )
         for name, step in zip(FIT_STEPS, steps, strict=True):
-            if name == "memory" and not self.turns and _size(_latest(request)) <= budget:
+            if name == "memory" and not (self.turns or final) and _size(_latest(request)) <= budget:
                 break  # the summarization after it makes it fit: memory stays whole
             smaller = step(request, budget)
             if smaller is not request:
@@ -4195,11 +4387,16 @@ class FitWindow(AgentMiddleware):
                 request = smaller
             if _size(request) <= budget:
                 break
-        size = _size(request if self.turns else _latest(request))
-        if size > budget and _size(_bare(request)) > budget:
+        size = _size(request if self.turns or final else _latest(request))
+        alone, said = _bare(request), "the instructions and the user's message"
+        if final:  # the summary made before it is sent whole: nothing after it to fit it
+            summary = [m for m in request.messages if _summary(m)]
+            alone = alone.override(messages=[*summary, *alone.messages])
+            said = "the instructions, the user's message and the conversation's summary"
+        if size > budget and _size(alone) > budget:
             raise ContextTooLarge(
-                f"the instructions and the user's message alone are about "
-                f"{_size(_bare(request))} tokens, more than the {budget} this model's window "
+                f"{said} alone are about "
+                f"{_size(alone)} tokens, more than the {budget} this model's window "
                 "holds for a request: shorten the message or use a model with a larger window",
                 source="langgraph",
                 details={"budget": budget, "size": size},
@@ -4215,6 +4412,24 @@ class FitWindow(AgentMiddleware):
         if runtime is not None and taken:
             runtime.events.warning("context_fit", said)
         return request
+
+
+def _note_fitted(
+    handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
+) -> Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]]:
+    """``handler`` with the run's note as the request it is sent holds it (its lowest-ranked
+    items left out to fit) for what sends the note after it (:data:`_FITTED_NOTE`): sent
+    whole again, it put a fitted request over the window."""
+
+    async def sent(request: ModelRequest[Any]) -> ModelResponse[Any]:
+        note = next((m for m in request.messages if m.id == CONTEXT_MESSAGE_ID), None)
+        token = _FITTED_NOTE.set(note if isinstance(note, SystemMessage) else None)
+        try:
+            return await handler(request)
+        finally:
+            _FITTED_NOTE.reset(token)
+
+    return sent
 
 
 def _refusal_taught(

@@ -23,6 +23,8 @@ import httpx
 import respx
 from agents import Agent as OpenAIAgent
 from agents import function_tool
+from agents.sandbox import SandboxAgent
+from agents.sandbox.capabilities import Shell
 from bifrost_sdk import NO_GATEWAY_TOOLS
 from langchain.agents import create_agent
 from langchain.agents.middleware import HumanInTheLoopMiddleware
@@ -83,7 +85,7 @@ from trellis.harness.journal import Journal, content_key
 from trellis.harness.middleware import RunCheckpointer
 from trellis.harness.own_runs import LIST_RUNS
 from trellis.harness.prompts import GatewayHeaders
-from trellis.harness.sandbox import EXEC, sandbox
+from trellis.harness.sandbox import EXEC, default_files, sandbox
 from trellis.harness.schedules import SPECS as SCHEDULE_SPECS
 from trellis.harness.schedules import TASK
 from trellis.harness.telemetry import DIMENSION_PREFIX as DIMENSION
@@ -551,13 +553,18 @@ async def native_approval(w: World) -> None:
     note = d.note()
 
     async def target(h: Harness, tools: list[Any], plan: list[Call]) -> tuple[Any, list[Any]]:
-        if w.adapter == "openai_agents":
+        if w.adapter in ("openai_agents", "openai_sandbox"):
 
             @function_tool(needs_approval=True)
             async def send(order: str) -> str:
                 d.done.append(("send", {"order": order}))
                 return f"sent {order}"
 
+            if w.adapter == "openai_sandbox":
+                given = [Shell()]
+                return SandboxAgent(
+                    name="sender", model=GroupedModel(plan), tools=[send], capabilities=given
+                ), tools
             return OpenAIAgent(name="sender", model=GroupedModel(plan), tools=[send]), tools
         model = GroupedChatModel(plan=[], steps=list(plan))
         if w.adapter == "middleware":  # the run's tools per call, the checkpoint in the run
@@ -581,7 +588,7 @@ async def native_approval(w: World) -> None:
         )
         return graph, tools
 
-    name = "send" if w.adapter == "openai_agents" else "note"
+    name = "send" if w.adapter in ("openai_agents", "openai_sandbox") else "note"
     args = {"order": "o9"} if name == "send" else {"text": "o9"}
     o = (await w.go([note], [(name, args)], target=target)).succeeded()
     assert [p.tool_call.tool for p in o.pauses if p.tool_call] == [name]
@@ -713,10 +720,16 @@ async def subagent_child(w: World) -> None:
 # --------------------------------------------------------------------------- parallel calls
 def _parallel_target(w: World):
     async def target(h: Harness, tools: list[Any], plan: list[Step]) -> tuple[Any, list[Any]]:
-        if w.adapter == "react":
-            return ReAct(system_prompt="You work.", model=GroupedChat(plan)), tools
-        if w.adapter == "openai_agents":
-            return OpenAIAgent(name="worker", model=GroupedModel(plan)), tools
+        if w.adapter in ("react", "react_deep"):
+            files = default_files() if w.adapter == "react_deep" else None
+            return ReAct(system_prompt="You work.", model=GroupedChat(plan), backend=files), tools
+        if w.adapter in ("openai_agents", "openai_sandbox"):
+            grouped = GroupedModel(plan)
+            if w.adapter == "openai_sandbox":  # the SDK's shell, its sandbox on h.wrap
+                agent = SandboxAgent(name="worker", model=grouped, capabilities=[Shell()])
+            else:
+                agent = OpenAIAgent(name="worker", model=grouped)
+            return agent, tools
         if w.adapter == "kimi":  # a planned endpoint takes grouped steps itself
             return await BUILDERS["kimi"](h, tools, w.tmp, plan)  # type: ignore[arg-type]
         model = GroupedChatModel(plan=[], steps=list(plan))
@@ -847,7 +860,10 @@ async def context_management(w: World) -> None:
 
     async def target(h: Harness, tools: list[Any], plan: list[Call]) -> tuple[Any, list[Any]]:
         model = PlannedChat(plan)
-        return ReAct(system_prompt="You read.", model=model, context_window=6000), tools
+        files = default_files() if w.adapter == "react_deep" else None
+        return ReAct(
+            system_prompt="You read.", model=model, context_window=6000, backend=files
+        ), tools
 
     plan: list[Call] = [("report", {"name": f"r{n}"}) for n in range(6)]
     o = (await w.go([d.report(2000)], plan, target=target)).succeeded()
@@ -875,7 +891,10 @@ async def fits_the_window(w: World) -> None:
                 PlannedChatModel(plan=plan), middleware=fits, checkpointer=RunCheckpointer()
             )
             return graph, tools
-        return ReAct(system_prompt="You read.", model=PlannedChat(plan), context_window=4096), tools
+        files = default_files() if w.adapter == "react_deep" else None
+        return ReAct(
+            system_prompt="You read.", model=PlannedChat(plan), context_window=4096, backend=files
+        ), tools
 
     crowd = [d.lookup(), *(archive(n) for n in range(50))]
     o = (await w.go(crowd, [("lookup", {"topic": "tides"})], target=target)).succeeded()
@@ -1065,7 +1084,12 @@ async def schedules_not_offered(w: World) -> None:
 #: Deep Agents graph's ``execute`` on the run's working folder, the OpenAI Agents SDK's own
 #: ``ShellTool`` (``shell``, a hosted tool: a model that takes them) in its place, anyone
 #: else's ``sandbox_exec``.
-SHELL: Final = {"react": "execute", "deepagents": "execute", "openai_agents": "shell"}
+SHELL: Final = {
+    "react": "execute",
+    "react_deep": "execute",
+    "deepagents": "execute",
+    "openai_agents": "shell",
+}
 
 
 async def given_shell(w: World) -> None:
@@ -1304,12 +1328,14 @@ async def prompts(w: World) -> None:
     if not w.on:
         (await w.go([d.lookup()], [("lookup", {"topic": "x"})])).succeeded()
         return
-    if w.adapter == "react":
+    if w.adapter in ("react", "react_deep"):
 
         async def target(h: Harness, tools: list[Any], plan: list[Call]) -> tuple[Any, list[Any]]:
             w.fake_gateway.chat = PlannedChat(plan)
             w.fake_gateway.serve_models(w.monkeypatch)
-            return ReAct(system_prompt=stored("triage"), model="local/small"), tools
+            files = default_files() if w.adapter == "react_deep" else None
+            given = ReAct(system_prompt=stored("triage"), model="local/small", backend=files)
+            return given, tools
 
         o = (await w.go([d.lookup()], [("lookup", {"topic": "x"})], target=target)).succeeded()
         assert {r.headers["x-bf-prompt-id"] for r in w.fake_gateway.completions} == {"p-triage"}
@@ -1699,7 +1725,9 @@ FEATURES: Final[list[Feature]] = [
         "the framework's own setting",
         native_approval,
         adapters={
-            "react": NA("ReAct's approvals are the harness's own (F32)"),
+            **dict.fromkeys(
+                ("react", "react_deep"), NA("ReAct's approvals are the harness's own (F32)")
+            ),
             "function": NA("a function target has no framework approvals"),
             "claude": NA(
                 "G5 (can_use_tool, session resume) concerns Claude's built-in tools, which "
@@ -1887,6 +1915,7 @@ FEATURES: Final[list[Feature]] = [
         large_result_read,
         adapters={
             "function": NA("a function target gets the whole result: it has no context to fill"),
+            "react_deep": DEEP_AGENTS_KEEP_IT,
             "deepagents": DEEP_AGENTS_KEEP_IT,
         },
         way2=NA(
@@ -1903,6 +1932,7 @@ FEATURES: Final[list[Feature]] = [
         large_result_query,
         adapters={
             "function": NA("a function target gets the whole result: it has no context to fill"),
+            "react_deep": DEEP_AGENTS_KEEP_IT,
             "deepagents": DEEP_AGENTS_KEEP_IT,
         },
         way2=NA(
@@ -1921,6 +1951,7 @@ FEATURES: Final[list[Feature]] = [
             "langgraph": NATIVE_CONTEXT,
             "deepagents": NATIVE_CONTEXT,
             "openai_agents": OWN_CONTEXT,
+            "openai_sandbox": OWN_CONTEXT,
             "claude": OWN_CONTEXT,
             "kimi": OWN_CONTEXT,
         },
@@ -1934,7 +1965,15 @@ FEATURES: Final[list[Feature]] = [
         fits_the_window,
         adapters={
             a: NA("ReAct's and middleware()'s: add middleware() to a graph to have it")
-            for a in ("function", "langgraph", "deepagents", "openai_agents", "claude", "kimi")
+            for a in (
+                "function",
+                "langgraph",
+                "deepagents",
+                "openai_agents",
+                "openai_sandbox",
+                "claude",
+                "kimi",
+            )
         },
         way2=NA("native middleware: a graph is built with it"),
     ),
@@ -1967,7 +2006,16 @@ FEATURES: Final[list[Feature]] = [
         needs=frozenset({"memory"}),
         adapters={
             a: NA("checked by F41 (what the model is sent)")
-            for a in ("react", "langgraph", "deepagents", "openai_agents", "claude", "kimi")
+            for a in (
+                "react",
+                "react_deep",
+                "langgraph",
+                "deepagents",
+                "openai_agents",
+                "openai_sandbox",
+                "claude",
+                "kimi",
+            )
         },
         way2=NA("checked by F41"),
     ),
@@ -2051,10 +2099,11 @@ FEATURES: Final[list[Feature]] = [
         needs=frozenset({"code"}),
         adapters={
             a: NA(
-                "its own shell (Claude Code's Bash, Kimi Code's Shell): without=['code'] "
-                "leaves it, as the agent's own (disallowed_tools turns it off)"
+                "its own shell (Claude Code's Bash, Kimi Code's Shell, a SandboxAgent's Shell "
+                "capability): without=['code'] leaves it, as the agent's own (disallowed_tools, "
+                "or no Shell capability, turns it off)"
             )
-            for a in ("claude", "kimi")
+            for a in ("openai_sandbox", "claude", "kimi")
         },
         way2=NA("the harness's shell is given to a harness run: Way 2 calls sandbox() itself"),
     ),
@@ -2379,36 +2428,55 @@ async def run_options_without(w: World) -> None:
 #: what its error, or its warning, says), and set far above it.
 TIGHT: Final[dict[str, tuple[dict[str, Any], str]]] = {
     # one step more than a model call: HarnessTools.before_model (a steered message, ADR 0005)
-    "react": ({"recursion_limit": 4}, "Recursion limit of 4 reached"),
-    "middleware": ({"recursion_limit": 3}, "Recursion limit of 3 reached"),
-    "langgraph": ({"recursion_limit": 3}, "Recursion limit of 3 reached"),
-    "deepagents": ({"recursion_limit": 3}, "Recursion limit of 3 reached"),
+    "react": ({"recursion_limit": 4}, "the graph's recursion limit (4) was reached"),
+    "react_deep": ({"recursion_limit": 4}, "the graph's recursion limit (4) was reached"),
+    "middleware": ({"recursion_limit": 3}, "the graph's recursion limit (3) was reached"),
+    "langgraph": ({"recursion_limit": 3}, "the graph's recursion limit (3) was reached"),
+    "deepagents": ({"recursion_limit": 3}, "the graph's recursion limit (3) was reached"),
     # the SDK's MaxTurnsExceeded outcome, said as a step_limit warning and the budget's
     "openai_agents": ({"max_turns": 1}, "its turn limit (max_turns=1) was reached"),
+    "openai_sandbox": ({"max_turns": 1}, "its turn limit (max_turns=1) was reached"),
     # Claude Code's own error_max_turns result, said as a step_limit warning and the budget's
     "claude": ({"max_turns": 1}, "the turn limit (1) was reached"),
     # Kimi's turn ended at loop_control.max_steps_per_turn: warned as Claude's is
     "kimi": ({"env": {"KIMI_LOOP_MAX_STEPS_PER_TURN": "1"}}, "the step limit (1) was reached"),
 }
 #: The adapters whose run ends ``PARTIAL`` at the framework's limit with what the agent said
-#: (decision D1(b), docs/research/handoff/DECISIONS.md: "return what the library produced as
-#: PARTIAL, no extra call"): Claude Code ends the query at ``max_turns``, the OpenAI SDK raises
-#: ``MaxTurnsExceeded``, Kimi ends the turn at its step limit. The others' limit is an error the
-#: run fails with.
-PARTIAL_AT_LIMIT: Final = frozenset({"claude", "openai_agents", "kimi"})
+#: (decision D1, docs/research/handoff/DECISIONS.md): Claude Code ends the query at
+#: ``max_turns``, the OpenAI SDK raises ``MaxTurnsExceeded``, Kimi ends the turn at its step
+#: limit, LangGraph raises ``GraphRecursionError`` at its ``recursion_limit`` (each graph
+#: adapter's).
+PARTIAL_AT_LIMIT: Final = frozenset(
+    {
+        "claude",
+        "openai_agents",
+        "openai_sandbox",
+        "kimi",
+        "react",
+        "react_deep",
+        "middleware",
+        "langgraph",
+        "deepagents",
+    }
+)
 #: Of those, the ones whose run answers when the agent said nothing before the limit (the plan's
-#: one step is a call with no text). The OpenAI SDK's run ends there, no model call past it
-#: (openai-agents.md, Limits). Claude's and Kimi's are asked once more, in the same session, to
-#: answer without tools, so a run does not end with no answer (claude-agent-sdk.md, kimi.md):
-#: the planned Kimi answers ("Done. " and the last result it read); the scripted Claude CLI
-#: calls again and meets the limit, so it says nothing.
-ANSWERED_AT_LIMIT: Final = frozenset({"kimi"})
+#: one step is a call with no text): each is asked once more to answer without tools, so a run
+#: does not end with no answer — the OpenAI SDK's through its ``error_handlers["max_turns"]``
+#: (openai-agents.md, Limits), Claude's and Kimi's in the same session (claude-agent-sdk.md,
+#: kimi.md). The planned OpenAI model (its sandbox agent's too) and Kimi answer ("Done. " and the
+#: last result read); the scripted Claude CLI calls again and meets the limit, so it says nothing.
+#: The LangGraph world's graph has its planned answer in the state its last step left at the
+#: recursion limit, and the run answers it — but where a run is continued elsewhere, whose plan
+#: starts with one more call (``confirm``), the limit comes before the answer.
+ANSWERED_AT_LIMIT: Final = frozenset({"openai_agents", "openai_sandbox", "kimi", "langgraph"})
 ROOMY: Final[dict[str, dict[str, Any]]] = {
     "react": {"recursion_limit": 50},
+    "react_deep": {"recursion_limit": 50},
     "middleware": {"recursion_limit": 50},
     "langgraph": {"recursion_limit": 50},
     "deepagents": {"recursion_limit": 50},
     "openai_agents": {"max_turns": 20},
+    "openai_sandbox": {"max_turns": 20},
     "claude": {"max_turns": 20},
     "kimi": {"env": {"KIMI_LOOP_MAX_STEPS_PER_TURN": "50"}},
 }
@@ -2428,7 +2496,7 @@ async def framework_options(w: World) -> None:
         o = await w.go([d.lookup()], plan, framework_options=tight)
     if w.adapter in PARTIAL_AT_LIMIT:  # what it said up to the limit, and why it stopped
         assert o.status is RunStatus.PARTIAL, (o.status, o.answer)
-        if w.adapter in ANSWERED_AT_LIMIT:
+        if w.adapter in ANSWERED_AT_LIMIT and (w.adapter, w.mode) != ("langgraph", "elsewhere"):
             assert o.answer is not None and o.answer.startswith("Done. "), o.answer
         else:
             assert o.answer is None, o.answer
@@ -2451,7 +2519,20 @@ async def sandboxed(w: World) -> None:
         ("sandbox_exec", {"command": "cat a.txt"}),
     ]
     d = Desk()
-    o = (await w.go([sandbox(provider).tools(), d.refund()], plan)).succeeded()
+    if w.adapter == "react_deep":  # ReAct's sandbox is its backend: its file tools, execute
+        plan = [
+            ("write_file", {"file_path": "/a.txt", "content": "hello"}),
+            ("refund", {"order": "o1"}),
+            ("execute", {"command": "cat /a.txt"}),
+        ]
+
+        async def boxed(h: Harness, tools: list[Any], plan: list[Call]) -> tuple[Any, list[Any]]:
+            model = PlannedChat(plan)
+            return ReAct(system_prompt="You work.", model=model, backend=sandbox(provider)), tools
+
+        o = (await w.go([d.refund()], plan, target=boxed)).succeeded()
+    else:
+        o = (await w.go([sandbox(provider).tools(), d.refund()], plan)).succeeded()
     assert "hello" in o.text, o.answer
     assert len(provider.made()) == 1, provider.calls  # one sandbox, kept across the pause
     assert provider.calls[-1][0] == "delete" and not provider.boxes, provider.calls

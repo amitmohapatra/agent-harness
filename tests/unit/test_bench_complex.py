@@ -126,6 +126,29 @@ def test_the_clock_moves_stock_down_and_reset_puts_it_back() -> None:
     assert json.loads(r.stock_level.fn(sku=sku)) == before
 
 
+def test_the_stock_clock_is_a_real_time_a_day_on() -> None:
+    """advfile-03 t2 (r5): at tick 24 ``stock_level`` said "2026-10-30T33:00:00Z", which models
+    called not a valid time."""
+    w = r.World()
+    assert w.as_of(0) == "2026-10-30T09:00:00Z"
+    assert w.as_of(24) == "2026-10-31T09:00:00Z"
+
+
+def test_a_turn_after_ticks_names_no_day_the_harness_clock_contradicts() -> None:
+    """advfile-03 t1 (r5): "the report you gave me yesterday" with ``ticks=24``. Ticks move only
+    the data world; the harness's clock (``list_runs``) dates the earlier turn's run minutes
+    before, so arms answered there was no report from yesterday. A turn after ticks says
+    "earlier", true under both clocks."""
+    relative = re.compile(r"\b(?:yesterday|last (?:night|week|month)|days? ago)\b", re.IGNORECASE)
+    said = [
+        (c.id, n, t.text)
+        for c in cx.cases()
+        for n, t in enumerate(c.turns)
+        if t.ticks and relative.search(t.text)
+    ]
+    assert said == []
+
+
 def test_the_edge_tools_fail_the_way_they_say() -> None:
     assert json.loads(r.store_audit.fn(store="s07"))["items"] == []
     with pytest.raises(json.JSONDecodeError):
@@ -941,10 +964,11 @@ async def test_react_runs_as_any_benchmark_variant_and_its_rows_say_which(
 async def test_a_langgraph_graph_without_the_harness_middleware_is_an_adapter_of_its_own(
     tmp_path: Path, offline: None
 ) -> None:
-    """``graph``: ``create_agent`` as a LangGraph team builds it — its tools bound when it is
-    built (the retail tools, and memory's own from ``h.memory_tools()``), its checkpointer, and
-    no harness middleware (the matrix's ``langgraph`` adapter); its step limit is LangGraph's own
-    ``recursion_limit``: a model call and a tool step for each of ``max_steps``."""
+    """``graph``: a ``StateGraph`` a LangGraph team builds by hand — its tools bound when it is
+    built (the retail tools, and the harness's own from ``h.harness_tools()``), its
+    checkpointer, and no harness middleware (the matrix's ``langgraph`` adapter); its step limit
+    is LangGraph's own ``recursion_limit``: a model call and a tool step for each of
+    ``max_steps``."""
     out = tmp_path / "cx-graph"
     report = await cx.bench(
         _args(out, cases="multihop-01,conversation-01", adapter="graph"),
@@ -952,7 +976,7 @@ async def test_a_langgraph_graph_without_the_harness_middleware_is_an_adapter_of
     )
     assert report["adapter"] == "graph" and report["summary"]["all"]["strict"]["mean"] == 1.0
     graph, options = cx.target_of("m", "memory", None, 6, adapter="graph", tools=r.TOOLS[:2])
-    assert options == {"framework_options": {"recursion_limit": 13}}
+    assert options == {"framework_options": {"recursion_limit": 12}}
     assert sorted(graph.nodes["tools"].bound.tools_by_name) == sorted(
         t.spec.name for t in r.TOOLS[:2]
     )
@@ -991,7 +1015,7 @@ def test_every_adapter_gets_the_same_number_of_model_calls_in_its_own_slot(
     assert openai["framework_options"]["max_turns"] == 6
     assert claude.max_turns == 6
     assert kimi.env["KIMI_LOOP_MAX_STEPS_PER_TURN"] == "6"
-    assert graph["framework_options"]["recursion_limit"] == 2 * 6 + 1
+    assert graph["framework_options"]["recursion_limit"] == 2 * 6
 
 
 def test_the_openai_agent_may_reply_as_long_as_the_langchain_adapters_model(
@@ -1763,6 +1787,17 @@ def test_a_planned_deep_agent_has_deep_agents_planning(window: int | None) -> No
     assert "write_todos" not in {t.name for t in graph_tools(plain)}
 
 
+def test_a_case_that_plans_with_write_todos_runs_only_where_the_deep_agent_has_it() -> None:
+    """advflow-04 (r5, Deep Agents ``main``): its plan, updated after the failure, is probed,
+    but Deep Agents 0.7 alone offers no ``write_todos`` (``main`` above): it runs on the
+    variants given ``TodoListMiddleware``."""
+    case = next(c for c in cx.cases() if c.id == "advflow-04")
+    assert not cx.applies(case, "deepagents", "main")
+    assert not cx.applies(case, "deepagents", cx.THREADED)
+    assert cx.applies(case, "deepagents", cx.PLANNED)
+    assert cx.applies(case, "deepagents", cx.PLANNED_THREADED)
+
+
 async def test_the_deep_agents_helper_has_the_runs_tools_and_its_step_limit() -> None:
     """The Deep Agents arm names Deep Agents' ``general-purpose`` helper with ``middleware()``,
     as docs/frameworks/deepagents.md says a team gives it the run's tools and a step limit: its
@@ -2374,6 +2409,40 @@ def test_the_probes_check_what_the_model_was_sent() -> None:
     ]  # fmt: skip
 
 
+def test_an_exact_figure_probe_compares_numbers_not_their_text() -> None:
+    """advscen-02 t0 and advscen-03 t6 (r5): a query's exact result ("17348.5714285714"), or a
+    shell's "6440.00", failed a probe that matched the reference's own text. Compared as
+    numbers to the penny it is found; another figure, or one the model rounded coarser in its
+    own SQL ("580552.0" for 580551.76), still is not."""
+
+    def ok(reference: float, tool_text: str) -> bool:
+        sent = [{"messages": [{"role": "user", "content": "q"},
+                              {"role": "tool", "content": tool_text}]}]  # fmt: skip
+        turn = cx.Turn("q", sent=(cx.exact(reference, "exact"),))
+        return cx.checked(turn, "SUCCESS", sent, 1)[1]["ok"]
+
+    assert ok(17348.57, '[{"margin": 17348.5714285714}]')
+    assert ok(6440.0, "ordering\n6440.00\n")
+    # a query's CSV: commas separate cells (advdata-11 t0, advscen-01 t1 on react-deep, r5)
+    assert ok(32266.15, "n,total_gbp\n6000,32266.15")
+    assert ok(3754041.72, "keep,2000,3721041.72,71984.0\nadd,2005,3754041.72,73484.0")
+    assert not ok(3754041.72, "add,20053754041.72")
+    assert ok(1234.5, '{"total": 1234.5}')
+    assert not ok(17348.57, '[{"margin": 17348.58}]')
+    assert not ok(580551.76, '[{"margin": 580552.0}]')
+    assert not ok(6440.0, "ordering 6440.01")
+    # the cases' own exact probes read the exact result
+    for case, n in (("advscen-02", 0), ("advscen-03", 6), ("advdata-11", 0)):
+        probes = [p for p in _turn(case, n).sent if p.kind == "exact"]
+        assert probes, (case, n)
+        exact = "; ".join(f"{float(p.pattern) + 0.0014:.10f}" for p in probes)
+        sent = [
+            {"messages": [{"role": "user", "content": "q"}, {"role": "tool", "content": exact}]}
+        ]
+        found = cx.checked(cx.Turn("q", sent=tuple(probes)), "SUCCESS", sent, 1)
+        assert all(c["ok"] for c in found), (case, n, found)
+
+
 def test_a_tool_probe_reads_the_earlier_results_the_runs_note_says_and_nothing_else() -> None:
     """Where a later turn's history is the run's note (``chats``: no session, the turns'
     questions and answers replayed), an earlier call's result reaches the model in the note's
@@ -2560,7 +2629,10 @@ async def test_the_adversarial_cases_fail_only_where_a_known_finding_says(
         sorted(set(adversarial.known(adapter)) - found),
     )
     na = {row["case"] for row in rows if row.get("not_applicable")}
-    assert na == (set() if adapter == "deepagents" else {"advflow-02", "advflow-03", "advflow-04"})
+    # advflow-04 plans with write_todos: Deep Agents' main variant has none
+    assert na == (
+        {"advflow-04"} if adapter == "deepagents" else {"advflow-02", "advflow-03", "advflow-04"}
+    )
 
 
 def test_a_right_answer_that_names_a_nearby_value_is_not_marked_forbidden() -> None:
@@ -3836,9 +3908,13 @@ async def test_each_coded_arm_runs_with_no_sandbox_its_own_or_a_provided_one(
     shells = {"sandbox_exec", "execute"}
     assert not offered["main-nocode"] & shells, offered["main-nocode"]
     assert offered["main"] & shells and "sandbox_write" not in offered["main"]
-    # ReAct's is its backend (on Deep Agents: its execute and file tools), any other's its tools
-    boxed = {"execute", "write_file"} if adapter == "react" else {"sandbox_exec", "sandbox_write"}
+    # ReAct's and a Deep Agent's is its backend (Deep Agents' execute and file tools), any
+    # other's its tools
+    own = adapter in ("react", "deepagents")
+    boxed = {"execute", "write_file"} if own else {"sandbox_exec", "sandbox_write"}
     assert boxed <= offered["main-remote"], offered["main-remote"]
+    if own:
+        assert not offered["main-remote"] & {"sandbox_exec", "sandbox_write"}
 
 
 def test_the_sandbox_variant_is_main_and_baseline_has_no_code() -> None:
@@ -4030,6 +4106,26 @@ def test_a_has_probe_reads_through_emphasis_and_fits_is_the_harnesss_window() ->
     big = [{"messages": [{"role": "user", "content": "word " * 200}]}]
     assert not cx.checked(fits, "SUCCESS", big, 1, adapter="react")[1]["ok"]
     assert len(cx.checked(fits, "SUCCESS", big, 1, adapter="openai")) == 1  # not checked
+
+
+def test_the_queued_turn_finds_the_earlier_answer_however_it_is_worded() -> None:
+    """advconv-12 t1 (Deep Agents, r5): t0's real answer "The north region has **10 stores**"
+    was in the request, but the probe wanted the scripted reply's words. The figure with its
+    region is the earlier answer; another figure, or the figure alone, is not."""
+    turn = _turn("advconv-12", 1)
+    first = next(c for c in cx.cases() if c.id == "advconv-12").turns[0]
+    n = re.search(r"\d+", first.reply or "")
+    assert n is not None
+
+    def ok(said: str) -> bool:
+        sent = [{"messages": [{"role": "user", "content": "How many stores are in the north?"},
+                              {"role": "assistant", "content": said}]}]  # fmt: skip
+        return cx.checked(turn, "SUCCESS", sent, 1)[1]["ok"]
+
+    assert ok(f"The north region has **{n[0]} stores**: Leeds (S01), ...")
+    assert ok(f"There are {n[0]} stores in the north.")
+    assert not ok(f"The north region has **{int(n[0]) + 1} stores**.")
+    assert not ok(f"There are {n[0]} stores.")
 
 
 def test_an_id_that_names_nothing_said_so_is_an_abstain() -> None:
@@ -5035,3 +5131,59 @@ def test_every_shell_the_harness_lists_counts_as_code_run() -> None:
     harness's own lists, so a shell it lists counts with no second edit here."""
     assert {*SHELLS, *CAPABILITY_SHELLS} <= cx.RAN_CODE
     assert "exec_command" in cx.RAN_CODE
+
+
+class _Record:
+    def __init__(self, run_id: str, status: Any, output: Any = None) -> None:
+        self.run_id, self.status, self.output = run_id, status, output
+
+
+class _Runs:
+    """A run store stand-in: a turn's child runs and the records ``get`` reads, changed by the
+    test as the harness would change them."""
+
+    def __init__(self, children: dict[str, list[_Record]]) -> None:
+        self.children = children
+        self.records = {c.run_id: c for cs in children.values() for c in cs}
+
+    async def iterate(self, *, parent_run_id: str) -> Any:
+        for child in self.children.get(parent_run_id, []):
+            yield child
+
+    async def get(self, run_id: str) -> Any:
+        return self.records.get(run_id)
+
+
+async def test_a_turn_waits_for_its_background_run_and_scores_the_delivered_reply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """native-subagent on Claude Code: the CLI ran the sub-agent in the background, so the
+    turn ended "it's running in the background" and the harness was closed on it. The turn
+    now waits (bounded) for the child run left at work, then for the turn of the chat's own
+    that tells its outcome, and its answer is the turn's too."""
+    from trellis.contracts import RunStatus
+
+    monkeypatch.setattr(cx, "BACKGROUND_POLL", 0.01)
+    child = _Record("run_child", RunStatus.RUNNING)
+    runs = _Runs({"run_turn": [child]})
+    notified: list[str] = []
+
+    async def harness_delivers() -> None:
+        await asyncio.sleep(0.05)
+        child.status = RunStatus.SUCCESS
+        runs.records["run_told"] = _Record("run_told", RunStatus.RUNNING)
+        notified.append("run_told")
+        await asyncio.sleep(0.05)
+        runs.records["run_told"].status = RunStatus.SUCCESS
+        runs.records["run_told"].output = "SKU-00012 has 156 units on hand."
+
+    task = asyncio.create_task(harness_delivers())
+    said = await cx.background_reply(runs, "run_turn", notified, 0, seconds=5)
+    await task
+    assert said == "SKU-00012 has 156 units on hand."
+    # nothing left at work (a child that ended, or one paused on a person): no wait
+    done = _Runs({"run_turn": [_Record("a", RunStatus.SUCCESS), _Record("b", RunStatus.PAUSED)]})
+    assert await cx.background_reply(done, "run_turn", [], 0, seconds=5) is None
+    # still at work when the wait runs out: nothing is made up
+    stuck = _Runs({"run_turn": [_Record("c", RunStatus.RUNNING)]})
+    assert await cx.background_reply(stuck, "run_turn", [], 0, seconds=0.1) is None

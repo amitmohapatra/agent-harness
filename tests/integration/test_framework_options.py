@@ -30,8 +30,8 @@ from trellis.harness.sandbox import DELIVERS_HERE
 #: Each framework's own limit on a run's steps, below what one tool call needs, and what its
 #: error says; and one with room enough.
 TIGHT: Final[dict[str, tuple[dict[str, Any], str]]] = {
-    "langgraph": ({"recursion_limit": 3}, "Recursion limit of 3 reached"),
-    "deepagents": ({"recursion_limit": 3}, "Recursion limit of 3 reached"),
+    "langgraph": ({"recursion_limit": 3}, "the graph's recursion limit (3) was reached"),
+    "deepagents": ({"recursion_limit": 3}, "the graph's recursion limit (3) was reached"),
     "openai_agents": ({"max_turns": 1}, "its turn limit (max_turns=1) was reached"),
     "claude_agent_sdk": ({"max_turns": 1}, "the turn limit (1) was reached"),
 }
@@ -115,11 +115,11 @@ async def test_a_queued_runs_options_are_kept_for_its_worker_and_its_resume(
     await agent.resume(paused.awaiting.interrupt_id, "approve", reviewer="ops")
     assert await worker.run_once()
     ended = await handle.status()
-    # at the limit the SDK stops the run: it ends PARTIAL with what it did, no model call more
-    assert ended.status is RunStatus.PARTIAL and ended.output is None, ended
-    assert len(seen[-1].inputs) == 1 and budget.LIMIT.format(limit=1) not in json.dumps(
-        seen[-1].inputs
-    )
+    # at the limit the SDK stops the run: it ends PARTIAL, answered by one call more, told the
+    # limit is reached and offered no tool
+    assert ended.status is RunStatus.PARTIAL and ended.output == "Done. confirmed go", ended
+    assert len(seen[-1].inputs) == 2 and seen[-1].bare
+    assert seen[-1].inputs[-1][-1] == {"role": "user", "content": budget.LIMIT.format(limit=1)}
 
 
 async def test_an_object_reaches_the_first_attempt_and_the_record_keeps_the_json(
@@ -314,7 +314,7 @@ async def test_a_schedule_takes_what_start_takes_and_every_fired_run_carries_it(
     assert run.idempotency_key == f"{schedule.schedule_id}@{run.metadata['fire_time']}"
     assert (run.timeout_seconds, run.priority, run.concurrency_key) == (30, 5, "nightly")
     assert run.status is RunStatus.PARTIAL, run.error  # its options reached it: the limit's
-    assert len(seen[-1].inputs) == 1  # the SDK's one turn, no call past it
+    assert len(seen[-1].inputs) == 2 and seen[-1].bare  # the SDK's one turn, one answering
     monkeypatch.setattr(agent_module, "SCHEDULES_QUEUE", False)  # contracts before 0.6.1
     with pytest.raises(ConfigurationError, match=r"schedule\(priority=\) needs trellis-contracts"):
         await agent.schedule("manual", user="ada", input="y", priority=1)

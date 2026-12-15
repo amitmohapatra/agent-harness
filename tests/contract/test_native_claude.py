@@ -18,9 +18,9 @@ Two things are compared:
   to the alone run too (Claude's auto memory off, the tools the harness turns off, a
   ``can_use_tool`` — which makes Claude offer its plan tools), the wrapped run's system prompt
   is the alone run's with the ``outputs/`` note after the team's text, its tools are the same
-  tools word for word, the team's hooks see the same calls, and the conversation it stores
-  is the alone run's with the harness's per-turn notes added (and its tools in Claude's list
-  of deferred ones) — nothing of Claude's own or the team's moved or removed.
+  tools word for word with the harness's server's tools added (listed loaded: up front), the
+  team's hooks see the same calls, and the conversation it stores is the alone run's with the
+  harness's per-turn notes added — nothing of Claude's own or the team's moved or removed.
 
 Two tests mark what step 1 (send only what is new) fixes, red until then: a line of the
 per-turn note — its heading too — is stored once, a later turn's note saying only what is
@@ -62,6 +62,7 @@ from tests.support.claude_endpoint import (
     results_of,
     system_text,
     texts,
+    tool_names,
 )
 from trellis import Harness
 from trellis.contracts import RunStatus
@@ -119,6 +120,7 @@ TURNED_OFF = frozenset({
     "CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger",  # outlive the query
     "SendMessage", "ListAgents", "TeamCreate", "TeamDelete",  # reach agents no run holds
     "AskUserQuestion",  # where it is not the run's one ask: unattended, or ask_user declared
+    "WebFetch", "WebSearch",  # where the run's commands reach no network: offered, then refused
 })  # fmt: skip
 
 
@@ -332,6 +334,20 @@ def told(body: dict[str, Any], notes: list[str]) -> dict[str, int]:
     return {line: stored[line] for line in lines}
 
 
+#: The tool Claude Code adds to keep deferred loading on (``defer_loading``; never called).
+PLACEHOLDER = "DeferredToolPlaceholder"
+
+
+def unplaced(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The tools of a request but Claude Code's placeholder of deferred loading."""
+    return [t for t in tools if t["name"] != PLACEHOLDER]
+
+
+def placed(tools: list[dict[str, Any]]) -> list[tuple[int, dict[str, Any]]]:
+    """Claude Code's placeholder of deferred loading, with its place counted from the end."""
+    return [(n - len(tools), t) for n, t in enumerate(tools) if t["name"] == PLACEHOLDER]
+
+
 def plain(value: Any, root: Path) -> str:
     """``value`` as JSON with the test's folder and Claude Code's per-folder names of it made
     one, Claude's own date made one (the two runs may straddle midnight), and the cache marks
@@ -388,8 +404,8 @@ async def test_requests_are_claudes_own_with_listed_additions(
 ) -> None:
     """Claude Code's own requests are the same alone and wrapped, over a turn of tool calls and
     two more, but for the listed additions: the outputs/ note after the team's text, the
-    per-turn notes, the harness's tools in Claude's deferred list. The team's hooks see the same
-    calls."""
+    per-turn notes, the harness's server's tools among the tools (listed loaded: up front). The
+    team's hooks see the same calls."""
     plan = TEAM_CALLS if own else CALLS
     mine_team, their_team = (Team(), Team()) if own else (None, None)
     with (
@@ -420,8 +436,16 @@ async def test_requests_are_claudes_own_with_listed_additions(
     assert wrapped_end.side == alone_end.side == []
     if mine_team and their_team:
         assert their_team.calls == mine_team.calls == [name for name, _ in plan]
+    ours = f"mcp__{SERVER}__"
     for mine, theirs in zip(alone_end.requests, wrapped_end.requests, strict=True):
-        assert plain(theirs["tools"], tmp_path) == plain(mine["tools"], tmp_path)
+        added = [t for t in theirs["tools"] if t["name"].startswith(ours)]
+        claudes = [t for t in theirs["tools"] if not t["name"].startswith(ours)]
+        assert added, tool_names(theirs)  # the harness's tools, loaded up front
+        assert not any(t.get("defer_loading") for t in added), tool_names(theirs)
+        # Claude Code's placeholder of deferred loading is put before the request's last tool:
+        # with the harness's tools after Claude's own by name, its place moves, not it
+        assert plain(unplaced(claudes), tmp_path) == plain(unplaced(mine["tools"]), tmp_path)
+        assert placed(theirs["tools"]) == placed(mine["tools"])
         expected = [b.replace(SYSTEM, f"{SYSTEM}\n\n{DELIVERS_HERE}") for b in system_text(mine)]
         assert plain(system_text(theirs), tmp_path) == plain(expected, tmp_path)
         assert plain(claudes_own(theirs, notes), tmp_path) == plain(claudes_own(mine, []), tmp_path)

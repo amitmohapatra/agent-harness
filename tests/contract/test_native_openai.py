@@ -82,8 +82,10 @@ PROVIDER = MultiProvider()
 # The allow-list, written out here (not the adapter's own names for it, which a change to the
 # adapter changes too): what the doc lists, each with its reason.
 #: ``Runner.run`` options the harness gives where the team gives none: its ``RunHooks`` (around
-#: the team's: governance, the journal) and its ``RunConfig`` (below).
-ADDED_OPTIONS = {"hooks", "run_config"}
+#: the team's: governance, the journal), its ``RunConfig`` (below) and its ``error_handlers``
+#: (**decide**: a ``max_turns`` handler that asks the model once more, offered no tool, where the
+#: team gives none of its own; the team's handlers each kept as they are).
+ADDED_OPTIONS = {"hooks", "run_config", "error_handlers"}
 #: Options the harness changes: those two, and the team's session as each conversation's own
 #: (its class, its storage, a ``session_id`` of the conversation's).
 CHANGED_OPTIONS = {*ADDED_OPTIONS, "session"}
@@ -267,7 +269,13 @@ def team_options(tmp: Path, side: str) -> dict[str, Any]:
         },
         "hooks": TeamHooks(),
         "max_turns": 7,
+        "error_handlers": {"model_refusal": refused},
     }
+
+
+def refused(data: Any) -> str:
+    """The team's own handler of a model's refusal (never reached here)."""
+    return "refused"
 
 
 @pytest.fixture
@@ -427,6 +435,9 @@ async def test_options_change_only_listed(
         for name in set(before) - CHANGED_OPTIONS:
             assert after[name] == before[name], name
         assert after["hooks"] is not before.get("hooks")  # the harness's, around the team's
+        handlers = before.get("error_handlers", {})  # the team's, each kept as it is
+        assert all(after["error_handlers"][k] is h for k, h in handlers.items())
+        assert "max_turns" in after["error_handlers"]  # the team's own, or the harness's
         named = before.get("run_config", {})
         config, told = RunConfig(**named), after["run_config"]
         assert moved(config, told, named) <= CHANGED_CONFIG

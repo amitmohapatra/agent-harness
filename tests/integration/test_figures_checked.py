@@ -8,11 +8,12 @@ import logging
 from typing import Any, Final
 
 import pytest
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
 
+from tests.support.arm import native_tools
 from tests.support.chat_model import ScriptedChatModel
 from tests.support.sandbox import FakeSandboxes
-from trellis import Harness, Hooks, ReAct, Runtime, sandbox, tool
+from trellis import Harness, Hooks, ReAct, Runtime, middleware, sandbox, tool
 from trellis.contracts import RunEventType, RunStatus
 from trellis.harness import budget
 from trellis.harness import sandbox as sandbox_module
@@ -242,6 +243,25 @@ async def test_a_flagged_figure_the_second_answer_changes_is_the_runs(
     assert done.answer == MARKDOWN
 
 
+async def test_a_figure_the_second_answer_corrects_beside_the_flagged_one_is_the_runs(
+    harness: Harness, boxes: FakeSandboxes
+) -> None:
+    """The flagged total is stated again unchanged, but the second answer corrects another
+    figure the check did not flag (a margin a tool returned, for the wrong SKU): the answers
+    do not agree on every figure, so the second, corrected, is the run's."""
+    wrong = MARKDOWN.replace("£980.15", "£402.65")  # SKU-00077's margin, backed but wrong here
+    turns: list[Any] = [("priced", {"floor": 400}), wrong, MARKDOWN]
+    model = ScriptedChatModel(turns=turns)
+    agent = harness.wrap(
+        ReAct(model=model, tools=[priced], system_prompt="You list the catalogue."),
+        id="figures-corrected",
+    )
+    done = await agent.run("list the SKUs priced £400 or more", user="ada")
+    assert done.status is RunStatus.SUCCESS and len(model.seen) == 3
+    assert "4148.50" in told(model, 2) and "402.65" not in told(model, 2)
+    assert done.answer == MARKDOWN
+
+
 def test_an_answer_after_the_checks_is_settled_is_the_models_own() -> None:
     """Once the check settled what it sent back (agreed, replaced, or left on a reply of
     neither), a later answer of the run is the model's own: nothing to compare it with."""
@@ -253,3 +273,89 @@ def test_an_answer_after_the_checks_is_settled_is_the_models_own() -> None:
     reply: Any = object()
     assert middleware._agreed(runtime, reply, "In all £1,234.") is reply  # type: ignore[arg-type]
     assert runtime.figures_sent_back is None
+
+
+#: What the model gives where the provider refused it (Anthropic's ``stop_reason="refusal"``):
+#: the text it streamed before, and a refusal block in its content.
+REFUSED: Final = AIMessage(
+    content="I'm confident in the arithmetic. I need to correct",
+    response_metadata={
+        "model_provider": "anthropic",
+        "stop_reason": "refusal",
+        "stop_details": {"type": "refusal", "category": "reasoning_extraction"},
+    },
+)
+
+
+@pytest.mark.parametrize("framework", ["react", "create_agent"])
+async def test_a_refusal_after_the_answer_was_sent_back_leaves_the_first_answer(
+    harness: Harness, boxes: FakeSandboxes, framework: str
+) -> None:
+    """The model computes the figures it was told have no source, then the provider refuses
+    its next answer: the run's answer is the first, said so (a ``refused`` warning). Deep
+    Agents (``ReAct`` is built on it) raises the refusal (``ModelRefusalError``, its
+    ``ModelRefusalMiddleware``): the run ended ERROR with no answer (deepagents cxC advscen-01
+    turn 4). A ``create_agent`` graph returns it as the reply, a refusal block beside the
+    fragment streamed before: that fragment was the run's answer."""
+    first = "East would need about £188,000 to match, and 1.0355 times its margin."
+    turns: list[Any] = [
+        ("sales", {"region": "all"}),
+        first,
+        ("execute", {"command": "python3 -c 'print(157733.89 + 216700)'"}),
+        REFUSED,
+    ]
+    model = ScriptedChatModel(turns=turns)
+    if framework == "react":
+        target: Any = ReAct(model=model, tools=[sales], system_prompt="You analyse sales.")
+    else:
+        from langchain.agents import create_agent
+
+        target = create_agent(
+            model=model,
+            tools=await native_tools(harness, sales, framework="langgraph"),
+            system_prompt="You analyse sales.",
+            middleware=middleware(),
+        )
+    agent = harness.wrap(target, id=f"figures-refused-{framework}")
+    events = [e async for e in agent.stream("what would east need?", user="ada")]
+    done = events[-1]
+    assert done.outcome is not None and done.outcome.value == "success", done
+    assert done.data["result"] == first and len(model.seen) == 4
+    assert FIGURES.partition("{")[0] in told(model, 2)
+    assert warned(events).count("refused") == 1
+
+
+async def test_a_refusal_of_the_re_ask_itself_leaves_the_first_answer(
+    harness: Harness, boxes: FakeSandboxes
+) -> None:
+    """The provider refuses the reply to the re-ask itself: the first answer is the run's."""
+    first = "East would need about £188,000."
+    model = ScriptedChatModel(turns=[("sales", {"region": "all"}), first, REFUSED])
+    agent = harness.wrap(
+        ReAct(model=model, tools=[sales], system_prompt="You analyse sales."),
+        id="figures-refused-re-ask",
+    )
+    events = [e async for e in agent.stream("what would east need?", user="ada")]
+    done = events[-1]
+    assert done.outcome is not None and done.outcome.value == "success", done
+    assert done.data["result"] == first and len(model.seen) == 3
+    assert warned(events).count("refused") == 1
+
+
+async def test_a_refusal_with_no_answer_sent_back_ends_the_run_as_the_provider_refused_it(
+    harness: Harness,
+) -> None:
+    """A refusal while the run holds no answer sent back for its figures has no first answer
+    to fall back on: it ends the run as the provider refused it (``ModelRefusalError``), with no
+    answer and no ``refused`` warning."""
+    model = ScriptedChatModel(turns=[REFUSED])
+    agent = harness.wrap(
+        ReAct(model=model, tools=[sales], system_prompt="You analyse sales."),
+        id="refused-first",
+    )
+    events = [e async for e in agent.stream("what would east need?", user="ada")]
+    done = events[-1]
+    assert done.outcome is not None and done.outcome.value == "error", done
+    assert done.error is not None and done.error.code == "ModelRefusalError", done.error
+    assert "result" not in done.data and len(model.seen) == 1
+    assert warned(events) == []
