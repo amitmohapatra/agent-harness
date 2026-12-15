@@ -76,7 +76,7 @@ from trellis.contracts import (
 )
 from trellis.harness import pipeline
 from trellis.harness.agent import Throttled
-from trellis.harness.agui.activity import Activity
+from trellis.harness.agui.activity import Activity, view_of
 from trellis.harness.agui.events import (
     AGUIEvent,
     AGUIEventType,
@@ -538,10 +538,9 @@ class _Surface:
                 number = number_of(entry.event)  # as the replica that served it numbered it
                 if number <= after:
                     continue
-                if translated is not None:
-                    yield encode(translated, number)
-                if grouped is not None:
-                    yield encode(grouped, number)
+                for said in (translated, view_of(entry.event), grouped):
+                    if said is not None:
+                        yield encode(said, number)
 
         return read()
 
@@ -599,6 +598,9 @@ class _Stream:
         if translated is not None:
             self.ended = self.ended or event.type is RunEventType.RUN_FINISHED
             self.buffer.publish(translated, number)
+        viewed = view_of(shown)
+        if viewed is not None:
+            self.buffer.publish(viewed, number)
         grouped = self.activity.seen(shown)
         if grouped is not None:
             self.buffer.publish(grouped, number)

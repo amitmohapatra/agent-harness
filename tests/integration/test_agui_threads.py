@@ -6,6 +6,7 @@ file a scheduled run keeps is announced there, and its link gives it to the run'
 from __future__ import annotations
 
 import asyncio
+import json
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterator
 from pathlib import Path
@@ -444,3 +445,44 @@ async def test_a_file_a_scheduled_run_keeps_is_announced_on_its_thread_and_given
                 assert theirs.status_code == 404, theirs.text
     finally:
         await runs.aclose()
+
+
+async def test_a_view_a_run_shows_is_an_activity_on_its_thread_from_the_log_and_live(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A view (the ``render`` event) reaches the thread stream as its ``ACTIVITY_SNAPSHOT``
+    too, keyed by the view's id — a turn of the chat's own (a background task's outcome) that
+    shows that view again replaces it — read from agent-runs' log or followed live."""
+    from trellis.contracts import RunEventType, RunRecord, RunStatus
+
+    async with Harness(config=Settings()) as h:
+
+        async def shows(input: str, agent: Runtime) -> str:
+            agent.events.custom("render", view={"view_id": "v1", "component": "kpi"})
+            return "shown"
+
+        agent = h.wrap(shows, id="shows")
+        logged = [e async for e in agent.stream("hi", user="u1")]
+
+        class Log:
+            async def stream_events(self, run_id: str, *, after: int, tenant: str) -> Any:
+                for n, event in enumerate(logged):
+                    yield type("Entry", (), {"position": n, "event": event})()
+
+        async def live(run_id: str, *, tenant: str) -> Any:
+            for event in logged:
+                yield event
+
+        threads = Threads(agent)
+        record = RunRecord(run_id="r1", tenant_id="t", agent_id="shows", status=RunStatus.SUCCESS)
+        for log, status in ((Log(), RunStatus.SUCCESS), (None, RunStatus.RUNNING)):
+            monkeypatch.setattr(threads_module, "event_log", lambda store, log=log: log)
+            monkeypatch.setattr(agent, "events", live)
+            ran = record.model_copy(update={"status": status})
+            chunks = [c async for c in threads._run(ran, -1)]
+            said = [json.loads(c.split("data: ", 1)[1]) for c in chunks]
+            kinds = [e["type"] for e in said]
+            at = kinds.index("ACTIVITY_SNAPSHOT")
+            assert said[at - 1]["name"] == "render" and said[at]["messageId"] == "v1"
+            assert said[at]["content"]["component"] == "kpi"
+        assert RunEventType.CUSTOM in {e.type for e in logged}

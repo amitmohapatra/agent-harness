@@ -398,3 +398,50 @@ async def test_a_template_that_is_not_json_or_a_skill_gone_is_said(
     model = PlannedChat([])
     await chat(harness.wrap(ReAct("x", model, skills=src), id="gone"))
     assert "show" not in offered(model)
+
+
+def activities(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [e for e in events if e["type"] == "ACTIVITY_SNAPSHOT" and e["activityType"] == "view"]
+
+
+async def test_a_view_is_an_activity_its_id_names_a_later_view_of_that_id_replaces(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """A view is sent as AG-UI's own addressable activity as well as the ``render`` event: an
+    ``ACTIVITY_SNAPSHOT`` whose ``messageId`` is the view's id, ``replace`` set — so a later
+    view of that id (a later step, a later turn) replaces it on screen."""
+    folder = skill_folder(tmp_path)
+    fixed = {"view_id": "regions", "component": "region-table",
+             "bind": {"rows": {"ref": "r2", "table": "regions", "limit": 1}}}  # fmt: skip
+    (folder / "sales-report" / "views" / "fixed.json").write_text(json.dumps(fixed))
+    template = "sales-report/views/fixed.json"
+    plan = [("show", {"template": template, "results": ["r2"]}),
+            ("show", {"template": template, "results": ["r2", "r1"]})]  # fmt: skip
+    src = skills.directory(folder)
+    agent = harness.wrap(ReAct("You report.", PlannedChat(plan), skills=src), id="reports")
+    events = await chat(agent)
+    first, second = activities(events)
+    assert first["messageId"] == second["messageId"] == "regions"
+    assert first["replace"] is True and first["content"] == rendered(events)[0]
+    assert first["content"]["data"]["rows"]["rows"] == [["EU", 3600]]
+    kinds = [e["type"] for e in events]
+    shown_at = kinds.index("CUSTOM", kinds.index("TOOL_CALL_START"))
+    assert kinds[shown_at + 1] == "ACTIVITY_SNAPSHOT"  # right after its render event
+    later = activities(await chat(agent))
+    assert [a["messageId"] for a in later] == ["regions", "regions"]
+
+
+async def test_only_a_render_with_a_view_is_an_activity() -> None:
+    from trellis.contracts import AgentExecutionContext, RunEvent, RunEventType
+    from trellis.harness.agui.activity import view_of
+
+    context = AgentExecutionContext.create(tenant_id="t", agent_id="a", agent_run_id="run_1")
+
+    def custom(**data: Any) -> RunEvent:
+        return RunEvent.of(context, RunEventType.CUSTOM, 0, data=data)
+
+    assert view_of(custom(name="render", view={"view_id": "v1", "component": "x"})) is not None
+    assert view_of(custom(name="render", view="v1")) is None
+    assert view_of(custom(name="render", view={"component": "x"})) is None
+    assert view_of(custom(name="file", file="a.csv")) is None
+    assert view_of(RunEvent.of(context, RunEventType.RUN_STARTED, 0)) is None
