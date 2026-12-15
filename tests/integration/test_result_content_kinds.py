@@ -260,6 +260,21 @@ async def test_every_kind_of_value_reaches_the_screen_exactly(screen: Any, count
         assert json.dumps(rows[300])[1:-1] not in seen.said
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="F-E: a result past query.STREAM_CHARS (64 MiB) is streamed, and its pages serve "
+    "values as typed, not as the JSON held them: true as 'true', a nested value as its JSON "
+    "text, '' as null, '+15' as 15, an integer past 64 bits as text",
+)
+async def test_a_streamed_result_reaches_the_screen_exactly(
+    screen: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The streamed reader's limit lowered (``query.STREAM_CHARS``): every kind as before."""
+    monkeypatch.setattr(query, "STREAM_CHARS", 50_000)
+    rows = rows_of(600)
+    await assert_exact(await screen(json.dumps(rows)), "result", rows)
+
+
 async def test_a_column_of_thousands_of_urls_pages_every_row_exactly(screen: Any) -> None:
     rows = [{"id": n, "url": f"https://x.example/{n}?a=1&b=%20#f", "code": f"{n:05d}"}
             for n in range(3000)]  # fmt: skip

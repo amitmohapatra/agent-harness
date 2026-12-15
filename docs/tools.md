@@ -416,6 +416,17 @@ page's, or one past any table, is a `views.BadPage`). Neither takes SQL: names a
 first, and anything unknown is a `views.BadPage` naming it. A kept result is read back by its
 content name (`results.ref_of(path)`, `results.stored(runtime, ref)`).
 
+A cell longer than 100,000 characters (`query.CELL_CHARS`: a base64 file, a long document; a
+nested value counted as its JSON) is served on a page, in a view's binding and in a data
+reference's rows alike as a reference to it, `{"trellis/cell": {"id", "chars", "prefix",
+"json"}}` (its first 200 characters, and whether it is JSON rather than text): the expand route
+(`GET .../results/{id}`, `offset` and `limit`) serves that cell whole, a part at a time, so a
+page or a view of a few such cells stays within what is sent at once. Shorter cells are served
+as they are. Every value is served as the result holds it (the same JSON type and characters:
+URLs, ids past 2^53, `"007"`, `-0.0`, control characters; `tests/integration/
+test_result_content_kinds.py`), but for a result past 64 MiB, which is streamed: its pages
+serve values as typed (a strict xfail there names it).
+
 A kept result of 80,000 characters or more is stored by reference as the run saves
 (`Journal.save`): its text zstd-compressed, in parts of at most 50 MiB (agent-runs'
 `MAX_ARTIFACT_BYTES`), each an artifact of the run store (GCS or disk, as agent-runs is set up);
@@ -512,6 +523,20 @@ keeps no journal, so the record is the file's own.
   whose record is left is listed as deleted, and reading it says so and how it was made.
 - The note gives the run's start time, so an answer dates this run's results against the
   file's. A function target (its code is offered no reader) is told nothing.
+
+### A result that is no text: images, audio, files
+
+What a tool returns that is no text is kept as what it is, never flattened into a table and
+never read by the model as its bytes. An MCP result's image, audio or embedded resource (text
+or blob) is kept as a file for the run's user (`Runtime.save_file`: the `file` event and the
+files route serve it, byte for byte), a resource link stays its URI, and the result the model
+reads says each first, a line under `trellis/content` (`image image/png, 70 bytes: kept for the
+user as the file <name>`, `resource_link <uri>`), then its data: the structured content, or the
+text read as the JSON it holds, whose tables are as they would be without the block
+(`tests/integration/test_result_content_kinds_mcp.py`). A result of text or structured content
+alone is as it was. An OpenAPI operation's body is its JSON for a JSON media type, its text for
+a text one (CSV, XML, NDJSON, plain text: the reader finds its rows), and a file kept for the
+user, named the same way, for any other (a PDF, an image, octets).
 
 ## Values that change: freshness
 
