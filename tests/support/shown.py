@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from trellis.harness.tools import query
+from trellis.harness.tools import query, results
 from trellis.harness.views import BadPage, Outline, TablePage
 
 OPS = {
@@ -32,7 +32,7 @@ class Stored:
         self.run_id, self.results = run_id, results
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(query, "stored", self.stored, raising=False)
+        monkeypatch.setattr(results, "stored", self.stored)
         monkeypatch.setattr(query, "outline_of", outline_of, raising=False)
         monkeypatch.setattr(query, "page_of", page_of, raising=False)
 

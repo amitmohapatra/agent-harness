@@ -66,6 +66,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import logging
 import time
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
@@ -74,10 +75,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final
 
+import zstandard
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from trellis.contracts import (
     ArtifactRef,
+    ErrorCategory,
     HarnessError,
     Interrupt,
     InterruptDecision,
@@ -89,10 +92,23 @@ from trellis.contracts import (
 from trellis.harness.bounded import LRU
 from trellis.harness.events import preview
 from trellis.runs import NotFoundError
-from trellis.runs.payloads import SEGMENTS, PayloadRef, adecode, aencode
+from trellis.runs.payloads import SEGMENTS, ZSTD_LEVEL, PayloadRef, adecode, aencode
 
 if TYPE_CHECKING:
     from trellis.harness.runs import RunArtifacts
+
+log = logging.getLogger(__name__)
+
+#: The shortest large result the journal keeps by reference (:meth:`Journal.save`), not
+#: whole: what the model reads whole (``tools.results.MAX_CHARS``; a shorter one kept as a
+#: table, ``results.tabled``, stays in the journal as before).
+STORED_CHARS: Final = 80_000
+#: The most bytes one part of a stored result is: the run store's most a single artifact
+#: holds (agent-runs ``MAX_ARTIFACT_BYTES``, ``src/agent_runs/config/constants.py``: 50 MiB;
+#: its client does not say it).
+PART_BYTES: Final = 50 * 1024 * 1024
+#: What a stored result's part is: a piece of its text compressed with zstd.
+PART_MEDIA_TYPE: Final = "application/zstd"
 
 #: Segments a checkpoint lists before a save writes the whole journal as one again: a resume
 #: reads at most this many, in one request. Measured on a 50-step run of 1.5 MiB: 16 resumes
@@ -341,6 +357,76 @@ class ResultRef(BaseModel):
     tool: str | None = None
     #: when its tool returned it (``Runtime.kept_at``): what a later turn's query cites
     fetched_at: datetime | None = None
+    #: a result stored as the run saves (:func:`stored_result`): its content name (the end of
+    #: its path), its length in characters, and its text's parts in order (zstd, each an
+    #: artifact; ``artifact`` is the first) — none for one stored whole, as a run ends
+    ref: str | None = None
+    size: int | None = None
+    parts: list[ArtifactRef] = Field(default_factory=list)
+
+
+class ResultPartError(HarnessError):
+    """A stored result's part the run store does not have, or that does not read back as
+    the text it stored (:func:`stored_text`): the message names the result and the part."""
+
+    code = "RESULT_PART"
+    category = ErrorCategory.DEPENDENCY
+    retryable = False
+
+
+async def stored_result(
+    artifacts: RunArtifacts,
+    run_id: str,
+    path: str,
+    text: str,
+    *,
+    worker_id: str | None,
+    tenant: str,
+) -> ResultRef:
+    """``text``, the large result kept at ``path``, stored as artifacts of the run: zstd
+    (with its checksum), in parts of at most :data:`PART_BYTES`."""
+    compressor = zstandard.ZstdCompressor(level=ZSTD_LEVEL, write_checksum=True)
+    data = await asyncio.to_thread(compressor.compress, text.encode())
+    parts = [
+        await artifacts.upload(
+            run_id,
+            data[start : start + PART_BYTES],
+            mime_type=PART_MEDIA_TYPE,
+            worker_id=worker_id,
+            tenant=tenant,
+        )
+        for start in range(0, len(data), PART_BYTES)
+    ]
+    return ResultRef(
+        run_id=run_id, artifact=parts[0], ref=path.rsplit("/", 1)[1], size=len(text), parts=parts
+    )
+
+
+async def stored_text(artifacts: RunArtifacts, ref: ResultRef, *, tenant: str) -> str | None:
+    """The text ``ref`` names, read from the run store: its parts joined (:func:`stored_result`),
+    or its one artifact (a result stored whole as its run ended); ``None`` when that artifact
+    is gone. A part missing or not as stored is a :class:`ResultPartError`."""
+    if not ref.parts:
+        data = await artifacts.download(ref.artifact.artifact_id, tenant=tenant)
+        return None if data is None else data.decode()
+    read = []
+    for n, part in enumerate(ref.parts, start=1):
+        data = await artifacts.download(part.artifact_id, tenant=tenant)
+        if data is None:
+            raise ResultPartError(
+                f"the result {ref.ref} is missing its part {n} ({part.artifact_id})"
+            )
+        algorithm, _, digest = (part.checksum or "").partition(":")
+        if algorithm == "sha256" and hashlib.sha256(data).hexdigest() != digest:
+            raise ResultPartError(
+                f"the result {ref.ref} has its part {n} corrupt ({part.artifact_id})"
+            )
+        read.append(data)
+    try:
+        whole = await asyncio.to_thread(zstandard.ZstdDecompressor().decompress, b"".join(read))
+        return whole.decode()
+    except (zstandard.ZstdError, UnicodeDecodeError) as exc:
+        raise ResultPartError(f"the result {ref.ref} reads back corrupt: {exc}") from exc
 
 
 class SessionNote(BaseModel):
@@ -544,6 +630,10 @@ class Journal(BaseModel):
     #: next turn reads them on any server. A text is read when a reader reads it
     #: (``tools.query.load``), and as a Kimi Code turn starts (``acp.Attempt._turn``)
     result_refs: dict[str, ResultRef] = Field(default_factory=dict)
+    #: the run's own results of :data:`STORED_CHARS` or more, by path, stored by reference as
+    #: the run saves (:meth:`save`): a saved journal holds these, never their text — read back
+    #: on any worker when a reader reads one (``tools.query.load``)
+    stored: dict[str, ResultRef] = Field(default_factory=dict)
     #: the files the run kept for its user (``Runtime.save_file``): name, size, media type and
     #: what made each — their bytes are in the file store
     files: list[dict[str, Any]] = Field(default_factory=list)
@@ -608,7 +698,11 @@ class Journal(BaseModel):
         return journal
 
     def dump(self) -> dict[str, Any]:
-        return self.model_dump(mode="json", exclude_none=True)
+        """The journal as it is saved: a result stored by reference (:attr:`stored`) not
+        whole."""
+        dumped = self.model_dump(mode="json", exclude_none=True, exclude={"results"})
+        dumped["results"] = {p: t for p, t in self.results.items() if p not in self.stored}
+        return dumped
 
     def asked_again(self, key: str | None) -> None:
         """A person was asked about the call ``key`` (``None``: a call that is none of
@@ -631,6 +725,7 @@ class Journal(BaseModel):
             repeats=sorted(past | set(self.repeats)),
             spent=dict(self.spent),
             results=dict(self.results),
+            stored=dict(self.stored),
         )
 
     async def save(
@@ -640,6 +735,7 @@ class Journal(BaseModel):
         (named by ``worker_id``, as the store fences a worker's writes): the save to send
         (and then :meth:`saved`), or ``None`` when nothing changed. O(what the step added)
         sent, the journal compared in memory."""
+        await self.store_results(artifacts, run_id, worker_id=worker_id, tenant=tenant)
         dumped = self.dump()
         node = delta(self._saved, dumped)
         if node is None and self._segments:
@@ -655,6 +751,28 @@ class Journal(BaseModel):
             segments=segments,
             dumped=dumped,
         )
+
+    async def store_results(
+        self, artifacts: RunArtifacts, run_id: str, *, worker_id: str | None, tenant: str
+    ) -> None:
+        """Each result of :data:`STORED_CHARS` or more not stored yet, stored by reference
+        (:attr:`stored`); one the store does not take stays in the journal whole, as before,
+        and the log says so."""
+        for path, text in list(self.results.items()):
+            if path in self.stored or len(text) < STORED_CHARS:
+                continue
+            try:
+                self.stored[path] = await stored_result(
+                    artifacts, run_id, path, text, worker_id=worker_id, tenant=tenant
+                )
+            except Exception as exc:
+                log.warning(
+                    "run %s: the result %s is kept in the journal whole, not by reference: %s: %s",
+                    run_id,
+                    path.rsplit("/", 1)[1],
+                    type(exc).__name__,
+                    exc,
+                )
 
     def spends_alone(self) -> bool:
         """Whether a spending save (:meth:`save_spending`) has segments to add to: a save

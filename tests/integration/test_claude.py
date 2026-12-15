@@ -1669,6 +1669,38 @@ async def _team_rows(args: dict[str, Any]) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": text}]}
 
 
+@sdk_tool("band", "Rows Claude Code saves itself", {})
+async def _team_band(args: dict[str, Any]) -> dict[str, Any]:
+    return {"content": [{"type": "text", "text": TEAM_ROWS[:60_000]}]}
+
+
+async def test_a_team_servers_result_past_claudes_own_limit_is_kept_as_it_is(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """A team MCP server's result past Claude Code's own limit (``CLAUDE_RESULT_CHARS``: it
+    saves it to a file of its session) but within ``results.MAX_CHARS`` is kept in the run,
+    and the hook replaces nothing: the model reads what Claude Code gives it."""
+    from trellis.harness.adapters.claude import CLAUDE_RESULT_CHARS
+
+    band = TEAM_ROWS[:60_000]
+    assert CLAUDE_RESULT_CHARS < len(band) < results.MAX_CHARS
+    kept: list[str] = []
+
+    class Kept(Hooks):
+        async def on_run_end(self, run: Any, result: Any) -> None:
+            kept.extend(run.replay.journal.results.values())
+
+    erp = create_sdk_mcp_server("erp", tools=[_team_band])
+    script = [{"tool": "band", "server": "erp", "args": {}}, {"text": "READ:{last}"}]
+    target = options(tmp_path, script, mcp_servers={"erp": erp})
+    agent = declaring(harness, **{"mcp__erp__band": "read"}).wrap(
+        target, id="team-band", hooks=[Kept()]
+    )
+    done = await agent.run("go", user="u1")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert done.answer == f"READ:{band}" and kept == [band]
+
+
 @pytest.mark.parametrize("large", [True, False])
 async def test_a_team_servers_large_result_is_kept_and_the_model_reads_the_stub(
     harness: Harness, tmp_path: Path, large: bool
