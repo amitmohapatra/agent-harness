@@ -63,6 +63,7 @@ import io
 import itertools
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -2705,6 +2706,8 @@ def page_of(
     descending)``, then in the table's order), or grouped by ``group`` with ``sums`` — at most
     ``limit`` (and :data:`ROWS`) from ``cursor`` (the last page's ``next``). No SQL is taken:
     it is built here, every name checked against the table's first (``views.BadPage``)."""
+    if sums and not group:
+        raise views.BadPage("a sum is of each group: name the columns to group by (group)")
     asked = _asked(table, columns, where, search, sort, group, sums)
     offset = _offset(cursor, asked)
     with ENGINE.opened() as db:
@@ -2783,6 +2786,7 @@ def _conditions(
         if op == "contains":
             conditions.append(f"contains(lower(CAST({_name(name)} AS VARCHAR)), lower(?))")
         elif op in OPS:
+            _comparable(name, types[name], value)
             conditions.append(f"{_name(name)} {OPS[op]} TRY_CAST(? AS {types[name]})")
         else:
             raise views.BadPage(f"no operator {op!r}: they are {', '.join(OPS)}, contains")
@@ -2793,6 +2797,20 @@ def _conditions(
         conditions.append(f"({said or 'false'})")
         params += [search] * len(texts)
     return conditions, params
+
+
+#: The column types a value compared with must be a number for.
+NUMBERS: Final = ("BIGINT", "DOUBLE", "DECIMAL")
+
+
+def _comparable(name: str, kind: str, value: str) -> None:
+    """``views.BadPage`` for a value that is no number compared with a number column, which
+    would match nothing, unsaid."""
+    if kind.startswith(NUMBERS):
+        try:
+            float(value)
+        except ValueError:
+            raise views.BadPage(f"the column {name!r} holds numbers: {value!r} is none") from None
 
 
 def _asked(*asked: Any) -> str:
@@ -2848,7 +2866,7 @@ def _as_returned(
         return [[_plain(v) for v in row[:-1]] for row in rows]
     names, values = held
     at = [names.index(c) for c in columns]
-    return [[values[row[-1]][n] for n in at] for row in rows]
+    return [[_plain(values[row[-1]][n]) for n in at] for row in rows]
 
 
 def _held_values(text: str, table: str) -> tuple[list[str], list[list[Any]]] | None:
@@ -2864,5 +2882,13 @@ def _held_values(text: str, table: str) -> tuple[list[str], list[list[Any]]] | N
 
 
 def _plain(value: Any) -> Any:
-    """A cell as JSON holds it: a decimal as a number."""
-    return float(value) if isinstance(value, Decimal) else value
+    """A cell as strict JSON holds it: a decimal as a number; a number JSON has no value for
+    (NaN, an infinity) as the text a JSON parser that reads one writes it with (``NaN``,
+    ``Infinity``), not missing; inside an object or an array too."""
+    if isinstance(value, Decimal):
+        value = float(value)
+    if isinstance(value, float) and not math.isfinite(value):
+        return "NaN" if math.isnan(value) else ("Infinity" if value > 0 else "-Infinity")
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    return [_plain(v) for v in value] if isinstance(value, list) else value
