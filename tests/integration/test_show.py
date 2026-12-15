@@ -273,3 +273,15 @@ async def test_a_request_is_unchanged_where_show_is_not_offered(tmp_path: Path) 
             await h.wrap(ReAct("You report.", model), id="same").run("hi", user="u1")
             sent.append(model.requests[0])
     assert sent[0] == sent[1]
+
+
+def test_a_render_event_reaches_an_a2a_caller_as_data() -> None:
+    from trellis.contracts import AgentExecutionContext, RunEvent, RunEventType
+    from trellis.harness.a2a.translate import update_for, values
+
+    context = AgentExecutionContext.create(tenant_id="t", agent_id="a", agent_run_id="run_1")
+    view = {"view_id": "view_1", "component": "kpi-card", "data": {"value": {"total": 2}}}
+    event = RunEvent.of(context, RunEventType.CUSTOM, 0, data={"name": "render", "view": view})
+    update = update_for(event)
+    assert update is not None
+    assert values(update.parts) == [{"event": "CUSTOM", "name": "render", "view": view}]
