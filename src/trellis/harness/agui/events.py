@@ -216,9 +216,12 @@ class Resume(_Wire):
 
 class CallInput(_Wire):
     """The body of an event on what a tool call put on the screen (``POST {path}/runs/{run}/
-    calls/{call}/actions/{tool}``): the arguments the front end calls the tool with."""
+    calls/{call}/actions/{tool}``): the arguments the front end calls the tool with, and the
+    click's own run id (``runId``, as ``RunAgentInput``'s: a click sent again with it runs
+    once)."""
 
     args: dict[str, Any] = Field(default_factory=dict)
+    run_id: str | None = None
 
 
 class FrontendTool(_Wire):

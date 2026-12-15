@@ -53,6 +53,7 @@ import asyncio
 import contextlib
 import dataclasses
 import inspect
+import json
 import logging
 import math
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
@@ -94,7 +95,9 @@ from trellis.harness.agui.hub import Hub, RunBuffer, number_of
 from trellis.harness.agui.sse import MEDIA_TYPE, encode
 from trellis.harness.agui.threads import Threads, _reply
 from trellis.harness.agui.translate import translate
+from trellis.harness.bounded import LRU
 from trellis.harness.conversation import Mode
+from trellis.harness.events import DECISION, NOTICE
 from trellis.harness.files import StoredFile, scope
 from trellis.harness.frontend import FRONTEND_TOOL, Frontend
 from trellis.harness.history import from_client
@@ -243,6 +246,9 @@ class _Surface:
         #: the client run ids being started now: taken before the first await, so a client's
         #: retry racing its first try is refused rather than started a second time
         self._starting: set[str] = set()
+        #: the calls route's latest click of each (run, call, tool, arguments) sent with no
+        #: ``runId``: the run it started, once it has one (:meth:`_double_click`)
+        self._clicks: LRU[tuple[str, ...], asyncio.Future[str]] = LRU()
 
     async def user(self, request: Request) -> str:
         """The caller: ``identity(request)``, else the trusted header (``401`` without one)."""
@@ -269,11 +275,7 @@ class _Surface:
             answer = await self._tool_answer(body, result, user, tenant)
             return await self._resume(body, answer, user, tenant)
         stale = HTTPException(422, "runId must be a new identifier (letters, digits, -_.:)")
-        if body.run_id and (
-            safe_id(body.run_id) != body.run_id
-            or self.hub.get(body.run_id)
-            or body.run_id in self._starting
-        ):
+        if body.run_id and self._taken(body.run_id):
             raise stale
         try:
             mode = Mode(body.forwarded.mode)
@@ -535,17 +537,84 @@ class _Surface:
         if found is None:
             raise HTTPException(404, f"no call {call_id} of run {run_id} put rows on the screen")
         asked = {"name": tool, "tool": tool, "args": body.args}
-        return await self._acted(record, asked, actions.said(tool, call_id, tool, body.args))
+        payload = actions.said(tool, call_id, tool, body.args)
+        if body.run_id:  # the click's own id, as ``/run`` takes one
+            return await self._clicked(record, asked, payload, body.run_id)
+        key = (record.tenant_id, run_id, call_id, tool, json.dumps(body.args, sort_keys=True))
+        earlier, mine = self._clicks.get(key), asyncio.get_running_loop().create_future()
+        self._clicks[key] = mine  # before the first await: a click racing it finds this one
+        try:
+            if earlier is not None and (held := await self._double_click(earlier)):
+                raise HTTPException(409, f"{tool}: the same call is under way in run {held}")
+            buffer, turn = await self._acted(record, asked, payload)
+        except BaseException:
+            if self._clicks.get(key) is mine:  # none of it ran: the earlier click stays latest
+                self._clicks.discard(key)
+                if earlier is not None:
+                    self._clicks[key] = earlier
+            mine.set_result("")  # no run: a click waiting on this one runs
+            raise
+        mine.set_result(turn)
+        return buffer, -1
+
+    def _taken(self, run_id: str) -> bool:
+        """Whether a client's ``runId`` names no new run: not an identifier, or one this
+        surface serves or is starting."""
+        return (
+            safe_id(run_id) != run_id
+            or self.hub.get(run_id) is not None
+            or run_id in self._starting
+        )
+
+    async def _clicked(
+        self, record: RunRecord, asked: dict[str, Any], payload: str, run_id: str
+    ) -> tuple[RunBuffer, int]:
+        """A click sent with its own ``runId``: started once — ``422``, as ``/run``'s, for one
+        that names a run already (sent again, or twice at once)."""
+        stale = HTTPException(422, "runId must be a new identifier (letters, digits, -_.:)")
+        if self._taken(run_id):
+            raise stale
+        self._starting.add(run_id)
+        try:
+            if await self.agent.harness.runs.get(run_id, tenant=record.tenant_id) is not None:
+                raise stale
+            buffer, _ = await self._acted(record, asked, payload, run_id=run_id)
+        finally:
+            self._starting.discard(run_id)
+        return buffer, -1
+
+    async def _double_click(self, earlier: asyncio.Future[str]) -> str | None:
+        """The run of the same click sent before with no ``runId`` (``earlier``), when it is a
+        call that is no read — decided so at the one decision point (its ``decision`` or
+        ``tool_notice`` event's risk, or its pause for an approval) — still running or waiting
+        for its approval; ``None`` when it is a read, ended, or never started."""
+        run_id = await asyncio.shield(earlier)  # a caller that goes leaves it to the others
+        buffer = self.hub.get(run_id)
+        if buffer is None:  # it started no run (``""``), or this surface no longer holds it
+            return None
+        risk = None
+        async for _, event in buffer.read(-1):
+            if event.name in (DECISION, NOTICE):
+                risk = event.value.get("side_effects", risk)
+            if risk is not None and (risk == "read" or not buffer.finished):
+                return None if risk == "read" else run_id  # a read; else no read, running
+        ended = buffer.events[-1][1].outcome  # its last attempt's end: a pause, or its end
+        return run_id if getattr(ended, "type", None) is OutcomeType.INTERRUPT else None
 
     async def _acted(
-        self, record: RunRecord, asked: dict[str, Any], payload: str
-    ) -> tuple[RunBuffer, int]:
+        self, record: RunRecord, asked: dict[str, Any], payload: str, run_id: str | None = None
+    ) -> tuple[RunBuffer, str]:
         """The action ``asked`` made by a turn of ``record``'s conversation (``tools.actions.
-        turn``), its input ``payload``: the turn's events."""
+        turn``), its input ``payload``: the turn's events, and its run."""
         agent, who = self.agent, RunIdentity.of(record)
         app = dataclasses.replace(Frontend.of(record.metadata) or Frontend(), action=asked)
         turn = await agent._opened(
-            payload, user=who.user, thread=record.thread_id, tenant=record.tenant_id, app=app
+            payload,
+            user=who.user,
+            thread=record.thread_id,
+            tenant=record.tenant_id,
+            run_id=run_id,
+            app=app,
         )
         buffer = self.hub.open(turn.run_id, who.user)
         assert record.thread_id is not None  # a run this surface started has its thread
@@ -555,7 +624,7 @@ class _Surface:
             turn.run_id,
             lambda listen: pipeline.attempt(agent, turn, payload, listener=listen),
         )
-        return buffer, -1
+        return buffer, turn.run_id
 
     async def logged(self, run_id: str, user: str, after: int) -> AsyncIterator[str]:
         """A run this process did not serve, from agent-runs' event log: its events numbered
