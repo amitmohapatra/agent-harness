@@ -385,13 +385,13 @@ a top-N and a group over 10,000 SKUs).
 
 ### A nested result's tables, outline and pages
 
-A kept JSON result is every table it holds, found from its structure (`tools.query.json_parts`)
-and read by DuckDB (`->>` over the result read once as JSON), each typed as before:
+A kept JSON result is every table it holds, found from its structure (`tools.query.json_parts`),
+each typed as before:
 
 | Shape | Its table |
 |---|---|
 | an array of objects, at any depth | a row an object, a column a key any of them has |
-| an object keyed by id (`{"878285": {...}}`: values objects alike, or every key a number) | a row a value, its key the column `key` |
+| an object keyed by id (`{"878285": {...}}`: every key a number, one entry too; or values objects alike; or 20 objects or more, whatever their keys: `query.MAP_ENTRIES`) | a row a value, its key the column `key` |
 | an array of objects inside rows | a child table: its parent's row number (from 1) or `key` in the column `parent` |
 | an array of arrays | its first row the columns when it is all text and a later one is not, else `c1`…`cn` |
 | an object of equally long arrays (column-wise) | a row an index |
@@ -400,8 +400,10 @@ and read by DuckDB (`->>` over the result read once as JSON), each typed as befo
 The result's own table (`result`) is the first array of objects at the shallowest depth, and
 the other arrays at that depth keep the names they always had (`result_<key>`); every other
 table is `result_<key>` by its last key, or by its dotted path where that key is taken
-(`result_data_x_refunds`). An array of values, `[]`, `{}`, `null` and an empty text hold no
-table, as before.
+(`result_data_x_refunds`); a dotted path that is another table's too (a key `a.b`) takes the
+next free `_2`. An array of values, an array of empty arrays, `[]`, `{}`, `null` and an empty
+text hold no table, as before. `query.table_names(text)` names every table, those an outline
+left out for its budget too.
 
 `query.outline_of(ref, text)` is what a stored result holds for the model: each table's name,
 path, rows, typed columns (`integer`, `decimal`, `number`, `text`) and 3 sample rows, in at
@@ -409,7 +411,8 @@ most 4,000 tokens (samples left out first, then columns, then tables; `truncated
 `query.page_of(text, table, ...)` is a page of one table for a screen: columns, `where`
 (`eq`, `ne`, `gt`, `ge`, `lt`, `le`, `contains`), a text `search`, `sort`, `group` with `sums`
 (a drill-down: group by a level, then filter on the parent's value), at most 200 rows
-(`query.ROWS`) from a stable cursor. Neither takes SQL: names are checked against the table
+(`query.ROWS`) from a stable cursor; a cursor pages only the page it came from (another
+page's, or one past any table, is a `views.BadPage`). Neither takes SQL: names are checked against the table
 first, and anything unknown is a `views.BadPage` naming it. A kept result is read back by its
 content name (`results.ref_of(path)`, `results.stored(runtime, ref)`).
 
@@ -423,9 +426,17 @@ log says so. `results.stored(harness, tenant, run_id, ref)` reads a run's result
 with no run of its own. While the run works in this process, it is read as the run keeps it
 now; otherwise from the run's saved journal.
 
-Not yet: per-table Parquet parts and the outline are not stored beside it, and the whole text is
-read as one JSON value: 10 MB of nested JSON (measured: 6.6 s to flatten and type, about 700 MB
-peak) loads; 30 MB fails DuckDB's 512 MiB memory limit (`query.DB_BYTES`).
+How a result is read. One of at most 64 MiB (`query.STREAM_CHARS`, what a query loads:
+`LOAD_CHARS`) is read whole (`json.loads`); a longer one is streamed by ijson's C parser
+(`tools.jsonread`): its structure first, a summary that grows with its shape, never its rows,
+then each table's rows read back one at a time (ijson's Python parser, ten times slower and
+said in the log, where a whole number passes 64 bits). Each table's rows are written to a file
+and DuckDB reads its cells from them (`json_extract_string`), types them, and writes the table
+as zstd Parquet; a process keeps those files by the result's content (`query.Typed`). A query
+loads only the results whose tables its SQL names (DuckDB's parse of it), and the file asked
+about; one that reads the catalog, names a table no result is, or does not parse loads them
+all, as before. A result that cannot be read fails only the queries that name it, with an
+error naming it. Not yet: the Parquet tables are not stored beside the result in the run store.
 
 ### A query's result as a file
 

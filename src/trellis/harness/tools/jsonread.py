@@ -14,25 +14,29 @@ are its cells, which DuckDB reads.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable, Iterable, Iterator
 from typing import Any, Final
 
 import ijson
 
+log = logging.getLogger("trellis.tools")
+
+#: Whether a value is an array, asked in C (``map``) of each value of a row.
+_LIST: Final = list.__instancecheck__
 #: How much of a text a streamed read encodes at a time.
 CHUNK_CHARS: Final = 1 << 20
 
 
 class Obj:
     """An object outside arrays: its keys, as first met, and its fields' objects and arrays
-    (``held``), summarized; ``value`` the object itself where it was read whole."""
+    (``held``), summarized."""
 
-    __slots__ = ("held", "keys", "value")
+    __slots__ = ("held", "keys")
 
-    def __init__(self, value: Any = None) -> None:
+    def __init__(self) -> None:
         self.keys: dict[str, None] = {}
         self.held: dict[str, Obj | Arr] = {}
-        self.value = value
 
 
 class Arr:
@@ -40,7 +44,7 @@ class Arr:
     no object or array (``flat``), is an array of values (``lists``); the objects' keys as
     first met, and, by field, the arrays of objects those fields hold, as one (``fields``);
     the arrays' first values, whether every later one is text (``texts``) and the longest
-    (``width``); ``value`` the array itself where it was read whole."""
+    (``width``)."""
 
     __slots__ = (
         "fields",
@@ -51,30 +55,26 @@ class Arr:
         "n",
         "objects",
         "texts",
-        "value",
         "width",
     )
 
-    def __init__(self, value: Any = None) -> None:
+    def __init__(self) -> None:
         self.n = 0
         self.objects = self.flat = self.lists = self.texts = True
         self.keys: dict[str, None] = {}
         self.fields: dict[str, Arr] = {}
         self.first: list[Any] = []
         self.width = 0
-        self.value = value
 
     def add(self, element: Any) -> None:
         """One more element, read whole."""
         self.n += 1
         if isinstance(element, dict):
             self.flat = self.lists = False
-            self.keys.update(dict.fromkeys(element))
-            for key, value in element.items():
-                if isinstance(value, list) and value and all(isinstance(o, dict) for o in value):
-                    held = self.fields.setdefault(key, Arr())
-                    for row in value:
-                        held.add(row)
+            if not self.keys.keys() >= element.keys():
+                self.keys.update(dict.fromkeys(element))
+            if any(map(_LIST, element.values())):
+                self._fields(element)
             return
         self.objects = False
         if not isinstance(element, list):
@@ -83,6 +83,14 @@ class Arr:
         self.flat = False
         values = not any(isinstance(v, dict | list) for v in element)
         self.listed(len(element), values, element, all(isinstance(v, str) for v in element))
+
+    def _fields(self, element: dict[str, Any]) -> None:
+        """The arrays of objects an object element's fields hold, as one a field."""
+        for key, value in element.items():
+            if isinstance(value, list) and value and all(isinstance(o, dict) for o in value):
+                held = self.fields.setdefault(key, Arr())
+                for row in value:
+                    held.add(row)
 
     def listed(self, size: int, values: bool, first: list[Any], texts: bool) -> None:
         """One more element that is an array: ``size`` long, of values only or not, its values
@@ -113,7 +121,7 @@ def absorb(fields: dict[str, Arr], key: str, found: Arr) -> None:
 def summary(value: Any) -> Obj | Arr | None:
     """A JSON value read whole, summarized (the module); ``None`` for a scalar."""
     if isinstance(value, dict):
-        found = Obj(value)
+        found = Obj()
         found.keys = dict.fromkeys(value)
         for key, inner in value.items():
             held = summary(inner)
@@ -122,7 +130,7 @@ def summary(value: Any) -> Obj | Arr | None:
         return found
     if not isinstance(value, list):
         return None
-    arr = Arr(value)
+    arr = Arr()
     for element in value:
         arr.add(element)
     return arr
@@ -287,9 +295,11 @@ class _Skip:
                 stack.pop()
 
 
-#: ijson's C parser, and its pure-Python one: the C one refuses a whole number past 64 bits
-#: (``integer overflow``), which a result holding such ids is read with instead.
-FAST: Final = ijson
+#: ijson's C parser (an install without it fails here, never reads at a tenth of its speed),
+#: and its pure-Python one: the C one refuses a whole number past 64 bits (``integer
+#: overflow``), so a result holding such ids is read by the Python one — said in the log: it
+#: reads 10 MB in 2.5 s where the C one takes 0.24 s.
+FAST: Final = ijson.get_backend("yajl2_c")
 EXACT: Final = ijson.get_backend("python")
 
 
@@ -305,6 +315,11 @@ def scanned(text: str) -> tuple[Obj | Arr | None, bool, Any] | None:
                 stack[-1].on(event, value, stack)
         except ijson.JSONError as exc:
             if "integer overflow" in str(exc):
+                log.warning(
+                    "a result of %d characters holds a whole number past 64 bits: "
+                    "streamed by ijson's Python parser, ten times slower",
+                    len(text),
+                )
                 continue
             extra = "trailing garbage" in str(exc) or "Additional data" in str(exc)
             if not extra or not text.lstrip().startswith("{"):

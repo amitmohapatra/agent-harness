@@ -16,6 +16,18 @@ before keep their names. `query.outline_of` (a fixed-size outline for the model)
 `query.page_of` (a table's page for a screen, built without SQL from the caller) and
 `results.stored` (a kept result by its content name) are new; `views` holds their shapes.
 
+### Changed: a JSON result of any size is read as tables, a query loads what it names
+
+A JSON result was read as one JSON value: 10 MB of nested JSON took 6.6 s and 700 MB, 30 MB ran
+out of DuckDB's memory. A result of at most 64 MiB is now read whole by Python, a longer one
+streamed by ijson's C parser (`ijson>=3.3,<4`, a required dependency), in memory that grows
+with its shape, never its rows; each table is typed into zstd Parquet, kept on disk by the
+result's content. A query loads only the results its SQL names, so one large or broken result
+no longer fails every query of the run: it fails those that name it, naming it. An array of
+empty arrays holds no table, a map keyed by one id is a map, an object of 20 objects or more
+is one table, two tables with one dotted path have two names, and a page's cursor pages only
+its own page.
+
 ### Changed: a large result is stored by reference, in parts
 
 A kept result of 80,000 characters or more was saved whole in every journal segment and handed
