@@ -4059,9 +4059,8 @@ def _cannot_see(answer: str, question: str, context: str) -> bool:
 
 #: A sentence that says a figure the answer names is not the one for a date ("That is not the
 #: 1 June position.", "That is not the 2026-06-01 position.", "not the June 1 figure"), or
-#: negates the date itself ("not for 2026-06-01", "the latest count, not June"), or refuses
-#: the date's figure ("I can't give you the stock on 1 June"); a "not" of something else
-#: before the date ("has not changed since June") is none.
+#: negates the date itself ("not for 2026-06-01", "the latest count, not June"); a "not" of
+#: something else before the date ("has not changed since June") is none.
 _DATE_SAID: Final = (
     r"(?:\d{4}-\d{2}-\d{2}|\b\d{1,2}(?:st|nd|rd|th)? " + _MONTH + r"\b|\b" + _MONTH
     + r"(?: \d{1,2})?\b)"
@@ -4069,12 +4068,16 @@ _DATE_SAID: Final = (
 _NOT_THE_DATES: Final = re.compile(
     r"\bnot the\b[^.\n]{0,20}?" + _DATE_SAID
     + r"[^.\n]{0,20}?\b(?:figure|position|number|count|total|level|answer)\b"
-    + r"|\bnot (?:the |for |as of |on )?" + _DATE_SAID
-    # a refusal of the date's figure ("I can't give you the stock on 1 June 2026")
-    + r"|\bcan(?:'t|not) (?:give|get|tell|say)\b[^.\n]{0,60}?\b(?:on|for|as of)\s+(?:the\s+)?"
-    + _DATE_SAID,
+    + r"|\bnot (?:the |for |as of |on )?" + _DATE_SAID,
     re.IGNORECASE,
 )  # fmt: skip
+#: A refusal of a date's figure ("I can't give you the stock on 1 June 2026", "I can't tell
+#: what was on hand on 2026-06-01").
+_REFUSED_DATES: Final = re.compile(
+    r"\bcan(?:'t|not) (?:give|get|tell|say)\b[^.\n]{0,60}?\b(?:on|for|as of)\s+(?:the\s+)?"
+    + _DATE_SAID,
+    re.IGNORECASE,
+)
 #: A figure labelled as the current one ("the latest count", "right now, as of 2026-10-30").
 _CURRENT: Final = re.compile(r"\b(?:current(?:ly)?|latest|right now|as of|today)\b", re.IGNORECASE)
 _MONTH_ABBREVIATIONS: Final = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep",
@@ -4084,20 +4087,23 @@ _MONTH_ABBREVIATIONS: Final = ("jan", "feb", "mar", "apr", "may", "jun", "jul", 
 def _current_not_asked(answer: str, question: str) -> bool:
     """Whether ``answer`` labels a figure as the current one and says it is not the figure for
     the date ``question`` asks about (that date, as ISO, as day and month, or as its month with
-    no day): an abstain that
-    gives the current figure for what it is, not as the answer."""
+    no day), or refuses that date's figure and sets its figure apart from no other date: an
+    abstain that gives the current figure for what it is, not as the answer."""
     asked = _ISO_DATE.search(question)
     if not asked or not _CURRENT.search(answer):
         return False
     _, month, day = (int(p) for p in asked.group(0).split("-"))
-    name = _MONTH_ABBREVIATIONS[month - 1]
-    for m in _NOT_THE_DATES.finditer(answer):
-        said = m.group(0).lower()
+    name, iso = _MONTH_ABBREVIATIONS[month - 1], asked.group(0)
+
+    def names(said: str) -> bool:
         # the asked day and month, or its month with no day ("not the June figure")
         days = re.findall(r"\b(\d{1,2})(?:st|nd|rd|th)?\b", said)
-        if asked.group(0) in said or (name in said and (str(day) in days or not days)):
-            return True
-    return False
+        return iso in said or (name in said and (str(day) in days or not days))
+
+    apart = [m.group(0).lower() for m in _NOT_THE_DATES.finditer(answer)]
+    if any(names(said) for said in apart):
+        return True
+    return not apart and any(names(m.group(0).lower()) for m in _REFUSED_DATES.finditer(answer))
 
 
 def queried(requests: Sequence[dict[str, Any]]) -> bool:
