@@ -17,19 +17,20 @@ from typing import Any, Final
 
 from trellis.harness import views
 from trellis.harness.runtime import Runtime
-from trellis.harness.tools import shown
+from trellis.harness.tools import actions, base, shown
 
 #: The ``CUSTOM`` event name a view is sent to the front end as.
 RENDER: Final = "render"
 #: What an opaque view says: its payload (``view``, the UI service's own, read by no one
-#: here) and its bindings (``bind``); any other key is refused.
-OPAQUE_PARTS: Final = frozenset({"view", "bind"})
+#: here), its bindings (``bind``) and the actions its events make (``actions``, as a view
+#: ``show`` sends declares them: ``tools.actions``); any other key is refused.
+OPAQUE_PARTS: Final = frozenset({"view", "bind", "actions"})
 #: The one key of an object that stands, anywhere in a tool call's arguments or in an opaque
 #: view's payload, for a stored table's rows (a data reference): ``{"trellis/rows": Binding}``.
 #: An object of that key alone, a key no ordinary field is named (a ``/`` in it), so nothing
 #: else is taken for one; it is replaced by the table's first page of rows, each an object
 #: keyed by its columns unless it says ``rows: arrays`` (in place, no column names beside it).
-ROWS_KEY: Final = "trellis/rows"
+ROWS_KEY: Final = base.ROWS_KEY
 #: The ``CUSTOM`` event that tells the screen, for a call whose arguments held references,
 #: each one's place (a JSON Pointer into the arguments), binding and page (all but its rows,
 #: which the arguments hold): what it pages the rest by.
@@ -169,6 +170,7 @@ async def source(runtime: Runtime, ref: str) -> Any:
     text = await shown.source(runtime.agent.harness, runtime.tenant, runtime.run_id, ref)
     if text is None:
         raise views.BadView(f"no stored result {ref} in this run")
+    shown.named(runtime, ref, text)
     return text
 
 
@@ -191,7 +193,7 @@ async def filled(
         named = shown.table_of(runtime, str(ref), text, str(table))
         if named is None:
             raise views.BadView(f"binding {prop}: no table {table} in {ref}")
-        page = _page(prop, {**binding, "table": named}, text)
+        page = await _page(prop, {**binding, "table": named}, text)
         data[prop] = page
         if prop.startswith("/"):  # a place in the view's own payload: its rows there
             at, key = place(payload, prop)
@@ -200,34 +202,49 @@ async def filled(
     return said
 
 
-def _page(prop: str, binding: views.Binding, text: Any) -> views.TablePage:
-    """The first page binding ``prop`` names of a stored result's ``text``."""
+async def _page(prop: str, binding: views.Binding, text: Any) -> views.TablePage:
+    """The first page binding ``prop`` names of a stored result's ``text``, read off the event
+    loop as the routes read one (``shown.off_loop``): what the reader cannot do (its engine out
+    of memory, every slot busy) is the call's error, naming it, never the run's end."""
     try:
-        return shown.page(
-            text,
-            str(binding.get("table")),
-            columns=binding.get("columns"),
-            where=[(str(c), str(op), str(v)) for c, op, v in binding.get("where") or ()],
-            sort=[(c.removeprefix("-"), c.startswith("-")) for c in binding.get("sort") or ()],
-            limit=int(binding.get("limit") or shown.PAGE_ROWS),
-            rows=binding.get("rows", "arrays"),
+        return await shown.off_loop(
+            lambda: shown.page(
+                text,
+                str(binding.get("table")),
+                columns=binding.get("columns"),
+                where=[(str(c), str(op), str(v)) for c, op, v in binding.get("where") or ()],
+                sort=[(c.removeprefix("-"), c.startswith("-")) for c in binding.get("sort") or ()],
+                limit=int(binding.get("limit") or shown.PAGE_ROWS),
+                rows=binding.get("rows", "arrays"),
+            )
         )
-    except views.BadPage as exc:
+    except (views.BadPage, shown.Unreadable, shown.Busy) as exc:
         raise views.BadView(f"binding {prop}: {exc}") from exc
 
 
 async def opaque(
-    runtime: Runtime, made: dict[str, Any], tool_call_id: str | None, sources: dict[str, Any]
+    runtime: Runtime,
+    made: dict[str, Any],
+    tool_call_id: str | None,
+    sources: dict[str, Any],
+    *,
+    shown_as: str | None = None,
+    binds: str | None = None,
+    template: str | None = None,
 ) -> str:
-    """An opaque view — ``{"view": <payload>, "bind": {...}}``, the payload the UI service's
-    own (A2UI or any other format), its bindings by prop or by JSON Pointer into it — checked,
-    filled and sent to the screen as the ``render`` event ``{"view_id", "tool_call_id",
-    "view", "bind", "data"}``; what the model is told of it. :class:`~trellis.harness.views.
-    BadView` naming what is wrong."""
+    """An opaque view — ``{"view": <payload>, "bind": {...}, "actions"?: {...}}``, the payload
+    the UI service's own (A2UI or any other format), its bindings by prop or by JSON Pointer
+    into it — checked, filled, kept for its actions (``tools.actions.kept_for``: by its id,
+    for the actions route; ``binds``, ``template``: as :func:`~trellis.harness.tools.actions.
+    keep` takes them) and sent to the screen as the ``render`` event ``{"view_id",
+    "tool_call_id", "view", "bind", "data"}`` (and its ``actions``, when it declares any);
+    what the model is told of it. ``shown_as``: the id it is shown again under (else its own,
+    :func:`view_id`). :class:`~trellis.harness.views.BadView` naming what is wrong."""
     unknown = sorted(set(made) - OPAQUE_PARTS)
     if unknown:
         raise views.BadView(
-            f"an opaque view has view and bind only: unknown key {', '.join(unknown)}"
+            f"an opaque view has view and bind only: unknown key {', '.join(unknown)} (and "
+            "actions, if its events make calls)"
         )
     bounded(made)
     bind = bindings(made.get("bind") or {})
@@ -236,9 +253,12 @@ async def opaque(
     placed(payload, bind)
     data: dict[str, views.TablePage] = {}
     said = await filled(runtime, bind, data, payload, sources)
-    made_id = view_id(made)
+    made_id = shown_as or view_id(made)
+    kept = {**made, "view_id": made_id}
+    await actions.kept_for(runtime, kept, [made], binds=binds, template=template)
     view = {"view_id": made_id, "tool_call_id": tool_call_id, "view": payload, "bind": bind}
-    send(runtime, {**view, "data": data})
+    declared = {"actions": made["actions"]} if made.get("actions") else {}
+    send(runtime, {**view, "data": data, **declared})
     return f"Shown {made_id}" + "".join(f"; {x}" for x in said)
 
 

@@ -22,7 +22,7 @@ from trellis.harness import trail
 from trellis.harness.automatic import JournalBackend
 from trellis.harness.events import RESULT
 from trellis.harness.journal import content_key
-from trellis.harness.tools import results, shown
+from trellis.harness.tools import query, results, shown
 from trellis.harness.tools.bound import PLACED, ROWS_KEY
 
 #: 3,000 rows as a JSON array: about 190,000 characters, past every engine's keep limit.
@@ -274,3 +274,129 @@ async def test_an_approval_names_the_table_and_the_rows_a_reference_places(
     assert asked.interrupt is not None and asked.interrupt.tool_call is not None
     (placed,) = asked.interrupt.model_dump(mode="json")["tool_call"][PLACED]
     assert (placed["table"], placed["rows"], placed["total"]) == ("list_orders_lines", 50, 2000)
+
+
+async def test_an_engine_out_of_memory_filling_rows_is_the_calls_error_not_the_runs_end(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failed(*args: Any, **kwargs: Any) -> Any:
+        raise query.ENGINE.duckdb.OutOfMemoryException("Out of Memory Error: 512.0 MiB used")
+
+    monkeypatch.setattr(query, "page_of", failed)
+    script = Charting("list_orders")
+    agent = arm(
+        harness.wrap(ReAct("s", ScriptedChat(script=script)), id="oom"), [list_orders, chart]
+    )
+    done = await agent.run("chart the orders", user="u")
+    assert done.status is RunStatus.SUCCESS, done.error
+    said = str(script.requests[2]["messages"][-1].get("content"))
+    assert said.startswith("chart was not run") and "Out of Memory" in said, said
+
+
+@tool(side_effects="read")
+def table_rows(rows: list[dict[str, Any]]) -> str:
+    """Show a table of the rows given."""
+    return f"charted {len(rows)} rows, first {json.dumps(rows[0], sort_keys=True)}"
+
+
+class Tabling(Charting):
+    """As :class:`Charting`, the reference standing where the tool's schema says ``array``."""
+
+    def next(self, body: dict[str, Any]) -> Any:
+        turn = super().next(body)
+        if isinstance(turn, tuple) and turn[0] == "chart":
+            return ("table_rows", {"rows": turn[1]["spec"]["rows"]})
+        return turn
+
+
+async def test_a_reference_where_the_schema_says_array_is_checked_as_the_tool_gets_it(
+    harness: Harness,
+) -> None:
+    """The arguments are checked against the tool's schema as the tool receives them, the rows
+    in the reference's place; the call is still decided on the reference as written."""
+    script = Tabling("list_orders")
+    watching = Watching()
+    agent = arm(
+        harness.wrap(ReAct("s", ScriptedChat(script=script)), id="typed", hooks=[watching]),
+        [list_orders, table_rows],
+    )
+    done = await agent.run("table the orders", user="u")
+    assert done.status is RunStatus.SUCCESS, done.error
+    said = str(script.requests[2]["messages"][-1].get("content"))
+    assert said.startswith("charted 50 rows, first "), said[:300]
+    assert ROWS_KEY in watching.seen[-1].args["rows"]  # decided on the reference
+
+
+async def test_rows_that_do_not_fit_the_tool_are_the_calls_error(
+    harness: Harness,
+) -> None:
+    @tool(side_effects="read")
+    def numbers(rows: list[int]) -> str:
+        """Sum the numbers given."""
+        return str(sum(rows))
+
+    class Summing(Tabling):
+        def next(self, body: dict[str, Any]) -> Any:
+            turn = super().next(body)
+            return (
+                ("numbers", turn[1])
+                if isinstance(turn, tuple) and turn[0] == "table_rows"
+                else turn
+            )
+
+    script = Summing("list_orders")
+    agent = arm(
+        harness.wrap(ReAct("s", ScriptedChat(script=script)), id="unfit"), [list_orders, numbers]
+    )
+    done = await agent.run("sum", user="u")
+    assert done.status is RunStatus.SUCCESS, done.error
+    said = str(script.requests[2]["messages"][-1].get("content"))
+    # as for rows the model wrote itself: the tool's own check refuses them (the schema check
+    # before it reads the top level only), the call's error, the run going on
+    assert said.startswith("numbers failed") and "valid integer" in said, said[:300]
+
+
+async def test_a_view_of_a_deep_agents_result_is_paged_by_its_name_after_the_run(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """A Deep Agents graph names the result it saved by its own call id (``call_1_0``), which
+    is not the id its result event names: a view's reference names it so, and the screen
+    pages it by that name after the run, as by the call."""
+    reference = {ROWS_KEY: {"ref": "call_1_0", "table": "list_orders"}}
+    plan: list[Call] = [("list_orders", {}), ("chart", {"spec": {"rows": reference}})]
+    ended, record = await _ran(harness, "deepagents", [list_orders, chart], plan, tmp_path)
+    assert str(ended[-1].data["output"]).startswith("charted 50 rows")
+    held = await shown.kept(harness, record, "call_1_0")
+    assert held is not None and json.loads(str(held)) == ORDERS
+
+
+# --------------------------------------------------------------------------- engines that check first
+@pytest.mark.parametrize("framework", ["claude_agent_sdk", "react"])
+async def test_a_reference_inside_an_object_payload_is_accepted_on_every_engine(
+    harness: Harness, framework: str, tmp_path: Path
+) -> None:
+    reference = {ROWS_KEY: {"ref": content_key("result", json.dumps(ORDERS)), "table": "result"}}
+    plan: list[Call] = [("list_orders", {}), ("chart", {"spec": {"rows": reference}})]
+    ended, _ = await _ran(harness, framework, [list_orders, chart], plan, tmp_path)
+    assert str(ended[-1].data["output"]).startswith("charted 50 rows"), ended[-1].data
+
+
+async def test_claudes_own_check_refuses_a_reference_where_the_schema_says_array(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Claude's SDK checks a harness tool's arguments against its schema before the harness
+    sees the call: a reference where the tool types ``array`` is refused there (the limit
+    docs/tools.md states). The call is not run behind the model's back, and the run says why."""
+    reference = {ROWS_KEY: {"ref": content_key("result", json.dumps(ORDERS)), "table": "result"}}
+    plan: list[Call] = [("list_orders", {}), ("table_rows", {"rows": reference})]
+    target, own = await BUILDERS["claude_agent_sdk"](
+        harness, [list_orders, table_rows], tmp_path, plan
+    )
+    agent = arm(harness.wrap(target, id="claude-typed"), own)
+    events = [e async for e in agent.stream("x", user="u", thread="t1")]
+    outputs = [str(e.data.get("output")) for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
+    assert not any(o.startswith("charted") for o in outputs), outputs  # never run unseen
+    warned = [
+        e.data for e in events if e.type is RunEventType.CUSTOM and e.data.get("name") == "warning"
+    ]
+    assert any("data reference" in str(w.get("message")) for w in warned), warned

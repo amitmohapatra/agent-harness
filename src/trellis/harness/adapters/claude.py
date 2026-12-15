@@ -361,6 +361,9 @@ MCP_OUTPUT_TOKENS: Final = 60_000
 #: Claude Code saves the result to a file of its session, which ``query_result`` and
 #: ``read_file`` do not read, and the model reads its notice — so the harness keeps it too.
 CLAUDE_RESULT_CHARS: Final = 50_000
+#: The warning a harness tool's call is refused with by Claude's own check of its arguments
+#: when they hold a data reference where its schema takes no object (``docs/tools.md``).
+REFERENCE_REFUSED: Final = "DATA_REFERENCE_REFUSED"
 #: Claude Code's budget for its skill listing, in characters: ``SLASH_COMMAND_TOOL_CHAR_BUDGET``,
 #: else the settings' ``skillListingBudgetFraction`` of the model's context window, counted in
 #: characters (1% by default: 30,000 for Haiku 5.5). Past it, Claude Code drops descriptions from
@@ -2462,12 +2465,27 @@ async def _unfit(runtime: Runtime, name: str, args: dict[str, Any], call_id: str
     bridge refuses before anything runs — a failure the tool's handler gave was the bridge's —
     and not where the bridge would take it for an answered paused call made again."""
     tool = runtime.toolbox.get(name)
+    if tool is not None and _referenced(args):  # Claude's check refused it: not run, said
+        runtime.events.warning(
+            REFERENCE_REFUSED,
+            f"{name}: Claude's SDK refused a data reference where the tool's schema does not "
+            "take an object; the tool may declare that parameter to accept one",
+        )
+        return
     if tool is None or arguments_problem(tool.spec.input_schema or {}, args) is None:
         return
     if runtime.replay.paused_call(name, args) is not None:
         return  # the bridge would make it as the answered paused call, which fits: not run here
     log.info("run %s: %s: Claude's SDK refused its arguments", runtime.run_id, name)
     await bridge.call(tool, args, call_id=call_id)
+
+
+def _referenced(args: dict[str, Any]) -> bool:
+    """Whether ``args`` hold a data reference (``bound.references``; a bad one counts)."""
+    try:
+        return bool(bound.references(args))
+    except BadView:
+        return True
 
 
 async def _declared(target: Any) -> list[ToolSpec]:

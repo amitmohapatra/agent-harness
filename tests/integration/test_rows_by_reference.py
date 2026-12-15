@@ -208,3 +208,47 @@ async def test_rows_past_the_bound_refuse_the_call_naming_their_size(
     events = await chat(agent)
     said = result_of(events)
     assert "characters filled" in said and "at most 20" in said, said
+
+
+@pytest.mark.parametrize(
+    ("given", "said"),
+    [
+        (REFERENCE, None),  # decided on the reference, its rows checked as the tool's array
+        ({ROWS_KEY: {"ref": "r2", "table": "regions", "rows": "arrays"}}, None),
+        ("EU", "rows must be of type array"),  # not a reference: refused before deciding
+    ],
+)
+async def test_an_argument_typed_rows_takes_a_reference_and_is_checked_as_filled(
+    harness: Harness, given: Any, said: str | None
+) -> None:
+    ran: list[Any] = []
+
+    @tool(side_effects="read")
+    def review_rows(rows: list[Any]) -> str:
+        """Review the given rows."""
+        ran.append(rows)
+        return f"reviewed {len(rows)}"
+
+    model = PlannedChat([("review_rows", {"rows": given})])
+    decided = Decided()
+    agent = harness.wrap(ReAct("x", model, tools=[review_rows]), id="rev", hooks=[decided])
+    told = result_of(await chat(agent))
+    if said is not None:
+        assert said in told and not ran and decided.seen == []
+        return
+    assert told == "reviewed 2" and len(ran[0]) == 2
+    assert decided.seen == [{"rows": given}]  # one decision, on the reference
+
+
+async def test_a_reference_whose_rows_do_not_fit_is_refused_once_filled(harness: Harness) -> None:
+    ran: list[Any] = []
+
+    @tool(side_effects="read")
+    def count(rows: str) -> str:
+        """Count the rows given as text."""
+        ran.append(rows)
+        return "counted"
+
+    model = PlannedChat([("count", {"rows": REFERENCE})])
+    told = result_of(await chat(harness.wrap(ReAct("x", model, tools=[count]), id="c")))
+    assert told.startswith("count was not run: rows must be of type string") and not ran

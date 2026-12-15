@@ -2,8 +2,9 @@
 
 * ``sources``, by name — ``{"tool": t}`` or ``{"tool": t, "args": {...}}``: the stored result of
   that call of ``t`` in the run and its conversation (a call matches when it was made with
-  these arguments, and others); ``{"tool": t, "all": true}``: every stored call of ``t`` as one
-  table, its arguments as columns after the result's own; ``{"ref": r}``: one stored result;
+  these arguments, and others; of the same call made again, its newest result); ``{"tool": t,
+  "all": true}``: every stored call of ``t`` as one table, its arguments as columns after the
+  result's own; ``{"ref": r}``: one stored result;
   ``{"sql": ...}``: the rows of the skill's SQL over the sources named before it, kept as any
   large result is (``results.keep``): a derived result. In SQL a source is the table of its
   name; a binding names it as its ``ref``, which the view is sent with as the stored result's.
@@ -129,9 +130,9 @@ async def _of_tool(made: _Filling, source: dict[str, Any]) -> tuple[str, str]:
             raise BadView(_unmatched(made.runtime, tool, None, found, []))
         return "", await _every(made, found)
     matched = [c for c in found if args is None or _made_with(c[2], args)]
-    if len(matched) != 1:
+    if len({c[0] if c[2] is None else _said(c[2]) for c in matched}) != 1:
         raise BadView(_unmatched(made.runtime, tool, args, found, matched))
-    return results.ref_of(matched[0][0]), matched[0][1]
+    return results.ref_of(matched[-1][0]), matched[-1][1]  # the same call made again: its newest
 
 
 def calls(runtime: Runtime) -> list[tuple[str, str, str | None, dict[str, Any] | None]]:

@@ -82,7 +82,7 @@ from trellis.harness.journal import OUTCOME, RECORD, Made, call_key, content_key
 from trellis.harness.runtime import Paused, Runtime, current, reason_of
 from trellis.harness.telemetry import failed, metrics, shell_ended, tool_span
 from trellis.harness.telemetry import output as span_output
-from trellis.harness.tools import bound, tool_view
+from trellis.harness.tools import actions, bound, tool_view
 from trellis.harness.tools.base import (
     META,
     META_TRUNCATED,
@@ -723,13 +723,13 @@ async def _called(
     # the budget again, then counted at once: the calls of one step are decided together
     rejected = rejected or (None if again else _over_budget(runtime, tool))
     # decided on what the model wrote; run with the rows its data references stand for
-    rows, rejected = await _with_rows(runtime, tool.name, tool_call.args, rejected)
+    rows, rejected = await _with_rows(runtime, tool, tool_call.args, rejected)
     if rejected is not None:
         _events(runtime, ref, tool_call, rejected)
         return _on_record(runtime, tool.spec, tool_call, rejected, key=key)
     if not again:
         budget.count_tool_call(runtime)
-        _begun(runtime, ref, tool.name, tool_call.args, rows)
+        await _begun(runtime, ref, tool.name, tool_call.args, rows)
         if decision.risk != "read":  # what a rewind past this step would make again
             runtime.replay.effected(call_key(tool.name, tool_call.args))
     try:
@@ -770,29 +770,42 @@ Rows = tuple[dict[str, Any], dict[str, Any], dict[str, Any]]
 
 
 async def _with_rows(
-    runtime: Runtime, tool: str, args: dict[str, Any], rejected: ToolOutcome | None
+    runtime: Runtime, tool: Tool, args: dict[str, Any], rejected: ToolOutcome | None
 ) -> tuple[Rows | None, ToolOutcome | None]:
     """A call's arguments with the rows its data references stand for in their place, each
     one's binding and page (``bound.expanded``; ``None``: it holds none) — or, a reference
-    bad, the call's refusal, naming it. A call already ``rejected`` stays so."""
+    bad or the arguments filled not fitting the tool's schema (as the tool receives them), the
+    call's refusal, naming it. A call already ``rejected`` stays so."""
     if rejected is not None:
         return None, rejected
     try:
-        return await bound.expanded(runtime, args), None
+        rows = await bound.expanded(runtime, args)
     except views.BadView as exc:
-        said = not_run(tool, str(exc))
-        refused = ToolOutcome(
-            tool=tool, status=ToolStatus.ERROR, output=said, error_class=type(exc).__name__
-        )
-        return None, refused
+        return None, _not_fit(tool.name, str(exc), type(exc).__name__)
+    problem = None if rows is None else arguments_problem(tool.spec.input_schema or {}, rows[0])
+    if problem is not None:
+        return None, _not_fit(tool.name, problem, INVALID_ARGUMENTS)
+    return rows, None
 
 
-def _begun(runtime: Runtime, ref: str, tool: str, args: dict[str, Any], rows: Rows | None) -> None:
+def _not_fit(tool: str, problem: str, error_class: str) -> ToolOutcome:
+    """The refusal of a call ``tool`` that is not run: ``problem``, as the model reads it."""
+    said = not_run(tool, problem)
+    return ToolOutcome(tool=tool, status=ToolStatus.ERROR, output=said, error_class=error_class)
+
+
+async def _begun(
+    runtime: Runtime, ref: str, tool: str, args: dict[str, Any], rows: Rows | None
+) -> None:
     """A call's start on the stream, with the rows its data references stand for (the screen
-    told each one's place, binding and page: ``bound.said_bound``)."""
+    told each one's place, binding and page: ``bound.said_bound``) — and, in a run a front end
+    started, the call kept as one that put stored rows on its screen, whose events reach the
+    agent's tools by it (``actions.keep_call``)."""
     _started(runtime, ref, tool, args if rows is None else rows[0])
     if rows is not None:
         bound.said_bound(runtime, ref, rows[1], rows[2])
+        if runtime.frontend is not None:
+            await actions.keep_call(runtime, ref, tool)
 
 
 async def _ran(
@@ -1023,14 +1036,7 @@ def _refused(
             error_class=ToolNotFoundError.__name__,
         )
     problem = arguments_problem(tool.spec.input_schema or {}, args)
-    if problem is None:
-        return None
-    return ToolOutcome(
-        tool=tool.name,
-        status=ToolStatus.ERROR,
-        output=not_run(tool.name, problem),
-        error_class=INVALID_ARGUMENTS,
-    )
+    return None if problem is None else _not_fit(tool.name, problem, INVALID_ARGUMENTS)
 
 
 def _off(runtime: Runtime, tool: Tool) -> str | None:

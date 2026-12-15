@@ -63,6 +63,7 @@ import io
 import itertools
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -2080,6 +2081,32 @@ class JsonPart:
             found.append([i, *cells] if self.kind == "map" else cells)
         return found
 
+    def held(self, reader: _Whole) -> list[list[Any]]:
+        """Its rows, each its extra column (:meth:`extra`) and its fields' values, as the
+        result holds them — a child's too, from its parent's rows."""
+        width = len(self.fields)
+        found = []
+        for i, p, r in self._objects(reader):
+            if isinstance(r, list):  # arrays, columns
+                cells = [*r[:width], *([None] * (width - len(r)))]
+            else:
+                cells = [r.get(c) if isinstance(r, dict) else None for c in self.fields]
+            found.append([p if self.parent else i, *cells] if self.extra() else cells)
+        return found
+
+    def _objects(self, reader: _Whole) -> list[tuple[Any, Any, Any]]:
+        """Each row's number or key (a child's: its place in its array, from 1, as
+        :meth:`source` numbers it), its parent's, and its JSON value."""
+        parent = self.parent
+        if parent is None:
+            return [(i, None, r) for i, r in self.lines_of(reader)]
+        steps = self.path[len(parent.path) :]
+        return [
+            (n, i, e)
+            for i, _, r in parent._objects(reader)
+            for n, e in enumerate(_at(r, steps), start=1)
+        ]
+
     def lines_of(self, reader: _Whole | jsonread.Streamed) -> Iterable[tuple[Any, Any]]:
         """A table that is no child's rows, each its number or key and its JSON (for the
         table's columns: :meth:`select`), as ``reader`` reads them; ``map``'s as
@@ -2145,17 +2172,27 @@ class JsonPart:
                 f"records = true, columns = {{{spec}}}, maximum_object_size = {longest + 1})"
             )
         parent = self.parent
+        steps = self.path[len(parent.path) :]  # its field, and the keys within it to the array
         if parent.parent is None:  # its parent's field: a column of JSON
-            held = _name(parent._places[self.path[-1]])
+            held = _name(parent._places[steps[0]])
+            if len(steps) > 1:  # an object's array in it
+                held = f"({held} -> {_quoted(''.join(map(_pointed, steps[1:])))})"
             array, kind = f"CAST({held} AS JSON[])", f"json_type({held})"
         else:
-            field = _pointer(self.path[-1])
+            field = _quoted("".join(map(_pointed, steps)))
             array, kind = f"CAST(r -> {field} AS JSON[])", f"json_type(r, {field})"
         return (
             "SELECT generate_subscripts(a, 1) AS i, s.i AS p, unnest(a) AS r FROM (SELECT i, "
             f"CASE WHEN {kind} = 'ARRAY' THEN {array} END AS a "
             f"FROM ({parent.source(files)})) s"
         )
+
+
+def _at(row: Any, steps: Sequence[str]) -> list[Any]:
+    """The array of objects ``steps`` reach in a parent's ``row`` (none: an empty one)."""
+    for step in steps:
+        row = row.get(step) if isinstance(row, dict) else None
+    return row if isinstance(row, list) else []
 
 
 class _Whole:
@@ -2428,22 +2465,33 @@ def _children(part: JsonPart) -> list[JsonPart]:
     some row (:class:`JsonPart`), its rows those arrays' objects."""
     node: Any = part.node
     if part.kind == "rows":
-        fields = node.fields
+        found = {(k,): v for k, v in node.fields.items()}
     elif part.kind == "map":
-        fields = {}
+        found = {}
         for value in node.held.values():
-            for key, held in value.held.items():
-                if isinstance(held, jsonread.Arr) and held.n and held.objects:
-                    jsonread.absorb(fields, key, _copied(held))
+            _deeper(found, (), value)
     else:
         return []
+    # a field's own array first, in the fields' order; then those inside a field's object
+    steps = [(f,) for f in part.fields if (f,) in found] + [k for k in found if len(k) > 1]
     out: list[JsonPart] = []
-    for field in part.fields:
-        inside = fields.get(field)
-        if inside is not None:
-            child = JsonPart("rows", (*part.path, field), list(inside.keys), inside, parent=part)
-            out += [child, *_children(child)]
+    for at in steps:
+        inside = found[at]
+        child = JsonPart("rows", (*part.path, *at), list(inside.keys), inside, parent=part)
+        out += [child, *_children(child)]
     return out
+
+
+def _deeper(found: dict[tuple[str, ...], jsonread.Arr], at: tuple[str, ...], value: Any) -> None:
+    """Each array of objects an entry of a map holds (``value``, reached by ``at``), at any
+    depth of objects in it — ``plans.<id>.allocation.rows`` — merged into ``found`` by its
+    keys within the entry: one child table of the map, a row each object, its entry's key its
+    ``parent``."""
+    for key, held in value.held.items():
+        if isinstance(held, jsonread.Arr) and held.n and held.objects:
+            jsonread.absorb(found, (*at, key), _copied(held))  # type: ignore[arg-type]
+        elif isinstance(held, jsonread.Obj):
+            _deeper(found, (*at, key), held)
 
 
 def _copied(arr: jsonread.Arr) -> jsonread.Arr:
@@ -2658,6 +2706,8 @@ def page_of(
     descending)``, then in the table's order), or grouped by ``group`` with ``sums`` — at most
     ``limit`` (and :data:`ROWS`) from ``cursor`` (the last page's ``next``). No SQL is taken:
     it is built here, every name checked against the table's first (``views.BadPage``)."""
+    if sums and not group:
+        raise views.BadPage("a sum is of each group: name the columns to group by (group)")
     asked = _asked(table, columns, where, search, sort, group, sums)
     offset = _offset(cursor, asked)
     with ENGINE.opened() as db:
@@ -2670,15 +2720,18 @@ def page_of(
         order = [f"{_name(c)} {'DESC' if down else 'ASC'}" for c, down in sort] + last
         total = db.execute(f"SELECT count(*) FROM ({body})", params).fetchone()[0]
         most = max(1, min(limit, ROWS))
+        listed = ", ".join(map(_name, out if group else [*out, "__row"]))
         rows = db.execute(
-            f"SELECT {', '.join(map(_name, out))} FROM ({body}) ORDER BY {', '.join(order)} "
+            f"SELECT {listed} FROM ({body}) ORDER BY {', '.join(order)} "
             f"LIMIT {most} OFFSET {offset}",
             params,
         ).fetchall()
     after = offset + most
     return {
         "columns": out,
-        "rows": [[_plain(v) for v in row] for row in rows],
+        "rows": [[_plain(v) for v in row] for row in rows]
+        if group
+        else _as_returned(text, table, out, rows),
         "total": total,
         "next": _cursor(after, asked) if after < total else None,
     }
@@ -2733,6 +2786,7 @@ def _conditions(
         if op == "contains":
             conditions.append(f"contains(lower(CAST({_name(name)} AS VARCHAR)), lower(?))")
         elif op in OPS:
+            _comparable(name, types[name], value)
             conditions.append(f"{_name(name)} {OPS[op]} TRY_CAST(? AS {types[name]})")
         else:
             raise views.BadPage(f"no operator {op!r}: they are {', '.join(OPS)}, contains")
@@ -2743,6 +2797,20 @@ def _conditions(
         conditions.append(f"({said or 'false'})")
         params += [search] * len(texts)
     return conditions, params
+
+
+#: The column types a value compared with must be a number for.
+NUMBERS: Final = ("BIGINT", "DOUBLE", "DECIMAL")
+
+
+def _comparable(name: str, kind: str, value: str) -> None:
+    """``views.BadPage`` for a value that is no number compared with a number column, which
+    would match nothing, unsaid."""
+    if kind.startswith(NUMBERS):
+        try:
+            float(value)
+        except ValueError:
+            raise views.BadPage(f"the column {name!r} holds numbers: {value!r} is none") from None
 
 
 def _asked(*asked: Any) -> str:
@@ -2780,6 +2848,47 @@ def _offset(cursor: str | None, asked: str) -> int:
     return offset
 
 
+#: The values of the tables pages were served of last, each as its result held it, by the
+#: result's content and the table (:func:`_as_returned`).
+_RETURNED: LRU[tuple[bytes, str], tuple[list[str], list[list[Any]]] | None] = LRU(4)
+
+
+def _as_returned(
+    text: Source, table: str, columns: list[str], rows: Sequence[Sequence[Any]]
+) -> list[list[Any]]:
+    """A page's ``rows`` (each its ``columns``' values, then its row number in the table),
+    each value as the JSON result held it — a numeric-looking text a text, a nested object or
+    array as JSON, not its text — where the typing a query reads changed it; a result that is
+    no JSON, or streamed (past :data:`STREAM_CHARS`), as typed. Each table's values are read
+    once a content (:data:`_RETURNED`)."""
+    held = _held_values(text, table) if isinstance(text, str) else None
+    if held is None:
+        return [[_plain(v) for v in row[:-1]] for row in rows]
+    names, values = held
+    at = [names.index(c) for c in columns]
+    return [[_plain(values[row[-1]][n]) for n in at] for row in rows]
+
+
+def _held_values(text: str, table: str) -> tuple[list[str], list[list[Any]]] | None:
+    """``table``'s columns and every row's values as its JSON result holds them, in the
+    table's order (:meth:`JsonPart.held`); ``None`` for no such table, or a result streamed."""
+    key = (Typed.key(text), table)
+    if key not in _RETURNED:
+        parts = json_parts(text, key[0]) if len(text) <= STREAM_CHARS else None
+        part = next((p for p in parts or () if p.name == table), None)
+        found = None if part is None else (part.columns(), part.held(_read_whole(text)))
+        _RETURNED[key] = found
+    return _RETURNED[key]
+
+
 def _plain(value: Any) -> Any:
-    """A cell as JSON holds it: a decimal as a number."""
-    return float(value) if isinstance(value, Decimal) else value
+    """A cell as strict JSON holds it: a decimal as a number; a number JSON has no value for
+    (NaN, an infinity) as the text a JSON parser that reads one writes it with (``NaN``,
+    ``Infinity``), not missing; inside an object or an array too."""
+    if isinstance(value, Decimal):
+        value = float(value)
+    if isinstance(value, float) and not math.isfinite(value):
+        return "NaN" if math.isnan(value) else ("Infinity" if value > 0 else "-Infinity")
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    return [_plain(v) for v in value] if isinstance(value, list) else value

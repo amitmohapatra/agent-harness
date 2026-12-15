@@ -222,6 +222,13 @@ class ActionInput(_Wire):
     event: dict[str, Any] = Field(default_factory=dict)
 
 
+class CallInput(_Wire):
+    """The body of an event on what a tool call put on the screen (``POST {path}/runs/{run}/
+    calls/{call}/actions/{tool}``): the arguments the front end calls the tool with."""
+
+    args: dict[str, Any] = Field(default_factory=dict)
+
+
 class FrontendTool(_Wire):
     """``Tool``: a tool the front end runs, which the model may call (``parameters``: its
     arguments' JSON Schema)."""

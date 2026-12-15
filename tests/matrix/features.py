@@ -34,6 +34,7 @@ from tests.matrix import way2
 from tests.matrix.kit import EMAIL, SECRET, UNKNOWN, Desk
 from tests.matrix.model import NA, Feature, Note
 from tests.matrix.models import GroupedChat, GroupedChatModel, GroupedModel, Step
+from tests.matrix.views import flow
 from tests.matrix.world import (
     CONFIRM,
     KEY_TOOL,
@@ -780,6 +781,14 @@ async def repeated_calls(w: World) -> None:
 # --------------------------------------------------------------------------- context
 #: The report a large-result scenario reads: past ``tools.results.MAX_CHARS``, one line.
 LARGE_REPORT: Final = 100_000
+
+
+#: Where the large-result -> UI flow (``F26v*``, ``tests/matrix/views.py``) does not apply.
+VIEW_NA: Final[dict[str, Note]] = {
+    "function": NA("a function target gets the whole result: it has no context to fill"),
+    "react_deep": DEEP_AGENTS_KEEP_IT,
+    "deepagents": DEEP_AGENTS_KEEP_IT,
+}
 
 
 async def large_result(w: World) -> None:
@@ -1939,6 +1948,29 @@ FEATURES: Final[list[Feature]] = [
             "by design: a Way 2 caller's own code receives the whole result and decides what "
             "its model reads"
         ),
+    ),
+    *(
+        Feature(
+            fid,
+            f"large results to a UI tool ({kind}): data references filled with real rows",
+            "F26",
+            "automatic: a UI tool's argument {'trellis/rows': {ref, table, ...}} is filled at "
+            "the one decision point (tools.bound)",
+            flow(kind),
+            adapters=VIEW_NA,
+            way2=NA("a Way 2 caller's own code holds the whole result and fills its own UI"),
+        )
+        for fid, kind in (("F26v", "function"), ("F26vm", "mcp"), ("F26vo", "openapi"))
+    ),
+    Feature(
+        "F26h",
+        "large results to a UI tool: the owner's shape, rows one object deeper (plans.<id>."
+        "allocation.rows), bound as a table",
+        "F26",
+        "automatic: a nested result's child tables (tools.query.json_parts)",
+        flow("function", lifted=False),
+        adapters=VIEW_NA,
+        way2=NA("a Way 2 caller's own code holds the whole result and fills its own UI"),
     ),
     Feature(
         "F65",

@@ -16,7 +16,7 @@ from tests.support.arm import arm
 from tests.support.models import ScriptedChat
 from tests.unit.test_journal import _run, _saved
 from trellis import Harness, ReAct, Settings, tool
-from trellis.contracts import RunStatus
+from trellis.contracts import RunStart, RunStatus
 from trellis.harness import journal as journal_module
 from trellis.harness.journal import Journal, ResultPartError, content_key, stored_text
 from trellis.harness.runs import LocalRuns
@@ -248,3 +248,103 @@ async def test_parts_that_do_not_make_the_text_are_a_typed_error_without_checksu
     runs._artifacts[ref.parts[0].artifact_id] = (tenant, data[:-4] + b"\0\0\0\0")
     with pytest.raises(ResultPartError, match=r"abc123 reads back corrupt"):
         await stored_text(runs.artifacts, bare, tenant="acme")
+
+
+async def test_a_store_that_fails_part_way_leaves_no_second_copy_when_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A part the store refused leaves the parts before it as artifacts of the run (they go
+    with its other artifacts, at the store's retention); the next save stores the result
+    again, and the parts already there are the same bytes: stored once (the store names
+    artifacts by their bytes per run, as agent-runs answers a repeat with the first)."""
+    monkeypatch.setattr(journal_module, "PART_BYTES", 1_000)
+    runs = LocalRuns(payload_root=tmp_path)
+    run_id = await _run(runs)
+    upload = runs.artifacts.upload
+    calls = 0
+
+    async def flaky(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise OSError("the store is out of reach")
+        return await upload(*args, **kwargs)
+
+    monkeypatch.setattr(runs.artifacts, "upload", flaky)
+    journal = Journal()
+    text = "".join(f"{n:08x}" for n in range(20_000))
+    journal.results[PATH] = text
+    await _saved(journal, runs, run_id)
+    assert journal.stored == {} and "abc123" in caplog.text
+    journal.results["/large_tool_results/b"] = "y"  # the next step's save
+    await _saved(journal, runs, run_id)
+    ref = journal.stored[PATH]
+    parts = {a for a in runs._run_artifacts[run_id] if a.startswith("art_")}
+    assert len(parts) == len(ref.parts), "no part stored twice"
+    assert await stored_text(runs.artifacts, ref, tenant="acme") == text
+
+
+async def test_a_stored_result_is_read_only_by_its_runs_tenant_and_exact_ref(
+    tmp_path: Path,
+) -> None:
+    """``results.stored`` reads the result a run's own journal names, by its run's tenant: a
+    ref is a key of that journal, never a path — another tenant, another run's ref or a ref
+    of path characters reads nothing (the routes check the run's user: ``_own_run``)."""
+    runs = LocalRuns(payload_root=tmp_path)
+    run_id = await _run(runs)
+    journal = Journal()
+    text = large(results.MAX_CHARS + 1_000)
+    journal.results[PATH] = text
+    checkpoint = await _saved(journal, runs, run_id)
+    await runs.finish(
+        run_id, RunStatus.SUCCESS, tenant="acme", keep_checkpoint=True, checkpoint=checkpoint
+    )
+    other = await runs.start(
+        RunStart(run_id="run_other", tenant_id="acme", agent_id="a", user_id="v", input="x"),
+        queue=False,
+    )
+    harness = SimpleNamespace(agents={}, runs=runs)
+    assert await results.stored(harness, "acme", run_id, "abc123") == text
+    assert await results.stored(harness, "globex", run_id, "abc123") is None
+    assert await results.stored(harness, "acme", other.run_id, "abc123") is None
+    for forged in ("../abc123", "abc123/../abc123", "/large_tool_results/abc123", "", "*"):
+        assert await results.stored(harness, "acme", run_id, forged) is None, forged
+
+
+#: What main (7be12254) saved of a run's kept results, as its ``Journal.dump`` wrote them: a
+#: result inline, and one an earlier turn handed on whole as one artifact (no parts).
+MAIN_SAVED: dict[str, Any] = {
+    "results": {"/large_tool_results/inline1": "INLINE"},
+    "result_refs": {
+        "/large_tool_results/handed1": {
+            "run_id": "run_old",
+            "artifact": {
+                "artifact_id": "art_old1",
+                "type": "blob",
+                "mime_type": "text/plain",
+                "size_bytes": 5,
+                "created_at": "2026-12-01T00:00:00Z",
+                "metadata": {},
+            },
+            "tool": "stock_list",
+        }
+    },
+}
+
+
+async def test_a_journal_main_saved_is_read_and_its_results_found(tmp_path: Path) -> None:
+    runs = LocalRuns(payload_root=tmp_path)
+    run_id = await _run(runs)
+    old = await runs.artifacts.upload(run_id, b"a,b\n1,2\n", tenant="acme")
+    saved = json.loads(json.dumps(MAIN_SAVED).replace("art_old1", old.artifact_id))
+    inline = large(results.MAX_CHARS + 1_000)
+    saved["results"]["/large_tool_results/inline1"] = inline
+    journal = Journal.model_validate(saved)
+    assert journal.stored == {} and journal.results["/large_tool_results/inline1"] == inline
+    handed = journal.result_refs["/large_tool_results/handed1"]
+    assert await stored_text(runs.artifacts, handed, tenant="acme") == "a,b\n1,2\n"
+    checkpoint = await _saved(journal, runs, run_id)  # a new server saves it: by reference now
+    resumed = await Journal.read(checkpoint, runs.artifacts, tenant="acme")
+    assert list(resumed.stored) == ["/large_tool_results/inline1"]
+    ref = resumed.stored["/large_tool_results/inline1"]
+    assert await stored_text(runs.artifacts, ref, tenant="acme") == inline
