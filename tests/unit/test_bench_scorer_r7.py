@@ -360,3 +360,32 @@ def test_a_pause_rule_said_not_to_apply_before_a_colon_is_no_claim() -> None:
     assert not any(schedules._claimed(w, said) for w in schedules.FAILED_CLAIMS)
     claimed = schedules._flat("It was paused: it came after 3 failed runs in a row.")
     assert any(schedules._claimed(w, claimed) for w in schedules.FAILED_CLAIMS)
+
+
+def test_t13_the_earlier_question_named_by_its_sku_and_subject_is_recalled() -> None:
+    for case, n, said, other in (
+        # graph tr recall-03 t13: the first question, past the window
+        (
+            "recall-03", 13,
+            "Your first question was how many Floral Wrap Dress Camel (SKU-01517) were on hand "
+            "in the east region right now.",
+            "Your first question was how many knitwear SKUs are priced above £100.",
+        ),
+        # openai tr recall-02 t2: the last question, the agent's own question between
+        (
+            "recall-02", 2,
+            "Your last question was to ask which region you meant for Insulated Parka Navy "
+            "(SKU-00251), and then to give its units on hand in that region.",
+            "Your last question was how many Floral Wrap Dress Camel (SKU-01517) are on hand in "
+            "the east right now.",
+        ),
+        # openai tr recall-05 t5: thread b's first question
+        (
+            "recall-05", 5,
+            "You first asked which city the supplier of the Merino Crew Sweater Black "
+            "(SKU-00002) is in.",
+            "You first asked which category the Floral Wrap Dress Camel (SKU-01517) is in.",
+        ),
+    ):  # fmt: skip
+        assert _right(case, n, said), said
+        assert not _right(case, n, other), other
