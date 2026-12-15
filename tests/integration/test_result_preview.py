@@ -108,3 +108,10 @@ def test_a_results_artifacts_ride_on_its_result_event_on_both_transports() -> No
     plain = ToolOutcome(tool="t", output="ok")
     bridge._events(runtime, "c2", ToolCall(tool="t", args={}), plain)  # type: ignore[arg-type]
     assert "artifacts" not in got[-1].data
+
+
+def test_a_dict_that_is_not_json_previews_as_its_text() -> None:
+    odd = {(1, 2): "x" * 3000}
+    assert preview(odd) == repr(odd)[:PREVIEW_CHARS] + "…"
+    small = {(1, 2): "x"}
+    assert preview(small) is small  # as it was before

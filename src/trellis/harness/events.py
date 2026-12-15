@@ -21,6 +21,7 @@ Traces mask credentials (``redaction.py``).
 
 from __future__ import annotations
 
+import contextlib
 import json
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, Final, Protocol, TypeVar
@@ -245,9 +246,17 @@ def preview(output: Any) -> Any:
     if output is None or isinstance(output, bool | int | float):
         return output
     if isinstance(output, dict | list):
-        return output if _size(output) <= PREVIEW_CHARS else _fit(output, PREVIEW_CHARS)
+        with contextlib.suppress(TypeError, ValueError):  # not JSON (a key not text): its text
+            return _structured(output)
     text = output if isinstance(output, str) else repr(output)
     return text if len(text) <= PREVIEW_CHARS else text[:PREVIEW_CHARS] + "…"
+
+
+def _structured(output: dict[Any, Any] | list[Any]) -> Any:
+    """A dict or list as it is when short (its repr, as before, or its JSON), else cut."""
+    if len(repr(output)) <= PREVIEW_CHARS or _size(output) <= PREVIEW_CHARS:
+        return output
+    return _fit(output, PREVIEW_CHARS)
 
 
 def _size(value: Any) -> int:
@@ -267,7 +276,7 @@ def _fit(value: Any, room: int) -> Any:
     entries = list(value.items()) if keyed else list(enumerate(value))
     kept: list[tuple[Any, Any]] = []
     used = 2  # the brackets
-    for key, item in entries:
+    for key, item in entries:  # pragma: no branch - a value is cut only when some entry is over
         label = _size(str(key)) + 2 if keyed else 0  # '"key": '
         cost = label + (2 if kept else 0)  # ', ' before every entry but the first
         whole = cost + _size(item)

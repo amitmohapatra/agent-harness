@@ -21,7 +21,7 @@ from fastapi import FastAPI, Request
 from tests.support.planned import PlannedChat
 from tests.support.shown import Stored
 from trellis import Harness, ReAct, Settings, skills
-from trellis.contracts import RunStatus
+from trellis.contracts import RunStatus, ToolError
 from trellis.harness.agui.sse import decode
 from trellis.harness.clients.ui import UIService
 
@@ -367,3 +367,34 @@ async def test_a_pointer_that_names_no_place_or_a_bad_row_shape_is_refused(
     harness.ui = ui_service(catalog, {**SURFACE, "bind": bind}, [])
     events = await chat(harness.wrap(ReAct("x", PlannedChat([SHOW])), id="surf"))
     assert not rendered(events) and said in result_of(events)
+
+
+async def test_a_pointer_may_name_a_list_item(harness: Harness) -> None:
+    catalog = [{"name": "surface", "props_schema": {"type": "object"}}]
+    bind = {"/messages/0": {"ref": "r2", "table": "regions", "columns": ["region"]}}
+    harness.ui = ui_service(catalog, {**SURFACE, "bind": bind}, [])
+    (shown,) = rendered(await chat(harness.wrap(ReAct("x", PlannedChat([SHOW])), id="surf")))
+    assert shown["messages"][0] == [["EU"], ["US"]] and len(shown["messages"]) == 3
+    bind = {"/messages/7": {"ref": "r2", "table": "regions"}}
+    harness.ui = ui_service(catalog, {**SURFACE, "bind": bind}, [])
+    events = await chat(harness.wrap(ReAct("x", PlannedChat([SHOW])), id="surf2"))
+    assert "binding /messages/7: no such place in the view" in result_of(events)
+
+
+async def test_a_template_that_is_not_json_or_a_skill_gone_is_said(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = skill_folder(tmp_path)
+    (folder / "sales-report" / "views" / "broken.json").write_text("{")
+    src = skills.directory(folder)
+    plan = [("show", {"template": "sales-report/views/broken.json", "results": ["r2"]})]
+    events = await chat(harness.wrap(ReAct("x", PlannedChat(plan), skills=src), id="broken"))
+    assert "the view template sales-report/views/broken.json is not JSON" in result_of(events)
+
+    async def gone(self: Any, name: str, scope: Any = None) -> Any:
+        raise ToolError(f"skill {name} is gone")
+
+    monkeypatch.setattr(type(src), "document", gone)
+    model = PlannedChat([])
+    await chat(harness.wrap(ReAct("x", model, skills=src), id="gone"))
+    assert "show" not in offered(model)
