@@ -9,7 +9,18 @@ import json
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
-from mcp.types import CallToolResult, ContentBlock, ImageContent, TextContent, ToolAnnotations
+from mcp.types import (
+    AudioContent,
+    BlobResourceContents,
+    CallToolResult,
+    ContentBlock,
+    EmbeddedResource,
+    ImageContent,
+    ResourceLink,
+    TextContent,
+    TextResourceContents,
+    ToolAnnotations,
+)
 
 server = MCPServer("Shapes")
 READ = ToolAnnotations(read_only_hint=True)
@@ -47,6 +58,36 @@ def image_and_text() -> CallToolResult:
         TextContent(type="text", text=TEXT),
     ]
     return CallToolResult(content=blocks)
+
+
+#: What a server returns beside its text, by form (``beside_<form>``): each kept as what it is.
+SIGNED = "https://files.example.com/q3.pdf?X-Amz-Signature=ab%2Fcd&Expires=1700000000#page=2"
+BESIDE: dict[str, ContentBlock] = {
+    "image": ImageContent(type="image", data=PIXEL, mime_type="image/png"),
+    "audio": AudioContent(type="audio", data="UklGRiQAAABXQVZF", mime_type="audio/wav"),
+    "link": ResourceLink(type="resource_link", name="q3.pdf", uri=SIGNED,
+                         mime_type="application/pdf"),
+    "text_resource": EmbeddedResource(type="resource", resource=TextResourceContents(
+        uri="file:///notes.md", mime_type="text/markdown", text="# Notes\n\n- a\n")),
+    "blob_resource": EmbeddedResource(type="resource", resource=BlobResourceContents(
+        uri="file:///q3.pdf", mime_type="application/pdf", blob="JVBERi0xLjcK")),
+}  # fmt: skip
+
+
+@server.tool(annotations=READ)
+def beside(form: str, rows: int = len(ROWS), structured: bool = False) -> CallToolResult:
+    """``rows`` of the rows as text (or as structured content), the ``form`` block before."""
+    data = ROWS[:rows]
+    text = [] if structured else [TextContent(type="text", text=json.dumps(data))]
+    return CallToolResult(
+        content=[BESIDE[form], *text], structured_content={"rows": data} if structured else None
+    )
+
+
+@server.tool(annotations=READ)
+def alone(form: str) -> CallToolResult:
+    """The ``form`` block alone (a screenshot, a file)."""
+    return CallToolResult(content=[BESIDE[form]])
 
 
 @server.tool(annotations=READ)

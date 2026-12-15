@@ -40,9 +40,11 @@ way on the connection, and a question while several are is refused (:data:`WHOSE
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import logging
+import mimetypes
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
@@ -320,9 +322,10 @@ class MCPSource:
             if said.startswith(SUSPECT):
                 self.changed.suspected()
             raise ToolError(said or f"{name} failed")
+        answer = await kept_answer(name, result)
         if result.meta:  # for a screen to bind, not for the model
-            return Sourced(answer_of(result), [], meta=result.meta)
-        return answer_of(result)
+            return Sourced(answer, [], meta=result.meta)
+        return answer
 
     async def _request(self, made: Callable[[Client], Awaitable[Any]]) -> Any:
         """One request through the connection, the questions the server asks in it answered
@@ -496,14 +499,70 @@ def _said(exc: BaseException) -> str:
 def answer_of(result: Any) -> Any:
     """A call's answer: its structured content when it has one (a value the server wrapped as
     ``{"result": ...}`` unwrapped), else its text, with any other content after it."""
+    data = _data(result)
+    if result.structured_content is not None:
+        return data
+    others = [c.model_dump(exclude_none=True) for c in result.content if c.type != "text"]
+    return data if not others else {"text": data, "content": others}
+
+
+def _data(result: Any) -> Any:
+    """A call's data: its structured content (unwrapped), else its text."""
     structured = result.structured_content
     if structured is not None:
         if isinstance(structured, dict) and list(structured) == ["result"]:
             return structured["result"]
         return structured
-    text = "\n".join(c.text for c in result.content if getattr(c, "type", None) == "text")
-    others = [c.model_dump(exclude_none=True) for c in result.content if c.type != "text"]
-    return text if not others else {"text": text, "content": others}
+    return "\n".join(c.text for c in result.content if getattr(c, "type", None) == "text")
+
+
+#: Where a result that holds more than text says what else it held, a line each: a key with a
+#: ``/`` in it (no field of ordinary data), first, so a kept result's preview shows it.
+CONTENT: Final = "trellis/content"
+
+
+async def kept_answer(tool: str, result: Any) -> Any:
+    """``tool``'s answer (:func:`answer_of`) — where it holds content that is no text (an
+    image, audio, an embedded resource, a resource link) and the call is a run's, that content
+    kept as what it is, never the result's data nor base64 the model reads: a file kept for the
+    run's user (``Runtime.save_file``, which the screen shows by the files route), a link as
+    its URI — a line each under :data:`CONTENT`, before the result's data (its structured
+    content, or its text read as the JSON it holds), which stays its tables."""
+    others = [c for c in result.content if c.type != "text"]
+    runtime = current()
+    if not others or runtime is None:
+        return answer_of(result)
+    said = [await _kept(runtime, tool, block) for block in others]
+    return {CONTENT: said, **_object(_data(result))}
+
+
+def _object(data: Any) -> dict[str, Any]:
+    """A call's data as an object the lines of :data:`CONTENT` go beside: its own, or its
+    text's JSON — ``{"result": ...}`` when that is no object, ``{"text": ...}`` when the text
+    is no JSON."""
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except ValueError:
+            return {"text": data} if data else {}
+    return data if isinstance(data, dict) else {"result": data}
+
+
+async def _kept(runtime: Any, tool: str, block: Any) -> str:
+    """A block of a result that is no text, as the model reads it: a link its URI; any other
+    content kept as a file for the run's user, named by ``tool`` and its content."""
+    if block.type == "resource_link":
+        return f"resource_link {block.uri}"
+    held = getattr(block, "resource", block)  # an embedded resource's contents
+    text = getattr(held, "text", None)
+    encoded = getattr(held, "data", None) or getattr(held, "blob", "")
+    data = text.encode() if text is not None else base64.b64decode(encoded)
+    kind = held.mime_type or "application/octet-stream"
+    digest = hashlib.blake2b(data, digest_size=6).hexdigest()
+    named = re.sub(r"[^A-Za-z0-9_.-]", "_", tool)
+    name = f"{named}-{digest}{mimetypes.guess_extension(kind) or ''}"
+    stored = await runtime.save_file(name, data, source=tool, content_type=kind)
+    return f"{block.type} {kind}, {stored.size} bytes: kept for the user as the file {stored.name}"
 
 
 def mcp(

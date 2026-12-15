@@ -151,18 +151,10 @@ async def test_a_function_returning_a_generator_reads_as_its_text_and_the_run_go
     await harness.aclose()
 
 
-IMAGE_BESIDE = pytest.mark.xfail(
-    strict=True,
-    reason="R-53b: with an image beside a large text, the kept result's table is the image "
-    "block (type, data, mime_type), not the text's rows",
-)
-
-
 @pytest.mark.parametrize(
     "form",
-    ["text_only", "structured_only", "both", pytest.param("image_and_text", marks=IMAGE_BESIDE),
-     "with_meta"],
-)  # fmt: skip
+    ["text_only", "structured_only", "both", "image_and_text", "with_meta"],
+)
 async def test_an_mcp_servers_large_result_in_each_form_is_kept_and_paged_by_its_call(
     harness: Harness, form: str
 ) -> None:

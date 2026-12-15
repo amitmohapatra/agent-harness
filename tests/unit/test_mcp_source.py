@@ -97,3 +97,34 @@ async def test_a_connection_never_opened_closes_and_breaks_quietly() -> None:
     connection.broken()
     await connection.aclose()
     assert connection._client is None
+
+
+async def test_content_that_is_no_text_is_kept_as_a_file_in_a_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Outside a run a call answers as before; in one, a block that is no text is a file of
+    the run, named to the model beside the data (text that is no JSON stays text)."""
+    from trellis.harness import runtime as running
+    from trellis.harness.tools.mcp import CONTENT, kept_answer
+
+    def result(content: list[Any]) -> Any:
+        return SimpleNamespace(content=content, structured_content=None, is_error=False)
+
+    words = TextContent(type="text", text="a chart of sales")
+    image = ImageContent(type="image", data="AAAA", mime_type="image/x-unknown")
+    assert await kept_answer("chart", result([words, image])) == answer_of(result([words, image]))
+    saved: list[tuple[str, bytes]] = []
+
+    async def save_file(name: str, data: bytes, **_: Any) -> Any:
+        saved.append((name, data))
+        return SimpleNamespace(name=name, size=len(data))
+
+    token = running._current.set(SimpleNamespace(save_file=save_file))  # type: ignore[arg-type]
+    try:
+        answer = await kept_answer("sales/chart", result([words, image]))
+    finally:
+        running._current.reset(token)
+    (name, data), digest = saved[0], answer[CONTENT][0].rsplit(" ", 1)[1]
+    assert data == b"\x00\x00\x00" and name == digest and name.startswith("sales_chart-")
+    assert answer == {CONTENT: [f"image image/x-unknown, 3 bytes: kept for the user as the file {name}"],
+                      "text": "a chart of sales"}  # fmt: skip
