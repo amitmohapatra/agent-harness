@@ -40,8 +40,13 @@ _TEXT_EVENTS: Final = frozenset(
     }
 )
 #: What a ``TOOL_CALL_RESULT`` carries beside its ``content``: whether that preview was cut,
-#: where the whole result is kept, and what the result carries for a screen only.
-SHOWN_BESIDE: Final = ("truncated", "artifacts", "meta")
+#: the call whose whole result the results route serves (``result``), where the whole result is
+#: kept, and what the result carries for a screen only (and whether that was cut). In its
+#: ``metadata`` under :data:`METADATA_KEY`: AG-UI 1.0's member for extra data on any event
+#: (``BaseEvent``); the event's own members are closed (``unevaluatedProperties: false``).
+SHOWN_BESIDE: Final = ("truncated", "result", "artifacts", "meta", "meta_truncated")
+#: The harness's key in an event's ``metadata`` (``ag-ui`` is the protocol's own).
+METADATA_KEY: Final = "trellis"
 _TOOL_EVENTS: Final = frozenset(
     {
         RunEventType.TOOL_CALL_START,
@@ -129,7 +134,9 @@ def _tool_members(event: RunEvent, data: dict[str, Any]) -> dict[str, Any]:
         members["message_id"] = event.message_id or f"result_{event.tool_call_id}"
         members["content"] = _json(data.get("output"))
         members["role"] = "tool"
-        members.update({k: data[k] for k in SHOWN_BESIDE if k in data})
+        beside = {k: data[k] for k in SHOWN_BESIDE if k in data}
+        if beside:
+            members["metadata"] = {METADATA_KEY: beside}
     return members
 
 

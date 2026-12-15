@@ -8,10 +8,12 @@ import datetime
 import decimal
 import json
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from jsonschema import Draft202012Validator
 
 from trellis.contracts import (
     AgentExecutionContext,
@@ -47,6 +49,11 @@ def _agui(event: RunEvent) -> dict[str, Any]:
     return found.wire()
 
 
+def _beside(shown: dict[str, Any]) -> dict[str, Any]:
+    """What an AG-UI ``TOOL_CALL_RESULT`` carries beside its content: in its ``metadata``."""
+    return shown["metadata"]["trellis"]
+
+
 def _a2a(event: RunEvent) -> dict[str, Any]:
     update = update_for(event)
     assert update is not None
@@ -65,7 +72,7 @@ def test_a_big_dict_previews_as_cut_json_marked_truncated_on_both_transports() -
     assert cut["rows"][0] == {"id": 0, "note": "x" * 40}
     assert len(json.dumps(cut)) <= PREVIEW_CHARS
     shown = _agui(event)
-    assert json.loads(shown["content"]) == cut and shown["truncated"] is True
+    assert json.loads(shown["content"]) == cut and _beside(shown)["truncated"] is True
     sent = _a2a(event)
     assert sent["output"] == cut and sent["truncated"] is True
 
@@ -88,14 +95,14 @@ def test_one_huge_string_inside_is_cut_not_dropped() -> None:
 def test_a_big_string_stays_a_cut_string_marked_truncated() -> None:
     event = _result("s" * 5000)
     assert event.data == {"output": "s" * PREVIEW_CHARS + "…", "truncated": True}
-    assert _agui(event)["truncated"] is True and _a2a(event)["truncated"] is True
+    assert _beside(_agui(event))["truncated"] is True and _a2a(event)["truncated"] is True
 
 
 def test_a_small_result_is_unchanged_and_not_marked() -> None:
     event = _result({"ok": 1})
     assert event.data == {"output": {"ok": 1}}
     shown = _agui(event)
-    assert shown["content"] == '{"ok": 1}' and "truncated" not in shown
+    assert shown["content"] == '{"ok": 1}' and "metadata" not in shown
     assert "truncated" not in _a2a(event)
 
 
@@ -110,7 +117,7 @@ def test_a_results_artifacts_ride_on_its_result_event_on_both_transports() -> No
     (result,) = [e for e in got if e.type is RunEventType.TOOL_CALL_RESULT]
     dumped = [ref.model_dump(mode="json", exclude_none=True)]
     assert result.data["artifacts"] == dumped and result.data["truncated"] is True
-    assert _agui(result)["artifacts"] == dumped
+    assert _beside(_agui(result))["artifacts"] == dumped
     assert _a2a(result)["artifacts"] == dumped
     plain = ToolOutcome(tool="t", output="ok")
     bridge._events(runtime, "c2", ToolCall(tool="t", args={}), plain)  # type: ignore[arg-type]
@@ -194,3 +201,30 @@ def test_the_runs_record_marks_a_cut_structured_result_preview_only_after_a_rest
     restarted = Journal.model_validate(json.loads(json.dumps(journal.dump())))
     steps = json.loads(trail.record_of(restarted, {}, {}, run_id="r"))["steps"]
     assert [s.get("preview_only") for s in steps] == [True, None]
+
+
+#: The AG-UI 1.0 schema of ``TOOL_CALL_RESULT`` (copied from the spec with its licence).
+TOOL_CALL_RESULT_SCHEMA = (
+    Path(__file__).parents[1] / "support" / "agui_1_0_tool_call_result.schema.json"
+)
+#: Members main already put on every event, which the 1.0 schema does not declare here.
+ON_EVERY_EVENT = ("threadId", "runId")
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"output": {"ok": 1}},
+        {"output": BIG, "meta": {"ui": "x"}},
+        {"output": "s" * 5000, "status": "ok", "tool": "t"},
+    ],
+    ids=["small", "cut-with-meta", "cut-text"],
+)
+def test_a_tool_call_result_is_valid_ag_ui_1_0(data: dict[str, Any]) -> None:
+    validator = Draft202012Validator(json.loads(TOOL_CALL_RESULT_SCHEMA.read_text()))
+    shown = _agui(_result(**data))
+    errors = [
+        e.message
+        for e in validator.iter_errors({k: v for k, v in shown.items() if k not in ON_EVERY_EVENT})
+    ]
+    assert errors == []

@@ -30,7 +30,7 @@ async def test_an_mcp_results_meta_reaches_the_screen_and_not_the_model(harness:
     (result,) = [e for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
     assert result.data["output"] == "sales up 4%" and result.data["meta"]["ui"] == META["ui"]
     shown = translate(result)
-    assert shown is not None and shown.wire()["meta"]["ui"] == META["ui"]
+    assert shown is not None and shown.wire()["metadata"]["trellis"]["meta"]["ui"] == META["ui"]
     said = model.said()
     assert "sales up 4%" in said and "SCREEN-ONLY-HINT" not in said
 

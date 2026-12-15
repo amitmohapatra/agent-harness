@@ -170,8 +170,10 @@ A tool result's `TOOL_CALL_RESULT` carries its preview as `content`: a result ov
 characters of JSON is cut at its entries, still valid JSON (a long text is cut with "…"), and
 marked `truncated: true`; a shorter one is sent as it is, unmarked. Beside it are the
 outcome's `artifacts` (where the whole result is kept, when it is) and `meta` (an MCP result's
-`_meta`: data for the screen, never shown to the model). A2A carries the same in the event's
-data part.
+`_meta`: data for the screen, never shown to the model; bounded as a preview is, marked
+`meta_truncated: true` when cut, credentials masked). On AG-UI these ride in the event's
+`metadata` under `trellis` (`{"metadata": {"trellis": {"truncated": true, ...}}}`): AG-UI 1.0
+allows no other member on `TOOL_CALL_RESULT`. A2A carries the same in the event's data part.
 
 A view the model shows with `show` ([tools.md](tools.md#showing-a-view-show)) arrives as the
 `CUSTOM` event `render`: `value` is `{"view": {view_id, tool_call_id, component, props,
