@@ -155,9 +155,11 @@ async def _graph(
     seen: list[Any] | None = None,
     stall: float = 0.0,
     skills: Any = None,
+    harness_tools: bool = False,
 ) -> Built:
     """A graph built by hand: a model node binding its tools, a ``ToolNode``, the loop
-    between them (``tools_condition``) — no ``create_agent``, no middleware."""
+    between them (``tools_condition``) — no ``create_agent``, no middleware; with
+    ``harness_tools``, ``await h.harness_tools()`` bound beside them (its large results kept)."""
     from langchain_core.messages import SystemMessage
     from langgraph.graph import START, MessagesState, StateGraph
     from langgraph.prebuilt import ToolNode, tools_condition
@@ -165,6 +167,9 @@ async def _graph(
     model = PlannedChatModel(plan=plan, stall=stall)
     _saw(seen, model)
     built = [*bound_skills(skills), *await native_tools(h, *tools, framework="langgraph")]
+    if harness_tools:
+        names = {t.name for t in built}
+        built += [t for t in await h.harness_tools() if t.name not in names]
     bound = model.bind_tools(built)
 
     async def think(state: MessagesState) -> dict[str, Any]:

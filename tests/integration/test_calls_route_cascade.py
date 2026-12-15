@@ -159,9 +159,6 @@ def rendered(framework: str) -> Any:
 NOT_YET: Final = {
     "function": "missing capability: a function target keeps no result, so render_ui's reference "
     "is refused: 'render_ui was not run: no stored result … in this run'",
-    "graph": "missing capability: a graph built by hand keeps no result (its model is given it "
-    "whole: docs/tools.md), so render_ui's reference is refused: 'render_ui was not run: no "
-    "stored result … in this run'",
 }
 FRAMEWORKS: Final = [
     pytest.param(f, marks=pytest.mark.xfail(strict=True, reason=NOT_YET[f])) if f in NOT_YET else f
@@ -205,7 +202,9 @@ def served(agent: Any) -> FastAPI:
 async def built(
     h: Harness, framework: str, tmp: Path, plan: list[Any], hooks: list[Any] | None = None
 ) -> Any:
-    target, tools = await BUILDERS[framework](h, list(TOOLS), tmp, list(plan))
+    # a graph built by hand keeps results only with the harness's readers bound
+    bound = {"harness_tools": True} if framework == "graph" else {}
+    target, tools = await BUILDERS[framework](h, list(TOOLS), tmp, list(plan), **bound)
     wrapped = h.wrap(target, id=f"calls-{framework}", hooks=hooks or [],
                      framework_options=options_of(target))  # fmt: skip
     return arm(wrapped, tools)
@@ -381,3 +380,18 @@ async def _paged(front: Front) -> None:
     assert page.status_code == 200, page.text
     assert [r["region"] for r in page.json()["rows"]] == REGIONS
 
+
+async def test_a_graph_built_by_hand_without_the_harness_tools_is_told_to_bind_them(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """A graph built by hand that binds no ``h.harness_tools()`` keeps no large result (its
+    model could not read a stub), so a data reference names none: the call is refused, naming
+    the reference and how to make its results kept."""
+    plan = [("list_regions", {}), ("render_ui", rendered("graph"))]
+    target, tools = await BUILDERS["graph"](harness, list(TOOLS), tmp_path, list(plan))
+    agent = arm(harness.wrap(target, id="calls-bare-graph"), tools)
+    first = await Front(served(agent)).run("Pick a store")
+    told = [e["content"] for e in first if e["type"] == "TOOL_CALL_RESULT"]
+    assert f"no stored result {REGIONS_KEY} in this run" in told[-1], told
+    assert "bind `await h.harness_tools()`" in told[-1], told
+    assert not [n for n, _ in RAN if n == "render_ui"]

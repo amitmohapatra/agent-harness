@@ -15,7 +15,7 @@ from typing import Any, Final
 
 from trellis.harness import views
 from trellis.harness.runtime import Runtime
-from trellis.harness.tools import base, results, shown
+from trellis.harness.tools import base, query, results, shown
 
 #: The one key of an object that stands, anywhere in a tool call's arguments, for a stored
 #: table's rows (a data reference): ``{"trellis/rows": Binding}``.
@@ -123,9 +123,19 @@ async def source(runtime: Runtime, ref: str) -> Any:
     if text is None:
         text = await results.kept_by(runtime, ref)
     if text is None:
-        raise views.BadView(f"no stored result {ref} in this run")
+        raise views.BadView(f"no stored result {ref} in this run{_keeps_none(runtime)}")
     shown.named(runtime, ref, text)
     return text
+
+
+def _keeps_none(runtime: Runtime) -> str:
+    """Why a run that keeps no large result at all names none: said to its author."""
+    if query.saved(runtime) or runtime.replay.journal.result_refs:
+        return ""
+    return (
+        ", which keeps no large result: a graph built by hand keeps them only with the "
+        "harness's readers, bind `await h.harness_tools()` to its model and its ToolNode"
+    )
 
 
 async def filled(
