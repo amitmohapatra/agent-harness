@@ -16,25 +16,17 @@ tool: `tests/contract/test_native_claude.py`). On Kimi (ACP), a result past what
 whole (`Profile.results`) is kept in the run; ACP has no way to replace a result after the agent
 ran the call, so the model still reads Kimi's own. A shorter result is unchanged on both, and
 nothing of it is kept.
-### Added: a view replaced by its id, and actions on a view as governed calls
+### Added: a large result's rows in a UI tool's call, by reference, and events on them as governed calls
 
-A view `show` sends is AG-UI's own `ACTIVITY_SNAPSHOT` keyed by its `view_id` (`activityType`
-`trellis.view`, `replace: true`), in place of a `CUSTOM` event, so a later view of that id
-replaces it on screen. A view's nodes may declare actions (`{tool, args, target?}` by event name): `POST
-{path}/runs/{run_id}/views/{view_id}/actions/{name}`, for the run's own user, fills the
-arguments from the event and makes the one call by a turn of the run's conversation, through the
-bridge as every call (an approval pauses that turn), then shows the target view again. A view
-without actions, and a run that shows none, are as before ([surfaces.md](docs/surfaces.md)).
-
-### Added: views of a run's stored results on its front end (`show`, the tables route)
-
-In a run a chat front end started, with the user's UI service (`TRELLIS_UI_URL`) or a skill's
-view template, the model is offered `show`: a view of the user's own components bound to tables
-of the run's stored results, checked against the service's catalog and sent as an AG-UI
-activity with each binding's first page; the run does not pause. The client
-pages the rest with `GET {path}/runs/{run_id}/results/{ref}/tables[/{table}]`, for the run's own
-user. Without a front end, a UI service or a template, nothing changes
-([tools.md](docs/tools.md#showing-a-view-show)).
+A UI tool's call may hold a data reference where rows belong (`{"trellis/rows": {"ref",
+"table", ...}}`): the call is decided on what the model wrote, then the tool runs with the
+table's first page in place, and the `CUSTOM` event `bound_rows` says where each reference
+stood. The client pages the rest with `GET {path}/runs/{run_id}/results/{ref}/tables[/{table}]`
+and sends an event on what the call put on the screen to `POST {path}/runs/{run_id}/calls/
+{call_id}/actions/{tool}`, for the run's own user: one call of the agent's tool by a turn of the
+run's conversation, through the bridge as every call (an approval pauses that turn). Its data
+references may name the rendering run's results after it ended or while it waits on the user.
+A run with no such call is as before ([tools.md](docs/tools.md#rows-of-a-stored-result-in-a-ui-tools-call)).
 
 ### Fixed: a large structured tool result's preview is valid JSON
 

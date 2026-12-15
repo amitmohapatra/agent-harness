@@ -3,10 +3,8 @@
 The contracts already use the AG-UI spellings; what the transport adds is the shape
 (camelCase members, ``outcome`` as the protocol's discriminated object), the two events
 AG-UI does not have (``CONTEXT_LOADED`` becomes ``CUSTOM``; ``INTERRUPT`` is folded into
-``RUN_FINISHED{outcome: {type: "interrupt", interrupts}}``), a view the run shows (the
-``CUSTOM`` event ``render``) as AG-UI's own ``ACTIVITY_SNAPSHOT`` keyed by its id, and the
-failure outcomes, which AG-UI reports as ``RUN_ERROR`` (a cancellation is its own outcome, not
-an error).
+``RUN_FINISHED{outcome: {type: "interrupt", interrupts}}``), and the failure outcomes, which
+AG-UI reports as ``RUN_ERROR`` (a cancellation is its own outcome, not an error).
 """
 
 from __future__ import annotations
