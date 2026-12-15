@@ -208,15 +208,15 @@ async def test_a_nan_is_not_read_as_a_missing_value(stored: dict[str, Any]) -> N
     assert page["rows"][0][0] is not None, page
 
 
-@pytest.mark.xfail(
-    strict=True, reason="R-27b: 2,000 nested objects are a RecursionError (a 500), not a table"
-)
 async def test_a_result_nested_2000_deep_is_a_table_or_refused_by_name(
     stored: dict[str, Any],
 ) -> None:
     stored["texts"]["r"] = _deep(2000)
     listed = await stored["http"].get(_route(stored))
     assert listed.status_code in (200, 422, 503), listed.status_code
+    (table,) = listed.json()["tables"]
+    page = await stored["http"].get(_route(stored, table=table["name"]))
+    assert page.json()["rows"] == [[1]], page.text
 
 
 async def test_a_value_the_engine_cannot_read_is_a_503_naming_it(stored: dict[str, Any]) -> None:

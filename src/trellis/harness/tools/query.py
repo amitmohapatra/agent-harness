@@ -2358,13 +2358,25 @@ def json_parts(text: str, key: bytes | None = None) -> list[JsonPart] | None:
 
 def _shaped(text: str) -> list[JsonPart] | None:
     if len(text) > STREAM_CHARS:
-        scanned = jsonread.scanned(text)
-        return None if scanned is None else _found(*scanned)
+        return _streamed(text)
     read = _parsed(text)
+    if read is None:
+        return None
+    try:
+        summary = jsonread.summary(read[0])
+    except RecursionError:  # nested deeper than a summary recurses: read as a long text is
+        return _streamed(text)
     scope = _SCOPE.get()
-    if read is not None and scope is not None:  # its rows are read next: :func:`_read_whole`
+    if scope is not None:  # its rows are read next: :func:`_read_whole`
         scope["read"] = (Typed.key(text), read)  # one text's at a time
-    return None if read is None else _found(jsonread.summary(read[0]), read[1])
+    return _found(summary, read[1])
+
+
+def _streamed(text: str) -> list[JsonPart] | None:
+    """A JSON result's tables, its structure streamed (``jsonread.scanned``): no recursion
+    and none of its values held."""
+    scanned = jsonread.scanned(text)
+    return None if scanned is None else _found(*scanned)
 
 
 def _found(
@@ -2944,11 +2956,14 @@ def _as_returned(
     no JSON, or streamed (past :data:`STREAM_CHARS`), as typed. Each table's values are read
     once a content (:data:`_RETURNED`)."""
     held = _held_values(text, table) if isinstance(text, str) else None
-    if held is None:
-        return [[_plain(v) for v in row[:-1]] for row in rows]
-    names, values = held
-    at = [names.index(c) for c in columns]
-    return [[_plain(values[row[-1]][n]) for n in at] for row in rows]
+    if held is not None:
+        names, values = held
+        at = [names.index(c) for c in columns]
+        try:
+            return [[_plain(values[row[-1]][n]) for n in at] for row in rows]
+        except RecursionError:  # a cell nested past what is walked: the typed cells
+            pass
+    return [[_plain(v) for v in row[:-1]] for row in rows]
 
 
 def _held_values(text: str, table: str) -> tuple[list[str], list[list[Any]]] | None:
@@ -2958,7 +2973,9 @@ def _held_values(text: str, table: str) -> tuple[list[str], list[list[Any]]] | N
     if key not in _RETURNED:
         parts = json_parts(text, key[0]) if len(text) <= STREAM_CHARS else None
         part = next((p for p in parts or () if p.name == table), None)
-        found = None if part is None else (part.columns(), part.held(_read_whole(text)))
+        found = (
+            None if part is None or part.backend else (part.columns(), part.held(_read_whole(text)))
+        )
         _RETURNED[key] = found
     return _RETURNED[key]
 
