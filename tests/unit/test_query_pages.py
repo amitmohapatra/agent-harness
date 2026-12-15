@@ -4,15 +4,18 @@ a parent key, capped and paged by a stable cursor; anything unknown a ``views.Ba
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 
 import pytest
 
+from tests.unit.test_query import journal  # noqa: F401 - the fixture
 from tests.unit.test_query_flatten import big
+from trellis.harness import runtime as runtime_module
 from trellis.harness import views
 from trellis.harness.chats import tokens
-from trellis.harness.tools import query
+from trellis.harness.tools import query, results
 
 SMALL = json.dumps(
     {
@@ -156,3 +159,14 @@ def test_a_page_of_a_ten_megabyte_result() -> None:
     grouped = query.page_of(text, "sizes", group=["size"], sums=["q"])
     print(f"\n10 MB first page: {took:.2f} s, {grouped['total']} groups")  # measured
     assert len(page["rows"]) == 50 and grouped["total"] == 3
+
+
+@pytest.mark.usefixtures("journal")
+def test_a_kept_result_is_read_back_by_its_content_name() -> None:
+    run = runtime_module._current.get()
+    path = results.keep(TREE)
+    assert path is not None
+    ref = results.ref_of(path)
+    assert ref.isalnum() and results.ref_of(results.keep(TREE) or "") == ref  # kept once
+    assert asyncio.run(results.stored(run, ref)) == TREE
+    assert asyncio.run(results.stored(run, "0" * len(ref))) is None
