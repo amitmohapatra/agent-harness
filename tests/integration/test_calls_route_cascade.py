@@ -301,20 +301,7 @@ async def test_the_cascade_through_a_ui_tools_own_payload_and_the_calls_route(
     assert other.status_code == 404
 
 
-#: Why a pick does not read the rendering run's results (strict, so a fix shows).
-WAITING_NOT_YET: Final = (
-    "missing capability: a Deep Agents turn paused by ask_user keeps its saved result only in "
-    "the graph's state (Deep Agents' files), which a paused turn neither carries nor stores by "
-    "reference, so the pick's reference is refused: 'review_regions was not run: no stored "
-    "result call_1_0 in this run'"
-)
-PICKS: Final = [
-    pytest.param(f, w, marks=pytest.mark.xfail(strict=True, reason=WAITING_NOT_YET))
-    if (f, w) == ("deepagents", True)
-    else (f, w)
-    for f in ["react", "deepagents", "langgraph"]
-    for w in [False, True]
-]
+PICKS: Final = [(f, w) for f in ["react", "deepagents", "langgraph"] for w in [False, True]]
 
 
 @pytest.mark.parametrize("elsewhere", [False, True])
@@ -393,3 +380,4 @@ async def _paged(front: Front) -> None:
     )
     assert page.status_code == 200, page.text
     assert [r["region"] for r in page.json()["rows"]] == REGIONS
+

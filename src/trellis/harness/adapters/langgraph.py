@@ -85,7 +85,13 @@ from typing import Any, ClassVar, Final
 
 from pydantic import BaseModel
 
-from trellis.contracts import ConfigurationError, InterruptDecision, InterruptResolution, ToolSpec
+from trellis.contracts import (
+    AgentPaused,
+    ConfigurationError,
+    InterruptDecision,
+    InterruptResolution,
+    ToolSpec,
+)
 from trellis.harness.adapters.base import (
     DEFAULT_CODE,
     PROVIDER_TOOLS,
@@ -401,6 +407,7 @@ class LangGraphAdapter(Keeps):
                         values = part["data"]
                         interrupts.extend(part["interrupts"])
             except Exception as exc:
+                _paused_with(target, run.runtime, values, exc)
                 values, interrupts[:] = await _asked_again(graph, config, exc, values, run.runtime)
             _ended_with(target, run.runtime, values)
             return GraphOutput(value=values, interrupts=tuple(interrupts))
@@ -435,6 +442,7 @@ class LangGraphAdapter(Keeps):
                     else:  # "values"
                         values, interrupts = data, tuple(held) or interrupts
             except Exception as exc:
+                _paused_with(target, run.runtime, values, exc)
                 values, again = await _asked_again(graph, config, exc, values, run.runtime)
                 interrupts = tuple(again)
         _ended_with(target, run.runtime, values)
@@ -982,6 +990,15 @@ def _ended_with(target: Any, runtime: Any, values: Any) -> None:
     (:func:`carried_of`)."""
     if carries(target) and isinstance(values, Mapping):
         runtime.carried = carried_of(values, getattr(runtime, "carried", None) or {})
+
+
+def _paused_with(target: Any, runtime: Any, values: Any, error: Exception) -> None:
+    """Where a call the harness runs pauses the run (``error``: it asks a person), what its
+    conversation carries read from the state the graph paused with (:func:`_ended_with`), as an
+    ending's: a turn made while it waits reads its results (Deep Agents' files), here or on
+    another server (``pipeline._kept_state``)."""
+    if isinstance(error, AgentPaused):
+        _ended_with(target, runtime, values)
 
 
 def carried_of(values: Mapping[str, Any], before: Mapping[str, Any]) -> dict[str, Any]:
