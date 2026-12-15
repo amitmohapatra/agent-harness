@@ -578,6 +578,9 @@ def _same(given: str, expected: str, name: str = "") -> bool:
 
 def _rows(out: list[dict[str, Any]], want: Want, rows: Sequence[Sequence[Cell]]) -> None:
     shown = list(want.shown)
+    if rows and any(re.match(rf"{TOTAL}\b", plain(c.text), re.I) for c in rows[-1]):
+        rows = rows[:-1]  # a totals row with "Total" in another cell: missed once, as the totals'
+
     keys = [want.rows[n][0] for n in shown]
     got = [plain(row[0].text) if row else "" for row in rows]
     folded_keys, folded = [k.casefold() for k in keys], [g.casefold() for g in got]

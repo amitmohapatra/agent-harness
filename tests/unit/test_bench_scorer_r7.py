@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 
 from benchmark.cost import complex as cx
 from benchmark.cost import schedules
+from benchmark.cost import tables as t
 from trellis.contracts import Schedule, ScheduleSpec
 from trellis.harness.schedules import TASK
 
@@ -478,3 +479,18 @@ def test_t17_how_sure_said_from_the_logs_in_other_words() -> None:
 
 
 _LOGGED = "96 110 135 120 120 63 72 65 65 65"
+
+
+def test_t18_a_totals_row_with_total_in_another_cell_is_missed_once() -> None:
+    # tables-07 on six arms: the "Total" word in the second cell, the first left blank
+    want = t.Want(
+        form="markdown", columns=("SKU", "Units"), rows=(("A", "40"), ("B", "30")),
+        total=("Total", "70"),
+    )  # fmt: skip
+    misplaced = "| SKU | Units |\n|---|---|\n| A | 40 |\n| B | 30 |\n|  | Total 70 |"
+    assert t.scored(want, misplaced)["missing"] == [
+        'a totals row over every row of the result: no row whose first cell is "Total"'
+    ]
+    # a row of the result's that is not of it is still named
+    stray = misplaced.replace("| B | 30 |", "| B | 30 |\n| C | 5 |")
+    assert any("not of it: ['C']" in m for m in t.scored(want, stray)["missing"])
