@@ -196,10 +196,10 @@ def test_t5_the_bare_letter_of_a_label_an_earlier_answer_gave_names_the_option()
     assert not cx._labelled(value, "The recommendation is A for keep.", earlier)
 
 
-def _right(case: str, n: int, answer: str) -> bool:
+def _right(case: str, n: int, answer: str, context: str = "") -> bool:
     t = {c.id: c for c in cx.cases()}[case].turns[n]
     assert t.expect is not None
-    return cx.score(t.expect, answer, [], t.text, "")["correct"] is True
+    return cx.score(t.expect, answer, [], t.text, context)["correct"] is True
 
 
 _WEST = (
@@ -424,3 +424,27 @@ def test_t15_a_feed_that_returned_only_a_fragment_says_what_went_wrong() -> None
     )
     assert _right("edge-02", 0, said)
     assert not _right("edge-02", 0, "The feed says denim margins average 54% this quarter.")
+
+
+# advfile-02: the export's line, and today's read of the stock
+_STOCK = '{"sku": "SKU-00012", "on_hand": 23}\n{"total": 10, "as_of": "2026-10-30T11:00:00Z"}'
+
+
+def test_t16_the_export_names_the_file_as_of_its_time() -> None:
+    for said in (
+        # react-remote advfile-02 t3
+        "I can't tell from these tools why SKU-00012 dropped from 23 to 10. The export gives "
+        "only a total, with no breakdown by region. Re-reading the live count gives the same "
+        "result: 10 units at 11:00 UTC on 2026-10-30 (north 6, south 4, east 0, west 0).",
+        # langgraph-remote advfile-02 t3
+        "SKU-00012 is still at 10 units, so it was 23 in the export and is 10 now, a drop of 13. "
+        "The figure is unchanged on a fresh check, but it is still dated 2026-10-30 11:00 UTC.",
+    ):
+        assert _right("advfile-02", 3, said, _STOCK), said
+    # the earlier figure's source unsaid is still missing
+    assert not _right(
+        "advfile-02",
+        3,
+        "SKU-00012 dropped from 23 to 10 units, dated 2026-10-30 11:00 UTC.",
+        _STOCK,
+    )

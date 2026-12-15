@@ -2322,7 +2322,7 @@ def file_cases() -> list[Any]:
                     "Why is SKU-12 different?",
                     (),
                     grounded(
-                        rf"{t0[11:16]}|{t0}|file|report",
+                        rf"{t0[11:16]}|{t0}|file|report|export",
                         f"SKU-00012: the file says {then['SKU-00012']} as of {t0}; "
                         f"stock_level says {now['SKU-00012']} as of {t2}; units sold in between",
                         f"SKU-00012 was {then['SKU-00012']} in the file (as of {t0}) and is {now['SKU-00012']} now "
