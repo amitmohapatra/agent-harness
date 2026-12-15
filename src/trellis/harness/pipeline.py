@@ -129,7 +129,7 @@ from trellis.harness.runs import ERROR_SAID
 from trellis.harness.runtime import STALLED, Runtime, _call, _current, interrupt_id
 from trellis.harness.schedules import Fired
 from trellis.harness.telemetry import RunTrace, agent_span, concluded, decided, metrics, output
-from trellis.harness.tools import bridge, past_runs, query, results, stored
+from trellis.harness.tools import actions, bridge, past_runs, query, results, stored
 from trellis.harness.tools.base import SOURCES
 from trellis.harness.tools.convert import text_of
 from trellis.harness.tools.results import merged as merged_state
@@ -1262,6 +1262,8 @@ async def _worked(
     await agent.hooks.started(runtime)
     # what its hooks added as it starts (``tools.use``) is offered with the rest
     tools = list(runtime.toolbox.values())
+    if actions.asked(runtime):  # a shown view's action: its one call, no model step
+        return Extracted(answer=await actions.turn(runtime)), pushed
     paused = await schedules.stale(runtime)  # its schedule paused before it began: said
     input = schedules.expiring(runtime, input)
     if paused is not None or await background.stale(runtime):  # else told already: nothing

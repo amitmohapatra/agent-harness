@@ -63,6 +63,9 @@ class Frontend:
     stated: bool = field(default=False)
     #: the person's IANA zone, when the app said a valid one
     timezone: str | None = None
+    #: the action of a shown view this turn makes (``tools.actions``): set by the chat
+    #: surface's action route alone, never from what a request's body says
+    action: Mapping[str, Any] | None = None
 
     @classmethod
     def of(cls, metadata: Mapping[str, Any]) -> Frontend | None:
@@ -76,6 +79,7 @@ class Frontend:
             state=kept.get("state"),
             stated="state" in kept,
             timezone=kept.get("timezone"),
+            action=kept.get("action"),
         )
 
     def kept(self) -> dict[str, Any]:
@@ -89,6 +93,8 @@ class Frontend:
             kept["state"] = self.state
         if self.timezone:
             kept["timezone"] = self.timezone
+        if self.action is not None:
+            kept["action"] = dict(self.action)
         return kept
 
     def offered(self, taken: Collection[str]) -> tuple[list[Tool], list[str]]:

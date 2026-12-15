@@ -12,7 +12,7 @@ the result it follows (``hub.number_of``).
 
 from __future__ import annotations
 
-from typing import Final
+from typing import Any, Final
 
 from trellis.contracts import RunEvent, RunEventType
 from trellis.contracts.views import RENDER_EVENT
@@ -50,16 +50,8 @@ class Activity:
         self.calls.add(call)
         self.commands += event.data.get("tool") in COMMANDS
         commands, tools = self.commands, len(self.calls) - self.commands
-        return AGUIEvent(
-            type=AGUIEventType.ACTIVITY_SNAPSHOT,
-            timestamp=int(event.timestamp.timestamp() * 1000),
-            thread_id=event.thread_id,
-            run_id=event.run_id,
-            message_id=f"{event.run_id}:activity",
-            activity_type=ACTIVITY_TYPE,
-            content={"summary": summary(tools, commands), "tools": tools, "commands": commands},
-            replace=True,
-        )
+        said = {"summary": summary(tools, commands), "tools": tools, "commands": commands}
+        return _snapshot(event, f"{event.run_id}:activity", ACTIVITY_TYPE, said)
 
 
 def summary(tools: int, commands: int) -> str:
@@ -83,13 +75,18 @@ def view_of(event: RunEvent) -> AGUIEvent | None:
         return None
     if not view.get("view_id"):
         return None
+    return _snapshot(event, str(view["view_id"]), VIEW_TYPE, view)
+
+
+def _snapshot(event: RunEvent, message_id: str, kind: str, content: Any) -> AGUIEvent:
+    """The activity ``message_id`` as ``event`` leaves it, in place of what it showed."""
     return AGUIEvent(
         type=AGUIEventType.ACTIVITY_SNAPSHOT,
         timestamp=int(event.timestamp.timestamp() * 1000),
         thread_id=event.thread_id,
         run_id=event.run_id,
-        message_id=str(view["view_id"]),
-        activity_type=VIEW_TYPE,
-        content=view,
+        message_id=message_id,
+        activity_type=kind,
+        content=content,
         replace=True,
     )

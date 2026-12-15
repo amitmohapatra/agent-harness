@@ -17,6 +17,7 @@ UI service is configured or a skill of the agent carries a view template (:func:
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 from typing import Any, Final, cast
@@ -24,7 +25,7 @@ from typing import Any, Final, cast
 from trellis.contracts import ToolError, ToolSpec
 from trellis.harness import views
 from trellis.harness.runtime import Runtime, current
-from trellis.harness.tools import shown
+from trellis.harness.tools import actions, shown
 from trellis.harness.tools.base import Tool, arguments_problem
 
 SHOW: Final = "show"
@@ -32,6 +33,8 @@ SHOW: Final = "show"
 RENDER: Final = "render"
 #: Where a skill keeps its view templates.
 TEMPLATES: Final = "views/"
+#: The warning a view an action's call should show again, and cannot, is said with.
+NOT_SHOWN: Final = "VIEW_NOT_SHOWN"
 
 SPEC: Final = ToolSpec(
     name=SHOW,
@@ -181,6 +184,7 @@ async def _show(args: dict[str, Any]) -> str:
     except views.BadView as exc:
         raise ToolError(str(exc)) from exc
     said = [await _filled(runtime, node, sources) for node in _nodes(view)]
+    await _with_actions(runtime, view)
     runtime.events.custom(RENDER, view=view)
     lines = [line for part in said for line in part]
     return f"Shown {view['component']} ({view['view_id']})" + "".join(f"; {x}" for x in lines)
@@ -255,3 +259,52 @@ async def _filled(runtime: Runtime, view: views.View, sources: dict[str, Any]) -
             place[key] = page["rows"]
         said.append(f"{prop}: {table} of {ref}, {page['total']} rows")
     return said
+
+
+# --------------------------------------------------------------------------- actions (H13)
+
+
+async def _with_actions(runtime: Runtime, view: views.View) -> None:
+    """``view`` kept for its actions (``tools.actions``) when its nodes declare any, each a
+    call of a tool the run has: a :class:`ToolError` naming one that is not."""
+    try:
+        declared = actions.declared(view, _nodes(view))
+    except views.BadView as exc:
+        raise ToolError(str(exc)) from exc
+    for name, action in declared.items():
+        if action["tool"] not in runtime.toolbox:
+            raise ToolError(f"action {name}: no tool {action['tool']} in this run")
+    if declared:
+        await actions.keep(runtime, view, declared)
+
+
+async def shown_again(runtime: Runtime, kept_in: str, view_id: str) -> None:
+    """The view ``view_id`` kept in the folder of run ``kept_in`` (one that declares actions:
+    ``tools.actions.keep``) shown again under its id, its bindings read again from the run
+    that showed it; kept in this run's folder too. A view not kept, or one that cannot be
+    shown now, is a warning on the run's stream: the action's call stands."""
+    harness = runtime.agent.harness
+    where = runtime.identity.model_copy(update={"run_id": kept_in})
+    found = await actions.kept(harness, where, view_id)
+    if found is None:
+        runtime.events.warning(NOT_SHOWN, f"no view {view_id} of run {kept_in} to show again")
+        return
+    view = cast("views.View", copy.deepcopy(found["view"]))
+    binds = str(found["run_id"])
+    try:
+        sources: dict[str, Any] = {}
+        for node in _nodes(view):
+            for binding in node["bind"].values():
+                ref = str(binding.get("ref"))
+                if ref not in sources:
+                    text = await shown.source(harness, runtime.tenant, binds, ref)
+                    if text is None:
+                        raise ToolError(f"no stored result {ref} of run {binds}")
+                    sources[ref] = text
+        for node in _nodes(view):
+            await _filled(runtime, node, sources)
+    except ToolError as exc:
+        runtime.events.warning(NOT_SHOWN, f"view {view_id} not shown again: {exc}")
+        return
+    runtime.events.custom(RENDER, view=view)
+    await actions.keep(runtime, view, found["actions"], binds=binds)
