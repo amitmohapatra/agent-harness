@@ -51,7 +51,9 @@ counting where its first attempt stopped, so warnings from background writes aft
 are still there on replay. A pause arrives as `RUN_FINISHED` with an `interrupt` outcome
 (`interrupts[0]`: `id`, `reason` lower-cased, `message` the question, `toolCallId`,
 `responseSchema` = `expects`, and under `metadata` what a client renders as it is: `ui`, `options` (strings or `{value, label, description}`), `multiple`, `ui_schema`, `component`, `props`, `payload`/`payload_ref`, `tool_call`, `assignee`, `deadline`); a
-failure as `RUN_ERROR`; a cancellation as `RUN_FINISHED` with a `cancelled` outcome. A tool
+failure as `RUN_ERROR`; a cancellation as `RUN_FINISHED` with a `cancelled` outcome; an answer
+given once the run's budget was spent (the run `PARTIAL`) as `RUN_FINISHED` with a `success`
+outcome that says `"runOutcome": "partial"` (the `budget` warning before it says which limit). A tool
 call's arguments (`TOOL_CALL_ARGS`) and output (`TOOL_CALL_RESULT`), `CUSTOM` events, the answer
 and the interrupt arrive as they are, through the agent's `on_output` hooks
 ([hooks.md](hooks.md#mask-what-the-ui-sees)). The answer's text messages carry one

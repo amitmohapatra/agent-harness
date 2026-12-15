@@ -688,6 +688,19 @@ def test_endings_that_are_not_errors_or_successes() -> None:
     assert translate(asked) is None  # RUN_FINISHED carries it
 
 
+def test_a_run_cut_by_its_budget_says_so_on_its_success() -> None:
+    """A ``PARTIAL`` run answered, as far as its budget let it: the protocol's ``success``,
+    with the run's own ending beside it; every other success as it was."""
+    context = _context()
+    partial = translate(RunEvent.finished(context, RunOutcome.PARTIAL, 0))
+    assert partial is not None and partial.wire()["outcome"] == {
+        "type": "success",
+        "runOutcome": "partial",
+    }
+    done = translate(RunEvent.finished(context, RunOutcome.SUCCESS, 0))
+    assert done is not None and done.wire()["outcome"] == {"type": "success"}
+
+
 def test_an_interrupt_entry_carries_what_a_client_renders_under_its_metadata() -> None:
     from trellis.harness.agui.translate import interrupt_entry
 
