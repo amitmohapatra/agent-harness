@@ -16,6 +16,7 @@ by default, the same: :data:`~trellis.harness.tools.base.REMOTE_TIMEOUT_SECONDS`
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import inspect
 import logging
@@ -44,6 +45,7 @@ from trellis.harness.tools.base import (
     citations,
     data_of,
     invoked,
+    kept_file,
 )
 
 log = logging.getLogger("trellis.tools")
@@ -538,7 +540,7 @@ def _operation_tool(
                 source.changed.suspected()
             retryable = response.status_code in RETRYABLE_STATUSES
             raise ToolError(str(exc), source="tools", retryable=retryable) from exc
-        return response.json() if response.content else None
+        return await body_of(response, str(operation["operationId"]), runtime)
 
     return Tool(
         ToolSpec(
@@ -564,6 +566,32 @@ class EntryKind:
     name: str
     accepts: Callable[[Any], bool]
     source: Callable[[Any], Source]
+
+
+#: Media types whose body is text however they are named (beside ``text/*``): XML, CSV, NDJSON,
+#: YAML, JavaScript and every ``+json`` or ``+xml`` type.
+TEXTUAL: Final = re.compile(r"^text/|json|xml|csv|yaml|javascript")
+
+
+async def body_of(response: httpx.Response, tool: str, runtime: Any) -> Any:
+    """An operation's response as its result: JSON, the value it holds (a body with no media
+    type too, when it is JSON); text — CSV, XML, NDJSON, JSON labelled as text — the text as it
+    is, which the reader finds rows in; any other body (a PDF, an image, octets) a file kept
+    for the run's user (``base.kept_file``), never its bytes. ``None``: no body."""
+    if not response.content:
+        return None
+    kind = response.headers.get("content-type", "").split(";")[0].strip().lower()
+    if kind == "application/json" or kind.endswith("+json"):
+        return response.json()
+    if not kind:  # said nothing: JSON as it was read before, else its text
+        with contextlib.suppress(ValueError):
+            return response.json()
+        return response.text
+    if TEXTUAL.search(kind):
+        return response.text
+    if runtime is None:
+        raise ToolError(f"{tool} returned {kind}, which is kept only in a run", source="tools")
+    return await kept_file(runtime, tool, response.content, kind)
 
 
 def _is_agent(item: Any) -> bool:

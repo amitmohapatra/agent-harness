@@ -161,3 +161,21 @@ async def test_only_operations_are_tools_and_an_optional_body_is_optional() -> N
     assert await add.run({}) is None  # no content, no result
     again = await source.resolve()  # one HTTP client per source, however often it resolves
     assert [t.name for t in again] == ["add_note"]
+
+
+async def test_an_operations_body_is_its_json_its_text_or_a_kept_file() -> None:
+    """``body_of``: no body is ``None``; with no media type, JSON when it is, else its text;
+    a body that is no text, outside a run, is refused by name (only a run keeps a file)."""
+    import httpx
+
+    from trellis.contracts import ToolError
+    from trellis.harness.tools.sources import body_of
+
+    assert await body_of(httpx.Response(204), "op", None) is None
+    assert await body_of(httpx.Response(200, content=b'{"a": 1}'), "op", None) == {"a": 1}
+    assert await body_of(httpx.Response(200, content=b"a,b\n1,2\n"), "op", None) == "a,b\n1,2\n"
+    typed = httpx.Response(200, content=b"<a/>", headers={"content-type": "image/svg+xml"})
+    assert await body_of(typed, "op", None) == "<a/>"
+    pdf = httpx.Response(200, content=b"%PDF-1.7", headers={"content-type": "application/pdf"})
+    with pytest.raises(ToolError, match="op returned application/pdf, which is kept only in a run"):
+        await body_of(pdf, "op", None)

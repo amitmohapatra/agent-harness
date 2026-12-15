@@ -22,9 +22,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import hashlib
 import inspect
 import json
+import mimetypes
 import random
+import re
 import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import AbstractAsyncContextManager
@@ -361,6 +364,18 @@ def node_retries(retries: Callable[[Exception], bool]) -> Iterator[NodeRetries]:
         yield node
     finally:
         _NODE.reset(token)
+
+
+async def kept_file(runtime: Any, tool: str, data: bytes, kind: str | None) -> str:
+    """``data`` that ``tool`` returned and that is no text (an image, audio, a PDF) kept as a
+    file for the run's user (``Runtime.save_file``: its ``file`` event, the files route),
+    named by the tool and its content; what the model reads in its place."""
+    kind = kind or "application/octet-stream"
+    digest = hashlib.blake2b(data, digest_size=6).hexdigest()
+    named = re.sub(r"[^A-Za-z0-9_.-]", "_", tool)
+    name = f"{named}-{digest}{mimetypes.guess_extension(kind) or ''}"
+    stored = await runtime.save_file(name, data, source=tool, content_type=kind)
+    return f"{kind}, {stored.size} bytes: kept for the user as the file {stored.name}"
 
 
 def for_screen(meta: Any) -> dict[str, Any]:

@@ -44,7 +44,6 @@ import base64
 import hashlib
 import json
 import logging
-import mimetypes
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
@@ -67,6 +66,7 @@ from trellis.harness.tools.base import (
     Sourced,
     Tool,
     data_of,
+    kept_file,
 )
 from trellis.harness.tools.elicit import elicited
 from trellis.harness.tools.pages import MAX_PAGES
@@ -557,12 +557,7 @@ async def _kept(runtime: Any, tool: str, block: Any) -> str:
     text = getattr(held, "text", None)
     encoded = getattr(held, "data", None) or getattr(held, "blob", "")
     data = text.encode() if text is not None else base64.b64decode(encoded)
-    kind = held.mime_type or "application/octet-stream"
-    digest = hashlib.blake2b(data, digest_size=6).hexdigest()
-    named = re.sub(r"[^A-Za-z0-9_.-]", "_", tool)
-    name = f"{named}-{digest}{mimetypes.guess_extension(kind) or ''}"
-    stored = await runtime.save_file(name, data, source=tool, content_type=kind)
-    return f"{block.type} {kind}, {stored.size} bytes: kept for the user as the file {stored.name}"
+    return f"{block.type} {await kept_file(runtime, tool, data, held.mime_type)}"
 
 
 def mcp(
