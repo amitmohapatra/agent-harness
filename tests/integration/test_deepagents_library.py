@@ -856,12 +856,13 @@ def saving(kind: str, model: ScriptedChatModel) -> Any:
 
 @pytest.mark.usefixtures("writes_unasked")
 @pytest.mark.parametrize("kind", ["react_backend", "deep_agent"])
-async def test_a_result_deep_agents_saves_is_kept_by_the_run_under_its_own_name(
+async def test_a_result_deep_agents_saves_is_queried_under_its_own_name(
     harness: Harness, kind: str
 ) -> None:
     """A result Deep Agents saves as a file of the graph's state (its own cut, its own name:
-    the call's id) is kept by the run too, under that same name: the model reads Deep Agents'
-    stub naming it, and ``query_result`` computes over every row."""
+    the call's id) stays Deep Agents' alone: the model reads its stub naming it, and
+    ``query_result`` computes over every row of that file in the state — the run keeps no
+    second copy under another name."""
     sql = "SELECT count(*) AS n FROM result"
     model = ScriptedChatModel(
         turns=[("rows", {}), ("query_result", {"file_path": SAVED, "sql": sql}), "done"]
@@ -875,7 +876,7 @@ async def test_a_result_deep_agents_saves_is_kept_by_the_run_under_its_own_name(
         f"Tool result too large, the result of this tool call call_1_0 was saved in the "
         f"filesystem at this path: {SAVED}"
     )
-    assert seen.kept == {SAVED: ROWS} and seen.tables == {SAVED: "rows"}
+    assert SAVED not in seen.kept and ROWS not in seen.kept.values()
     assert "3000" in counted
 
 

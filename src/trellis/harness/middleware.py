@@ -2325,7 +2325,6 @@ def _stubs_tabled(runtime: Runtime, request: ModelRequest[Any]) -> ModelRequest[
     ``long-data-02`` on ``ReAct`` with a backend: a failed query, one step more over 80,000
     tokens of results). The request's copy says it, once, never the graph's state."""
     files, tools = _graph_results(request.state, runtime)
-    _kept_saved(runtime, files, tools)
     # a copy of a result the run keeps (:func:`_kept_copy`) is that result's table
     whole = _graph_results(request.state)[0]
     copies = {p: k for p in whole.keys() - files.keys() if (k := _kept_copy(runtime, whole[p]))}
@@ -2353,22 +2352,6 @@ def _stubs_tabled(runtime: Runtime, request: ModelRequest[Any]) -> ModelRequest[
                 update={"content": results.stub_tabled(m.content, said, coded)}
             )
     return request.override(messages=messages)
-
-
-def _kept_saved(runtime: Runtime, files: Mapping[str, str], tools: Mapping[str, str]) -> None:
-    """The results Deep Agents saved in the graph's state (``files``: its own cut, at its own
-    name, ``/large_tool_results/<call id>``) kept by the run too, under that same name and
-    table (``tools``): the run's journal holds each, as it holds a result it cut itself
-    (``results.keep``) — one name for the model, ``query_result`` and what the run hands on.
-    Deep Agents' file and its stub stay as Deep Agents made them."""
-    kept = runtime.replay.journal.results
-    named, fetched = getattr(runtime, "kept_from", None), getattr(runtime, "kept_at", None)
-    for path in [p for p in files if p not in kept]:  # in the order the state has them
-        kept[path] = files[path]
-        if named is not None and path in tools:  # as ``results.keep`` names it
-            named.setdefault(path, tools[path])
-        if fetched is not None:
-            fetched.setdefault(path, snapshots.now())
 
 
 def _coded(path: str, text: str, stub: str) -> str | None:
