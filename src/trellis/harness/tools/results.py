@@ -176,12 +176,12 @@ def readable(
     text, or — longer than ``most`` (:data:`MAX_CHARS`; less for a framework that keeps a
     shorter result itself, Kimi's ``Profile.results``: the harness keeps it first), with
     what :func:`tabled` adds to a table counted — the stub naming where it is kept, with a
-    preview. ``call``: the call it is the result of, kept with it (:func:`keep`)."""
+    preview. ``call``: the call it is the result of, kept with it (:func:`of_call`)."""
     text = text_of(output)
     told = tabled(text, tool, most, call=call) if fits(text, most) else None
     if told is not None and fits(told, most):  # a table with its note after it too
         return told
-    path = keep(text, tool=tool, call=call)
+    path = of_call(keep(text, tool=tool), call)
     runtime = current()
     if path is None or runtime is None:
         return text
@@ -266,14 +266,14 @@ def tabled(
     by where and how ``query_result`` computes over its rows, so a count, a sum or a ranking is
     exact rather than done by hand. Parsed only when long enough to hold that many rows; a text
     over ``most`` is the cut's (:func:`readable`, or the framework's own), not this. ``call``:
-    the call it is the result of (:func:`keep`)."""
+    the call it is the result of (:func:`of_call`)."""
     runtime = current()
     if runtime is None or len(text) < TABLE_ROWS * MIN_ROW_CHARS or not fits(text, most):
         return text
     columns, rows = query.rows_of(text)
     if len(rows) < TABLE_ROWS or columns == ["line"]:
         return text
-    kept = keep(text, tool=tool, call=call)
+    kept = of_call(keep(text, tool=tool), call)
     assert kept is not None  # in a run
     name = query.tables(runtime)[kept]
     path = query.told_path(kept, runtime)  # the file the agent's own tools open (a CLI's)
@@ -301,16 +301,12 @@ def noted(text: str) -> tuple[str, str]:
 MIN_ROW_CHARS: Final = 4
 
 
-def keep(
-    text: str, *, tool: str | None = None, call: tuple[str, dict[str, Any]] | None = None
-) -> str | None:
+def keep(text: str, *, tool: str | None = None) -> str | None:
     """``text`` kept whole in the current run's journal, where ``read_file`` pages it (and the
     run's sandbox finds it: ``sandbox.SandboxSource``), and the path it is kept at — named by
     its content, so the same text is kept once; ``None`` outside a run. ``tool``: what its
     table is named in a query (``tools.query.tables``) — the tool that returned it, and, of a
-    reply's several calls of that tool, what this one asked (``middleware._table``). ``call``:
-    the call it is the result of, its tool's name and its arguments (``Runtime.kept_calls``):
-    what a skill's view names it by (``tools.templated``)."""
+    reply's several calls of that tool, what this one asked (``middleware._table``)."""
     runtime = current()
     if runtime is None:
         return None
@@ -319,10 +315,19 @@ def keep(
     query.on_disk(path, text, runtime)  # a file where a CLI's own tools open it, if one has
     if tool is not None and getattr(runtime, "kept_from", None) is not None:
         runtime.kept_from.setdefault(path, tool)
-    if call is not None and getattr(runtime, "kept_calls", None) is not None:
-        runtime.kept_calls.setdefault(path, call)
     if getattr(runtime, "kept_at", None) is not None:
         runtime.kept_at.setdefault(path, snapshots.now())  # when it was fetched
+    return path
+
+
+def of_call(path: str | None, call: tuple[str, dict[str, Any]] | None) -> str | None:
+    """``path`` (a result :func:`keep` kept) with ``call``, the call it is the result of — its
+    tool's name and its arguments (``Runtime.kept_calls``): what a skill's view names it by
+    (``tools.templated``)."""
+    runtime = current()
+    calls = getattr(runtime, "kept_calls", None)
+    if path is not None and call is not None and calls is not None:
+        calls.setdefault(path, call)
     return path
 
 
