@@ -2117,7 +2117,7 @@ async def _history_kept(
     elif not refused and _resumable(agent, identity, journal):
         kept = _session_only(journal)
         kept.result_refs = journal.result_refs
-    elif journal.result_refs:
+    elif journal.result_refs or journal.cut_refs:  # what a screen reads its results by
         kept = Journal(result_refs=journal.result_refs)
     elif record is not None:  # what it did, alone: named in the ending's checkpoint, nothing saved
         return {"keep_checkpoint": True, "checkpoint": {TRAIL: record.model_dump(mode="json")}}

@@ -354,3 +354,17 @@ async def test_rows_that_do_not_fit_the_tool_are_the_calls_error(
     # as for rows the model wrote itself: the tool's own check refuses them (the schema check
     # before it reads the top level only), the call's error, the run going on
     assert said.startswith("numbers failed") and "valid integer" in said, said[:300]
+
+
+async def test_a_view_of_a_deep_agents_result_is_paged_by_its_name_after_the_run(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """A Deep Agents graph names the result it saved by its own call id (``call_1_0``), which
+    is not the id its result event names: a view's reference names it so, and the screen
+    pages it by that name after the run, as by the call."""
+    reference = {ROWS_KEY: {"ref": "call_1_0", "table": "list_orders"}}
+    plan: list[Call] = [("list_orders", {}), ("chart", {"spec": {"rows": reference}})]
+    ended, record = await _ran(harness, "deepagents", [list_orders, chart], plan, tmp_path)
+    assert str(ended[-1].data["output"]).startswith("charted 50 rows")
+    held = await shown.kept(harness, record, "call_1_0")
+    assert held is not None and json.loads(str(held)) == ORDERS

@@ -171,6 +171,7 @@ async def source(runtime: Runtime, ref: str) -> Any:
     text = await shown.source(runtime.agent.harness, runtime.tenant, runtime.run_id, ref)
     if text is None:
         raise views.BadView(f"no stored result {ref} in this run")
+    shown.named(runtime, ref, text)
     return text
 
 

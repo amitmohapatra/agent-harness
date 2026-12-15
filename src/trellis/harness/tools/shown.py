@@ -9,8 +9,9 @@ from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from trellis.harness import trail
-from trellis.harness.journal import Journal
+from trellis.harness.journal import Journal, content_key
 from trellis.harness.tools import query, results
+from trellis.harness.tools.convert import text_of
 from trellis.harness.views import BadPage
 
 #: The rows of a page when the asker names no ``limit``; at most ``query_result``'s.
@@ -166,11 +167,32 @@ async def _unstored(
     """Call ``ident``'s whole result where it is not stored by reference: as the run holds it
     while it works here, else as its record kept it."""
     held = journal.seen_so_far.shown if journal is not None else {}
-    if ident in held:
-        return await off_loop(lambda: _masked(held[ident]))
+    calls = _calls(journal, ident)
+    found = next((c for c in calls if c in held), None)
+    if found is not None:
+        return await off_loop(lambda: _masked(held[found]))
     kept = await trail.read(harness.runs.artifacts, record)
     steps = (kept or {}).get("steps", [])
-    return next((s.get("output") for s in steps if s.get("call_id") == ident), None)
+    return next((s.get("output") for s in steps if s.get("call_id") in calls), None)
+
+
+def _calls(journal: Journal | None, ident: str) -> list[str]:
+    """``ident`` and the calls whose cut result is the same content (``Journal.cut_refs``): a
+    name a view read a result by (:func:`named`), Deep Agents' own, is its call's."""
+    ref = None if journal is None else journal.cut_refs.get(ident)
+    same = [c for c, r in journal.cut_refs.items() if r == ref] if journal and ref else []
+    return [ident, *(c for c in same if c != ident)]
+
+
+def named(runtime: Any, ref: str, text: Source) -> None:
+    """``ref``, a name a view or a data reference read a result by, kept with the content it
+    named (``Journal.cut_refs``) where that is no name of the run's own (``results.keep``'s):
+    Deep Agents' name for a result it saved, which its run's screen pages it by later
+    (:func:`kept`), after the graph that held it is gone."""
+    key = content_key("result", text_of(text)) if isinstance(text, str) else None
+    refs = runtime.replay.journal.cut_refs
+    if key is not None and ref != key and ref not in refs:
+        refs[ref] = key
 
 
 async def _journal(harness: Harness, record: RunRecord) -> Journal | None:
