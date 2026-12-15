@@ -130,7 +130,7 @@ async def source(runtime: Runtime, ref: str) -> Any:
 
 def _keeps_none(runtime: Runtime) -> str:
     """Why a run that keeps no large result at all names none: said to its author."""
-    if query.saved(runtime) or runtime.replay.journal.result_refs:
+    if any((query.saved(runtime), runtime.replay.journal.result_refs)):
         return ""
     return (
         ", which keeps no large result: a graph built by hand keeps them only with the "

@@ -203,7 +203,7 @@ async def built(
     h: Harness, framework: str, tmp: Path, plan: list[Any], hooks: list[Any] | None = None
 ) -> Any:
     # a graph built by hand keeps results only with the harness's readers bound
-    bound = {"harness_tools": True} if framework == "graph" else {}
+    bound: dict[str, Any] = {"harness_tools": True} if framework == "graph" else {}
     target, tools = await BUILDERS[framework](h, list(TOOLS), tmp, list(plan), **bound)
     wrapped = h.wrap(target, id=f"calls-{framework}", hooks=hooks or [],
                      framework_options=options_of(target))  # fmt: skip
@@ -360,7 +360,7 @@ async def test_the_front_end_pages_the_rendered_result_by_its_data_reference(
     result itself (Deep Agents' files: ``call_1_0``) — also where the run's record keeps no
     copy of it (past ``TRELLIS_HISTORY_CHARS``)."""
     files = (tmp_path / "files").as_uri()
-    budget = {} if history is None else {"history_chars": history}
+    budget: dict[str, Any] = {} if history is None else {"history_chars": history}
     async with Harness(config=Settings(files_url=files, **budget), runs=LocalRuns()) as h:
         plan = [("list_regions", {}), ("render_ui", rendered(framework))]
         agent = await built(h, framework, tmp_path, plan)
