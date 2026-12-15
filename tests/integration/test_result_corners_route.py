@@ -62,12 +62,12 @@ SHAPES: dict[str, tuple[str, list[tuple[str, int, list[str]]], list[list[Any]]]]
                     [("result", 3, ["a", "b", "c"])], [[1, None, None], [None, 2, None]]),
     # R-15: a number past 64 bits keeps its digits
     "huge_number": (json.dumps([{"a": 123456789012345678901234567890}, {"a": 1}]),
-                    [("result", 2, ["a"])], [["123456789012345678901234567890"], ["1"]]),
+                    [("result", 2, ["a"])], [[123456789012345678901234567890], [1]]),
     # R-16: duplicate keys, the last one wins
     "duplicate_keys": ('[{"a":1,"a":2},{"a":3}]', [("result", 2, ["a"])], [[2], [3]]),
-    # R-22: mixed types in one column -> text, nothing lost
+    # R-22: mixed types in one column, each served as the tool gave it, nothing lost
     "mixed_types": (json.dumps([{"a": 1}, {"a": "x"}, {"a": None}, {"a": {"n": 1}}]),
-                    [("result", 4, ["a"])], [["1"], ["x"]]),
+                    [("result", 4, ["a"])], [[1], ["x"]]),
     # R-24, R-25: dates and base64 stay text
     "dates": (json.dumps([{"d": "2024-01-02", "t": "2024-01-02T03:04:05Z"}]),
               [("result", 1, ["d", "t"])], [["2024-01-02", "2024-01-02T03:04:05Z"]]),
@@ -84,12 +84,12 @@ SHAPES: dict[str, tuple[str, list[tuple[str, int, list[str]]], list[list[Any]]]]
                                                                            "v": 1}]}]),
                            [("result", 1, ["parent", "key", "items"]),
                             ("items", 1, ["parent", "parent_2", "v"])],
-                           [[1, "k", '[{"parent":"x","v":1}]']]),
+                           [[1, "k", [{"parent": "x", "v": 1}]]]),
     # R-28, R-29, R-30: id-keyed maps of one, a few and many entries are one ``map`` table
     "map_of_one": (json.dumps({"878285": {"a": 1, "b": 2}}),
-                   [("result", 1, ["key", "a", "b"])], [[878285, 1, 2]]),
+                   [("result", 1, ["key", "a", "b"])], [["878285", 1, 2]]),
     "map_of_few": (json.dumps({"1": {"a": 1}, "2": {"a": 2}}), [("result", 2, ["key", "a"])],
-                   [[1, 1], [2, 2]]),
+                   [["1", 1], ["2", 2]]),
     "map_of_many": (json.dumps({f"SKU-{n}": ({"a": n} if n % 2 else {"b": n}) for n in
                                 range(300)}),
                     [("result", 300, ["key", "b", "a"])], [["SKU-0", 0, None],
@@ -111,14 +111,14 @@ SHAPES: dict[str, tuple[str, list[tuple[str, int, list[str]]], list[list[Any]]]]
         json.dumps({"orders": [{"id": 1, "lines": [{"x": 1}]}], "lines": [{"y": 2}]}),
         [("orders", 1, ["id", "lines"]), ("lines", 1, ["y"]),
          ("orders.lines", 1, ["parent", "x"])],
-        [[1, '[{"x":1}]']],
+        [[1, [{"x": 1}]]],
     ),
     # R-27: deep nesting finds the deepest table
     "deep_900": (_deep(900), [("a", 1, ["v"])], [[1]]),
     # R-37, R-38: a child null in some rows, a child mixing objects and scalars
     "child_null_in_some_rows": (json.dumps([{"id": 1, "c": [{"v": 1}]}, {"id": 2, "c": None}]),
                                 [("result", 2, ["id", "c"]), ("c", 1, ["parent", "v"])],
-                                [[1, '[{"v":1}]'], [2, None]]),
+                                [[1, [{"v": 1}]], [2, None]]),
     # many tables and many columns: every one listed by name
     "many_tables": (json.dumps({f"t{n}": [{"v": n}] for n in range(40)}),
                     [(f"t{n}", 1, ["v"]) for n in range(40)], [[0]]),
@@ -230,7 +230,6 @@ async def test_a_value_the_engine_cannot_read_is_a_503_naming_it(stored: dict[st
     assert (await stored["http"].get(_route(stored, "good", "result"))).json()["rows"] == [[1]]
 
 
-@pytest.mark.xfail(strict=True, reason="H3: served rows change the tool's JSON types")
 async def test_served_rows_keep_the_tools_json_types(stored: dict[str, Any]) -> None:
     rows = [
         {"style": "994200", "why": {"min": 1}, "on": True},

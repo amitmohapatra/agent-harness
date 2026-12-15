@@ -32,7 +32,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from tests.matrix import way2
 from tests.matrix.kit import EMAIL, SECRET, UNKNOWN, Desk
-from tests.matrix.model import ADAPTERS, NA, Feature, Gap, Note
+from tests.matrix.model import NA, Feature, Note
 from tests.matrix.models import GroupedChat, GroupedChatModel, GroupedModel, Step
 from tests.matrix.views import flow
 from tests.matrix.world import (
@@ -783,11 +783,6 @@ async def repeated_calls(w: World) -> None:
 LARGE_REPORT: Final = 100_000
 
 
-#: The owner's shape: a plan's rows one object deeper than a row field (``plans.<id>.allocation.
-#: rows``) are no child table yet, so a reference to them names no table.
-OWNER_SHAPE: Final = Gap(
-    "H1", "a nested result's rows one object below a row (plans.<id>.allocation.rows) are no table"
-)
 #: Where the large-result -> UI flow (``F26v*``, ``tests/matrix/views.py``) does not apply.
 VIEW_NA: Final[dict[str, Note]] = {
     "function": NA("a function target gets the whole result: it has no context to fill"),
@@ -1974,10 +1969,7 @@ FEATURES: Final[list[Feature]] = [
         "F26",
         "automatic: a nested result's child tables (tools.query.json_parts)",
         flow("function", lifted=False),
-        adapters={
-            **{a: OWNER_SHAPE for a in ADAPTERS if a not in VIEW_NA},
-            **VIEW_NA,
-        },
+        adapters=VIEW_NA,
         way2=NA("a Way 2 caller's own code holds the whole result and fills its own UI"),
     ),
     Feature(

@@ -53,7 +53,7 @@ nothing, the feature's needs alone, each of them turned off with `without=`).
 | F26v large results to a UI tool (function): data references filled with real rows | yes 14 | no (21) | yes 14 | no (20) | yes 14 | no (21) | yes 14 | yes 14 | yes 14 | yes 14 |
 | F26vm large results to a UI tool (mcp): data references filled with real rows | yes 14 | no (21) | yes 14 | no (20) | yes 14 | no (21) | yes 14 | yes 14 | yes 14 | yes 14 |
 | F26vo large results to a UI tool (openapi): data references filled with real rows | yes 14 | no (21) | yes 14 | no (20) | yes 14 | no (21) | yes 14 | yes 14 | yes 14 | yes 14 |
-| F26h large results to a UI tool: the owner's shape, rows one object deeper (plans.<id>.allocation.rows), bound as a table | yes 14, waits on H1 | no (21) | yes 14, waits on H1 | no (20) | yes 14, waits on H1 | no (21) | yes 14, waits on H1 | yes 14, waits on H1 | yes 14, waits on H1 | yes 14, waits on H1 |
+| F26h large results to a UI tool: the owner's shape, rows one object deeper (plans.<id>.allocation.rows), bound as a table | yes 14 | no (21) | yes 14 | no (20) | yes 14 | no (21) | yes 14 | yes 14 | yes 14 | yes 14 |
 | F65 context management: older results cleared past the window's share | yes 14 | yes 14 | yes 14 | no (22) | no (23) | no (23) | no (24) | no (24) | no (24) | no (24) |
 | F65f a request over the window made to fit: never a failure for its size | yes 14 | yes 14 | yes 14 | no (25) | no (25) | no (25) | no (25) | no (25) | no (25) | no (25) |
 | F41 memory push: the context reaches the model | yes 28 | yes 28 | yes 28 | no (26) | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
