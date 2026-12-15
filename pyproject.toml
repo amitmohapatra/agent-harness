@@ -36,6 +36,8 @@ dependencies = [
   # `query_result`'s engine (`tools.query`, docs/adr/0007-query-engine.md): the minor range
   # benchmark/query_engines measured
   "duckdb>=2.0,<2.1",
+  # a JSON result too large to read whole, streamed by its C parser (`tools.jsonread`)
+  "ijson>=3.3,<4",
   # `list_skills(pattern=)`: a regular expression stopped past its time (`skills.matching`)
   "regex>=2024.11.6",
   # every IANA zone (schedules, a run's date line) where the system has no tz database:
