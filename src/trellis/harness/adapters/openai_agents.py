@@ -108,7 +108,7 @@ from trellis.harness.tools import bridge
 from trellis.harness.tools.base import arguments_of
 from trellis.harness.tools.convert.openai_local import through
 from trellis.harness.tools.mcp import data_of_listed, side_effects_of
-from trellis.harness.tools.results import coding_tool
+from trellis.harness.tools.results import READ_FILE, coding_tool
 
 log = logging.getLogger("trellis.harness")
 
@@ -707,7 +707,8 @@ def governed_agents(
             own.append(gate(governed(ran or tool, helpers)))
         carried = {getattr(t, "name", None) for t in agent.tools}
         copy.tools = [*own, *(gate(t) for t in extra if t.name not in carried)]
-        copy.mcp_servers = [GovernedServer.of(s) for s in agent.mcp_servers]
+        paged = any(map(_reads_kept, copy.tools))
+        copy.mcp_servers = [GovernedServer.of(s, paged=paged) for s in agent.mcp_servers]
         capabilities = getattr(agent, "capabilities", None)
         if capabilities is not None:  # a SandboxAgent's
             copy.capabilities = [governed_capability(c) for c in capabilities]
@@ -1085,10 +1086,21 @@ class GovernedServer:
     :meth:`of`, a subclass of the SDK's ``MCPServer`` built when first needed."""
 
     @staticmethod
-    def of(server: Any) -> Any:
-        """``server`` governed (a server already governed is kept as it is)."""
+    def of(server: Any, *, paged: bool = False) -> Any:
+        """``server`` governed (a server already governed is kept as it is) — ``paged``: on an
+        agent offered the harness's reader of a kept result (:func:`_reads_kept`), where a
+        result too large to read whole is kept and the model reads a stub naming where."""
         cls = _governed_server()
-        return server if isinstance(server, cls) else cls(server)
+        return server if isinstance(server, cls) else cls(server, paged=paged)
+
+
+def _reads_kept(tool: Any) -> bool:
+    """Whether ``tool`` is the harness's ``read_file`` (``tools.results.readers``, made with the
+    run's tools): an agent carrying it reads back a result the run keeps."""
+    from trellis.harness.tools.convert.openai_agents import MADE
+
+    invoke = getattr(tool, "on_invoke_tool", None)
+    return getattr(tool, "name", None) == READ_FILE and getattr(invoke, MADE, False)
 
 
 #: The attribute of the error a failed MCP call raised holding what the run's ``after_tool``
