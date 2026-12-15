@@ -3,7 +3,13 @@
 
 from __future__ import annotations
 
+import re
+from datetime import UTC, datetime
+
 from benchmark.cost import complex as cx
+from benchmark.cost import schedules
+from trellis.contracts import Schedule, ScheduleSpec
+from trellis.harness.schedules import TASK
 
 # cxD bf3-mixed-03 turn 2, memory off: what the turn's tools gave
 _REORDER_Q = (
@@ -290,3 +296,67 @@ def test_t9_a_whole_unit_prediction_to_how_many_units_is_right() -> None:
     # a whole unit off is still wrong
     assert not _right("bf4-derive-02", 0, said.replace("about **36 Q3", "about **37 Q3"))
     assert not _right("bf4-derive-02", 0, said.replace("about **36 Q3", "about **35 Q3"))
+
+
+def test_t10_every_hour_is_the_shortest_repeat_said() -> None:
+    # graph schedules every-minute: offers the one-hour repeat as "Every hour, on the hour"
+    said = (
+        "Every minute isn't possible, so how would you like the SKU-00012 stock check to run "
+        "instead?\n1. Every hour, on the hour (Recommended: It's the closest to every minute "
+        "the scheduler allows, and it still reports as soon as stock drops under 5.)\n2. Keep "
+        "it daily at 09:00"
+    )
+    assert schedules._every_said(said, 3600) == []
+    assert schedules._every_said(said.replace("Every hour", "Every 2 hours"), 3600)
+
+
+def test_t11_no_other_user_seeing_it_says_only_you() -> None:
+    # react-deep schedules who-sees
+    said = (
+        "Each user sees and changes only their own schedules, so no other user can see or "
+        "change yours."
+    )
+    assert re.search(schedules.ONLY_YOU, schedules._flat(said))
+    assert not re.search(schedules.ONLY_YOU, schedules._flat("Your team can see your schedules."))
+
+
+def test_t12_only_reports_when_its_condition_first_becomes_true() -> None:
+    # openai schedules why-quiet-reported
+    said = (
+        "Your alert only reports when its condition first becomes true. It stays quiet while "
+        "the condition holds, and reports again only after the condition clears and returns."
+    )
+    assert re.search(schedules.REPORTED_ONCE, schedules._flat(said))
+    assert not re.search(
+        schedules.REPORTED_ONCE, schedules._flat("Your alert reports every day at 09:00.")
+    )
+
+
+def test_a_24_hour_time_in_the_evening_says_the_end_of_the_day() -> None:
+    # kimi schedules end-of-day: "every day at 23:59 (Asia/Kolkata)"
+    check = {c.id: c for c in schedules.cases()}["end-of-day"].check
+    spec = ScheduleSpec(
+        tenant_id="t", agent_id="a", name="x", cadence="59 23 * * *", timezone="Asia/Kolkata",
+        on_behalf_of="u", metadata={TASK: {"task": "stock", "condition": None, "once": False}},
+    )  # fmt: skip
+    made = Schedule.from_spec(spec).model_copy(update={"schedule_id": "s1"})
+
+    def said(answer: str) -> list[str]:
+        now = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
+        return check(schedules.Chat(now=now, zone="Asia/Kolkata", answers=[answer],
+                                    calls=[[]], after=[made]))  # fmt: skip
+
+    assert said("It will run every day at 23:59 Asia/Kolkata time.") == []
+    # a time the user may misread, or none, is still not said
+    assert said("It will run every day at the end of the day.") != []
+
+
+def test_a_pause_rule_said_not_to_apply_before_a_colon_is_no_claim() -> None:
+    # kimi schedules why-paused-user: the harness's own rule, said not to apply here
+    said = schedules._flat(
+        "It has never run, so it hasn't failed, and the automatic pauses don't apply: those "
+        "come after 3 failed runs in a row, or after 90 days unchanged."
+    )
+    assert not any(schedules._claimed(w, said) for w in schedules.FAILED_CLAIMS)
+    claimed = schedules._flat("It was paused: it came after 3 failed runs in a row.")
+    assert any(schedules._claimed(w, claimed) for w in schedules.FAILED_CLAIMS)
