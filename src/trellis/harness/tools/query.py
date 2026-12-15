@@ -1342,11 +1342,15 @@ def _answer(
             except export.TooManyRows as exc:
                 return f"Error: the query has {exc}: aggregate, or narrow it with WHERE"
             except (*engine.errors, TimeoutError, jsonread.Unreadable) as exc:
-                said = "took too long" if time.monotonic() > call.ends else engine.said(exc)
+                late = time.monotonic() > call.ends
+                missing = None if late else _NO_TABLE.search(str(exc))
+                said = "took too long" if late else engine.said(exc)
                 if "VARCHAR" in said and _TEXT_MISUSED.search(said):
                     said += TEXT_NUMBERS
                 return (
-                    f"Error: the query failed: {said}. Only a SELECT runs, over the table "
+                    _no_table(texts, own, missing.group(1))
+                    if missing is not None
+                    else f"Error: the query failed: {said}. Only a SELECT runs, over the table "
                     f"{TABLE} (this file) and the run's other saved results: "
                     f"{_there(texts, own, engine.asked(db, sql))}."
                 )
@@ -1398,22 +1402,55 @@ def _shown_rows(names: list[str], rows: Sequence[Sequence[Any]]) -> str:
 #: so no window cuts the table it meant out of the middle.
 TOLD_TABLES: Final = 5
 ALL_TABLES: Final = "SELECT table_name FROM information_schema.tables"
+#: DuckDB's error for a table the query names that no table is (its guess at another after it).
+_NO_TABLE: Final = re.compile(r"Table with name (\S+) does not exist")
+
+
+def _no_table(texts: Mapping[str, Source], own: str, missing: str) -> str:
+    """The error a query naming ``missing``, a table there is not, is answered with — in place
+    of DuckDB's guess at another (one of its own catalog's, as like as not): which table it is
+    where it is a part's own name (``"summary" is the table get_scenarios_summary``), then the
+    tables it could read, those first (:func:`_there`)."""
+    which = {
+        table: key
+        for table, (key, _) in _tables_of(texts, own).items()
+        if key is not None and missing.lower() in (key.lower(), column_names([key])[0].lower())
+    }
+    said = f"Error: the query failed: there is no table {missing}"
+    if which:
+        said += ": " + "; ".join(f'"{key}" is the table {table}' for table, key in which.items())
+    return (
+        f"{said}. Only a SELECT runs, over the table {TABLE} (this file) and the run's other "
+        f"saved results: {_there(texts, own, [missing, *which])}."
+    )
+
+
+def _tables_of(texts: Mapping[str, Source], own: str) -> dict[str, tuple[str | None, list[str]]]:
+    """Every table a query over ``texts`` reads (``DuckDB.named``: each result's own, then its
+    parts'), each with its part's key (``None``: the result's own) and its columns."""
+    named, _ = ENGINE.named(texts, own)
+    return {
+        table: part
+        for name, tables in named.items()
+        for table, part in zip(tables, parts_of(texts[name]), strict=True)
+    }
 
 
 def _there(texts: Mapping[str, Source], own: str, asked: Sequence[str]) -> str:
-    """The tables a failed query could read, each with its columns: the :data:`TOLD_TABLES`
-    whose names are closest to those it ``asked`` for (``difflib``'s ratio, :data:`TABLE`
-    being ``own``; equally close, as they were loaded), then how many more there are and the
-    query that lists them."""
+    """The tables a failed query could read, each with its columns (nested ones too:
+    :func:`_tables_of`): the :data:`TOLD_TABLES` whose names are closest to those it ``asked``
+    for (``difflib``'s ratio, :data:`TABLE` being ``own``; equally close, as they were
+    loaded), then how many more there are and the query that lists them."""
     names = [own.lower() if a.lower() == TABLE else a.lower() for a in asked]
 
     def near(table: str) -> float:
         ratios = (difflib.SequenceMatcher(None, table.lower(), a).ratio() for a in names)
         return max(ratios, default=0.0)
 
-    closest = sorted(texts, key=near, reverse=True)[:TOLD_TABLES]
-    said = [f"{t} ({', '.join(columns_of(texts[t]))})" for t in closest]
-    if more := len(texts) - len(closest):
+    tables = _tables_of(texts, own)
+    closest = sorted(tables, key=near, reverse=True)[:TOLD_TABLES]
+    said = [f"{t} ({', '.join(tables[t][1])})" for t in closest]
+    if more := len(tables) - len(closest):
         said.append(f"and {more} more ({ALL_TABLES} lists them all)")
     return "; ".join(said)
 

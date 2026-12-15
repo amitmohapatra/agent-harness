@@ -955,3 +955,34 @@ def test_one_line_is_a_line_and_a_markdown_header_alone_is_a_table_of_no_rows(
     markdown table's header over its rule line is a table with those columns and no rows."""
     assert ask("a,b", "SELECT * FROM result") == 'line\n"a,b"'
     assert ask("| a | b |\n|---|---|", "SELECT * FROM result") == "a,b"
+
+
+SCENARIOS = {
+    "setting": [{"season": "FW26", "pool": "WA1"}],
+    "summary": [{"plan": f"p{n}", "styles": n} for n in range(5)],
+    "plans": [{"plan_id": f"p{n}", "on": n % 2 == 0} for n in range(5)],
+}
+
+
+def test_a_query_naming_no_table_lists_every_table_with_its_columns(journal: Journal) -> None:
+    """H25: a query naming a table there is not is told which table a part's own name is, and
+    the tables it could read — nested ones too, each with its columns, that one first — not
+    DuckDB's guess at one of its catalog's."""
+    said = ask(json.dumps(SCENARIOS), "SELECT * FROM summary")
+    assert said.startswith("Error: the query failed: there is no table summary: "), said
+    assert '"summary" is the table result_1_summary.' in said, said
+    there = said.split("saved results: ")[1]
+    assert there.startswith("result_1_summary (plan, styles); "), said
+    assert "result_1 (season, pool)" in there and "result_1_plans (plan_id, on)" in there, said
+    assert "Did you mean" not in said, said
+
+
+def test_a_query_naming_another_results_part_is_told_its_table(journal: Journal) -> None:
+    """H25: the part's name of another saved result, and a name no part has."""
+    results.keep(json.dumps(SCENARIOS))
+    said = ask("a,b\n1,2", "SELECT * FROM plans")
+    assert '"plans" is the table result_1_plans.' in said, said
+    assert "result_1_summary (plan, styles)" in said and "result_2 (a, b)" in said, said
+    nowhere = ask("a,b\n1,2", "SELECT * FROM nowhere")
+    assert nowhere.startswith("Error: the query failed: there is no table nowhere. "), nowhere
+    assert "Did you mean" not in said + nowhere, said
