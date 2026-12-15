@@ -215,5 +215,39 @@ async def test_a_working_runs_cut_result_is_read_whole_as_the_run_holds_it(
     journal.seen.shown["call_1"] = REPORT
     runtime = SimpleNamespace(tenant="t", replay=SimpleNamespace(journal=journal))
     harness = SimpleNamespace(agents={"a": SimpleNamespace(running={"run_1": runtime})})
-    whole = await shown.whole(harness, "t", "run_1", "call_1")  # type: ignore[arg-type]
+    record = SimpleNamespace(tenant_id="t", run_id="run_1", checkpoint=None)
+    whole = await shown.whole(harness, record, "call_1")  # type: ignore[arg-type]
     assert whole is not None and json.loads(whole) == REPORT
+
+
+#: A result past the keep limit (80,000 characters): kept by reference, the model reads a stub.
+LEDGER = [{"line": n, "text": "q" * 80} for n in range(1200)]
+
+
+@tool(side_effects="read")
+def ledger() -> list[dict[str, Any]]:
+    """The whole ledger."""
+    return LEDGER
+
+
+async def test_a_cut_result_kept_by_reference_is_served_from_the_store_past_the_records_budget() -> (
+    None
+):
+    harness = Harness(config=Settings(history_chars=1000))  # the run's record keeps no result
+    model = PlannedChat([("ledger", {})])
+    agent = harness.wrap(ReAct("You read ledgers.", model, tools=[ledger]), id="books")
+    async with _served(harness, agent) as http:
+        run_id, events = await _ran(http)
+        (result,) = [e for e in events if e["type"] == "TOOL_CALL_RESULT"]
+        call = result["metadata"]["trellis"]["result"]
+        route = f"{PATH}/runs/{run_id}/results/{call}"
+        first = (await http.get(route, params={"limit": "1000"})).json()
+        assert first["total"] > 80_000 and first["next"] == 1000
+        rest = (await http.get(route, params={"offset": "1000"})).json()
+        assert json.loads(first["text"] + rest["text"]) == LEDGER
+        # read on a worker the run never worked on, from its saved journal: as a paused run is
+        record = await harness.runs.get(run_id, tenant=await harness._tenant())
+        elsewhere = SimpleNamespace(agents={}, runs=harness.runs)
+        whole = await shown.whole(elsewhere, record, call)  # type: ignore[arg-type]
+        assert whole is not None and json.loads(whole) == LEDGER
+    await harness.aclose()

@@ -3,8 +3,10 @@
 The contracts already use the AG-UI spellings; what the transport adds is the shape
 (camelCase members, ``outcome`` as the protocol's discriminated object), the two events
 AG-UI does not have (``CONTEXT_LOADED`` becomes ``CUSTOM``; ``INTERRUPT`` is folded into
-``RUN_FINISHED{outcome: {type: "interrupt", interrupts}}``), and the failure outcomes, which
-AG-UI reports as ``RUN_ERROR`` (a cancellation is its own outcome, not an error).
+``RUN_FINISHED{outcome: {type: "interrupt", interrupts}}``), a view the run shows (the
+``CUSTOM`` event ``render``) as AG-UI's own ``ACTIVITY_SNAPSHOT`` keyed by its id, and the
+failure outcomes, which AG-UI reports as ``RUN_ERROR`` (a cancellation is its own outcome, not
+an error).
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from typing import Any, Final
 from urllib.parse import quote
 
 from trellis.contracts.runs import RunEvent, RunEventType, RunOutcome
+from trellis.contracts.views import RENDER_EVENT
 from trellis.harness.agui.events import (
     AGUIEvent,
     AGUIEventType,
@@ -29,6 +32,10 @@ from trellis.harness.tools.bridge import PAUSED
 FAILURE_OUTCOMES: Final = frozenset({RunOutcome.ERROR, RunOutcome.REJECTED, RunOutcome.TIMEOUT})
 #: Harness events ``RUN_FINISHED`` already carries, so a client does not hear them twice.
 FOLDED: Final = frozenset({RunEventType.INTERRUPT, RunEventType.RUN_ERROR})
+#: The ``activityType`` a view the run shows (``tools.show``) is carried as: AG-UI's own
+#: addressable activity, its name the harness's own, prefixed as the protocol asks of a name
+#: it does not define.
+VIEW_ACTIVITY: Final = "trellis.view"
 #: Harness events an AG-UI client sees as ``CUSTOM`` events of that name.
 CUSTOM_EVENTS: Final = {RunEventType.CONTEXT_LOADED: "context_loaded"}
 _STEP_EVENTS: Final = frozenset({RunEventType.STEP_STARTED, RunEventType.STEP_FINISHED})
@@ -72,6 +79,8 @@ def translate(event: RunEvent, *, files: str | None = None) -> AGUIEvent | None:
         return None
     if kind is RunEventType.RUN_FINISHED:
         return _finished(event, base)
+    if kind is RunEventType.CUSTOM and (view := _view(event)) is not None:
+        return _view_activity(view, base["timestamp"])
     if kind in CUSTOM_EVENTS:
         return AGUIEvent(
             type=AGUIEventType.CUSTOM, name=CUSTOM_EVENTS[kind], value=event.data, **base
@@ -82,6 +91,29 @@ def translate(event: RunEvent, *, files: str | None = None) -> AGUIEvent | None:
     if files is not None and fields.get("name") == FILE_EVENT:
         fields["value"] = _fetched_at(files, event.run_id, fields["value"])
     return AGUIEvent(**fields)
+
+
+def _view(event: RunEvent) -> dict[str, Any] | None:
+    """The view a ``render`` event carries (``tools.show``); ``None`` for any other event, or
+    a ``render`` with no view that names its id (sent as the ``CUSTOM`` event it is)."""
+    view = event.data.get("view")
+    if event.data.get("name") != RENDER_EVENT or not isinstance(view, dict):
+        return None
+    return view if view.get("view_id") else None
+
+
+def _view_activity(view: dict[str, Any], timestamp: int) -> AGUIEvent:
+    """A view as AG-UI's ``ACTIVITY_SNAPSHOT``: its ``messageId`` the view's id, so a later
+    view of that id (a later step's, a later turn's, an action's) replaces it on screen. No
+    thread or run: the 1.0 schema allows neither on an activity."""
+    return AGUIEvent(
+        type=AGUIEventType.ACTIVITY_SNAPSHOT,
+        timestamp=timestamp,
+        message_id=str(view["view_id"]),
+        activity_type=VIEW_ACTIVITY,
+        content=view,
+        replace=True,
+    )
 
 
 def file_url(files: str, run_id: str, name: str) -> str:

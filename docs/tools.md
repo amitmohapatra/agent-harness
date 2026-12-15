@@ -577,11 +577,19 @@ props_schema, accepts}]`), its props against that `props_schema`, and every bind
 table and columns against the stored results. One view may bind tables of several results; a binding names a prop, or a place in the
 service's own payload by JSON Pointer ([surfaces.md](surfaces.md)), and may ask for rows as
 objects (`rows: "objects"`).
-Each binding's first page goes in the view, which the front end gets as the `render` event
-([surfaces.md](surfaces.md)); the model reads which component was shown and how many rows
+Each binding's first page goes in the view, which the front end gets as an AG-UI activity keyed
+by the view's id ([surfaces.md](surfaces.md)); the model reads which component was shown and how many rows
 each binding has, never the rows. A view that does not check, or a UI service that does not
 answer, is a tool error the model reads and can act on. Anywhere else `show` is not offered
 and the model's request is as it was.
+
+A view's nodes may declare actions (`{tool, args, target?}` by event name): an event the front
+end sends ([surfaces.md](surfaces.md)) becomes one call of that tool, its arguments filled from
+the event, made through the same decision point as every call (policy, hooks, approval,
+budgets) by a turn of the run's conversation with no model step; its result is a tool result as
+any, and once it succeeds the target view is shown again under its id. A later turn's model
+reads the turn as the conversation keeps it: `Action <name> on view <id>: <tool> <args>`, and the
+call's output.
 
 ## The run's tool set
 

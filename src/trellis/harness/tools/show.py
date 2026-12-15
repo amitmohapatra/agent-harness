@@ -8,7 +8,8 @@ children, its props bound to tables of stored results). It comes from a skill's 
 outlines)``). The harness knows no component: a name is checked only against the catalog the
 UI service returns, and its props against that component's ``props_schema``. Every binding's
 result, table and columns are checked, and its first page is put in the view's ``data``; the
-view goes to the front end as the ``CUSTOM`` event :data:`RENDER`. The model reads which
+view goes to the front end as the event :data:`RENDER` (:func:`send`), which the AG-UI surface
+carries as an ``ACTIVITY_SNAPSHOT`` keyed by the view's id. The model reads which
 component was shown and how many rows each binding has, never the rows.
 
 Offered (``Agent.tools_for``) only in a run a front end started (``Runtime.frontend``) when a
@@ -17,6 +18,7 @@ UI service is configured or a skill of the agent carries a view template (:func:
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 from typing import Any, Final, cast
@@ -24,7 +26,7 @@ from typing import Any, Final, cast
 from trellis.contracts import ToolError, ToolSpec
 from trellis.harness import views
 from trellis.harness.runtime import Runtime, current
-from trellis.harness.tools import shown
+from trellis.harness.tools import actions, shown, templated
 from trellis.harness.tools.base import Tool, arguments_problem
 
 SHOW: Final = "show"
@@ -32,6 +34,8 @@ SHOW: Final = "show"
 RENDER: Final = "render"
 #: Where a skill keeps its view templates.
 TEMPLATES: Final = "views/"
+#: The warning a view an action's call should show again, and cannot, is said with.
+NOT_SHOWN: Final = "VIEW_NOT_SHOWN"
 
 SPEC: Final = ToolSpec(
     name=SHOW,
@@ -177,13 +181,43 @@ async def _show(args: dict[str, Any]) -> str:
     outlines = [shown.outline(ref, text) for ref, text in sources.items()]
     made, catalog = await _made(runtime, args, outlines)
     try:
+        made = await _skill_filled(runtime, args, made, sources)
+        if made is None:
+            return NOT_SHOWN
         view = checked(made, catalog)
     except views.BadView as exc:
         raise ToolError(str(exc)) from exc
     said = [await _filled(runtime, node, sources) for node in _nodes(view)]
-    runtime.events.custom(RENDER, view=view)
+    await _with_actions(runtime, view)
+    send(runtime, view)
     lines = [line for part in said for line in part]
     return f"Shown {view['component']} ({view['view_id']})" + "".join(f"; {x}" for x in lines)
+
+
+def send(runtime: Runtime, view: views.View) -> None:
+    """Send ``view`` to the run's front end: the one place a view is sent, a new one or one
+    shown again under its id (which replaces it on screen) — the ``render`` event, which the
+    AG-UI surface carries as an activity keyed by the view's id (``agui.translate``)."""
+    runtime.events.custom(RENDER, view=view)
+
+
+#: What ``show`` says when a template's root is not shown (``when``): nothing was sent.
+NOT_SHOWN: Final = "Not shown: the template's when check of its root did not hold; nothing was sent"
+
+
+async def _skill_filled(
+    runtime: Runtime, args: dict[str, Any], made: Any, sources: dict[str, Any]
+) -> Any:
+    """A skill's template as it is shown (``tools.templated``: its sources, its derived
+    results, its ``when`` checks and repeats, its text from SQL), each of its sources' text put
+    in ``sources`` by its stored ref; ``None`` when its root is not shown. A UI service's view
+    as it is."""
+    template = args.get("template")
+    if not template:
+        return made
+    shown, found = await templated.filled(runtime, str(template).partition("/")[0], made)
+    sources.update(found)
+    return shown
 
 
 async def _made(
@@ -255,3 +289,52 @@ async def _filled(runtime: Runtime, view: views.View, sources: dict[str, Any]) -
             place[key] = page["rows"]
         said.append(f"{prop}: {table} of {ref}, {page['total']} rows")
     return said
+
+
+# --------------------------------------------------------------------------- actions (H13)
+
+
+async def _with_actions(runtime: Runtime, view: views.View) -> None:
+    """``view`` kept for its actions (``tools.actions``) when its nodes declare any, each a
+    call of a tool the run has: a :class:`ToolError` naming one that is not."""
+    try:
+        declared = actions.declared(view, _nodes(view))
+    except views.BadView as exc:
+        raise ToolError(str(exc)) from exc
+    for name, action in declared.items():
+        if action["tool"] not in runtime.toolbox:
+            raise ToolError(f"action {name}: no tool {action['tool']} in this run")
+    if declared:
+        await actions.keep(runtime, view, declared)
+
+
+async def shown_again(runtime: Runtime, kept_in: str, view_id: str) -> None:
+    """The view ``view_id`` kept in the folder of run ``kept_in`` (one that declares actions:
+    ``tools.actions.keep``) shown again under its id, its bindings read again from the run
+    that showed it; kept in this run's folder too. A view not kept, or one that cannot be
+    shown now, is a warning on the run's stream: the action's call stands."""
+    harness = runtime.agent.harness
+    where = runtime.identity.model_copy(update={"run_id": kept_in})
+    found = await actions.kept(harness, where, view_id)
+    if found is None:
+        runtime.events.warning(NOT_SHOWN, f"no view {view_id} of run {kept_in} to show again")
+        return
+    view = cast("views.View", copy.deepcopy(found["view"]))
+    binds = str(found["run_id"])
+    try:
+        sources: dict[str, Any] = {}
+        for node in _nodes(view):
+            for binding in node["bind"].values():
+                ref = str(binding.get("ref"))
+                if ref not in sources:
+                    text = await shown.source(harness, runtime.tenant, binds, ref)
+                    if text is None:
+                        raise ToolError(f"no stored result {ref} of run {binds}")
+                    sources[ref] = text
+        for node in _nodes(view):
+            await _filled(runtime, node, sources)
+    except ToolError as exc:
+        runtime.events.warning(NOT_SHOWN, f"view {view_id} not shown again: {exc}")
+        return
+    send(runtime, view)
+    await actions.keep(runtime, view, found["actions"], binds=binds)

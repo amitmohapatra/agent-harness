@@ -640,6 +640,9 @@ class Journal(BaseModel):
     #: the files the run kept for its user (``Runtime.save_file``): name, size, media type and
     #: what made each — their bytes are in the file store
     files: list[dict[str, Any]] = Field(default_factory=list)
+    #: per call whose ``TOOL_CALL_RESULT`` carried a cut preview, the content name its whole
+    #: result is stored under when it was kept by reference (:meth:`Replay.cut`)
+    cut_refs: dict[str, str] = Field(default_factory=dict)
     #: the files its framework's own file tools wrote directly in the folder it works in (a
     #: bare name there: what a user names without a place) and that are not kept for its user
     #: yet: each by its whole path, with the SHA-256 of what the call left there (empty: in
@@ -1259,6 +1262,14 @@ class Replay:
             self.journal.calls.pop(key, None)
             self.journal.reads.pop(key, None)
         self.journal.reread.clear()
+
+    def cut(self, call_id: str, whole: Any, ref: str) -> None:
+        """The whole result a cut ``TOOL_CALL_RESULT`` of call ``call_id`` stands for: held in
+        this process (``Seen.shown``), and ``ref``, the content name it has kept by reference
+        (``tools.results.keep``), saved with the journal (:attr:`Journal.cut_refs`), so any
+        worker finds it stored, whatever its size, paused or ended."""
+        self.journal.seen.shown[call_id] = whole
+        self.journal.cut_refs[call_id] = ref
 
     def record_step(self, call: ToolCall, outcome: ToolOutcome) -> None:
         """A call that ran, and its outcome, on the run's trajectory (the call without the

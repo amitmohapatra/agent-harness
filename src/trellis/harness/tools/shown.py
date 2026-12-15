@@ -9,6 +9,7 @@ from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, Final
 
 from trellis.harness import trail
+from trellis.harness.journal import Journal
 from trellis.harness.tools import query, results
 from trellis.harness.views import BadPage
 
@@ -28,6 +29,7 @@ class Unreadable(RuntimeError):
 
 
 if TYPE_CHECKING:
+    from trellis.contracts import RunRecord
     from trellis.harness.harness import Harness
     from trellis.harness.tools.query import Source
     from trellis.harness.views import Outline, TablePage
@@ -98,23 +100,30 @@ def _in_a_slot[T](read: Callable[[], T]) -> T:
         query._RUNNING.release()
 
 
-async def whole(harness: Harness, tenant: str, run_id: str, ident: str) -> str | None:
-    """The whole result run ``run_id`` has under ``ident``: a result it stored by reference
+async def whole(harness: Harness, record: RunRecord, ident: str) -> str | None:
+    """The whole result run ``record`` has under ``ident``: a result it stored by reference
     (:func:`source`), or the result a cut ``TOOL_CALL_RESULT`` of it names by its call
-    (``events.RESULT``) — while it works in this process as the run holds it
-    (``journal.Seen.shown``), else as it kept it past its end (``trail.py``: credentials
-    masked, as there; a result past that record's budget is not kept). ``None``: none."""
-    found = await source(harness, tenant, run_id, ident)
-    if isinstance(found, str):
-        return found
+    (``events.RESULT``) — stored by reference under the content name its journal saved for
+    that call (``Journal.cut_refs``: any worker, paused or ended, any size); else, shorter than
+    the keep limit, as the run holds it while it works in this process (``Seen.shown``) or as
+    its record kept it past its end (``trail.py``). Both of those mask credentials, as the
+    record does; a result past the record's budget, or of a run paused on another worker, is
+    not kept anywhere. ``None``: none."""
+    tenant, run_id = record.tenant_id, record.run_id
     runtime = next(
         (a.running[run_id] for a in harness.agents.values() if run_id in a.running), None
     )
-    if runtime is not None and runtime.tenant == tenant:
-        held = runtime.replay.journal.seen.shown
-        return await off_loop(lambda: _masked(held[ident])) if ident in held else None
-    record = await harness.runs.get(run_id, tenant=tenant)
-    kept = None if record is None else await trail.read(harness.runs.artifacts, record)
+    journal = runtime.replay.journal if runtime is not None and runtime.tenant == tenant else None
+    if journal is None and record.checkpoint:
+        journal = await Journal.read(record.checkpoint, harness.runs.artifacts, tenant=tenant)
+    ref = ident if journal is None else journal.cut_refs.get(ident, ident)
+    found = await source(harness, tenant, run_id, ref)
+    if isinstance(found, str):
+        return found
+    held = journal.seen_so_far.shown if journal is not None else {}
+    if ident in held:
+        return await off_loop(lambda: _masked(held[ident]))
+    kept = await trail.read(harness.runs.artifacts, record)
     steps = (kept or {}).get("steps", [])
     return next((s.get("output") for s in steps if s.get("call_id") == ident), None)
 

@@ -21,6 +21,11 @@
 * ``GET {path}/runs/{run_id}/files/{name}`` — a file the run kept for its user (its ``file``
   event names it): a redirect to a link the store signs for :data:`~trellis.harness.files.
   LINK_SECONDS` (GCS, S3, Azure), else its bytes streamed. Only the run's own user.
+* ``POST {path}/runs/{run_id}/views/{view_id}/actions/{name}`` — an event on a view the run
+  showed (``tools.actions``): the action that view declares under ``name``, its arguments
+  filled from the body's ``event``, made as a governed call by a turn of the run's
+  conversation, whose AG-UI events stream back as ``/run``'s do (an approval pauses it; a
+  ``resume`` on ``/run`` answers it). Only the run's own user.
 * ``GET {path}/runs/{run_id}/results/{ref}/tables`` — the tables of a result the run stored
   by reference (``ref``: a ``TOOL_CALL_RESULT``'s ``artifacts``, a view's binding), and
   ``.../tables/{table}`` a page of one: ``columns``, ``where`` (``col:op:value``, repeated),
@@ -51,6 +56,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import inspect
 import logging
 import math
@@ -79,6 +85,7 @@ from trellis.harness import pipeline
 from trellis.harness.agent import Throttled
 from trellis.harness.agui.activity import Activity
 from trellis.harness.agui.events import (
+    ActionInput,
     AGUIEvent,
     AGUIEventType,
     InputMessage,
@@ -102,7 +109,8 @@ from trellis.harness.result import Result
 from trellis.harness.runlog import event_log
 from trellis.harness.runtime import answers, run_of
 from trellis.harness.schedules import zone_of
-from trellis.harness.tools import shown
+from trellis.harness.tools import actions, shown
+from trellis.harness.tools.base import arguments_problem
 from trellis.harness.views import BadPage, Outline, TablePage
 from trellis.memory.errors import AuthorizationError, NotFoundError
 from trellis.runs import ConflictError
@@ -184,12 +192,12 @@ def _refusals(*statuses: int) -> dict[int | str, dict[str, Any]]:
     why = {
         401: f"no trusted identity: the {IDENTITY_HEADER} header is missing or refused (or "
         "the deployment's identity(request) named nobody)",
-        404: "no such run, interrupt, artifact or attached document for this caller",
+        404: "no such run, interrupt, artifact, attached document or view action for this caller",
         409: "a resume that cannot be read as a decision, that the run refuses, or of a "
         "question assigned to someone else (BAD_RESUME)",
         422: "a runId that is not a fresh identifier, or a file part not attached by its "
-        "document id (a problem document), or a body that is not a RunAgentInput (FastAPI's "
-        "validation error)",
+        "document id, or an action whose event or arguments do not fit (a problem document), "
+        "or a body that is not a RunAgentInput (FastAPI's validation error)",
         429: "agent-runs is rate limiting the tenant, or every reader of stored results is "
         "busy: try again after Retry-After seconds",
         400: "a value the stored result's reader cannot take (a cursor, an offset or limit)",
@@ -411,14 +419,9 @@ class _Surface:
     async def cancel(self, request: Request, run_id: str) -> RunStatus:
         """Cancel the user's own run of this agent — one it acts for (``identity.run_user``: a
         scheduled run's is its ``on_behalf_of``): 404 for anyone else's, 409 once it ended."""
-        user = await self.user(request)
-        agent = self.agent
-        tenant = await agent.harness._tenant()
-        record = await agent.harness.runs.get(run_id, tenant=tenant)
-        if record is None or record.agent_id != agent.id or run_user(record) != user:
-            raise HTTPException(404, f"no run {run_id}")
+        tenant = (await self._own_run(request, run_id)).tenant_id
         try:
-            record = await agent.cancel(run_id, reason=CANCELLED_BY_USER, tenant=tenant)
+            record = await self.agent.cancel(run_id, reason=CANCELLED_BY_USER, tenant=tenant)
         except ConflictError as exc:
             raise HTTPException(409, f"run {run_id} already ended") from exc
         return record.status
@@ -450,15 +453,9 @@ class _Surface:
         acts for (``identity.run_user``: a scheduled run's is its ``on_behalf_of``), the user
         it kept the file for: its path is rebuilt from the run's record (``files.scope``), so
         no other user's is reachable."""
-        user = await self.user(request)
-        agent = self.agent
-        tenant = await agent.harness._tenant()
-        record = await agent.harness.runs.get(run_id, tenant=tenant)
-        if record is None or record.agent_id != agent.id or run_user(record) != user:
-            raise HTTPException(404, f"no run {run_id}")
-        who = RunIdentity.of(record)
+        who = RunIdentity.of(await self._own_run(request, run_id))
         folder = scope(who.tenant, who.user, who.conversation, run_id)
-        store = agent.harness.files
+        store = self.agent.harness.files
         try:
             size = await store.size(folder, name)
         except ToolError:  # not a file name
@@ -479,23 +476,23 @@ class _Surface:
         }
         return StreamingResponse(store.chunks(folder, name), media_type=kind, headers=headers)
 
-    async def _own_run(self, request: Request, run_id: str) -> str:
-        """The tenant of the caller's own run ``run_id`` (one it acts for): 404 for anyone
-        else's."""
+    async def _own_run(self, request: Request, run_id: str) -> RunRecord:
+        """The caller's own run ``run_id`` (one it acts for): 404 for anyone else's — the one
+        check every read of what a run showed (a table, a page) and every action makes."""
         user, agent = await self.user(request), self.agent
         tenant = await agent.harness._tenant()
         record = await agent.harness.runs.get(run_id, tenant=tenant)
         if record is None or record.agent_id != agent.id or run_user(record) != user:
             raise HTTPException(404, f"no run {run_id}")
-        return tenant
+        return record
 
     async def stored(self, request: Request, run_id: str, ref: str) -> Source:
         """The result the user's own run stored as ``ref`` (``shown.source``): 404 for anyone
         else's run, or a ref it did not store."""
-        tenant = await self._own_run(request, run_id)
-        text = await shown.source(self.agent.harness, tenant, run_id, ref)
+        record = await self._own_run(request, run_id)
+        text = await shown.source(self.agent.harness, record.tenant_id, run_id, ref)
         if text is None:
-            raise HTTPException(404, f"no result {ref}")
+            raise HTTPException(404, f"no result {ref} of run {run_id}")
         return text
 
     async def outline(self, request: Request, run_id: str, ref: str) -> Outline:
@@ -517,14 +514,51 @@ class _Surface:
         asked = request.query_params
         offset = _count("offset", asked.get("offset"), 0)
         limit = min(_count("limit", asked.get("limit"), WHOLE_CHARS), WHOLE_CHARS)
-        tenant = await self._own_run(request, run_id)
-        text = await _read(shown.whole(self.agent.harness, tenant, run_id, ident))
+        record = await self._own_run(request, run_id)
+        text = await _read(shown.whole(self.agent.harness, record, ident))
         if text is None:
-            raise HTTPException(404, f"no result {ident}")
+            raise HTTPException(404, f"no result {ident} of run {run_id}")
         part = text[offset : offset + limit]
         end = offset + len(part)
         ahead = end if end < len(text) else None
         return {"id": ident, "offset": offset, "total": len(text), "text": part, "next": ahead}
+
+    async def action(
+        self, request: Request, run_id: str, view_id: str, name: str, body: ActionInput
+    ) -> tuple[RunBuffer, int]:
+        """The action ``name`` the view ``view_id`` of the user's own run declares, asked of a
+        turn of the run's conversation (``tools.actions``): 404 for anyone else's run, a view
+        it did not keep or an action it does not declare; 422 naming a value the event does
+        not carry or an argument that does not fit the tool."""
+        record = await self._own_run(request, run_id)
+        agent, who = self.agent, RunIdentity.of(record)
+        found = await actions.kept(agent.harness, who, view_id)
+        declared = (found or {}).get("actions", {}).get(name)
+        if found is None or declared is None:
+            raise HTTPException(404, f"no action {name} on view {view_id} of run {run_id}")
+        tool = declared["tool"]
+        try:
+            args = actions.filled(declared["args"], body.event)
+        except actions.BadAction as exc:
+            raise HTTPException(422, f"action {name}: {exc}") from exc
+        problem = arguments_problem(found["schemas"][tool], args)
+        if problem is not None:
+            raise HTTPException(422, f"action {name}: {tool}: {problem}")
+        target = declared["target"] or view_id
+        asked = {"name": name, "tool": tool, "args": args, "target": target, "kept_in": run_id}
+        app = dataclasses.replace(Frontend.of(record.metadata) or Frontend(), action=asked)
+        payload = actions.said(name, view_id, tool, args)
+        turn = await agent._opened(
+            payload, user=who.user, thread=record.thread_id, tenant=record.tenant_id, app=app
+        )
+        buffer = self.hub.open(turn.run_id, who.user)
+        self._launch(
+            buffer,
+            record.thread_id,
+            turn.run_id,
+            lambda listen: pipeline.attempt(agent, turn, payload, listener=listen),
+        )
+        return buffer, -1
 
     async def logged(self, run_id: str, user: str, after: int) -> AsyncIterator[str]:
         """A run this process did not serve, from agent-runs' event log: its events numbered
@@ -765,15 +799,11 @@ def _router(surface: _Surface, path: str) -> APIRouter:
         """A new run (the client's `runId`, or one the harness names) executes in the
         background and its events stream back; a `resume` entry answers the interrupt a paused
         run of the thread waits on instead."""
-        try:
-            user = await surface.user(request)
-            buffer, after = await surface.run(body, user)
-        except HTTPException as exc:
-            return _problem(exc, request)
-        except Throttled as exc:
-            wait = {"Retry-After": f"{math.ceil(exc.retry_after or 1)}"}
-            return _problem(HTTPException(429, str(exc), headers=wait), request)
-        return EventStream(_sse(buffer, after))
+
+        async def started() -> tuple[RunBuffer, int]:
+            return await surface.run(body, await surface.user(request))
+
+        return await _streamed(request, started)
 
     @router.get(
         "/runs/{run_id}/events",
@@ -887,6 +917,8 @@ def _router(surface: _Surface, path: str) -> APIRouter:
         except HTTPException as exc:
             return _problem(exc, request)
 
+    _action_route(router, surface)
+
     @router.get(
         "/runs/{run_id}/results/{ref}/tables",
         summary="The tables of a result the run stored by reference",
@@ -941,6 +973,43 @@ def _whole_route(router: APIRouter, surface: _Surface) -> None:
             return _problem(exc, request)
 
 
+def _action_route(router: APIRouter, surface: _Surface) -> None:
+    """``POST {path}/runs/{run_id}/views/{view_id}/actions/{name}`` (``tools.actions``)."""
+
+    @router.post(
+        "/runs/{run_id}/views/{view_id}/actions/{name}",
+        summary="Make an action of a view the run showed",
+        response_class=EventStream,
+        responses={200: _SSE_DOC, **_refusals(401, 404, 422, 429)},
+    )
+    async def action(
+        request: Request, run_id: str, view_id: str, name: str, body: ActionInput
+    ) -> Response:
+        """The action the view declares under `name` (`{tool, args, target}`), its argument
+        template filled from `event`: one governed call of the agent's tool, made by a turn
+        of the run's conversation whose AG-UI events stream back (a write that needs approval
+        pauses it: answer with a `resume` on `/run`); once it succeeds, the target view is
+        shown again under its id. Only the run's own user."""
+        return await _streamed(
+            request, lambda: surface.action(request, run_id, view_id, name, body)
+        )
+
+
+async def _streamed(
+    request: Request, started: Callable[[], Awaitable[tuple[RunBuffer, int]]]
+) -> Response:
+    """The events of the run ``started`` opens, as SSE; a refusal as a problem document (a
+    start agent-runs throttles: ``429`` with ``Retry-After``)."""
+    try:
+        buffer, after = await started()
+    except HTTPException as exc:
+        return _problem(exc, request)
+    except Throttled as exc:
+        wait = {"Retry-After": f"{math.ceil(exc.retry_after or 1)}"}
+        return _problem(HTTPException(429, str(exc), headers=wait), request)
+    return EventStream(_sse(buffer, after))
+
+
 def _problem(exc: HTTPException, request: Request) -> JSONResponse:
     code = PROBLEM_CODES.get(exc.status_code, "INTERNAL")
     body = Problem(
@@ -986,7 +1055,9 @@ def _frontend_now(metadata: Mapping[str, Any], body: RunAgentInput) -> Frontend 
     if "state" not in body.model_fields_set or body.state is None:
         return None
     kept = Frontend.of(metadata) or Frontend()
-    return Frontend(tools=kept.tools, context=kept.context, state=body.state, stated=True)
+    return Frontend(
+        tools=kept.tools, context=kept.context, state=body.state, stated=True, action=kept.action
+    )
 
 
 def _decision(answer: Resume, awaiting: Interrupt) -> InterruptDecision:

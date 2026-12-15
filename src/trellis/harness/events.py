@@ -102,12 +102,12 @@ class RunEvents:
         "_sinks",
         "attempt",
         "context",
+        "cut",
         "decided",
         "sequence",
         "trace_run",
         "unsent",
         "warned",
-        "whole",
         "written",
     )
 
@@ -126,10 +126,10 @@ class RunEvents:
         #: the run's journal's decisions (``Journal.decisions``), where each ``decision`` event
         #: is kept too, watched or not (:func:`kept_decision`)
         self.decided: list[dict[str, Any]] | None = None
-        #: the whole results the run's cut previews stand for, by call (``journal.Seen.shown``),
-        #: where its results route reads them: a cut ``TOOL_CALL_RESULT`` names its call there
-        #: (``result``)
-        self.whole: dict[str, Any] | None = None
+        #: what keeps the whole result a cut ``TOOL_CALL_RESULT`` stands for, by its call
+        #: (``journal.Replay.cut``), where the results route reads it: the event then names
+        #: its call (``result``)
+        self.cut: Callable[[str, Any], None] | None = None
         #: what the attempt warned of so far, the latest message of each kind (its code), kept
         #: whether or not anyone listens: what ``list_runs`` says of a run at work here
         self.warned: dict[str, str] = {}
@@ -215,8 +215,8 @@ class RunEvents:
             data["output"], cut = previewed(whole)
             if cut:
                 data[TRUNCATED] = True
-            if cut and self.whole is not None and type is RunEventType.TOOL_CALL_RESULT:
-                self.whole[tool_call_id] = whole
+            if cut and self.cut is not None and type is RunEventType.TOOL_CALL_RESULT:
+                self.cut(tool_call_id, whole)
                 data[RESULT] = tool_call_id
         self.emit(type, tool_call_id=tool_call_id, message_id=message_id, data=data)
 

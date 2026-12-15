@@ -120,6 +120,7 @@ from trellis.harness.journal import (
     Replay,
     ResultRef,
     call_key,
+    content_key,
     governance_held,
 )
 from trellis.harness.line import Line
@@ -129,7 +130,7 @@ from trellis.harness.runs import ERROR_SAID
 from trellis.harness.runtime import STALLED, Runtime, _call, _current, interrupt_id
 from trellis.harness.schedules import Fired
 from trellis.harness.telemetry import RunTrace, agent_span, concluded, decided, metrics, output
-from trellis.harness.tools import bridge, past_runs, query, results, stored
+from trellis.harness.tools import actions, bridge, past_runs, query, results, stored
 from trellis.harness.tools.base import SOURCES
 from trellis.harness.tools.convert import text_of
 from trellis.harness.tools.results import merged as merged_state
@@ -1269,6 +1270,8 @@ async def _worked(
     await agent.hooks.started(runtime)
     # what its hooks added as it starts (``tools.use``) is offered with the rest
     tools = list(runtime.toolbox.values())
+    if actions.asked(runtime):  # a shown view's action: its one call, no model step
+        return Extracted(answer=await actions.turn(runtime)), pushed
     paused = await schedules.stale(runtime)  # its schedule paused before it began: said
     input = schedules.expiring(runtime, input)
     if paused is not None or await background.stale(runtime):  # else told already: nothing
@@ -1668,7 +1671,9 @@ def _started(
     warning when another version of the agent started it."""
     events = runtime.events
     events.decided = runtime.replay.journal.decisions  # kept past the end (``trail.py``)
-    events.whole = runtime.replay.journal.seen.shown  # what a cut preview stands for
+    events.cut = lambda call_id, whole: runtime.replay.cut(  # for the results route
+        call_id, whole, content_key("result", text_of(whole))
+    )
     for watching in agent.watchers(runtime.run_id):
         events.listen(watching)
     events.emit(RunEventType.RUN_STARTED, data={"agent_id": runtime.agent_id})
@@ -2110,6 +2115,7 @@ async def _history_kept(
     else:
         return {}
     kept.trail = record
+    kept.cut_refs = journal.cut_refs  # which stored result each cut preview stands for
     checkpoint = await kept.checkpoint(
         agent.harness.runs.artifacts, identity.run_id, worker_id=worker_id, tenant=identity.tenant
     )
