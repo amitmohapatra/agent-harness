@@ -324,8 +324,12 @@ def _fit(value: Any, room: int) -> Any:
     """``value`` in at most ``room`` characters of JSON: a dict's or list's leading entries
     that fit whole, then the next one cut to the room left (a text with "…"); a value that
     cannot be cut (a number) and does not fit is ``None``."""
-    if isinstance(value, str):
-        return value[: max(room - 8, 0)] + "…"  # its quotes and the "…" (six characters as JSON)
+    if isinstance(value, str):  # the longest start that fits as JSON, a "…" (six) after it
+        lo, hi = 0, min(len(value), room)  # a character JSON escapes is more than one there
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            lo, hi = (mid, hi) if _size(value[:mid]) + 6 <= room else (lo, mid - 1)
+        return value[:lo] + "…"
     if not isinstance(value, dict | list):
         return None
     keyed = isinstance(value, dict)

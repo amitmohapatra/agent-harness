@@ -92,6 +92,17 @@ def test_one_huge_string_inside_is_cut_not_dropped() -> None:
     assert len(json.dumps(cut)) <= PREVIEW_CHARS
 
 
+@pytest.mark.parametrize(
+    "text", ["row,1\n" * 2_000, "é\t" * 4_000, '"q"' * 3_000], ids=["lines", "accents", "quotes"]
+)
+def test_a_string_inside_that_json_escapes_is_cut_to_fit_not_dropped(text: str) -> None:
+    """A command's output (lines), accents, quotes: each character more than one of JSON."""
+    cut = preview({"exit_code": 0, "stdout": text})
+    assert cut["exit_code"] == 0 and text.startswith(cut["stdout"][:-1]), cut
+    assert cut["stdout"].endswith("…") and len(cut["stdout"]) > 100
+    assert len(json.dumps(cut)) <= PREVIEW_CHARS
+
+
 def test_a_big_string_stays_a_cut_string_marked_truncated() -> None:
     event = _result("s" * 5000)
     assert event.data == {"output": "s" * PREVIEW_CHARS + "…", "truncated": True}
