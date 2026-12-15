@@ -355,6 +355,9 @@ class ResultRef(BaseModel):
     run_id: str
     artifact: ArtifactRef
     tool: str | None = None
+    #: the arguments of the call it is the result of (``Runtime.kept_calls``): what a later
+    #: turn's view source narrows a tool's calls by (``tools.templated``); None: not known
+    args: dict[str, Any] | None = None
     #: when its tool returned it (``Runtime.kept_at``): what a later turn's query cites
     fetched_at: datetime | None = None
     #: a result stored as the run saves (:func:`stored_result`): its content name (the end of

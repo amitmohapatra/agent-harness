@@ -139,7 +139,7 @@ def calls(runtime: Runtime) -> list[tuple[str, str, str | None, dict[str, Any] |
         if path in made:
             tool, args = made[path]
         elif path in refs:
-            tool, args = refs[path].tool, getattr(refs[path], "args", None)
+            tool, args = refs[path].tool, refs[path].args
         else:
             tool, args = named.get(path), None
         found.append((path, saved[path], tool, args))

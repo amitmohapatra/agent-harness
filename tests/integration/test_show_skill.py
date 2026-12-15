@@ -95,10 +95,11 @@ def skill_folder(tmp_path: Path, view: Any = None, **queries: str) -> Any:
 SHOW = ("show", {"template": "risk-review/views/review.json", "results": []})
 
 
-async def chat(agent: Any) -> list[dict[str, Any]]:
+async def chat(agent: Any, messages: Any = None) -> list[dict[str, Any]]:
     app = FastAPI()
     agent.serve_chat(app, path=PATH, identity=lambda request: "u1")
-    body = {"threadId": "t1", "messages": [{"id": "m1", "role": "user", "content": "review"}]}
+    said = messages or [{"id": "m1", "role": "user", "content": "review"}]
+    body = {"threadId": "t1", "messages": said}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://a") as c:
         response = await c.post(f"{PATH}/run", json=body)
     return [event for _, event in decode(response.text)]
@@ -248,3 +249,25 @@ async def test_a_source_may_name_a_stored_result_by_its_ref_and_a_derived_row(
     (shown,) = rendered(await shown_by(harness, skill_folder(tmp_path, view)))
     assert shown["props"]["best"] == "60" and shown["data"]["rows"]["rows"] == [[60]]
     assert shown["bind"]["rows"]["ref"] == content_key("result", "best\n60")
+
+
+async def test_a_later_turn_names_an_earlier_turns_call_by_its_arguments(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """The calls a turn kept are handed on with their arguments (``ResultRef.args``): a later
+    turn, by an agent that holds none of them in its process, narrows a tool's calls by them."""
+    src = skill_folder(tmp_path, {"sources": {"us": SOURCES["eu"] | {"args": {"region": "US"}}},
+                                  "component": "p",
+                                  "bind": {"rows": {"ref": "us", "table": "orders"}}})  # fmt: skip
+    first = PlannedChat(CALLS[:2])
+    await chat(harness.wrap(ReAct("x", first, tools=[sales, plans], skills=src), id="rv"))
+    harness.agents.pop("rv")  # a later turn served by an agent that holds none of them
+    later = PlannedChat([SHOW])
+    asked = [{"id": "m1", "role": "user", "content": "review"},
+             {"id": "m2", "role": "user", "content": "show it"}]  # fmt: skip
+    agent = harness.wrap(ReAct("x", later, tools=[sales, plans], skills=src), id="rv")
+    events = await chat(agent, asked)
+    assert [e["toolCallName"] for e in events if e["type"] == "TOOL_CALL_START"] == ["show"]
+    (view,) = rendered(events)
+    assert view["bind"]["rows"]["ref"] == content_key("result", orders("US"))
+    assert view["data"]["rows"]["total"] == 7
