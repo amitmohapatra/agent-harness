@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, Final
 import httpx
 
 from trellis.contracts import ErrorCategory, ToolError
+from trellis.harness.views import BadView
 
 if TYPE_CHECKING:
     from trellis.harness.views import Outline, View
@@ -55,6 +56,8 @@ class UIService:
                     return None
                 answer.raise_for_status()
                 return answer.json()
+        except RecursionError as exc:  # deeper than JSON is read: no view is so deep
+            raise BadView(f"the UI service's answer to {path} nests too deep to read") from exc
         except (httpx.HTTPError, ValueError) as exc:
             raise UIServiceUnavailable(
                 f"the UI service at {self.url} did not answer {path}: {type(exc).__name__}"

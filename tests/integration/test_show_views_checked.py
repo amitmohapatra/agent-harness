@@ -167,3 +167,37 @@ async def test_a_catalog_the_service_fails_to_serve_is_a_typed_error(harness: Ha
     ui = UIService("http://ui", transport=httpx.ASGITransport(app=app, raise_app_exceptions=False))
     said = result_of(await shown_by(harness, ui))
     assert "the UI service at http://ui did not answer /catalog: HTTPStatusError" in said
+
+
+DEEP = '{"component": "box", "children": [' * 5_000 + "{}" + "]}" * 5_000
+
+
+async def test_a_view_deeper_than_json_is_read_is_a_bad_view(
+    harness: Harness, tmp_path: Any
+) -> None:
+    """A ``/compose`` answer or a skill's template nested past what JSON is read to (a
+    ``RecursionError`` where it is parsed) is a ``BadView``, not a crash."""
+    from fastapi.responses import Response
+
+    from trellis import skills
+
+    app = FastAPI()
+
+    @app.post("/compose")
+    async def compose() -> Any:
+        return Response(DEEP, media_type="application/json")
+
+    ui = UIService("http://ui", transport=httpx.ASGITransport(app=app))
+    said = result_of(await shown_by(harness, ui))
+    assert "show failed: the UI service's answer to /compose nests too deep to read" in said
+    folder = tmp_path / "deep" / "views"
+    folder.mkdir(parents=True)
+    (folder.parent / "SKILL.md").write_text("---\nname: deep\ndescription: Deep.\n---\nx")
+    (folder / "v.json").write_text(DEEP)
+    plan = [("show", {"template": "deep/views/v.json", "results": ["r1"]})]
+    harness.ui = None
+    agent = harness.wrap(
+        ReAct("x", PlannedChat(plan), skills=skills.directory(tmp_path)), id="deep-template"
+    )
+    said = result_of(await chat(agent))
+    assert f"show failed: a view nests at most {MAX_DEPTH} levels deep" in said

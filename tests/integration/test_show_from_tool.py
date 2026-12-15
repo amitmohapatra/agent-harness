@@ -108,6 +108,9 @@ async def test_a_function_tools_view_is_rendered_and_the_model_reads_a_confirmat
         ({VIEW_KEY: {"bind": {}}}, f"{VIEW_KEY} is an object of view and bind"),
         ({VIEW_KEY: {"view": {}, "bind": {}, "x": 1}}, "an opaque view has view and bind only: unknown key x"),
         ({VIEW_KEY: {"view": {}, "bind": [1]}}, "bind is an object of bindings"),
+        ({VIEW_KEY: {"view": {"trellis/rows": {"ref": "r2", "table": "regions"}}}},
+         "trellis/rows stands for a value inside, not the whole"),
+        ({VIEW_KEY: {"view": json.loads("[" * 100 + "]" * 100)}}, "a view nests at most 64 levels"),
     ],
 )  # fmt: skip
 async def test_a_view_that_cannot_be_shown_is_a_tool_error_naming_what(
@@ -132,13 +135,19 @@ async def test_without_a_front_end_the_result_is_the_tools_own(harness: Harness)
 
 
 async def test_a_result_with_no_view_is_as_it_was(harness: Harness) -> None:
-    """Ordinary data, even one with a key like the marker's, is the model's as it was."""
-    plain = {"view": MESSAGES, "bind": GOOD, "trellis": {"view": 1}}
-    model = PlannedChat([CALL])
-    events = await chat(harness.wrap(ReAct("x", model, tools=[ui_tool(plain)]), id="plain"))
-    (result,) = [e for e in events if e["type"] == "TOOL_CALL_RESULT"]
-    assert not rendered(events) and "failed" not in result["content"]
-    assert "createSurface" in model.said()
+    """Ordinary data, even one with a key like the marker's, or text naming it, is the model's
+    as it was."""
+    for plain in ({"view": MESSAGES, "bind": GOOD, "trellis": {"view": 1}},
+                  "trellis/view is our key, createSurface our first message"):  # fmt: skip
+        model = PlannedChat([CALL])
+        events = await chat(
+            harness.wrap(
+                ReAct("x", model, tools=[ui_tool(plain)]), id=f"plain{type(plain).__name__}"
+            )
+        )
+        (result,) = [e for e in events if e["type"] == "TOOL_CALL_RESULT"]
+        assert not rendered(events) and "failed" not in result["content"]
+        assert "createSurface" in model.said()
 
 
 def operation_document() -> dict[str, Any]:
@@ -304,3 +313,36 @@ async def test_a_call_its_engine_ran_and_reported_is_shown_but_not_replaced(
         assert warned == [
             {"code": "bad_view", "message": "own failed: binding rows: no table nope in r1"}
         ]
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("trellis/view is our key", None),
+        ('{"trellis/view": {"view": ' + "[" * 200_000 + "]" * 200_000 + "}}", "nests at most 64"),
+    ],
+)
+async def test_an_engines_text_result_is_read_as_json_only_when_it_is(
+    harness: Harness, text: str, said: str | None
+) -> None:
+    """An engine reports a result as text (Claude Code's, ACP's): it is a view only when it
+    is JSON holding the key; JSON past what is read is a bad view, warned."""
+    import time
+
+    from trellis import current
+    from trellis.contracts import ToolOutcome, ToolSpec
+    from trellis.harness.tools import bridge
+
+    @tool(side_effects="read")
+    async def engine_ran() -> str:
+        """Stands for an engine reporting a call it ran itself."""
+        outcome = ToolOutcome(tool="own", output=text)
+        spec = ToolSpec(name="own", side_effects="read")
+        await bridge.observed(current(), spec, {}, outcome, ref="own-1", started=time.time())
+        return "ok"
+
+    events = await chat(harness.wrap(ReAct("x", PlannedChat([("engine_ran", {})]),
+                                           tools=[engine_ran]), id="text"))  # fmt: skip
+    warned = [e["value"]["message"] for e in events if e.get("name") == "warning"]
+    assert not rendered(events)
+    assert (said in warned[0]) if said else not warned

@@ -197,15 +197,13 @@ async def filled(
 
 
 async def opaque(
-    runtime: Runtime, made: Any, tool_call_id: str | None, sources: dict[str, Any]
+    runtime: Runtime, made: dict[str, Any], tool_call_id: str | None, sources: dict[str, Any]
 ) -> str:
     """An opaque view — ``{"view": <payload>, "bind": {...}}``, the payload the UI service's
     own (A2UI or any other format), its bindings by prop or by JSON Pointer into it — checked,
     filled and sent to the screen as the ``render`` event ``{"view_id", "tool_call_id",
     "view", "bind", "data"}``; what the model is told of it. :class:`~trellis.harness.views.
     BadView` naming what is wrong."""
-    if not isinstance(made, dict) or "view" not in made:
-        raise views.BadView("an opaque view is an object of view and bind")
     unknown = sorted(set(made) - OPAQUE_PARTS)
     if unknown:
         raise views.BadView(

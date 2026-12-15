@@ -185,6 +185,15 @@ service's own (a declarative UI's data model) is filled without the harness read
 keeps the whole page under the pointer, for its `total` and `next`. The same view has the same
 `view_id`: a later view that names it can replace it.
 
+An opaque view (a UI service's format of its own, from `/compose` or in a tool's result under
+`trellis/view`: [tools.md](tools.md#a-ui-service-given-to-the-agent-as-a-tool)) arrives as
+`render` too: `{"view": {view_id, tool_call_id, view, bind, data}}`, `view` the service's payload
+with each pointer's rows written in, `tool_call_id` the call that returned it (its
+`TOOL_CALL_RESULT`'s). A call whose arguments held data references (`trellis/rows`) shows the
+rows in its `TOOL_CALL_ARGS`, and the `CUSTOM` event `bound_rows` names, by JSON Pointer into
+the arguments, each reference's binding and page (`columns`, `total`, `next`): the client pages
+the rest with the tables route above.
+
 Identity is read as A2A reads it: by default the trusted `x-trellis-identity` header — JSON
 `{"tenant_id": ..., "user_id": ...}`, set by the deployment's authenticating edge, at most 4096
 characters, its tenant (when it names one) the key's. A request without it is `401`, never
