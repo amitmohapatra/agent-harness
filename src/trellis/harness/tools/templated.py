@@ -144,7 +144,8 @@ async def _of_tool(made: _Filling, source: dict[str, Any]) -> tuple[str, str]:
 def calls(runtime: Runtime) -> list[tuple[str, str, str | None, dict[str, Any] | None]]:
     """Every stored result the run reads (its own, its conversation's earlier turns'), in the
     order it got them: its path, its text, and the call it is the result of — its tool and
-    arguments, as kept with it (``Runtime.kept_calls``; an earlier turn's ``ResultRef``),
+    arguments, as kept with it (``Runtime.kept_calls``; an earlier turn's ``ResultRef``; the
+    graph's messages, of a result Deep Agents kept itself: ``query.graph_call``),
     else only the tool its table is named by (``Runtime.kept_from``), arguments not known."""
     made = getattr(runtime, "kept_calls", None) or {}
     refs = runtime.replay.journal.result_refs
@@ -158,8 +159,8 @@ def calls(runtime: Runtime) -> list[tuple[str, str, str | None, dict[str, Any] |
             tool, args = made[path]
         elif path in refs:
             tool, args = refs[path].tool, refs[path].args
-        else:
-            tool, args = named.get(path), None
+        else:  # a result its framework kept itself (Deep Agents), else only its table's name
+            tool, args = query.graph_call(path) or (named.get(path), None)
         found.append((path, saved[path], tool, args))
     return found
 
