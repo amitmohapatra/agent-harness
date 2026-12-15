@@ -38,6 +38,7 @@ import hashlib
 import itertools
 import json
 import logging
+import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -677,17 +678,27 @@ async def handed_on(runtime: Runtime) -> dict[str, Any] | None:
     return None
 
 
-def _turns_of(runtime: Runtime) -> AsyncIterator[Any]:
+async def _turns_of(runtime: Runtime) -> AsyncIterator[Any]:
     """The conversation's runs of this agent, tenant and user (a thread's name is the user's
-    own), the newest first: one page."""
-    return runtime.agent.harness.runs.iterate(
-        agent_id=runtime.agent_id,
-        thread_id=runtime.thread,
-        user=runtime.user,
-        top_level=True,
-        tenant=runtime.tenant,
-        max_pages=1,
-    )
+    own), the newest first: one page, listed once for the attempt (:func:`handed_on` and
+    :func:`waiting` read the same)."""
+    listed = _LISTED.get(runtime)
+    if listed is None:
+        pages = runtime.agent.harness.runs.iterate(
+            agent_id=runtime.agent_id,
+            thread_id=runtime.thread,
+            user=runtime.user,
+            top_level=True,
+            tenant=runtime.tenant,
+            max_pages=1,
+        )
+        listed = _LISTED[runtime] = [summary async for summary in pages]
+    for summary in listed:
+        yield summary
+
+
+#: each attempt's listing of its conversation's turns (:func:`_turns_of`)
+_LISTED: weakref.WeakKeyDictionary[Runtime, list[Any]] = weakref.WeakKeyDictionary()
 
 
 async def waiting(runtime: Runtime) -> dict[str, Any] | None:
