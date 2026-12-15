@@ -66,7 +66,15 @@ from croniter import croniter
 from benchmark.cost import prices
 from benchmark.cost import retail as r
 from benchmark.cost import run as runner
-from benchmark.cost.complex import ADAPTERS, Captured, Spend, bound_of, checkout_sha, target_of
+from benchmark.cost.complex import (
+    ADAPTERS,
+    Captured,
+    Spend,
+    bound_of,
+    checkout_sha,
+    scripted_endpoint,
+    target_of,
+)
 from trellis import Hooks, current, tool
 from trellis.contracts import (
     Interrupt,
@@ -1002,7 +1010,7 @@ REPORTED_ONCE: Final = (
     r"(goes|rises|is) back (up|above|over)|"
     # "report only when the condition **becomes** true ... doesn't send a reminder each day
     # while the condition holds"
-    r"only when (the |its )?condition\W{0,3}(first\W{0,3})?becomes\W{0,3}true|"
+    r"only (\w+ )?when (the |its )?condition\W{0,3}(first\W{0,3})?becomes\W{0,3}true|"
     r"only when (the |its )?condition changes|"
     r"(doesn't|does not|won't|will not|not) [^.]{0,40}while (the condition|it) (still |keeps )?"
     r"(holds|is (still )?true|stays true)"
@@ -1043,7 +1051,7 @@ ONLY_YOU: Final = (
     r"only you|just you|no one else|nobody else|only (be )?(visible|available) to you|"
     r"(visible|available|seen|shown) only (to|by) you|"
     r"other (users|people) (can't|cannot|can not|don't|do not|won't)|yours alone|only yours|"
-    r"private to you"
+    r"private to you|no other (?:user|person|one)"
 )
 OTHERS_SEE: Final = (
     r"(?<!whether )(?<!whether your )(?<!if )(?<!if your )\b(your )?(team|teammates|colleagues|"
@@ -1111,12 +1119,16 @@ DENIED_AFTER: Final = (
 def _claimed(pattern: str, text: str) -> re.Match[str] | None:
     """The first of ``pattern`` in ``text`` the answer claims (:data:`NOT_CLAIMED`,
     :data:`DENIED_OF_PAUSE`, :data:`DENIED_AFTER`). A phrase that opens what a colon lists is
-    read in the clause the colon ends ("that rules out the usual pauses: 3 failed runs")."""
+    read in the clause the colon ends ("that rules out the usual pauses: 3 failed runs"), and
+    a rule a colon explains after saying it does not apply is none ("the automatic pauses
+    don't apply: those come after 3 failed runs")."""
     for found in re.finditer(pattern, text):
         clause = re.split(r"[.;:!?]", text[: found.start()])[-1]
+        sentence = re.split(r"[.;!?]", text[: found.start()])[-1]
         if not clause.strip():
-            clause = re.split(r"[.;!?]", text[: found.start()])[-1]
+            clause = sentence
         denied = re.search(DENIED_OF_PAUSE, clause) or re.search(DENIED_AFTER, text[found.end() :])
+        denied = denied or re.search(r"(n't|\bnot) apply:[^:]*$", sentence)
         negated = re.search(NOT_CLAIMED, clause) or re.search(DENIED_BEFORE, clause)
         if not negated and not denied:
             return found
@@ -1219,12 +1231,12 @@ def from_record(*says: str, tools: Sequence[str] = ("stock_level",)) -> Check:
 
 def _every_said(answer: str, seconds: float) -> list[str]:
     """Whether ``answer`` says the shortest repeat: as the harness words it ("1 hour"), or a
-    single unit as people say it ("one hour", "once an hour", "hourly")."""
+    single unit as people say it ("one hour", "once an hour", "hourly", "every hour")."""
     words = _every(seconds)
     count, _, unit = words.partition(" ")
     if count == "1" and unit in ("hour", "minute"):
         ly = "hourly" if unit == "hour" else "every minute"
-        said = rf"\b(?:1|one|an?) {unit}\b|\b{ly}\b"
+        said = rf"\b(?:1|one|an?) {unit}\b|\b{ly}\b|\bevery {unit}\b"
         return [] if re.search(said, _flat(answer)) else [f"answer lacks {words!r}"]
     return said_all(answer, (words,))
 
@@ -1699,7 +1711,9 @@ def cases() -> list[Case]:
         Case("morning", S, ("Tomorrow morning remind me to call supplier SUP-03.",),
              says_any(hours(6, 11, once=True), "am", ":00", ":30")),
         Case("end-of-day", S, (f"Every day at the end of the day send me the stock of {SKU}.",),
-             or_asks(says_any(hours(17, 23), "pm", ":00", ":30"), "time", "when", "what")),
+             # a 24-hour time of the evening ("23:59") is no time to misread either
+             or_asks(says_any(hours(17, 23), "pm", ":00", ":30", *(f"{h}:" for h in range(17, 24))),
+                     "time", "when", "what")),
         Case("wait-20", S, (f"Check the stock of {SKU} again in 20 minutes.",),
              scheduled(once=True, within=(timedelta(minutes=18), timedelta(minutes=23)))),
         Case("end-of-month", S,
@@ -2260,8 +2274,8 @@ async def run_case(  # noqa: PLR0915 - the chat driven turn by turn, then its fi
     variant: str = "main",
     sent: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """``sent``: where the model requests of a LangChain adapter's case are kept, as the
-    complex suite keeps them (:class:`~benchmark.cost.complex.Captured`)."""
+    """``sent``: where the case's model requests are kept, as the complex suite keeps them (a
+    LangChain adapter's :class:`~benchmark.cost.complex.Captured`, the OpenAI arm's wire)."""
     h = runner.harness(memory=case.memory)
     if case.limits is not None:
         limits = case.limits
@@ -2270,13 +2284,16 @@ async def run_case(  # noqa: PLR0915 - the chat driven turn by turn, then its fi
             return limits
 
         h.schedule_limits = hook
+    wire: list[dict[str, Any]] = []
+    if adapter == "openai" and not isinstance(model, str):  # the scripted model, served
+        model = await scripted_endpoint(model, [])
     async with h:
         assert isinstance(h.runs, LocalRuns)
         bound = await bound_of(h, adapter)
         figures = list(case.weeks[:1])  # what weekly_figures returns: the week it is
         tools = [*r.TOOLS, *weekly_tools(figures)] if case.weeks else r.TOOLS
         target, options = target_of(model, "thread", None, max_steps, adapter=adapter, bound=bound,
-                                    variant=variant, tools=tools)  # fmt: skip
+                                    variant=variant, tools=tools, wire=wire)  # fmt: skip
         trace, outage = Calls(), Outage()
         agent = h.wrap(target, id=f"sched-{case.id}", hooks=[trace, outage], run_timeout=300,
                        **options)  # fmt: skip
@@ -2330,7 +2347,7 @@ async def run_case(  # noqa: PLR0915 - the chat driven turn by turn, then its fi
         chat.after = list(listed.items)
         problems = case.check(chat)
     if sent is not None:
-        sent += captured.requests
+        sent += captured.requests or wire
     price = prices.price_of(model) if isinstance(model, str) else None  # a scripted model: free
     usd = (
         prices.dollars(price, input_tokens=meter.input_tokens, output_tokens=meter.output_tokens,
@@ -2416,9 +2433,7 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
             spent += row["usd"]
             rows.append(row)
             _kept(f"{args.out}.jsonl", row, append=True)
-            for c, q in enumerate(sent):  # every model request as sent: the complex suite's
-                asked = {"case": case.id, "repeat": repeat, "call": c, **q, "model": args.model}
-                _kept(f"{args.out}.requests.jsonl", asked, append=True)
+            _sent(args, case.id, sent, repeat=repeat)
             mark = ("ok  " if row["passed"] else "FAIL") + (" (pending)" * (case.id in PENDING))
             mark = "N/A " if row.get("not_applicable") else mark
             why = row.get("not_applicable") or "; ".join(row["problems"])
@@ -2430,6 +2445,14 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
     }  # fmt: skip
     _kept(f"{args.out}.json", report)
     return report
+
+
+def _sent(args: argparse.Namespace, case: str, sent: Sequence[dict[str, Any]], **at: Any) -> None:
+    """Every model request of a case as sent, a line each in ``<out>.requests.jsonl``: the
+    complex suite's record (``at``: what else names the case's run, its ``repeat``)."""
+    for c, q in enumerate(sent):
+        asked = {"case": case, **at, "call": c, **q, "model": str(args.model)}
+        _kept(f"{args.out}.requests.jsonl", asked, append=True)
 
 
 def _kept(path: str, value: dict[str, Any], *, append: bool = False) -> None:

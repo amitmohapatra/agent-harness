@@ -497,7 +497,13 @@ def checklist(
     out: list[dict[str, Any]] = []
     a = answer or ""
     outside = re.sub(r"<table\b.*</table>", " ", a, flags=re.IGNORECASE | re.DOTALL)
-    table = _found(out, want, parse(a), _FILE.search(outside), files)
+    # a sentence that says not to ("The table is not a download or a file") offers none
+    offered = next(
+        (m for said in re.split(r"(?<=[.!?])\s+|\n+", outside)
+         if not _NOT.search(said) and (m := _FILE.search(said))),
+        None,
+    )  # fmt: skip
+    table = _found(out, want, parse(a), offered, files)
     if table is None:
         return out
     _columns(out, want, table)
@@ -578,6 +584,9 @@ def _same(given: str, expected: str, name: str = "") -> bool:
 
 def _rows(out: list[dict[str, Any]], want: Want, rows: Sequence[Sequence[Cell]]) -> None:
     shown = list(want.shown)
+    if rows and any(re.match(rf"{TOTAL}\b", plain(c.text), re.I) for c in rows[-1]):
+        rows = rows[:-1]  # a totals row with "Total" in another cell: missed once, as the totals'
+
     keys = [want.rows[n][0] for n in shown]
     got = [plain(row[0].text) if row else "" for row in rows]
     folded_keys, folded = [k.casefold() for k in keys], [g.casefold() for g in got]

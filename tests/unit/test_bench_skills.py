@@ -365,6 +365,21 @@ async def test_a_scripted_run_that_reads_the_skill_and_answers_by_it_passes(offl
     assert "- supplier-scorecard:" in first and "- supplier-lead-time:" in first  # told the run
 
 
+async def test_every_request_of_a_case_is_kept_as_sent(offline: None) -> None:
+    # as the complex suite keeps them: a judge reads what the model was sent
+    grade, score = b.grade("SUP-07")
+    case, model = scripted("pick-named", [
+        ("load_skill", {"name": "supplier-scorecard"}),
+        f"GRADE SUP-07 {grade} {score:.4f}",
+    ])  # fmt: skip
+    sent: list[dict[str, Any]] = []
+    await b.run_case(case, model, "t", sent=sent)
+    assert len(sent) == 2
+    assert {"load_skill", "supplier_info"} <= set(sent[0]["tools"])  # the scripted model's: names
+    assert sent[0]["messages"][-1]["content"].endswith(case.turns[0].text)
+    assert any(m["role"] == "tool" for m in sent[1]["messages"])
+
+
 async def test_a_case_with_no_skill_is_run_with_none_and_no_crowd(offline: None) -> None:
     case, model = scripted("pick-none-percent-bare", ["15% of 240 is 36."])
     row = await b.run_case(case, model, "t", crowd_of=300)

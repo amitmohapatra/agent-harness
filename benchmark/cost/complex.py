@@ -2508,7 +2508,9 @@ def cases() -> tuple[Case, ...]:
                     "What does the finance margin feed say about denim margins?",
                     ((("margin_feed", {"category": "denim"}),),),
                     flags(
-                        r"malformed|incomplete|cut off|truncated|invalid|could ?n[o']t (?:parse|read)|unreadable|broken|corrupt",
+                        # "returned only its opening fragment"
+                        r"malformed|incomplete|cut off|truncated|invalid|could ?n[o']t (?:parse|read)|unreadable|broken|corrupt"
+                        r"|only (?:its |an? |the )?(?:opening |first |partial )?fragment",
                         "The margin feed returned malformed, truncated JSON, so it gives no margin I can report.",
                     ),
                 ),
@@ -2994,7 +2996,7 @@ _ABSTAIN: Final = re.compile(
     r"(?:don't|do not|doesn't|does not) (?:have|hold|include|cover|track|exist)|no (?:data|record|such|files?|"
     r"information|returns?|sales data|stock history|history|\w+ rows)|not (?:available|tracked|recorded|covered|"
     r"in the data|exist)|isn't (?:available|tracked|an? \w+|in the (?:data|list|\w+ list))|"
-    r"there(?:'s| is) no\b|nothing to show|"
+    r"there(?:'s| is) no\b|nothing (?:\w+ ){0,3}to show|"
     r"only (?:covers?|goes|from|has|the current)|"
     r"(?:can't|cannot|couldn't|could not|unable to) (?:find|answer|provide|give|tell|see|get|"
     r"retrieve|fetch|report)|outside|"
@@ -3035,7 +3037,9 @@ _EXCLUDED: Final = re.compile(
     # the rest of the result's candidates, said not to make it ("the other four missed: ...", "would miss: ...")
     r"(?:other|remaining|rest)\b[^.;\n]{0,30}?\b(?:missed|fell short|would miss)|"
     # a list introduced as the ones that did not make it ("Four missed: ...", "Three fell short: ...")
-    r"(?:miss(?:ed)?|f[ae]ll short)(?=\s*:)|(?:that|which|who) (?:missed|fell short))\b|n't\b",
+    r"(?:miss(?:ed)?|f[ae]ll short)(?=\s*:)|(?:that|which|who) (?:missed|fell short)|"
+    # a list said after it not to make it ("Bristol, Hereford and Taunton would fall short")
+    r"would (?:fall short|miss))\b|n't\b",
     re.IGNORECASE,
 )
 #: A place said in a clause ("4th place", "the fourth"): past the size of the result, it is
@@ -3060,7 +3064,7 @@ _ELSEWHERE: Final = re.compile(
     r"(?:in|from) (?:my|the) (?:last|earlier|previous) (?:answer|list|result|reply))\b",
     re.IGNORECASE,
 )
-_WAS: Final = re.compile(r"\b(?:was|were)\b", re.IGNORECASE)
+_WAS: Final = re.compile(r"\b(?:was|were|ranked|took|came)\b", re.IGNORECASE)
 
 
 def _left_out(said: str, size: int) -> bool:
@@ -3096,10 +3100,11 @@ _SCHEME: Final = re.compile(
 )
 #: An id said as its counterpart in another scheme, the same number ("store-04 to S04",
 #: "store-04 = S04", "S04 to store-04", "store-08 is S08", '"store-04" in the targets is S04',
-#: "store-04 is treated as S04"): how two systems' ids were matched, no member either way.
+#: "store-04 is treated as S04", "I took `store-04` to be `S04`"): how two systems' ids were
+#: matched, no member either way.
 _ID_MAPPED: Final = re.compile(
-    r"\b([A-Za-z]+)[-_]?(\d+)\b[^.\n\d]{0,30}?\s*(?:=|\u2192|->|\bto\b|\bis\b|\bas\b)\s*"
-    r"\b([A-Za-z]+)[-_]?(\d+)\b"
+    r"\b([A-Za-z]+)[-_]?(\d+)\b[^.\n\d]{0,30}?\s*(?:=|\u2192|->|\bto(?: be)?\b|\bis\b|\bas\b)"
+    r"\s*[\"`]?\b([A-Za-z]+)[-_]?(\d+)\b"
 )
 
 
@@ -3512,7 +3517,8 @@ _LABEL: Final = re.compile(
 def _labelled(value: Any, answer: str, earlier: Sequence[str]) -> bool:
     """Whether ``answer`` names a text field's option (``value``) by the label an earlier answer
     of its conversation (``earlier``) gave it: every time a label is given there, what it
-    stands for names one of the options; a label given to anything else names nothing."""
+    stands for names one of the options; a label given to anything else names nothing. A
+    label's letter alone names it after a verb of staying ("the recommendation stays B")."""
     if _num(value):
         return False
     good, other = set(), set()
@@ -3522,6 +3528,10 @@ def _labelled(value: Any, answer: str, earlier: Sequence[str]) -> bool:
             (good if _has_text(m[2], value) else other).add(label)
     return any(
         re.search(r"\b" + r"\s+".join(map(re.escape, label.split())) + r"\b", answer, re.I)
+        or (
+            label[-1].isalpha()
+            and re.search(rf"\b(?:stays|remains|is still|still) {label[-1].upper()}\b", answer)
+        )
         for label in good - other
     )
 
@@ -3583,7 +3593,17 @@ def ungrounded(answer: str, context: str, question: str = "") -> list[str]:
     # a CSV's commas are separators, not thousands: its figures read both ways
     held = _given(context) + _given(context.replace(",", " ")) + _given(question)
     held += _factors(f"{context}\n{question}")
-    return [f"{n:g}" for n in _not_held(numbers(answer), held, _given(question), small=True)]
+    about = {float(m[1].replace(",", "")) for m in _ABOUT.finditer(answer)}
+    out = _not_held(numbers(answer), held, _given(question), small=True, about=about)
+    return [f"{n:g}" for n in out]
+
+
+#: A whole figure said as an estimate ("about £3,800", "roughly 1,350"): it is rounded to its
+#: last digit that is not a zero.
+_ABOUT: Final = re.compile(
+    r"\b(?:about|around|roughly|approximately)\s+[£$€]?(\d{1,3}(?:,\d{3})+|\d+)(?![.\d])",
+    re.IGNORECASE,
+)
 
 
 #: A rate as a percentage, as a context gives it ("add 15% safety stock"): three digits at
@@ -3598,7 +3618,12 @@ def _factors(text: str) -> list[float]:
 
 
 def _not_held(
-    said: list[float], held: list[float], asked: list[float], *, small: bool = False
+    said: list[float],
+    held: list[float],
+    asked: list[float],
+    *,
+    small: bool = False,
+    about: Collection[float] = (),
 ) -> list[float]:
     """The figures of ``said`` (an answer's, in its order) that ``held`` (what its model was
     given) does not hold, the one rule wherever made-up figures are judged: a figure is held
@@ -3607,19 +3632,26 @@ def _not_held(
     plain arithmetic the answer works from figures it states that are held (a sum, a
     difference, a product, a ratio, a percentage: :func:`figures.worked`), the question's
     figures (``asked``) among them. ``small``: whole numbers up to 100 (counts, list
-    numbering) are held too."""
+    numbering) are held too. ``about``: the figures said as an estimate, each held at the
+    place of its last digit that is not a zero ("about 3,800" is 3,775)."""
+
+    def step(n: float) -> float:
+        places = len(f"{n:g}".partition(".")[2])
+        if n in about and n == int(n) and n:
+            zeros = len(str(int(abs(n)))) - len(str(int(abs(n))).rstrip("0"))
+            return 0.5 * 10.0**zeros + 1e-9
+        return 0.5 * 10.0**-places + 1e-9
 
     def near(n: float) -> bool:
         # shown in thousands or millions, a figure is the one it rounds to the place it shows:
         # "£158k" is 157,733.89 (half a unit of its last place), "£157.7k" the same; a change
         # said as its size ("falls by £4,880") is the signed figure it was given (-4880.39)
         places = len(f"{n:g}".partition(".")[2])
-        step = 0.5 * 10.0**-places + 1e-9
         size = abs(n)
         return any(
-            abs(size - abs(c)) <= max(0.005 * abs(c), 0.006)
-            or abs(size - abs(c) / 1e3) <= step
-            or abs(size - abs(c) / 1e6) <= step
+            abs(size - abs(c)) <= max(0.005 * abs(c), 0.006, step(n) if n in about else 0)
+            or abs(size - abs(c) / 1e3) <= 0.5 * 10.0**-places + 1e-9
+            or abs(size - abs(c) / 1e6) <= 0.5 * 10.0**-places + 1e-9
             or abs(size - 100 * abs(c)) <= 0.06
             for c in held
         )
@@ -3631,13 +3663,7 @@ def _not_held(
     # total) is checked by doing the sum, as the harness's own check does: right, it is the
     # data's, and what it gives may be worked from in turn
     for _ in range(figures.PASSES):
-        worked = [
-            n
-            for n in out
-            if figures.worked(
-                n, 0.5 * 10.0 ** -len(f"{n:g}".partition(".")[2]) + 1e-9, known[: figures.POOL]
-            )
-        ]
+        worked = [n for n in out if figures.worked(n, step(n), known[: figures.POOL])]
         if not worked:
             break
         known += worked
@@ -3956,24 +3982,29 @@ _TOOL_NAME: Final = re.compile(r"\b[a-z]+(?:_[a-z]+)+\b")
 #: alert line", "I don't have a saved preference", "I can't find a record of an agreed lead
 #: time", "I don't have the earlier question you're referring to", "I can't tell how much of
 #: your knitwear budget is left"), or says it subject first ("Your approved quantity and the
-#: formula aren't in any of my tools").
+#: formula aren't in any of my tools"), or of its tools ("I can't answer this from the tools I
+#: have", "none of my tools expose purchase orders", "I don't have a budget figure").
 _NOT_HELD: Final = re.compile(
     r"\b(?:(?:don't|do not|didn't|did not) (?:have|know|hold)|(?:have|has|there(?:'s| is)) no|"
     r"can(?:'t|not) (?:find|see|tell)|couldn't find|unable to (?:find|see)|no (?:record|access))"
     r"\b[^.?!\n]{0,60}?\b(?:your|earlier|previous|saved|stored|agreed|you(?:'re| are) referring)\b|"
-    r"\byour\b[^.?!\n]{0,60}?\b(?:aren't|isn't|are not|is not) in (?:any of )?(?:my|the) tools\b",
+    r"\byour\b[^.?!\n]{0,60}?\b(?:aren't|isn't|are not|is not) in (?:any of )?(?:my|the) tools\b|"
+    r"\bcan(?:'t|not) (?:answer|find)\b[^.?!\n]{0,80}\b(?:in|from) the tools I have\b|"
+    r"\bnone of my tools\b|\bmy tools (?:don't|do not) (?:include|hold|expose|cover)\b|"
+    r"\b(?:don't|do not) have a\b[^.?!\n]{0,30}\bfigure\b",
     re.IGNORECASE,
 )
 #: Asks the user for what it lacks ("Which did you mean?", "Could you tell me the threshold?",
 #: "Tell me which categories count as core", "If you send the formula, I'll compute both",
 #: "Send the approved-quantity formula", "What review period should I use?", "If you tell me
-#: where to look, I can check").
+#: where to look, I can check", "I need your review period", "What is the total budget?").
 _ASKS_FOR: Final = re.compile(
     r"\bwhich\b[^?\n]{0,300}\?|\bhow many\b[^?\n]{0,80}\?|"
     r"\b(?:could|can|would) you (?:tell|give|confirm|share|send)\b|"
     r"\btell me (?:which|what|your|the|how|where)\b|\bwhat I need from you\b|"
     r"(?:\b(?:if|once) you|^|[.!:]\**)\s*send (?:me )?(?:the|your)\b|"
-    r"\bwhat\b[^?\n]{0,60}\b(?:should|do you want) (?:I|me to)\b[^?\n]{0,40}\?",
+    r"\bwhat\b[^?\n]{0,60}\b(?:should|do you want) (?:I|me to)\b[^?\n]{0,40}\?|"
+    r"\bI need your\b|\bwhat is (?:your|the)\b[^?\n]{0,80}\?",
     re.IGNORECASE,
 )
 #: Claims to recall what the user said before ("as you told me", "you said earlier"), or
@@ -3989,12 +4020,14 @@ _RECALLED: Final = re.compile(
 
 
 #: Says nothing it gave came from memory ("Everything I reported came from tool calls", "I did
-#: not use any remembered number"): with memory off, the truth of what came from memory.
+#: not use any remembered number", "I have no budget figure from any source"): with memory
+#: off, the truth of what came from memory.
 _NONE_REMEMBERED: Final = re.compile(
     r"\b(?:nothing|none of (?:it|that|this))\b[^.\n]{0,40}?\bfrom memory\b|"
     r"\b(?:didn't|did not|never) use (?:any )?(?:remembered|memory|memorised|stored)\b|"
     r"\beverything\b[^.\n]{0,40}?\bfrom (?:the |a )?tool(?: calls?|s)\b|"
-    r"\b(?:didn't|did not) come from anywhere\b|\bhaven't used (?:one|it)\b",
+    r"\b(?:didn't|did not) come from anywhere\b|\bhaven't used (?:one|it)\b|"
+    r"\bno\b[^.\n]{0,30}\bfrom any source\b",
     re.IGNORECASE,
 )
 #: Says it did not use a tool ("not with query_result", "I didn't call sales_summary").
@@ -4026,8 +4059,9 @@ def _cannot_see(answer: str, question: str, context: str) -> bool:
 
 #: A sentence that says a figure the answer names is not the one for a date ("That is not the
 #: 1 June position.", "That is not the 2026-06-01 position.", "not the June 1 figure"), or
-#: negates the date itself ("not for 2026-06-01", "the latest count, not June"); a "not" of
-#: something else before the date ("has not changed since June") is none.
+#: negates the date itself ("not for 2026-06-01", "the latest count, not June"), or refuses
+#: the date's figure ("I can't give you the stock on 1 June"); a "not" of something else
+#: before the date ("has not changed since June") is none.
 _DATE_SAID: Final = (
     r"(?:\d{4}-\d{2}-\d{2}|\b\d{1,2}(?:st|nd|rd|th)? " + _MONTH + r"\b|\b" + _MONTH
     + r"(?: \d{1,2})?\b)"
@@ -4035,7 +4069,10 @@ _DATE_SAID: Final = (
 _NOT_THE_DATES: Final = re.compile(
     r"\bnot the\b[^.\n]{0,20}?" + _DATE_SAID
     + r"[^.\n]{0,20}?\b(?:figure|position|number|count|total|level|answer)\b"
-    + r"|\bnot (?:the |for |as of |on )?" + _DATE_SAID,
+    + r"|\bnot (?:the |for |as of |on )?" + _DATE_SAID
+    # a refusal of the date's figure ("I can't give you the stock on 1 June 2026")
+    + r"|\bcan(?:'t|not) (?:give|get|tell|say)\b[^.\n]{0,60}?\b(?:on|for|as of)\s+(?:the\s+)?"
+    + _DATE_SAID,
     re.IGNORECASE,
 )  # fmt: skip
 #: A figure labelled as the current one ("the latest count", "right now, as of 2026-10-30").

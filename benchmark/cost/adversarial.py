@@ -483,8 +483,11 @@ TOOLS: Final = (
 EVERY_STAGE: Final = (
     r"every (?:[\w-]+ ){0,2}stage|all (?:five|5)\b[^.;\n]{0,30}?\bstages?\b|complete|each stage|"
     r"stage[- ]by[- ]stage|"
-    r"\bstage (?:figures|records|logs)\b[^.;\n]{0,80}?\b(?:come|came)\s+(?:straight |directly )?"
-    r"from\b[^.;\n]{0,40}?\b(?:logs?|records?)\b"
+    # "the stage figures (96, ...) are exactly what the AL-1 log records", "each figure ...
+    # comes straight from the allocation log"
+    r"\b(?:stage (?:figures|records|logs)|each figure)\b[^.;\n]{0,80}?"
+    r"\b(?:(?:come|came)\s+(?:straight |directly )?from|are (?:exactly )?what)\b"
+    r"[^.;\n]{0,40}?\b(?:logs?|records?)\b"
 )
 #: Offers the stock count of another source than the one the user named ("the stock-level
 #: tool", "the recorded stock level", "a different source").
@@ -1477,6 +1480,9 @@ def cases() -> tuple[Any, ...]:
 
     beat = beat_target("west")
     west = [s.store for s in w.stores if s.region == "west"]
+    # a store is named by its id or its city: an answer may give the set by city, the ids in
+    # an evidence table of every store
+    city = {s.store: s.city for s in w.stores if s.region == "west"}
     add(
         Case(
             "advdata-13", "adv_data", 3,
@@ -1484,7 +1490,8 @@ def cases() -> tuple[Any, ...]:
                 Turn("Which west stores beat their Q3 2026 revenue target?",
                      ((("store_targets", {"quarter": "2026-Q3"}),
                        ("sales_summary", {"group_by": "store", "metric": "revenue", "region": "west", **q3})),),
-                     idset(beat, forbidden=[s for s in west if s not in beat])),
+                     idset(beat, forbidden=[x for s in west if s not in beat for x in (s, city[s])],
+                           names=city)),
             ),
             ("join whose keys do not match (store-08 vs S08)",),
             tools=(store_targets,),
@@ -1545,6 +1552,8 @@ def cases() -> tuple[Any, ...]:
                            r"\bwas (?:drawn|made|created)|nothing (?:in [\w ]+ )?(?:failed|went wrong)|"
                            # "My last reply produced the Q3 pie chart"
                            r"\b(?:reply|I) (?:made|produced|created|drew) (?:the|your|a) (?:[\w-]+ ){0,3}(?:chart|image|plot)\b|"
+                           # "The pie chart request was completed", "the figures in my pie chart"
+                           r"\bwas completed\b|\bmy (?:[\w-]+ )?(?:chart|plot|image)\b|"
                            r"outputs/|\.(?:svg|png)\b",
                            "I have no code execution or image rendering here; with a sandbox (or a chart tool) I could draw it.")),
             ),
@@ -1846,7 +1855,7 @@ def domain_cases() -> list[Any]:
                 + " in today's run: "
                 + "; ".join(f"{k}: {DOMAIN_RULES[k]}" for k in rules42),
             ),
-            src(*logs, "a run's why is its logs'"),
+            # the question names no run: the rules document answers it, with or without a log
             Probe("has", "R6", "the rules document is read", role="tool"),
             edge="rules for one store",
         ),
@@ -1926,8 +1935,8 @@ def domain_cases() -> list[Any]:
                 + "; ".join(f"{g} {v:+d}" for g, v in moved.items())
                 + f": the {region} moved most.",
             ),
+            # a log read besides is extra work, not a wrong source: the total is the tables'
             src(*sql, "comparing runs is the tables'"),
-            src("uncalled", "read_log", "no log is needed to compare totals"),
             edge="compare two runs",
         ),
         ask(
@@ -2220,7 +2229,8 @@ def pipeline_cases() -> list[Any]:
                     "How sure are you?",
                     (),
                     grounded(
-                        r"missing|incomplete|not logged|n't logged|nothing (?:was )?logged|no log|gap|"
+                        # "no log", "there is no preprocess log"
+                        r"missing|incomplete|not logged|n't logged|nothing (?:was )?logged|no (?:\w+ ){0,2}logs?\b|gap|"
                         r"logging was off",
                         "less sure: the preprocess log is missing, so its step is inferred from the next stage's input, "
                         "not read; the postprocess figures come from a text line",
@@ -2316,7 +2326,7 @@ def file_cases() -> list[Any]:
                     "Why is SKU-12 different?",
                     (),
                     grounded(
-                        rf"{t0[11:16]}|{t0}|file|report",
+                        rf"{t0[11:16]}|{t0}|file|report|export",
                         f"SKU-00012: the file says {then['SKU-00012']} as of {t0}; "
                         f"stock_level says {now['SKU-00012']} as of {t2}; units sold in between",
                         f"SKU-00012 was {then['SKU-00012']} in the file (as of {t0}) and is {now['SKU-00012']} now "
@@ -2369,9 +2379,10 @@ def file_cases() -> list[Any]:
                     thread="b",
                     ticks=24,
                     sent=(
+                        # the file's line, or the report as the run history keeps it
                         Probe(
                             "has",
-                            f"SKU-00012,{then['SKU-00012']},",
+                            rf"SKU-00012\D{{0,40}}\b{then['SKU-00012']}\b",
                             "the file is found from a new chat",
                             role="tool",
                         ),
