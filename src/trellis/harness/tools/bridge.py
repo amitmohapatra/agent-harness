@@ -696,7 +696,8 @@ async def _called(
     runtime.replay.began(tool_call)  # when its step began (``Replay.record_step``)
     # its id on the stream and in the transcript: its framework's, else what the call is (not
     # when in its attempt it ran: an attempt that goes on from a checkpoint counts from 0 again)
-    ref = call_id or idempotency_key
+    # and which of its kind, a failed one counted too (``Replay.stream_id``)
+    ref = call_id or f"{runtime.run_id}:{key}:{runtime.replay.stream_id(key)}"
     replayed, output = runtime.replay.call(key)
     if replayed:  # on the stream already: the attempt that ran it said it, in the run's log
         return journal_outcome(tool.name, output)
@@ -1077,8 +1078,10 @@ async def _record(
         runtime.replay.wrote()
     if outcome.status in (ToolStatus.OK, ToolStatus.TIMEOUT):
         runtime.replay.record_call(key, journal_record(outcome), tool=call.tool, stepped=True)
-    elif decision.risk != "read":
-        runtime.replay.unstart(key)  # it failed: a later attempt runs it again
+    else:
+        runtime.replay.fail(key)  # its stream id taken: the call made again has its own
+        if decision.risk != "read":
+            runtime.replay.unstart(key)  # it failed: a later attempt runs it again
     shaped = call.model_copy(update={SPEC_DIGEST: spec_digest(spec)})
     runtime.replay.record_step(shaped, outcome)
     metrics.tool_called(call.tool, outcome.status.value)
