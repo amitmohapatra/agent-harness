@@ -261,6 +261,10 @@ still) and elided (the note whole next turn).
   **decide**: the SDK's own default ends the run on a made-up tool.
 * `session`: yours as each conversation's own (its class and storage, a `session_id` of the
   conversation's).
+* `error_handlers`: yours, with a `max_turns` handler where yours has none — **decide**: the
+  SDK stops a run at `max_turns` after a reply that called tools, so the run would have no
+  answer; the handler asks the model once more, offered no tool and told the limit is reached,
+  and the run ends `PARTIAL` with that answer (a run whose budget is spent is not asked).
 * Without a session of yours, the input: the per-turn note marked off before the user's words in
   their message, and its freshness note after them, a part of its own — **decide** (told before
   the question, a model answered follow-ups from earlier values five times as often). The user's
@@ -274,7 +278,7 @@ Checked by [test_native_openai.py](../../tests/contract/test_native_openai.py): 
 `Runner`, alone and wrapped, two agents (a handoff between them, a tool each) on scripted models
 that keep every argument of each call, for a team with nothing of its own and one with its own
 session, `run_config` (its input filter, its `tool_not_found_behavior`, its model provider),
-run hooks, turn limit, `handoff()` and model settings; what `Runner.run` is given each turn and
+run hooks, turn limit, an error handler, `handoff()` and model settings; what `Runner.run` is given each turn and
 every model call of a turn of a tool call, one of words, one of a handoff and one more compared.
 The team's session keeps what it keeps alone. Not covered: an agent's MCP servers, agent tools,
 a sandbox agent.
