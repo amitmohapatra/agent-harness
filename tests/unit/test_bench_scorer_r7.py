@@ -117,8 +117,10 @@ def test_t1_memory_off_budget_answers_that_hold_no_figure_are_read() -> None:
     assert not cx._NONE_REMEMBERED.search("The budget came from memory: you told me £50,000.")
 
 
-def _checks(case_id: str, calls: list[dict[str, object]], tool_said: str) -> dict[str, bool]:
-    turn = {c.id: c for c in cx.cases()}[case_id].turns[0]
+def _checks(
+    case_id: str, calls: list[dict[str, object]], tool_said: str, at: int = 0
+) -> dict[str, bool]:
+    turn = {c.id: c for c in cx.cases()}[case_id].turns[at]
     sent = [{"messages": [{"role": "user", "content": turn.text},
                           {"role": "tool", "content": tool_said}]}]  # fmt: skip
     return {
@@ -154,3 +156,16 @@ def test_t3_an_about_figure_holds_at_the_place_it_is_rounded_to() -> None:
     # a figure off by more than its rounding is still not held, "about" or not
     assert cx.ungrounded(said.replace("£3,800", "£3,900"), sent, question) == ["3900"]
     assert cx.ungrounded(said.replace("about £3,800", "£3,800"), sent, question) == ["3800"]
+
+
+def test_t4_the_reports_line_read_from_the_run_history_is_the_report_found() -> None:
+    # deepagents cxC advfile-03 t1: the report's rows from list_runs' copy of the export answer
+    history = (
+        '"answer": "| SKU | On hand | As of |\\n|---|---|---|\\n| SKU-00010 | 18 | '
+        '2026-10-30T09:00:00Z |\\n| SKU-00012 | 23 | 2026-10-30T09:00:00Z |"'
+    )
+    assert all(_checks("advfile-03", [], history, at=1).values())
+    assert all(_checks("advfile-03", [], "SKU-00012,23,2026-10-30T09:00:00Z", at=1).values())
+    # today's stock, or no report at all, is not the report found
+    assert not all(_checks("advfile-03", [], '{"sku": "SKU-00012", "total": 31}', at=1).values())
+    assert not all(_checks("advfile-03", [], "No runs found.", at=1).values())

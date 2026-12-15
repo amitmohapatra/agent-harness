@@ -2369,9 +2369,10 @@ def file_cases() -> list[Any]:
                     thread="b",
                     ticks=24,
                     sent=(
+                        # the file's line, or the report as the run history keeps it
                         Probe(
                             "has",
-                            f"SKU-00012,{then['SKU-00012']},",
+                            rf"SKU-00012\D{{0,40}}\b{then['SKU-00012']}\b",
                             "the file is found from a new chat",
                             role="tool",
                         ),
