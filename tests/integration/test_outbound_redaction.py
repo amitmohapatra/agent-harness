@@ -39,7 +39,7 @@ from trellis.contracts import RunEventType
 from trellis.harness import telemetry
 from trellis.harness.a2a import push
 from trellis.harness.agui.sse import decode
-from trellis.harness.events import LOG, RunEvents
+from trellis.harness.events import LOG, PREVIEW_CHARS, RunEvents
 from trellis.harness.hooks import WITHHELD, Chain
 from trellis.harness.identity import Identity
 
@@ -165,7 +165,10 @@ def test_a_long_output_is_a_preview_and_nothing_is_built_unheard() -> None:
     events.tool(RunEventType.TOOL_CALL_RESULT, "c1", output=[{"n": i} for i in range(500)])
     args, output = seen[0].data["args"], seen[1].data["output"]
     assert args == long
-    assert isinstance(output, str) and output.endswith("…") and len(output) == 2001
+    # cut as JSON, its last element cut to the room left (no longer its repr cut mid-token)
+    assert isinstance(output, list) and output[:-1] == [{"n": i} for i in range(len(output) - 1)]
+    assert 0 < len(output) < 500 and len(json.dumps(output)) <= PREVIEW_CHARS
+    assert seen[1].data["truncated"] is True
     assert events.sequence == 2  # nothing was built while nobody listened
 
 

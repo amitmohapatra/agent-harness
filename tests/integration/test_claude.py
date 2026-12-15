@@ -18,10 +18,12 @@ from claude_agent_sdk import (
     HookMatcher,
     PermissionResultAllow,
     PermissionResultDeny,
+    create_sdk_mcp_server,
 )
+from claude_agent_sdk import tool as sdk_tool
 
 from tests.conftest import deployment
-from tests.support.arm import arm, with_governance
+from tests.support.arm import arm, declaring, with_governance
 from tests.support.catalog import FakeCatalog
 from tests.support.gateway import FakeGateway
 from tests.support.memory import MEMORY_TOOLS, FakeMemoryService, pushed
@@ -1653,6 +1655,110 @@ async def test_a_large_result_is_the_harness_s_to_keep_not_the_cli_s(
     own.env["MAX_MCP_OUTPUT_TOKENS"] = "90000"
     await harness.wrap(own, id="mcp-own").run("go", user="u1")
     assert started_with(tmp_path)["max_mcp_output_tokens"] == "90000"
+
+
+#: A team's own MCP server's rows, a JSON array of about 254,000 characters.
+TEAM_ROWS: Final = json.dumps(
+    [{"sku": f"S{n:06d}", "units": n % 97, "note": "y" * 40} for n in range(3000)]
+)
+
+
+@sdk_tool("rows", "Every row", {"size": int})
+async def _team_rows(args: dict[str, Any]) -> dict[str, Any]:
+    text = TEAM_ROWS if args["size"] else "sku,units\nS1,3"
+    return {"content": [{"type": "text", "text": text}]}
+
+
+@sdk_tool("band", "Rows Claude Code saves itself", {})
+async def _team_band(args: dict[str, Any]) -> dict[str, Any]:
+    return {"content": [{"type": "text", "text": TEAM_ROWS[:60_000]}]}
+
+
+async def test_a_team_servers_result_past_claudes_own_limit_is_kept_as_it_is(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """A team MCP server's result past Claude Code's own limit (``CLAUDE_RESULT_CHARS``: it
+    saves it to a file of its session) but within ``results.MAX_CHARS`` is kept in the run,
+    and the hook replaces nothing: the model reads what Claude Code gives it."""
+    from trellis.harness.adapters.claude import CLAUDE_RESULT_CHARS
+
+    band = TEAM_ROWS[:60_000]
+    assert CLAUDE_RESULT_CHARS < len(band) < results.MAX_CHARS
+    kept: list[str] = []
+
+    class Kept(Hooks):
+        async def on_run_end(self, run: Any, result: Any) -> None:
+            kept.extend(run.replay.journal.results.values())
+
+    erp = create_sdk_mcp_server("erp", tools=[_team_band])
+    script = [{"tool": "band", "server": "erp", "args": {}}, {"text": "READ:{last}"}]
+    target = options(tmp_path, script, mcp_servers={"erp": erp})
+    agent = declaring(harness, **{"mcp__erp__band": "read"}).wrap(
+        target, id="team-band", hooks=[Kept()]
+    )
+    done = await agent.run("go", user="u1")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert done.answer == f"READ:{band}" and kept == [band]
+
+
+async def test_a_team_servers_result_kept_at_claudes_limit_is_paged_by_its_call(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Kept in the 50,000-80,000 band (the model reads what Claude Code gives it): the screen
+    pages it by the call its cut event names (``shown.kept``), as any kept result."""
+    from trellis.harness.events import RESULT
+    from trellis.harness.tools import shown
+
+    band = TEAM_ROWS[:60_000]
+    erp = create_sdk_mcp_server("erp", tools=[_team_band])
+    script = [{"tool": "band", "server": "erp", "args": {}}, {"text": "done"}]
+    target = options(tmp_path, script, mcp_servers={"erp": erp})
+    agent = declaring(harness, **{"mcp__erp__band": "read"}).wrap(target, id="team-band-call")
+    events = [e async for e in agent.stream("go", user="u1", thread="t1")]
+    (event,) = [e for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
+    record = await harness.runs.get(events[-1].run_id, tenant=await harness._tenant())
+    assert record is not None
+    assert await shown.kept(harness, record, event.data[RESULT]) == band
+
+
+@pytest.mark.parametrize("large", [True, False])
+async def test_a_team_servers_large_result_is_kept_and_the_model_reads_the_stub(
+    harness: Harness, tmp_path: Path, large: bool
+) -> None:
+    """Claude Code calls a team's own MCP server itself; the harness sees its result in the
+    call's ``PostToolUse`` hook. One over ``results.MAX_CHARS`` is kept in the run (as a
+    harness tool's is: ``results.readable``) and the model reads the stub naming it, given in
+    the result's place (``updatedToolOutput``); a shorter one is the model's as it was, and
+    nothing is kept. The run's ``after_tool`` hooks see the whole result either way."""
+    seen: list[int] = []
+    kept: list[str] = []
+
+    class Seen(Hooks):
+        async def after_tool(self, call: Any, outcome: Any) -> Any:
+            seen.append(len(str(outcome.output)))
+            return outcome
+
+        async def on_run_end(self, run: Any, result: Any) -> None:
+            kept.extend(run.replay.journal.results.values())
+
+    erp = create_sdk_mcp_server("erp", tools=[_team_rows])
+    script = [
+        {"tool": "rows", "server": "erp", "args": {"size": int(large)}},
+        {"text": "READ:{last}"},
+    ]
+    target = options(tmp_path, script, mcp_servers={"erp": erp})
+    agent = declaring(harness, **{"mcp__erp__rows": "read"}).wrap(
+        target, id="team-rows", hooks=[Seen()]
+    )
+    done = await agent.run("go", user="u1")
+    assert done.status is RunStatus.SUCCESS, done.error
+    read = str(done.answer).removeprefix("READ:")
+    if large:
+        assert len(TEAM_ROWS) > results.MAX_CHARS
+        assert results.EVICTED in read and len(read) < results.MAX_CHARS
+        assert kept == [TEAM_ROWS] and seen == [len(TEAM_ROWS)]
+    else:
+        assert read == "sku,units\nS1,3" and kept == [] and seen == [len(read)]
 
 
 @pytest.mark.parametrize("many", [False, True])

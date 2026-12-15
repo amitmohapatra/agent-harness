@@ -1,0 +1,413 @@
+{
+ "$comment": "The AG-UI 1.0 TOOL_CALL_RESULT event and the definitions it references, copied unchanged from ag-ui-protocol/ag-ui spec/1.0/schema.json at e1a053f36e674ffcb3c3157c2611dbad600263c0, under its licence: Copyright (c) 2025 Tawkit Inc.\nCopyright (c) 2025 Markus Ecker\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://ag-ui.com/spec/1.0/schema.json",
+ "$ref": "#/$defs/ToolCallResultEvent",
+ "$defs": {
+  "Attributable": {
+   "$anchor": "Attributable",
+   "type": "object",
+   "description": "Composed into everything that can belong to a subagent's work: the events that describe content or progress, the message types, and each interrupt. Run-scoped events omit it \u2014 RUN_STARTED, RUN_FINISHED and RUN_ERROR describe the run itself and MESSAGES_SNAPSHOT is conversation-wide, so none of them can belong to one subagent. A tool call omits it too and inherits its containing message's attribution.",
+   "properties": {
+    "subagentRunId": {
+     "$ref": "#/$defs/SubagentRunId",
+     "description": "The subagent invocation this belongs to. Absent means the parent agent produced it directly."
+    }
+   }
+  },
+  "AudioPart": {
+   "$anchor": "AudioPart",
+   "type": "object",
+   "description": "An audio part.",
+   "properties": {
+    "type": {
+     "const": "audio",
+     "description": "Discriminator."
+    },
+    "id": {
+     "type": "string",
+     "description": "Identifies this part within its message. Optional, and nothing reads it yet: reserved as on the text part."
+    },
+    "source": {
+     "$ref": "#/$defs/PartSource",
+     "description": "Where the audio comes from."
+    },
+    "metadata": {
+     "not": {
+      "type": "null"
+     },
+     "description": "Extra information about this part. Unconstrained, as on the other media parts."
+    }
+   },
+   "required": [
+    "type",
+    "source"
+   ],
+   "unevaluatedProperties": false
+  },
+  "BaseEvent": {
+   "$anchor": "BaseEvent",
+   "type": "object",
+   "description": "The fields every event carries, whatever its type. Composed into each event definition rather than repeated, so a change here reaches every event at once.",
+   "properties": {
+    "type": {
+     "$ref": "#/$defs/EventType",
+     "description": "Which event this is. Each event definition narrows this to a single value."
+    },
+    "timestamp": {
+     "type": "integer",
+     "minimum": -9007199254740991,
+     "maximum": 9007199254740991,
+     "description": "When the event was created. Bounded to the range JSON numbers survive a round trip in, so the value a consumer reads is the value the producer wrote. Deliberately not a float. The unit is not constrained here, because it never has been stated normatively; every SDK that sets it in practice uses milliseconds since the Unix epoch, and a producer choosing another unit will be misread by consumers even though it validates. Nothing in the protocol computes with this value."
+    },
+    "rawEvent": {
+     "not": {
+      "type": "null"
+     },
+     "description": "The provider-native event this one was translated from, carried verbatim for debugging and for consumers that need detail the protocol does not model. Any JSON value."
+    },
+    "metadata": {
+     "$ref": "#/$defs/Metadata",
+     "description": "Extra information attached to this event."
+    }
+   },
+   "required": [
+    "type"
+   ]
+  },
+  "ContentPart": {
+   "$anchor": "ContentPart",
+   "description": "One part of a message body: what a person sends in a user message, or what a tool returns in a tool message. Discriminated by type. Named by what the part is rather than by direction, because the same part travels into the model inside a user message and back out of the stream inside a tool result.",
+   "oneOf": [
+    {
+     "$ref": "#/$defs/TextPart"
+    },
+    {
+     "$ref": "#/$defs/ImagePart"
+    },
+    {
+     "$ref": "#/$defs/AudioPart"
+    },
+    {
+     "$ref": "#/$defs/VideoPart"
+    },
+    {
+     "$ref": "#/$defs/DocumentPart"
+    }
+   ]
+  },
+  "DataSource": {
+   "$anchor": "DataSource",
+   "type": "object",
+   "description": "Bytes carried inline.",
+   "properties": {
+    "type": {
+     "const": "data",
+     "description": "Discriminator."
+    },
+    "value": {
+     "type": "string",
+     "contentEncoding": "base64",
+     "description": "The bytes, base64-encoded. contentEncoding is an annotation rather than a constraint in 2020-12, so a malformed string still validates here; rejecting one is the decoder's job."
+    },
+    "mimeType": {
+     "type": "string",
+     "description": "What the bytes are. Required here, unlike on a URL source, because nothing else can tell a consumer how to read them."
+    }
+   },
+   "required": [
+    "type",
+    "value",
+    "mimeType"
+   ],
+   "unevaluatedProperties": false
+  },
+  "DocumentPart": {
+   "$anchor": "DocumentPart",
+   "type": "object",
+   "description": "A document part.",
+   "properties": {
+    "type": {
+     "const": "document",
+     "description": "Discriminator."
+    },
+    "id": {
+     "type": "string",
+     "description": "Identifies this part within its message. Optional, and nothing reads it yet: reserved as on the text part."
+    },
+    "source": {
+     "$ref": "#/$defs/PartSource",
+     "description": "Where the document comes from."
+    },
+    "metadata": {
+     "not": {
+      "type": "null"
+     },
+     "description": "Extra information about this part. Unconstrained, as on the other media parts."
+    }
+   },
+   "required": [
+    "type",
+    "source"
+   ],
+   "unevaluatedProperties": false
+  },
+  "EventType": {
+   "$anchor": "EventType",
+   "type": "string",
+   "description": "The discriminator carried by every event.",
+   "enum": [
+    "TEXT_MESSAGE_START",
+    "TEXT_MESSAGE_CONTENT",
+    "TEXT_MESSAGE_END",
+    "TEXT_MESSAGE_CHUNK",
+    "TOOL_CALL_START",
+    "TOOL_CALL_ARGS",
+    "TOOL_CALL_END",
+    "TOOL_CALL_CHUNK",
+    "TOOL_CALL_RESULT",
+    "STATE_SNAPSHOT",
+    "STATE_DELTA",
+    "MESSAGES_SNAPSHOT",
+    "ACTIVITY_SNAPSHOT",
+    "ACTIVITY_DELTA",
+    "RAW",
+    "CUSTOM",
+    "RUN_STARTED",
+    "RUN_FINISHED",
+    "RUN_ERROR",
+    "STEP_STARTED",
+    "STEP_FINISHED",
+    "REASONING_START",
+    "REASONING_MESSAGE_START",
+    "REASONING_MESSAGE_CONTENT",
+    "REASONING_MESSAGE_END",
+    "REASONING_MESSAGE_CHUNK",
+    "REASONING_END",
+    "REASONING_ENCRYPTED_VALUE",
+    "SUBAGENT_STARTED",
+    "SUBAGENT_FINISHED",
+    "SUBAGENT_ERROR"
+   ]
+  },
+  "FileSource": {
+   "$anchor": "FileSource",
+   "type": "object",
+   "description": "Bytes already at the provider, named by a handle the provider issued: an OpenAI or Anthropic file id, a Gemini file URI, a storage URL only that provider can read. No bytes travel and nothing is fetched. Only the provider that minted the handle can resolve it; a peer that cannot drops the part as it drops any part it cannot use.",
+   "properties": {
+    "type": {
+     "const": "file",
+     "description": "Discriminator."
+    },
+    "value": {
+     "type": "string",
+     "description": "The handle, exactly as the provider issued it. Opaque: a consumer MUST NOT fetch it, parse it or read a scheme out of it."
+    },
+    "provider": {
+     "type": "string",
+     "description": "Who issued the handle, when the producer knows. Optional: an agent already knows which provider it talks to. When present, SHOULD be the lowercase vendor id (openai, anthropic, google) that TokenUsage.provider uses, so a peer can tell before sending whether a handle is one it can use."
+    },
+    "mimeType": {
+     "type": "string",
+     "description": "What the file is, when the producer knows. Optional, because the provider that holds the bytes knows."
+    }
+   },
+   "required": [
+    "type",
+    "value"
+   ],
+   "unevaluatedProperties": false
+  },
+  "ImagePart": {
+   "$anchor": "ImagePart",
+   "type": "object",
+   "description": "An image part.",
+   "properties": {
+    "type": {
+     "const": "image",
+     "description": "Discriminator."
+    },
+    "id": {
+     "type": "string",
+     "description": "Identifies this part within its message. Optional, and nothing reads it yet: reserved as on the text part."
+    },
+    "source": {
+     "$ref": "#/$defs/PartSource",
+     "description": "Where the image comes from."
+    },
+    "metadata": {
+     "not": {
+      "type": "null"
+     },
+     "description": "Extra information about this part. Unconstrained rather than an object: inherited from the SDKs, which declare it unknown rather than a record; listed under known divergences in the README rather than resolved here."
+    }
+   },
+   "required": [
+    "type",
+    "source"
+   ],
+   "unevaluatedProperties": false
+  },
+  "Metadata": {
+   "$anchor": "Metadata",
+   "type": "object",
+   "description": "Extra information attached to an event, a message, a tool call, a tool, an interrupt or a resume entry. Open by key: any JSON value is allowed under a key, including null, because a null there is meaningful data. The object itself may be absent but is never null when present. The key ag-ui is reserved for the protocol's own use; reservation is by convention, since validating the shape of a key's value would contradict being open by key.",
+   "additionalProperties": true
+  },
+  "PartSource": {
+   "$anchor": "PartSource",
+   "description": "Where a media part's bytes come from: carried inline, referenced by URL, or already at the provider under a handle it issued.",
+   "oneOf": [
+    {
+     "$ref": "#/$defs/DataSource"
+    },
+    {
+     "$ref": "#/$defs/UrlSource"
+    },
+    {
+     "$ref": "#/$defs/FileSource"
+    }
+   ]
+  },
+  "SubagentRunId": {
+   "$anchor": "SubagentRunId",
+   "type": "string",
+   "description": "An opaque handle for one subagent invocation, not a reusable name for a subagent definition: two invocations of the same subagent carry two different values. Named to mirror runId one level down, the way the subagent's name mirrors agentId."
+  },
+  "TextPart": {
+   "$anchor": "TextPart",
+   "type": "object",
+   "description": "A text part.",
+   "properties": {
+    "type": {
+     "const": "text",
+     "description": "Discriminator."
+    },
+    "id": {
+     "type": "string",
+     "description": "Identifies this part within its message. Optional, and nothing reads it yet: reserved so that a streamed part can be matched to its entry in history once assistant messages carry parts too."
+    },
+    "text": {
+     "type": "string",
+     "description": "The text."
+    },
+    "metadata": {
+     "not": {
+      "type": "null"
+     },
+     "description": "Extra information about this part. Unconstrained, as on the media parts. This is where a text search hit carries its source and title, rather than the protocol modelling a search-result part of its own."
+    }
+   },
+   "required": [
+    "type",
+    "text"
+   ],
+   "unevaluatedProperties": false
+  },
+  "ToolCallResultEvent": {
+   "$anchor": "ToolCallResultEvent",
+   "type": "object",
+   "description": "Carries what a tool returned. Mints a tool message rather than appending to an existing one, which is why it has its own messageId.",
+   "allOf": [
+    {
+     "$ref": "#/$defs/BaseEvent"
+    },
+    {
+     "$ref": "#/$defs/Attributable"
+    }
+   ],
+   "properties": {
+    "type": {
+     "const": "TOOL_CALL_RESULT"
+    },
+    "messageId": {
+     "type": "string",
+     "description": "The tool message this result becomes."
+    },
+    "toolCallId": {
+     "type": "string",
+     "description": "The call being answered."
+    },
+    "content": {
+     "description": "What the tool returned: either plain text, or an ordered list of parts, exactly as on the tool message this event mints. A tool returning structured data serialises it into text; media travel as parts of their own.",
+     "oneOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/ContentPart"
+       }
+      }
+     ]
+    },
+    "role": {
+     "const": "tool",
+     "description": "Present only for symmetry with the message it mints; the value is fixed, so a producer may leave it out."
+    }
+   },
+   "required": [
+    "type",
+    "messageId",
+    "toolCallId",
+    "content"
+   ],
+   "unevaluatedProperties": false
+  },
+  "UrlSource": {
+   "$anchor": "UrlSource",
+   "type": "object",
+   "description": "Bytes referenced by URL, fetched by whoever needs them.",
+   "properties": {
+    "type": {
+     "const": "url",
+     "description": "Discriminator."
+    },
+    "value": {
+     "type": "string",
+     "description": "The URL. Deliberately not constrained to a URI format, so a scheme a producer already uses is not rejected here."
+    },
+    "mimeType": {
+     "type": "string",
+     "description": "What the resource is, when the producer knows. Optional, because the response can say."
+    }
+   },
+   "required": [
+    "type",
+    "value"
+   ],
+   "unevaluatedProperties": false
+  },
+  "VideoPart": {
+   "$anchor": "VideoPart",
+   "type": "object",
+   "description": "A video part.",
+   "properties": {
+    "type": {
+     "const": "video",
+     "description": "Discriminator."
+    },
+    "id": {
+     "type": "string",
+     "description": "Identifies this part within its message. Optional, and nothing reads it yet: reserved as on the text part."
+    },
+    "source": {
+     "$ref": "#/$defs/PartSource",
+     "description": "Where the video comes from."
+    },
+    "metadata": {
+     "not": {
+      "type": "null"
+     },
+     "description": "Extra information about this part. Unconstrained, as on the other media parts."
+    }
+   },
+   "required": [
+    "type",
+    "source"
+   ],
+   "unevaluatedProperties": false
+  }
+ }
+}

@@ -70,7 +70,7 @@ from trellis.contracts import (
     ToolStatus,
     is_pause_signal,
 )
-from trellis.harness import budget, snapshots
+from trellis.harness import budget, snapshots, views
 from trellis.harness.asking import RunCancelled, answer_of
 from trellis.harness.bounded import LRU, SAID_ONCE, LRUSet
 from trellis.harness.clients.memory import Permissions, grants
@@ -82,7 +82,10 @@ from trellis.harness.journal import OUTCOME, RECORD, Made, call_key, content_key
 from trellis.harness.runtime import Paused, Runtime, current, reason_of
 from trellis.harness.telemetry import failed, metrics, shell_ended, tool_span
 from trellis.harness.telemetry import output as span_output
+from trellis.harness.tools import bound, tool_view
 from trellis.harness.tools.base import (
+    META,
+    META_TRUNCATED,
     OUTCOME_UNKNOWN,
     UNKNOWN,
     Tool,
@@ -94,7 +97,7 @@ from trellis.harness.tools.base import (
     not_run,
     retries_of,
 )
-from trellis.harness.tools.convert import NO_TOOL
+from trellis.harness.tools.convert import NO_TOOL, text_of
 
 log = logging.getLogger("trellis.run")
 #: The key of an observed call's metadata saying who of its framework's own made it (a Claude
@@ -579,7 +582,8 @@ async def observed(
     ref: str,
     started: float,
     decided: dict[str, Any] | None = None,
-) -> None:
+    replaces: bool = False,
+) -> str | None:
     """A call its framework ran itself and reported once it ran — a provider's hosted tool (an
     OpenAI agent's file search, web search, code interpreter: run inside the model's step),
     Claude Code's built-ins (after its ``PreToolUse`` decision, ``permitted``): one decided
@@ -593,7 +597,13 @@ async def observed(
     pause, it makes its calls again and reads their results), else as the stream previews it
     (``events.preview``: bounded) — the transcript has the rest. ``decided``: the arguments
     it was decided with before it ran, where its framework showed them otherwise than it
-    reports them (a Kimi sub-agent's call, decided with what Kimi shows its own user of it)."""
+    reports them (a Kimi sub-agent's call, decided with what Kimi shows its own user of it).
+
+    A view its result carries is shown (``tool_view.shown``). Where its framework lets the
+    harness replace what its model reads (``replaces``: Claude Code's ``PostToolUse``), the
+    model's text in its place is returned and is what is recorded; elsewhere the model has
+    read the result already: it is recorded as it was, and a view that cannot be shown is a
+    warning on the run's stream. ``None``: nothing to replace."""
     call = ToolCall(
         tool=spec.name, args=args, task=runtime.task, step=next_number(runtime), idempotency_key=ref
     )
@@ -605,6 +615,12 @@ async def observed(
     if action is not None:
         outcome = await _after_it_ran(runtime, call, outcome)
     action = action or "run"
+    viewed = await tool_view.shown(runtime, ref, outcome)
+    told = None
+    if viewed is not outcome and replaces:
+        outcome, told = viewed, text_of(viewed.output)
+    elif viewed.status is not outcome.status:
+        runtime.events.warning("bad_view", str(viewed.output))
     outcome.latency_ms = round(max(0.0, time.time() - started) * 1000, 3)
     runtime.replay.record_observed(call, outcome, started)  # a step of the run's record
     start_time = int(started * 1e9)
@@ -629,6 +645,7 @@ async def observed(
     _events(runtime, ref, call, outcome)
     metrics.tool_called(spec.name, outcome.status.value)
     await runtime.agent.record_tool(runtime, call, outcome)
+    return told
 
 
 async def _after_it_ran(runtime: Runtime, call: ToolCall, outcome: ToolOutcome) -> ToolOutcome:
@@ -705,20 +722,31 @@ async def _called(
     )
     # the budget again, then counted at once: the calls of one step are decided together
     rejected = rejected or (None if again else _over_budget(runtime, tool))
+    # decided on what the model wrote; run with the rows its data references stand for
+    rows, rejected = await _with_rows(runtime, tool.name, tool_call.args, rejected)
     if rejected is not None:
         _events(runtime, ref, tool_call, rejected)
         return _on_record(runtime, tool.spec, tool_call, rejected, key=key)
     if not again:
         budget.count_tool_call(runtime)
-        _started(runtime, ref, tool.name, tool_call.args)
+        _begun(runtime, ref, tool.name, tool_call.args, rows)
         if decision.risk != "read":  # what a rewind past this step would make again
             runtime.replay.effected(call_key(tool.name, tool_call.args))
     try:
         outcome, owed = await _ran(
-            runtime, tool, tool_call, decision, key=key, ref=ref, idem=idempotency_key, made=made
+            runtime,
+            tool,
+            tool_call,
+            decision,
+            key=key,
+            ref=ref,
+            idem=idempotency_key,
+            made=made,
+            args=None if rows is None else rows[0],
         )
         if (child := runtime.children_made.pop(idempotency_key, None)) is not None:
             outcome.metadata[CHILD_RUN] = child  # the sub-agent's run, named by its step
+        outcome = await tool_view.shown(runtime, ref, outcome)  # a view it carries, on the screen
     except asyncio.CancelledError:
         # the run was cancelled, or ran out of time, while the call was under way
         out = runtime.cancelled is None and runtime.remaining() == 0
@@ -738,6 +766,35 @@ async def _called(
     return outcome
 
 
+Rows = tuple[dict[str, Any], dict[str, Any], dict[str, Any]]
+
+
+async def _with_rows(
+    runtime: Runtime, tool: str, args: dict[str, Any], rejected: ToolOutcome | None
+) -> tuple[Rows | None, ToolOutcome | None]:
+    """A call's arguments with the rows its data references stand for in their place, each
+    one's binding and page (``bound.expanded``; ``None``: it holds none) — or, a reference
+    bad, the call's refusal, naming it. A call already ``rejected`` stays so."""
+    if rejected is not None:
+        return None, rejected
+    try:
+        return await bound.expanded(runtime, args), None
+    except views.BadView as exc:
+        said = not_run(tool, str(exc))
+        refused = ToolOutcome(
+            tool=tool, status=ToolStatus.ERROR, output=said, error_class=type(exc).__name__
+        )
+        return None, refused
+
+
+def _begun(runtime: Runtime, ref: str, tool: str, args: dict[str, Any], rows: Rows | None) -> None:
+    """A call's start on the stream, with the rows its data references stand for (the screen
+    told each one's place, binding and page: ``bound.said_bound``)."""
+    _started(runtime, ref, tool, args if rows is None else rows[0])
+    if rows is not None:
+        bound.said_bound(runtime, ref, rows[1], rows[2])
+
+
 async def _ran(
     runtime: Runtime,
     tool: Tool,
@@ -748,14 +805,15 @@ async def _ran(
     ref: str,
     idem: str,
     made: Made,
+    args: dict[str, Any] | None = None,
 ) -> tuple[ToolOutcome, Exception | None]:
     """The call, started on the stream, under way: saved as started (one that does more than
     read), executed (``idem``: the key the tool hands its service; ``made``: the call as the
     model made it, which a pause from within it keeps), and its outcome as the ``after_tool``
     hooks leave it — and, of a framework's own tool (``Tool.deferring``), the error it is to
     be tried again after, around its framework's handling. A pause (it asked a person) or a
-    cancellation propagates."""
-    args = tool_call.args
+    cancellation propagates. ``args``: what it runs with, where its data references stood
+    (``bound.expanded``); else its call's."""
     if tool.feature == "code_mode":
         runtime.code_mode_scripts.append((datetime.now(UTC), tool_call.step))
     runtime.used.add(tool.name)
@@ -770,9 +828,10 @@ async def _ran(
             return _unsaved(tool), None
     started = time.perf_counter()
     action = decision.action.value
-    with tool_span(tool.name, ref, args, source=tool.spec.source, action=action) as span:
+    run_args = tool_call.args if args is None else args
+    with tool_span(tool.name, ref, tool_call.args, source=tool.spec.source, action=action) as span:
         within = runtime.limited(tool.timeout, key=idem, ref=ref, made=made)
-        outcome, error = await execute(tool, args, reads=reads, within=within)
+        outcome, error = await execute(tool, run_args, reads=reads, within=within)
         if isinstance(error, RunCancelled) or (error is not None and is_pause_signal(error)):
             if not reads:
                 runtime.replay.unstart(key)  # it asked a person: it runs again on resume
@@ -822,7 +881,10 @@ async def _ended_or_owed(
         # what a later turn's replay says it is from: by the call's ref, and by the key its
         # record has (a call a graph's tool node ran knows no call id: the two differ)
         runtime.fetched[ref] = runtime.fetched[tool_call.idempotency_key or ref] = snapshots.now()
-        _ended(runtime, ref, tool.name, status=outcome.status.value, output=outcome.output)
+        status = outcome.status.value
+        _ended(
+            runtime, ref, tool.name, status=status, output=outcome.output, **_for_screen(outcome)
+        )
         await _record(runtime, tool_call, outcome, decision, key=key, spec=tool.spec)
 
     if owed is None or deferring is None or outcome.status is not ToolStatus.ERROR:
@@ -1094,6 +1156,7 @@ async def _hooked(runtime: Runtime, call: ToolCall, key: str) -> tuple[ToolCall,
     arguments (rewritten, perhaps) and a denial or a question. Journaled: a re-run reads it
     rather than asking the hooks again. A denial is the call's decision: its ``decision``
     entry on the run's stream, said when the hooks decide it."""
+    call = await _informed(runtime, call)
     hooks = runtime.agent.hooks
     if not hooks:
         return call, None
@@ -1110,6 +1173,14 @@ async def _hooked(runtime: Runtime, call: ToolCall, key: str) -> tuple[ToolCall,
             why = {"reason": verdict.reason}
             runtime.events.custom(DECISION, tool=call.tool, decision="REJECT", hook=True, **why)
     return call.model_copy(update={"args": kept["args"]}), read(kept["verdict"])
+
+
+async def _informed(runtime: Runtime, call: ToolCall) -> ToolCall:
+    """``call`` with what the data references in its arguments place (``bound.PLACED``: whose
+    rows, which table, how many), for its hooks, governance and an approval to decide on; as it
+    is when it holds none."""
+    placed = await bound.rows_placed(runtime, call.args)
+    return call if placed is None else call.model_copy(update={bound.PLACED: placed})
 
 
 async def _decided(
@@ -1549,7 +1620,20 @@ def _events(runtime: Runtime, ref: str, call: ToolCall, outcome: ToolOutcome) ->
         cached=outcome.cached,
         output=outcome.output,
         **by,
+        **_for_screen(outcome),
     )
+
+
+def _for_screen(outcome: ToolOutcome) -> dict[str, Any]:
+    """What a call's ``TOOL_CALL_RESULT`` carries for a screen beside its preview: where the
+    whole result is kept (``artifacts``) and what it carries for a screen only (:data:`META`)."""
+    shown: dict[str, Any] = {}
+    if outcome.artifacts:
+        shown["artifacts"] = [
+            a.model_dump(mode="json", exclude_none=True) for a in outcome.artifacts
+        ]
+    shown.update({k: outcome.metadata[k] for k in (META, META_TRUNCATED) if k in outcome.metadata})
+    return shown
 
 
 def _cut(runtime: Runtime, ref: str, tool: str, status: str) -> None:

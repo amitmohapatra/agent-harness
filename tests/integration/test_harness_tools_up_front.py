@@ -110,3 +110,29 @@ async def first_of(h: Harness, tmp_path: Path, adapter: str, without: frozenset[
     done = await arm(wrapped, [stock]).run("how many SKU-1?", user="ada", thread="chat")
     assert done.error is None, done.error
     return first_offered(seen[0])
+
+
+@pytest.mark.parametrize("adapter", PER_RUN)
+async def test_show_is_offered_in_the_first_request_of_a_chat_with_a_ui_service(
+    harness: Harness, tmp_path: Path, adapter: str
+) -> None:
+    """A run a chat front end started, with a UI service configured, is offered ``show``
+    beside the rest (Claude: listed loaded) — on each arm but the hand-built graph, which binds
+    its tools before any run says it has a front end."""
+    import httpx
+    from fastapi import FastAPI
+
+    from trellis.harness.clients.ui import UIService
+
+    harness.ui = UIService(
+        "http://ui", transport=httpx.MockTransport(lambda r: httpx.Response(500))
+    )
+    seen: list[Any] = []
+    target = await built(harness, adapter, tmp_path, seen)
+    wrapped = harness.wrap(target, id="up-front", framework_options=options_of(target))
+    app = FastAPI()
+    arm(wrapped, [stock]).serve_chat(app, path="/chat", identity=lambda request: "ada")
+    body = {"threadId": "chat", "messages": [{"id": "m1", "role": "user", "content": "hi"}]}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://a") as c:
+        assert (await c.post("/chat/run", json=body)).status_code == 200
+    assert {"stock", "show"} <= first_offered(seen[0])

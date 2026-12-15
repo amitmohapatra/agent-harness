@@ -160,7 +160,7 @@ from trellis.harness.skills import given_set
 from trellis.harness.tools import bridge, results
 from trellis.harness.tools.ask import Field, ask_fields, ask_own
 from trellis.harness.tools.base import UNDECLARED, SideEffects
-from trellis.harness.tools.convert import SERVER
+from trellis.harness.tools.convert import SERVER, text_of
 from trellis.harness.tools.elicit import Elicited, elicited
 from trellis.harness.tools.query import KEPT_FOLDER, all_on_disk, saved, told_path
 
@@ -1754,9 +1754,17 @@ class _Records:
         """``call``, which the agent ran itself (``ref``: its id), ended with ``output``:
         recorded as the run's, with its duration (``tools.bridge.observed``) — an MCP server's
         tool joins the agent's tool set (``ACPAdapter.observed``), and a file it wrote directly
-        in the folder it works in is the user's too (:meth:`_wrote`)."""
+        in the folder it works in is the user's too (:meth:`_wrote`). An MCP server's result
+        past what the agent's model reads whole (its own cut, ``Profile.results``; else
+        ``results.MAX_CHARS``) is kept in the run, where ``query_result`` and ``read_file``
+        read it (``results.keep``): ACP tells a call's result once it ran, and nothing the
+        client answers replaces what the model reads of it."""
         self.adapter.observed(call.name)
         await self._wrote(call, failed)
+        most = min(results.MAX_CHARS, getattr(self.profile, "results", None) or results.MAX_CHARS)
+        text = text_of(output)
+        if not failed and call.name.startswith("mcp__") and not results.fits(text, most):
+            results.of_call(results.keep(text, tool=call.name), (call.name, call.args))
         outcome = ToolOutcome(
             tool=call.name,
             status=ToolStatus.ERROR if failed else ToolStatus.OK,

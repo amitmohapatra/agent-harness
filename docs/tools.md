@@ -383,6 +383,64 @@ has to. In order of preference:
 `benchmark/cost` measures it (`--suite classes --classes aggregate`: a count, a sum, a filter,
 a top-N and a group over 10,000 SKUs).
 
+### A nested result's tables, outline and pages
+
+A kept JSON result is every table it holds, found from its structure (`tools.query.json_parts`),
+each typed as before:
+
+| Shape | Its table |
+|---|---|
+| an array of objects, at any depth | a row an object, a column a key any of them has |
+| an object keyed by id (`{"878285": {...}}`: every key a number, one entry too; or values objects alike; or 20 objects or more, whatever their keys: `query.MAP_ENTRIES`) | a row a value, its key the column `key` |
+| an array of objects inside rows | a child table: its parent's row number (from 1) or `key` in the column `parent` |
+| an array of arrays | its first row the columns when it is all text and a later one is not, else `c1`…`cn` |
+| an object of equally long arrays (column-wise) | a row an index |
+| an object of values only | one row |
+
+The result's own table (`result`) is the first array of objects at the shallowest depth, and
+the other arrays at that depth keep the names they always had (`result_<key>`); every other
+table is `result_<key>` by its last key, or by its dotted path where that key is taken
+(`result_data_x_refunds`); a dotted path that is another table's too (a key `a.b`) takes the
+next free `_2`. An array of values, an array of empty arrays, `[]`, `{}`, `null` and an empty
+text hold no table, as before. `query.table_names(text)` names every table, those an outline
+left out for its budget too.
+
+`query.outline_of(ref, text)` is what a stored result holds for the model: each table's name,
+path, rows, typed columns (`integer`, `decimal`, `number`, `text`) and 3 sample rows, in at
+most 4,000 tokens (samples left out first, then columns, then tables; `truncated` says so).
+`query.page_of(text, table, ...)` is a page of one table for a screen: columns, `where`
+(`eq`, `ne`, `gt`, `ge`, `lt`, `le`, `contains`), a text `search`, `sort`, `group` with `sums`
+(a drill-down: group by a level, then filter on the parent's value), at most 200 rows
+(`query.ROWS`) from a stable cursor; a cursor pages only the page it came from (another
+page's, or one past any table, is a `views.BadPage`). Neither takes SQL: names are checked against the table
+first, and anything unknown is a `views.BadPage` naming it. A kept result is read back by its
+content name (`results.ref_of(path)`, `results.stored(runtime, ref)`).
+
+A kept result of 80,000 characters or more is stored by reference as the run saves
+(`Journal.save`): its text zstd-compressed, in parts of at most 50 MiB (agent-runs'
+`MAX_ARTIFACT_BYTES`), each an artifact of the run store (GCS or disk, as agent-runs is set up);
+the journal keeps its `ResultRef` (`ref`, `size`, `parts`), never its text, and any worker reads
+it back from its parts. A part missing or not as stored is a `ResultPartError` naming the result
+and the part. If the store does not take it, it stays in the journal whole, as before, and the
+log says so. `results.stored(harness, tenant, run_id, ref)` reads a run's result for a reader
+with no run of its own. While the run works in this process, it is read as the run keeps it
+now; otherwise from the run's saved journal.
+
+How a result is read. One of at most 64 MiB (`query.STREAM_CHARS`, what a query loads:
+`LOAD_CHARS`) is read whole (`json.loads`); a longer one is streamed by ijson's C parser
+(`tools.jsonread`): its structure first, a summary that grows with its shape, never its rows,
+then each table's rows read back one at a time (ijson's Python parser, ten times slower and
+said in the log, where a whole number passes 64 bits). Each table's rows are written to a file
+once (each field a column of JSON, which DuckDB's reader takes out of the row), and a table is
+typed when a query, an outline or a page first reads it, into zstd Parquet; a process keeps the
+rows and the typed tables by the result's content (`query.Typed`), so a result is read once. An outline's or a page's load may take `LOAD_SECONDS` for each
+64 MiB of the result, and spills to its own folder past DuckDB's memory (at most 8 GiB:
+`query.SPILL_BYTES`); a query's never does. A query
+loads only the results whose tables its SQL names (DuckDB's parse of it), and the file asked
+about; one that reads the catalog, names a table no result is, or does not parse loads them
+all, as before. A result that cannot be read fails only the queries that name it, with an
+error naming it. Not yet: the Parquet tables are not stored beside the result in the run store.
+
 ### A query's result as a file
 
 In a run with no tool that runs code, `query_result` also takes `save_as` (`"csv"`, or `"xlsx"`
@@ -529,6 +587,82 @@ update" —, and a prompt cache starts over from a changed tool).
 | A hand-built `StateGraph`, a function | none: its model is called in your own code, which the harness does not reach |
 
 Claude Code and Kimi Code say the day of the machine they run on, not of the user's zone.
+
+## Showing a view: `show`
+
+In a run a chat front end started (`serve_chat`), with the user's UI service configured
+(`TRELLIS_UI_URL`) or a skill that carries a view template (a JSON file under its `views/`),
+the model is offered `show`: `{"results": [ref, ...], "intent"?: str, "template"?:
+"<skill>/views/<name>.json"}`. It does not pause the run. The view is the template, or what
+the UI service composes (`POST {ui}/compose` with `{"intent", "outlines"}`: each named
+result's tables, columns and a sample); the harness knows no component of its own: each name
+is checked against the service's catalog (`GET {ui}/catalog`: `[{name, description,
+props_schema, accepts}]`), its props against that `props_schema`, and every binding's result,
+table and columns against the stored results. One view may bind tables of several results; a binding names a prop, or a place in the
+service's own payload by JSON Pointer ([surfaces.md](surfaces.md)), and may ask for rows as
+objects (`rows: "objects"`).
+Each binding's first page goes in the view, which the front end gets as an AG-UI activity keyed
+by the view's id ([surfaces.md](surfaces.md)); the model reads which component was shown and how many rows
+each binding has, never the rows. A view that does not check, or a UI service that does not
+answer, is a tool error the model reads and can act on. Anywhere else `show` is not offered
+and the model's request is as it was.
+
+A view's nodes may declare actions (`{tool, args, target?}` by event name): an event the front
+end sends ([surfaces.md](surfaces.md)) becomes one call of that tool, its arguments filled from
+the event, made through the same decision point as every call (policy, hooks, approval,
+budgets) by a turn of the run's conversation with no model step; its result is a tool result as
+any, and once it succeeds the target view is shown again under its id. A later turn's model
+reads the turn as the conversation keeps it: `Action <name> on view <id>: <tool> <args>`, and the
+call's output.
+
+A service whose views are in a format of its own (A2UI, or any other) answers `/compose` with
+an **opaque view**, `{"view": <its payload>, "bind": {"/json/pointer": Binding}}` (no
+`component`): no catalog is read for it, and its bindings name places in the payload by JSON
+Pointer. A service may serve no catalog (`GET {ui}/catalog` answering `404`): nothing is checked
+against one. A view, a binding or a catalog that is malformed is a `BadView` naming the bad
+part; a view nests at most 64 levels and holds at most 10,000 objects and lists, and once
+filled is at most 1,000,000 characters of JSON (`bound.MAX_VIEW_CHARS`; so is a call's arguments
+with the rows its data references stand for): past it, a `BadView` naming the size. Checking and
+filling bindings is one implementation (`tools/bound.py`) for `show` and for the two ways below.
+
+### A UI service given to the agent as a tool
+
+The company's UI service may instead be given to the agent as tools of its own (an MCP server,
+an OpenAPI app, functions: their names and arguments are the service's). Two marks, each a key
+with a `/` in it (no field of ordinary data), let such a tool show stored results the model
+never holds:
+
+* **A view in a tool's result**: `{"trellis/view": {"view": <payload>, "bind": {...}}}` at the top
+  of its JSON result (an MCP tool's `structuredContent`, an OpenAPI operation's JSON body, a
+  function's dict, or that object as JSON text), or as an MCP result's `_meta["trellis/view"]`.
+  In a run a front end started it is an opaque view: checked, filled and sent as `render`
+  (`{"view_id", "tool_call_id", "view", "bind", "data"}`, the call's id); the model reads
+  `Shown <view_id>; <key>: <table> of <ref>, <n> rows` in its place (the result's other keys as
+  they were); a bad one is the call's error, naming it. With no front end the result is the
+  tool's, as it returned it.
+* **A data reference in a call's arguments**: wherever rows belong, the model writes
+  `{"trellis/rows": {"ref": "<ref>", "table": "<table>", "columns"?, "where"?, "sort"?,
+  "limit"?, "rows"?}}` (an object of that key alone; inside a `trellis/view` payload too). The
+  call is decided (hooks, governance, the journal) on what the model wrote, told what it
+  places: the call's `rows_placed` names, for each reference, its place, `ref`, the `tool` that
+  returned the result, its `table`, the `rows` placed and their `total` (what a `before_tool`
+  hook and an approval's `tool_call` read; a call with no reference has no such field); then the reference
+  is replaced by the table's first page, each row an object unless it says `rows: "arrays"`,
+  and the tool runs with that. `TOOL_CALL_ARGS` carry the rows; the `CUSTOM` event `bound_rows`
+  (`{"tool_call_id", "bind": {pointer: Binding}, "data": {pointer: {columns, total, next}}}`)
+  says where each reference stood and how to page the rest. The model's own request keeps its
+  reference. A bad one refuses the call, naming it; the tool is not run. A tool's description
+  (or a skill) tells the model it may write one.
+
+A ref is the name a large result is kept under: the last part of the path its stub names
+(`/large_tool_results/<ref>`). The service can read a result's tables itself:
+`GET {path}/runs/{run_id}/results/{ref}/tables` ([surfaces.md](surfaces.md)).
+
+| Engine | A view in a result | A data reference in arguments |
+|---|---|---|
+| Every call the harness runs (`ReAct`, LangGraph, Deep Agents, OpenAI Agents' function tools, MCP, OpenAPI, front-end tools) | yes | yes |
+| Claude Code's own MCP servers | yes: the text it gives `PostToolUse`, replaced (`updatedToolOutput`); not `_meta`, which it does not pass on | yes: `PreToolUse` `updatedInput` (its own permission check then sees the rows) |
+| Kimi Code (ACP) and other calls the harness only observes | shown, but the model has read the result already (a bad view is a `warning` event) | no: ACP's permission answer carries no arguments |
 
 ## The run's tool set
 

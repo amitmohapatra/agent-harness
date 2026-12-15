@@ -7,6 +7,7 @@ recorded."""
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import subprocess
@@ -410,3 +411,177 @@ def test_an_sdk_whose_mcp_server_lost_its_failure_function_is_refused() -> None:
 
     with pytest.raises(ConfigurationError, match="no longer has _get_failure_error_function"):
         _wraps_failure_function(Renamed)
+
+
+#: A result of 3,000 rows (~255,000 characters): past what a model reads whole
+#: (``results.MAX_CHARS``).
+ROWS: list[dict[str, Any]] = [
+    {"sku": f"S{n:06d}", "units": n % 97, "note": "y" * 40} for n in range(3000)
+]
+#: A table of ten rows: under it, a table ``results.tabled`` would add its note to.
+FEW: list[dict[str, Any]] = ROWS[:10]
+
+
+def answering(result: Any, **settings: Any) -> Any:
+    """An MCP server of the agent's own whose one tool, ``rows``, returns ``result`` (a
+    ``CallToolResult``)."""
+    from agents.mcp import MCPServer
+
+    class Own(Unreachable, MCPServer):  # type: ignore[misc]
+        @property
+        def name(self) -> str:
+            return "stock"
+
+        async def list_tools(self, run_context: Any = None, agent: Any = None) -> list[Any]:
+            from mcp.types import Tool, ToolAnnotations
+
+            return [
+                Tool(
+                    name="rows",
+                    description="Every row.",
+                    input_schema={"type": "object", "properties": {}},
+                    annotations=ToolAnnotations(read_only_hint=True),
+                )
+            ]
+
+        async def call_tool(self, tool_name: str, arguments: Any, meta: Any = None) -> Any:
+            self.called.append(tool_name)
+            return result
+
+    found = Own.__new__(Own)
+    MCPServer.__init__(found, **settings)
+    Unreachable.__init__(found)
+    return found
+
+
+def text_result(text: str, structured: Any = None) -> Any:
+    from mcp.types import CallToolResult, TextContent
+
+    return CallToolResult(
+        content=[TextContent(type="text", text=text)], structured_content=structured
+    )
+
+
+@pytest.mark.parametrize("trimmed", [False, True], ids=["alone", "with_trimmer"])
+async def test_a_servers_large_result_is_kept_and_the_model_reads_a_stub(
+    memory_harness: Harness, trimmed: bool
+) -> None:
+    """A result of the agent's own MCP server past what a model reads whole is kept in the
+    run, as a converted tool's is (``results.readable``), where the agent is offered the
+    harness's readers (here with the memory tools): the model reads a stub naming where, and
+    ``query_result`` computes over every row — with the SDK's ``ToolOutputTrimmer`` (the
+    run's own input filter) or without it."""
+    harness = memory_harness
+    from agents import RunConfig
+    from agents.extensions.tool_output_trimmer import ToolOutputTrimmer
+
+    from trellis.harness.journal import content_key
+    from trellis.harness.tools import results as kept_results
+
+    text = json.dumps(ROWS)
+    kept = f"{kept_results.PREFIX}/{content_key('result', text)}"
+    sql = "SELECT count(*) AS n FROM result"
+    model = ScriptedModel([("rows", {}), ("query_result", {"file_path": kept, "sql": sql}), "3000"])
+    trimmer = ToolOutputTrimmer(recent_turns=1, max_output_chars=100, preview_chars=10)
+    options = {"run_config": RunConfig(call_model_input_filter=trimmer)} if trimmed else {}
+    seen = Journaled()
+    agent = harness.wrap(
+        Agent(name="desk", model=model, mcp_servers=[answering(text_result(text))]),
+        id=f"large-mcp-{trimmed}",
+        without={"runs"},
+        framework_options=options,
+        hooks=[seen],
+    )
+    result = await agent.run("count the rows", user="u")
+    assert result.status is RunStatus.SUCCESS, result.error
+    stub, counted = results(model)
+    assert stub.startswith(kept_results.EVICTED) and kept in stub
+    assert len(stub) < kept_results.MAX_CHARS // 4
+    assert seen.kept == {kept: text}
+    assert seen.calls == {kept: ("rows", {})}  # the call it is of, what a view names
+    assert "3000" in counted
+
+
+async def test_a_servers_large_result_is_whole_where_no_reader_is_offered(
+    harness: Harness,
+) -> None:
+    """An agent the run gives no tool of the harness's — so not its readers — reads its
+    server's large result whole, as without the harness: nothing is cut that it cannot read
+    back."""
+    text = json.dumps(ROWS)
+    model = ScriptedModel([("rows", {}), "done"])
+    seen = Journaled()
+    agent = harness.wrap(
+        Agent(name="desk", model=model, mcp_servers=[answering(text_result(text))]),
+        id="large-unread",
+        without={"runs"},
+        hooks=[seen],
+    )
+    assert (await agent.run("rows", user="u")).status is RunStatus.SUCCESS
+    assert results(model) == [text] and seen.kept == {}
+
+
+@pytest.mark.parametrize("structured", [False, True], ids=["text_read", "structured_read"])
+async def test_a_servers_large_structured_result_is_kept_as_its_structured_content(
+    memory_harness: Harness, structured: bool
+) -> None:
+    """A large result carrying structured content (and its text, a duplicate) is kept once, as
+    its structured content — whichever of the two the SDK hands the model
+    (``use_structured_content``): the model reads the stub."""
+    from trellis.harness.journal import content_key
+    from trellis.harness.tools import results as kept_results
+
+    data = {"rows": ROWS}
+    model = ScriptedModel([("rows", {}), "done"])
+    seen = Journaled()
+    server = answering(
+        text_result(json.dumps(data, indent=1), structured=data),
+        use_structured_content=structured,
+    )
+    agent = memory_harness.wrap(
+        Agent(name="desk", model=model, mcp_servers=[server]),
+        id=f"large-structured-{structured}",
+        without={"runs"},
+        hooks=[seen],
+    )
+    assert (await agent.run("rows", user="u")).status is RunStatus.SUCCESS
+    whole = json.dumps(data)
+    kept = f"{kept_results.PREFIX}/{content_key('result', whole)}"
+    [stub] = results(model)
+    assert stub.startswith(kept_results.EVICTED) and kept in stub
+    assert seen.kept == {kept: whole}
+
+
+@pytest.mark.parametrize("structured", [False, True], ids=["text_read", "structured_read"])
+async def test_a_servers_result_under_the_limit_is_handed_on_as_it_is(
+    memory_harness: Harness, structured: bool
+) -> None:
+    """A result under the limit — a table of rows among them — is what the model reads, exactly
+    as the SDK hands it on without the harness: nothing kept, no note added."""
+    text = json.dumps(FEW)
+    model = ScriptedModel([("rows", {}), "done"])
+    seen = Journaled()
+    server = answering(
+        text_result(text, structured={"rows": FEW}), use_structured_content=structured
+    )
+    agent = memory_harness.wrap(
+        Agent(name="desk", model=model, mcp_servers=[server]),
+        id=f"small-mcp-{structured}",
+        without={"runs"},
+        hooks=[seen],
+    )
+    assert (await agent.run("rows", user="u")).status is RunStatus.SUCCESS
+    assert results(model) == [json.dumps({"rows": FEW}) if structured else text]
+    assert seen.kept == {}
+
+
+class Journaled(Hooks):
+    """What the run kept (``Journal.results``), and the call each is of, read as it ends."""
+
+    def __init__(self) -> None:
+        self.kept: dict[str, str] = {}
+        self.calls: dict[str, Any] = {}
+
+    async def on_run_end(self, run: Any, result: Any) -> None:
+        self.kept = dict(run.replay.journal.results)
+        self.calls = dict(run.kept_calls)

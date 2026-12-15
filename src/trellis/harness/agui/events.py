@@ -111,6 +111,8 @@ class AGUIEvent(_Wire):
     result: Any = None
     message: str | None = None
     code: str | None = None
+    #: extra data on the event (``BaseEvent.metadata``), open by key
+    metadata: dict[str, Any] | None = None
 
     def wire(self) -> dict[str, Any]:
         return self.model_dump(by_alias=True, exclude_none=True)
@@ -210,6 +212,14 @@ class Resume(_Wire):
     @classmethod
     def _any_case(cls, value: Any) -> Any:
         return value.upper() if isinstance(value, str) else value
+
+
+class ActionInput(_Wire):
+    """The body of a shown view's action (``POST {path}/runs/{run}/views/{view}/actions/
+    {name}``): what the event carries (the row clicked, the box ticked...), which fills the
+    action's argument template (``{{row.region}}``)."""
+
+    event: dict[str, Any] = Field(default_factory=dict)
 
 
 class FrontendTool(_Wire):

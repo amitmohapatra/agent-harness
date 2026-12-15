@@ -25,7 +25,7 @@ from trellis.harness.adapters.openai_agents import (
     _worded,
 )
 from trellis.harness.runtime import current
-from trellis.harness.tools import bridge
+from trellis.harness.tools import bridge, results
 from trellis.harness.tools.base import Tool, data_of
 from trellis.harness.tools.mcp import side_effects_of
 
@@ -37,8 +37,11 @@ class GovernedMCPServer(MCPServer, GovernedServer):  # type: ignore[misc]
     """An OpenAI agent's MCP server whose calls go through the bridge (``GovernedServer``):
     everything else is the inner server's own."""
 
-    def __init__(self, inner: Any) -> None:  # the SDK's own state is the inner server's
+    def __init__(self, inner: Any, *, paged: bool = False) -> None:
+        # the SDK's own state is the inner server's
         self._inner = inner
+        #: whether its agent reads a kept result back (``GovernedServer.of``)
+        self._paged = paged
         self._annotations: dict[str, Any] = {}
 
     def _get_failure_error_function(self, agent_failure_error_function: Any) -> Any:
@@ -131,7 +134,12 @@ class GovernedMCPServer(MCPServer, GovernedServer):  # type: ignore[misc]
         # the server's own tries, when it makes them (``max_retry_attempts``), are its only
         retried = bool(getattr(inner, "max_retry_attempts", 0))
         tool = Tool(self._spec(tool_name), run, retried=retried)
-        return _mcp_result(await bridge.call(tool, dict(arguments or {})), raised)
+        outcome = await bridge.call(tool, dict(arguments or {}))
+        made = _mcp_result(outcome, raised)
+        if not self._paged:  # its model reads no kept result back: whole, as the SDK has it
+            return made
+        structured = bool(getattr(inner, "use_structured_content", False))
+        return _readable(made, (tool_name, dict(arguments or {})), structured)
 
 
 def _mcp_result(outcome: ToolOutcome, raised: list[Exception]) -> CallToolResult:
@@ -148,6 +156,28 @@ def _mcp_result(outcome: ToolOutcome, raised: list[Exception]) -> CallToolResult
             setattr(raised[-1], WORDED, text)
         raise raised[-1]
     return CallToolResult(content=[TextContent(type="text", text=text)], is_error=not outcome.ok)
+
+
+def _readable(
+    result: CallToolResult, call: tuple[str, dict[str, Any]], structured: bool
+) -> CallToolResult:
+    """``result`` as the SDK hands it to the model, unchanged — unless what the model reads of
+    it (its structured content where the server uses it, ``use_structured_content``; else its
+    text) is longer than a model reads whole (``results.MAX_CHARS``): then kept in the run as a
+    converted tool's result is (``results.readable``) — its structured content where it has
+    some (its text is a copy of it, at best), else its text — and the model reads the stub
+    naming where, beside the result's parts that are not text (an image); ``call``, its
+    tool's name and arguments, kept with it."""
+    if result.is_error:  # what the bridge says, or a hook's words
+        return result
+    data = result.structured_content
+    texts = [c.text for c in result.content if isinstance(c, TextContent)]
+    read = json.dumps(data) if structured and data else "".join(texts)
+    if results.fits(read, results.MAX_CHARS):
+        return result
+    stub = results.readable(json.dumps(data) if data else "".join(texts), call[0], call=call)
+    others = [c for c in result.content if not isinstance(c, TextContent)]
+    return CallToolResult(content=[TextContent(type="text", text=stub), *others])
 
 
 class Learning(Model):  # type: ignore[misc]

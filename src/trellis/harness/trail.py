@@ -24,7 +24,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
-from trellis.harness.events import PREVIEW_CHARS
+from trellis.harness.events import PREVIEW_CHARS, TRUNCATED
 from trellis.harness.files import part
 from trellis.harness.journal import RAN, UNTIMED, Journal, Seen, call_key
 from trellis.harness.redaction import DEFAULT as REDACTOR
@@ -114,9 +114,13 @@ def record_of(
     size = steps_size = dropped = 0  # the results' characters, the steps' own
     seen = journal.seen_so_far  # read once: a pydantic private attribute's every read costs
     taken, kinds, opening = steps_of(journal, seen), facts.get("kinds", {}), []
+    named = {id(whole): call_id for call_id, whole in seen.shown.items()}
     for index, (call, outcome) in enumerate(taken):
         step = _step(call, outcome, kinds.get(call.tool, UNKNOWN), seen)
         output = seen.whole.get(id(outcome), outcome.output)
+        if id(output) in named:  # its event's preview was cut: the call it named
+            step["call_id"] = named[id(output)]
+            step["artifacts"] += _kept_as(journal, step["call_id"])
         result, step["size"] = _result(output, budget - size)
         own = json.dumps(step, default=str)
         steps_size += len(own)
@@ -140,6 +144,14 @@ def record_of(
     rest["files"] = _files(journal, str(facts.get("conversation", run_id)), run_id, made)
     head, tail = json.dumps(said, default=str), json.dumps(rest, default=str)
     return f'{head[:-1]}, "offered": {facts.get("offered", "[]")}, {tail[1:]}'.encode()
+
+
+def _kept_as(journal: Journal, call_id: str) -> list[str]:
+    """The content name call ``call_id``'s whole result is kept under (``Journal.cut_refs``),
+    when the run kept it — by any engine, at its own limit: a later reader pages it by that."""
+    ref = journal.cut_refs.get(call_id)
+    kept = {p.rsplit("/", 1)[-1] for p in (*journal.results, *journal.stored)}
+    return [ref] if ref in kept else []
 
 
 def steps_of(journal: Journal, seen: Seen | None = None) -> list[tuple[ToolCall, ToolOutcome]]:
@@ -174,7 +186,7 @@ def _step(call: ToolCall, outcome: ToolOutcome, kind: str, seen: Seen) -> dict[s
     )
     if (child := outcome.metadata.get("child_run")) is not None:
         step["child_run"] = child
-    if id(outcome) not in seen.whole and _previewed(outcome.output):
+    if id(outcome) not in seen.whole and _previewed(outcome):
         step["preview_only"] = True
     return step
 
@@ -210,8 +222,13 @@ def _files(
     ]
 
 
-def _previewed(output: Any) -> bool:
-    """Whether ``output`` is the stream's preview of a longer result (``events.preview``)."""
+def _previewed(outcome: ToolOutcome) -> bool:
+    """Whether ``outcome`` keeps the stream's preview of a longer result (``events.preview``):
+    marked so (:data:`~trellis.harness.events.TRUNCATED`), or — kept before it was marked — a
+    cut text."""
+    if outcome.metadata.get(TRUNCATED) is True:
+        return True
+    output = outcome.output
     return isinstance(output, str) and len(output) == PREVIEW_CHARS + 1 and output[-1] == "…"
 
 

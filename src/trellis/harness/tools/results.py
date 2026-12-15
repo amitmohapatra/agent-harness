@@ -33,7 +33,7 @@ from trellis.contracts import ToolCall, ToolOutcome, ToolSpec, ToolStatus
 from trellis.harness import snapshots
 from trellis.harness.bounded import LRU
 from trellis.harness.history import Said
-from trellis.harness.journal import ResultRef, call_key, content_key
+from trellis.harness.journal import Journal, ResultRef, call_key, content_key, stored_text
 from trellis.harness.runtime import current
 from trellis.harness.task_tools import UNFINISHED, outdated
 from trellis.harness.tools import bridge, query
@@ -165,17 +165,23 @@ CLIPPED: Final = (
 )
 
 
-def readable(output: Any, tool: str | None = None, most: int = MAX_CHARS) -> str:
+def readable(
+    output: Any,
+    tool: str | None = None,
+    most: int = MAX_CHARS,
+    *,
+    call: tuple[str, dict[str, Any]] | None = None,
+) -> str:
     """A tool's result (``tool``'s, when named) as the model of the current run reads it: its
     text, or — longer than ``most`` (:data:`MAX_CHARS`; less for a framework that keeps a
     shorter result itself, Kimi's ``Profile.results``: the harness keeps it first), with
     what :func:`tabled` adds to a table counted — the stub naming where it is kept, with a
-    preview."""
+    preview. ``call``: the call it is the result of, kept with it (:func:`of_call`)."""
     text = text_of(output)
-    told = tabled(text, tool, most) if fits(text, most) else None
+    told = tabled(text, tool, most, call=call) if fits(text, most) else None
     if told is not None and fits(told, most):  # a table with its note after it too
         return told
-    path = keep(text, tool=tool)
+    path = of_call(keep(text, tool=tool), call)
     runtime = current()
     if path is None or runtime is None:
         return text
@@ -248,19 +254,26 @@ def fits(text: str, most: int) -> bool:
     return 2 * len(text) <= most or len(text.encode("utf-16-le", "surrogatepass")) // 2 <= most
 
 
-def tabled(text: str, tool: str | None = None, most: int = MAX_CHARS) -> str:
+def tabled(
+    text: str,
+    tool: str | None = None,
+    most: int = MAX_CHARS,
+    *,
+    call: tuple[str, dict[str, Any]] | None = None,
+) -> str:
     """``text`` read whole, as it is — and, when it is a table of :data:`TABLE_ROWS` rows or
     more (``tools.query.rows_of``: CSV with a header, or JSON objects), kept as well, followed
     by where and how ``query_result`` computes over its rows, so a count, a sum or a ranking is
     exact rather than done by hand. Parsed only when long enough to hold that many rows; a text
-    over ``most`` is the cut's (:func:`readable`, or the framework's own), not this."""
+    over ``most`` is the cut's (:func:`readable`, or the framework's own), not this. ``call``:
+    the call it is the result of (:func:`of_call`)."""
     runtime = current()
     if runtime is None or len(text) < TABLE_ROWS * MIN_ROW_CHARS or not fits(text, most):
         return text
     columns, rows = query.rows_of(text)
     if len(rows) < TABLE_ROWS or columns == ["line"]:
         return text
-    kept = keep(text, tool=tool)
+    kept = of_call(keep(text, tool=tool), call)
     assert kept is not None  # in a run
     name = query.tables(runtime)[kept]
     path = query.told_path(kept, runtime)  # the file the agent's own tools open (a CLI's)
@@ -307,6 +320,63 @@ def keep(text: str, *, tool: str | None = None) -> str | None:
     return path
 
 
+def of_call(path: str | None, call: tuple[str, dict[str, Any]] | None) -> str | None:
+    """``path`` (a result :func:`keep` kept) with ``call``, the call it is the result of — its
+    tool's name and its arguments (``Runtime.kept_calls``): what a skill's view names it by
+    (``tools.templated``)."""
+    runtime = current()
+    calls = getattr(runtime, "kept_calls", None)
+    if path is not None and call is not None and calls is not None:
+        calls.setdefault(path, call)
+    return path
+
+
+def ref_of(path: str) -> str:
+    """A kept result's reference: the content name its path ends in (:func:`keep`)."""
+    return path.rsplit("/", 1)[1]
+
+
+async def stored(harness: Any, tenant: str, run_id: str, ref: str) -> str | None:
+    """The result the run ``run_id`` keeps under the reference ``ref`` (:func:`ref_of`): while
+    it works in this process, as it keeps it now (a result kept since its last save is in no
+    saved journal yet); else as its last save left its journal: stored by reference (read
+    from its parts, ``journal.stored_text``) or whole; ``None`` when the run keeps none so
+    named. For a reader with no run of its own (a page of it, by its run's id); the run's own
+    user is the caller's to check."""
+    path = f"{PREFIX}/{ref}"
+    working = _working(harness, tenant, run_id, path)
+    if working is not None:
+        return working
+    runs = harness.runs
+    record = await runs.get(run_id, tenant=tenant)
+    if record is None:
+        return None
+    journal = await Journal.read(record.checkpoint, runs.artifacts, tenant=tenant)
+    if path in journal.results:
+        return journal.results[path]
+    found = journal.stored.get(path) or journal.result_refs.get(path)
+    return None if found is None else await stored_text(runs.artifacts, found, tenant=tenant)
+
+
+def _working(harness: Any, tenant: str, run_id: str, path: str) -> str | None:
+    """The result a run working in this process keeps now at ``path``; ``None``: none."""
+    for agent in harness.agents.values():
+        runtime = agent.running.get(run_id)
+        if runtime is not None and runtime.tenant == tenant and path in query.saved(runtime):
+            return query.saved(runtime)[path]
+    return None
+
+
+async def kept_by(runtime: Any, ref: str) -> str | None:
+    """The result ``runtime``'s run reads under the reference ``ref`` — its own (held in this
+    process, else read from the run store as :func:`stored` reads it), or its conversation's
+    earlier turns' (``tools.query.kept_result``) — or ``None``."""
+    try:
+        return await query.kept_result(runtime, f"{PREFIX}/{ref}")
+    except query.ResultGone:
+        return None
+
+
 def line_at(text: str, chars: int) -> int:
     """The line (0-indexed, as ``read_file`` numbers them: :func:`_lines`) that character
     ``chars`` of ``text`` is on — where reading on from the first ``chars`` characters starts."""
@@ -339,8 +409,9 @@ def coding_tool() -> str | None:
 
 
 def kept() -> bool:
-    """Whether the current run keeps a result to read (its own, or one its conversation's
-    earlier turns kept: held here, or by reference, ``Journal.result_refs``), was told of files
+    """Whether the current run keeps a result to read (its own — held here, or stored by
+    reference as it saved, ``Journal.stored`` — or one its conversation's earlier turns kept:
+    held here, or by reference, ``Journal.result_refs``), was told of files
     kept for its user (``tools.stored``), or of past results an earlier conversation's steps
     name (``Runtime.past_results``), or given an earlier run's addresses (``Runtime.runs_told``):
     ``read_file`` and ``query_result`` are offered then."""
@@ -350,6 +421,7 @@ def kept() -> bool:
     return (
         bool(query.saved(runtime))
         or bool(runtime.replay.journal.result_refs)
+        or bool(getattr(runtime.replay.journal, "stored", None))  # its own, stored as it saved
         or getattr(runtime, "files_note", None) is not None
         or bool(getattr(runtime, "past_results", ()))
         or getattr(runtime, "runs_told", False)
