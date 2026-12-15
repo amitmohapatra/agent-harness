@@ -301,3 +301,18 @@ async def test_a_run_with_no_saved_journal_keeps_nothing_to_serve() -> None:
         unsaved = record.model_copy(update={"checkpoint": None})
         assert await shown.kept(harness, unsaved, "call_0") is None
     await harness.aclose()
+
+
+async def test_a_tables_listing_names_each_table_as_the_model_was_told_it_too() -> None:
+    """Each table beside its outline name gives the SQL name the model's stub used (``sql``),
+    so a screen can name a table either way."""
+    harness = Harness(config=Settings())
+    model = PlannedChat([("ledger", {})])
+    agent = harness.wrap(ReAct("You read ledgers.", model, tools=[ledger]), id="books")
+    async with _served(harness, agent) as http:
+        run_id, events = await _ran(http)
+        (result,) = [e for e in events if e["type"] == "TOOL_CALL_RESULT"]
+        call = result["metadata"]["trellis"]["result"]
+        (table,) = (await http.get(f"{PATH}/runs/{run_id}/results/{call}/tables")).json()["tables"]
+        assert (table["name"], table["sql"]) == ("result", "ledger")
+    await harness.aclose()

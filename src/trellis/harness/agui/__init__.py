@@ -499,7 +499,9 @@ class _Surface:
     async def outline(self, request: Request, run_id: str, ref: str) -> Outline:
         """The tables of the stored result (:meth:`stored`), read off the event loop."""
         text = await self.stored(request, run_id, ref)
-        return await _read(shown.off_loop(lambda: shown.outline(ref, text)))
+        record = await self._own_run(request, run_id)
+        base = await shown.told_base(self.agent.harness, record, ref)
+        return await _read(shown.off_loop(lambda: shown.outline(ref, text, base)))
 
     async def page(self, request: Request, run_id: str, ref: str, table: str) -> TablePage:
         """A page of ``table`` of the stored result, as the query string asks it, read off the

@@ -26,6 +26,9 @@ class OutlineTable(TypedDict):
     sample: list[list[Any]]
     parent: str | None
     key: str | None
+    #: the name the model was told the table by and queries it as (the stub's SQL name), where
+    #: the run told one: a binding takes either
+    sql: NotRequired[str]
 
 
 class Outline(TypedDict):
