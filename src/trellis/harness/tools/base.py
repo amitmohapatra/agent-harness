@@ -45,7 +45,9 @@ from trellis.contracts import (
     ToolStatus,
     is_pause_signal,
 )
+from trellis.harness.events import previewed
 from trellis.harness.features import Feature
+from trellis.harness.redaction import DEFAULT as REDACTOR
 from trellis.harness.tools import pages
 
 SideEffects = Literal["read", "write", "irreversible"]
@@ -123,6 +125,8 @@ SOURCES: Final = "sources"
 #: The ``ToolOutcome.metadata`` key of what a result carries for a screen only (an MCP
 #: result's ``_meta``): on its ``TOOL_CALL_RESULT`` event, never in what the model reads.
 META: Final = "meta"
+#: The ``ToolOutcome.metadata`` flag (and event member) saying :data:`META` was cut.
+META_TRUNCATED: Final = "meta_truncated"
 
 
 class Citation(BaseModel):
@@ -356,6 +360,16 @@ def node_retries(retries: Callable[[Exception], bool]) -> Iterator[NodeRetries]:
         _NODE.reset(token)
 
 
+def for_screen(meta: Any) -> dict[str, Any]:
+    """What a result carries for a screen only (:data:`META`) as its outcome keeps it, and so
+    its event and the run's journal: bounded as a result's preview is (``events.previewed``,
+    marked :data:`META_TRUNCATED` when cut), then its credentials masked as a trace's are
+    (``redaction.py``)."""
+    shown, cut = previewed(meta)
+    kept = {META: REDACTOR.redact_whole(shown)}
+    return {**kept, META_TRUNCATED: True} if cut else kept
+
+
 async def execute(
     tool: Tool,
     args: dict[str, Any],
@@ -419,7 +433,7 @@ async def execute(
         cited = [c.model_dump(mode="json", exclude_none=True) for c in output.sources]
         kept: dict[str, Any] = {SOURCES: cited} if cited else {}
         if output.meta:
-            kept[META] = output.meta
+            kept.update(for_screen(output.meta))
         sourced = ToolOutcome(
             tool=tool.name, output=output.content, attempts=attempts, metadata=kept
         )
