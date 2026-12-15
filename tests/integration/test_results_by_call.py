@@ -87,7 +87,7 @@ async def test_a_kept_results_tables_are_paged_by_the_call_its_event_names(
     call = event.data[RESULT]
     assert call == event.tool_call_id
     held = await shown.kept(harness, record, call)
-    assert held == text
+    assert held is not None and held == text
     (table,) = shown.outline(call, held)["tables"]
     page = shown.page(held, table["name"], limit=2)
     assert page["total"] == len(json.loads(text)) and page["rows"][0][0] == "S00000"
@@ -136,7 +136,7 @@ async def test_a_result_deep_agents_saved_itself_is_paged_by_its_call(harness: H
     record = await harness.runs.get(events[-1].run_id, tenant=await harness._tenant())
     assert record is not None
     held = await shown.kept(harness, record, event.data[RESULT])
-    assert held == WHOLE
+    assert held is not None and held == WHOLE
     assert shown.page(held, "result", limit=1)["total"] == len(ROWS)
 
 

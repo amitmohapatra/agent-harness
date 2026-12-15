@@ -76,7 +76,7 @@ def _refused(outcome: ToolOutcome, exc: views.BadView) -> ToolOutcome:
     return outcome.model_copy(update={**error, "output": failed_output(outcome.tool, exc)})
 
 
-def _out_of_meta(outcome: ToolOutcome, meta: dict[str, Any]) -> ToolOutcome:
+def _out_of_meta(outcome: ToolOutcome, meta: Any) -> ToolOutcome:
     """``outcome`` without the view its MCP ``_meta`` carried (on the render event, not
     twice)."""
     rest = {k: v for k, v in meta.items() if k != VIEW_KEY}

@@ -296,6 +296,7 @@ async def test_a_call_its_engine_ran_and_reported_is_shown_but_not_replaced(
     async def engine_ran() -> str:
         """Stands for an engine reporting a call it ran itself."""
         runtime = current()
+        assert runtime is not None
         outcome = ToolOutcome(tool="own", output=json.dumps(answer))
         spec = ToolSpec(name="own", side_effects="read")
         told = await bridge.observed(runtime, spec, {}, outcome, ref="own-1", started=time.time())
@@ -339,7 +340,9 @@ async def test_an_engines_text_result_is_read_as_json_only_when_it_is(
         """Stands for an engine reporting a call it ran itself."""
         outcome = ToolOutcome(tool="own", output=text)
         spec = ToolSpec(name="own", side_effects="read")
-        await bridge.observed(current(), spec, {}, outcome, ref="own-1", started=time.time())
+        runtime = current()
+        assert runtime is not None
+        await bridge.observed(runtime, spec, {}, outcome, ref="own-1", started=time.time())
         return "ok"
 
     events = await chat(harness.wrap(ReAct("x", PlannedChat([("engine_ran", {})]),
