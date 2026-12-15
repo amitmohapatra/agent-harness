@@ -215,3 +215,21 @@ def test_rows_under_a_shallower_config_array_are_a_table_too() -> None:
     )
     assert ask(text, "SELECT count(*) n FROM result") == "n\n2"
     assert ask(text, "SELECT count(*) n, sum(qty) q FROM result_row_data") == "n,q\n30,435"
+
+
+@pytest.mark.parametrize(
+    ("held", "rows"),
+    [
+        ({"m": {"7": {"a": 1}, "8": {"a": 2}}}, [["7", 1], ["8", 2]]),
+        ({"g": [["a", "b"], [1], [2, 3]]}, [[1, None], [2, 3]]),
+        ({"c": {"a": [1, 2], "b": ["x", "y"]}, "tags": ["t"]}, [[1, "x"], [2, "y"]]),
+        ({"o": {"a": 1, "b": "x"}}, [[1, "x"]]),
+    ],
+    ids=["map", "arrays", "columns", "object"],
+)
+def test_a_tables_rows_are_read_as_its_shape_says(held: dict[str, Any], rows: list[Any]) -> None:
+    assert query.rows_of(json.dumps(held))[1] == rows
+
+
+def test_json_that_holds_no_table_is_none() -> None:
+    assert query.json_parts(json.dumps({"a": [1, 2], "b": [[{"x": 1}]]})) is None

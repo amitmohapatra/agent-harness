@@ -170,3 +170,10 @@ def test_a_kept_result_is_read_back_by_its_content_name() -> None:
     assert ref.isalnum() and results.ref_of(results.keep(TREE) or "") == ref  # kept once
     assert asyncio.run(results.stored(run, ref)) == TREE
     assert asyncio.run(results.stored(run, "0" * len(ref))) is None
+
+
+def test_a_workbooks_sheets_are_its_tables() -> None:
+    sheets = {"Plan": (["a"], [["1"], ["2"]]), "Notes": (["n"], [["x"]])}
+    outline = query.outline_of("wb", sheets)
+    assert [(t["name"], t["rows"]) for t in outline["tables"]] == [("result", 2), ("Notes", 1)]
+    assert query.page_of(sheets, "Notes")["rows"] == [["x"]]

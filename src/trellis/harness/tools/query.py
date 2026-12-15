@@ -79,6 +79,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from trellis.contracts import ErrorCategory, HarnessError, ToolError
 from trellis.harness import views
+from trellis.harness.bounded import LRU
 from trellis.harness.conversation import of_this
 from trellis.harness.files import file_name
 from trellis.harness.runtime import current
@@ -1954,6 +1955,11 @@ class _Loaded:
     table: str
 
 
+#: The tables a result's text holds (:class:`_Loaded`, without their table in the database),
+#: by its content (``Typed.key``): a later page or outline of it walks it no more.
+_HELD: LRU[bytes, list[_Loaded]] = LRU()
+
+
 def _loaded(db: Any, ref: str, text: Source) -> list[_Loaded]:
     """Every table ``text`` is, typed (:meth:`DuckDB._tables`: from :data:`TYPED`'s Parquet
     when it has it), each the table ``t<n>`` of ``db``; ``views.BadPage`` for what is no
@@ -1961,18 +1967,25 @@ def _loaded(db: Any, ref: str, text: Source) -> list[_Loaded]:
     what = document(text) if isinstance(text, str) else None
     if what not in (None, MARKUP):
         raise views.BadPage(not_rows(ref, what))
-    found = json_parts(text, values=False) if isinstance(text, str) else None
+    digest = TYPED.key(text) if isinstance(text, str) else None
+    held = _HELD.get(digest) if digest is not None else None
+    if held is None:
+        found = json_parts(text, values=False) if isinstance(text, str) else None
+        held = [
+            _Loaded(
+                p.name, ".".join(p.path), p.parent and p.parent.name, (p.extra() or [None])[0], ""
+            )
+            for p in found or ()
+        ]
     out = []
     with tempfile.TemporaryDirectory(prefix="trellis-query-") as folder:
         until = time.monotonic() + LOAD_SECONDS
         for n, key in enumerate(ENGINE._tables(db, os.path.join(folder, "t"), text, until)):
             db.execute(f"ALTER TABLE {LOADED} RENAME TO t{n}")
-            if found is None:
-                out.append(_Loaded(key or TABLE, "", None, None, f"t{n}"))
-                continue
-            p = found[n]
-            parent = p.parent.name if p.parent else None
-            out.append(_Loaded(p.name, ".".join(p.path), parent, (p.extra() or [None])[0], f"t{n}"))
+            known = held[n] if held else _Loaded(key or TABLE, "", None, None, "")
+            out.append(dataclasses.replace(known, table=f"t{n}"))
+    if digest is not None:
+        _HELD[digest] = held
     return out
 
 
