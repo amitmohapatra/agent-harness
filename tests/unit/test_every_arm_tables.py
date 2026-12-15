@@ -43,6 +43,7 @@ TABLES: Final[dict[str, dict[str, str]]] = {
     "tests.integration.test_skills_beside_questions:BUILDS": {},
     "tests.integration.test_run_history:SKILL_ARMS": {},
     "tests.integration.test_react_many_tools:FITTED": {},
+    "tests.integration.test_harness_tools_up_front:UP_FRONT": {},
 }
 _STALL = (
     "its loop is stopped first by StallGuard (src/trellis/harness/middleware.py:3134), which "
@@ -98,6 +99,13 @@ EXCLUDED: Final[dict[str, dict[str, str]]] = {
     "tests.integration.test_react_many_tools:FITTED": dict.fromkeys(
         ("graph", "deepagents", "openai", "openai-sandbox", "claude", "kimi"), _UNFITTED
     ),
+    "tests.integration.test_harness_tools_up_front:UP_FRONT": {
+        "kimi": (
+            "GAP: its stand-in records the MCP servers a session is given and lists none of "
+            "their tools (tests/support/fake_acp_agent.py:422): which tools Kimi's model is "
+            "shown is Kimi's own, checked only with the real kimi"
+        ),
+    },
     "tests.integration.test_run_history:SKILL_ARMS": dict.fromkeys(
         ("react", "react-deep", "middleware", "openai", "openai-sandbox", "claude", "kimi"),
         _SKILL_BOTH,

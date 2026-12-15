@@ -1572,12 +1572,6 @@ class Agent:
         and Kimi's ``AskUserQuestion``, which any other run does not offer or declines)."""
         return self.asks_user(runtime) or runtime.asks_natively
 
-    def declared(self, runtime: Runtime) -> list[str]:
-        """The run's tools its builder declared (:attr:`sources`), as the toolbox last listed
-        them: its harness tools (``Runtime.tool_names``) but the virtual key's MCP tools."""
-        own = set(self._toolbox(runtime.tenant).own())
-        return [name for name in runtime.tool_names() if name in own]
-
     def asks_user(self, runtime: Runtime) -> bool:
         """Whether the run's model is offered the harness's ``ask_user``: among the run's tools,
         or bound in a graph built with it (``Adapter.binds``: ``h.harness_tools()``) where the

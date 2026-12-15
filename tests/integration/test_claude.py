@@ -1676,26 +1676,45 @@ async def test_the_harness_tools_are_left_to_claude_codes_own_tool_search(
 
 
 @pytest.mark.parametrize("thread", [None, "t1"])
-async def test_the_apps_own_tools_are_listed_loaded_and_the_harnesss_left_to_tool_search(
+async def test_every_tool_the_harness_serves_is_listed_loaded_and_a_teams_server_as_it_is(
     harness: Harness, tmp_path: Path, thread: str | None
 ) -> None:
-    """The tools the app and the agent's builder declared (its front end's: its own controls, a
-    way to ask, as Claude Code's own question tool is; the agent's own, whose descriptions say
-    their defaults) are listed with Claude Code's own per-tool switch, ``_meta``
-    ``anthropic/alwaysLoad``: described to the model up front, never deferred. The harness's
-    own tools are left to Claude Code's tool search as they are, the server's config says
-    nothing of it — a query's process and a conversation's live one alike."""
+    """Every tool the harness's server lists in a run — the app's front end's (its own
+    controls), the agent's builder's, and the harness's own (a kept result's readers; in a
+    conversation, the schedule tools and ``list_runs``, which its note names) — is listed with
+    Claude Code's own per-tool switch, ``_meta`` ``anthropic/alwaysLoad``: described to the
+    model up front, as every other adapter offers them, never left to a tool search it may not
+    make. The server's config says nothing of it, and a team's own server keeps its config as
+    it gave it — a query's process and a conversation's live one alike."""
+    erp = {"type": "stdio", "command": "erp-mcp", "args": []}
     picker = {"name": "pick_date", "description": "Show the person a date picker in the app."}
-    target = options(tmp_path, [{"text": "done"}])
+    target = options(tmp_path, [{"text": "done"}], mcp_servers={"erp": erp})
     agent = arm(harness.wrap(target, id="app-tools"), [tool(refund.fn, side_effects="write")])
     app = Frontend(tools=(picker,))
     record = await agent._opened("go", user="u1", thread=thread, tenant=None, app=app)
     assert (await pipeline.attempt(agent, record, "go")).answer == "done"
     started = started_with(tmp_path)
-    assert {"pick_date", "refund", "read_file"} <= set(started["tools"])
-    assert sorted(started["always_load"]) == ["pick_date", "refund"]
+    served = {"pick_date", "refund", "read_file", "query_result"}
+    if thread is not None:
+        served |= {"schedule_task", "list_schedules", "list_runs"}
+    assert served <= set(started["tools"]), started["tools"]
+    assert sorted(started["always_load"]) == sorted(started["tools"])
     servers = json.loads(started["mcp_config"])["mcpServers"]
     assert servers["trellis"] == {"type": "sdk", "name": "trellis"}
+    assert servers["erp"] == erp
+
+
+async def test_a_part_the_run_is_without_is_not_served_so_not_listed_loaded(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """A conversation's run ``without=["runs"]`` is served no schedule tool and no
+    ``list_runs``: none is listed, loaded or otherwise; what it is served is listed loaded."""
+    target = options(tmp_path, [{"text": "done"}])
+    agent = arm(harness.wrap(target, id="no-runs", without={"runs"}), [stock])
+    assert (await agent.run("go", user="u1", thread="t1")).answer == "done"
+    started = started_with(tmp_path)
+    assert not {"schedule_task", "list_schedules", "list_runs"} & set(started["tools"])
+    assert sorted(started["always_load"]) == sorted(started["tools"]) != []
 
 
 async def test_with_memory_claude_codes_tool_search_takes_every_tool_as_it_is(

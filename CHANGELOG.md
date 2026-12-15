@@ -5,6 +5,20 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: on Claude every tool the harness serves is listed loaded, up front
+
+Claude Code defers an MCP server's tools behind its `ToolSearch` unless a tool's `_meta` says
+`anthropic/alwaysLoad`; the harness marked only the app's and the agent's builder's tools so,
+and left its own (`list_runs`, the schedule tools, `read_file`, `query_result`) to the search.
+In the r7 run the search returned plan-mode tools and never `list_runs`, which the harness's
+note names (2 failed turns), a schedules turn searched nothing, a `read_file` call failed on a
+schema never loaded, and schedules turns took 4.10 model calls against `react`'s 2.88. Every
+tool the harness's server lists in a run is now listed loaded, as every other adapter offers
+the harness's tools up front (`convert.loading`, one rule: no list of names); a part the run is
+`without` is not served, so not listed. A team's own MCP servers and Claude Code's own tools
+keep their own loading. `Agent.declared` and `Toolbox.own`, which only chose that list, are
+removed. No wording changes.
+
 ### Changed: a graph at LangGraph's recursion limit ends `PARTIAL`, not `ERROR`
 
 A graph that reached LangGraph's `recursion_limit` (`GraphRecursionError`) ended `ERROR` with
