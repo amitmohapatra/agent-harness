@@ -21,8 +21,8 @@ Traces mask credentials (``redaction.py``).
 
 from __future__ import annotations
 
-import contextlib
 import json
+import math
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, Final, Protocol, TypeVar
 
@@ -72,6 +72,9 @@ COMMAND: Final = "sandbox_command"
 DECISION: Final = "decision"
 #: How much of a tool result rides on the event stream.
 PREVIEW_CHARS: Final = 2000
+#: What marks a result's preview as cut: its ``TOOL_CALL_RESULT``'s member, and the flag in
+#: the ``metadata`` of the outcome the run's trajectory keeps (``trail.py`` reads it).
+TRUNCATED: Final = "truncated"
 
 
 #: The most decisions a run's journal holds (each a short event's fields).
@@ -200,10 +203,9 @@ class RunEvents:
         if self.quiet:
             return
         if "output" in data:
-            whole = data["output"]
-            data["output"] = preview(whole)
-            if data["output"] is not whole:
-                data["truncated"] = True
+            data["output"], cut = previewed(data["output"])
+            if cut:
+                data[TRUNCATED] = True
         self.emit(type, tool_call_id=tool_call_id, message_id=message_id, data=data)
 
     def custom(self, name: str, **data: Any) -> None:
@@ -239,29 +241,71 @@ class RunEvents:
 
 
 def preview(output: Any) -> Any:
-    """A tool result as the stream carries it: a short one as it is (the same object); a longer
-    text its first :data:`PREVIEW_CHARS` characters; a longer dict or list a copy cut to that
-    many characters of JSON at element boundaries (:func:`_fit`). The run's trajectory keeps
-    the same (``Journal``)."""
+    """A tool result as the stream carries it (:func:`previewed`)."""
+    return previewed(output)[0]
+
+
+def previewed(output: Any) -> tuple[Any, bool]:
+    """A tool result as the stream carries it, and whether it was cut: a short one as it is
+    (the same object, when it is plain JSON: :func:`plain`); a longer text its first
+    :data:`PREVIEW_CHARS` characters; a longer dict or list a plain copy cut to that many
+    characters of JSON at element boundaries (:func:`_fit`). The run's trajectory keeps the
+    same (``Journal``), marked :data:`TRUNCATED` when cut."""
     if output is None or isinstance(output, bool | int | float):
-        return output
+        return plain(output), False
     if isinstance(output, dict | list):
-        with contextlib.suppress(TypeError, ValueError):  # not JSON (a key not text): its text
-            return _structured(output)
+        return _structured(output)
     text = output if isinstance(output, str) else repr(output)
-    return text if len(text) <= PREVIEW_CHARS else text[:PREVIEW_CHARS] + "…"
+    return (text, False) if len(text) <= PREVIEW_CHARS else (text[:PREVIEW_CHARS] + "…", True)
 
 
-def _structured(output: dict[Any, Any] | list[Any]) -> Any:
-    """A dict or list as it is when short (its repr, as before, or its JSON), else cut."""
-    if len(repr(output)) <= PREVIEW_CHARS or _size(output) <= PREVIEW_CHARS:
-        return output
-    return _fit(output, PREVIEW_CHARS)
+def plain(value: Any) -> Any:
+    """``value`` as strict JSON holds it — what ``json.dumps(value, default=str)`` writes, the
+    harness's way with a value JSON has no place for, without NaN or infinity: such a value (a
+    date, a decimal, bytes, NaN) as its text (``str``), a key as JSON writes one, a tuple a
+    list. The same object when it is plain JSON already."""
+    try:
+        json.dumps(value, allow_nan=False)
+    except (TypeError, ValueError):
+        return _plain(value)
+    return value
+
+
+def _plain(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {_key(k): _plain(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_plain(v) for v in value]
+    if value is None or isinstance(value, str | int) or _finite(value):
+        return value
+    return str(value)
+
+
+def _finite(value: Any) -> bool:
+    return isinstance(value, float) and math.isfinite(value)
+
+
+def _key(key: Any) -> str:
+    """A dict's key as JSON writes it (``1`` -> ``"1"``, ``None`` -> ``"null"``), any other its
+    text."""
+    if isinstance(key, str):
+        return key
+    return json.dumps(key) if key is None or isinstance(key, int) or _finite(key) else str(key)
+
+
+def _structured(output: dict[Any, Any] | list[Any]) -> tuple[Any, bool]:
+    """A dict or list as plain JSON whole when short (its repr, as before, or its JSON), else
+    cut; one whose leading entry cannot be cut (a long number) its JSON text cut."""
+    held = plain(output)
+    if len(repr(output)) <= PREVIEW_CHARS or _size(held) <= PREVIEW_CHARS:
+        return held, False
+    cut = _fit(held, PREVIEW_CHARS)
+    return (cut, True) if cut else (json.dumps(held)[:PREVIEW_CHARS] + "…", True)
 
 
 def _size(value: Any) -> int:
-    """How many characters of JSON ``value`` is."""
-    return len(json.dumps(value, default=str))
+    """How many characters of JSON ``value`` (plain) is."""
+    return len(json.dumps(value))
 
 
 def _fit(value: Any, room: int) -> Any:

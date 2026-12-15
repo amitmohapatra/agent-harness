@@ -24,7 +24,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
-from trellis.harness.events import PREVIEW_CHARS
+from trellis.harness.events import PREVIEW_CHARS, TRUNCATED
 from trellis.harness.files import part
 from trellis.harness.journal import RAN, UNTIMED, Journal, Seen, call_key
 from trellis.harness.redaction import DEFAULT as REDACTOR
@@ -174,7 +174,7 @@ def _step(call: ToolCall, outcome: ToolOutcome, kind: str, seen: Seen) -> dict[s
     )
     if (child := outcome.metadata.get("child_run")) is not None:
         step["child_run"] = child
-    if id(outcome) not in seen.whole and _previewed(outcome.output):
+    if id(outcome) not in seen.whole and _previewed(outcome):
         step["preview_only"] = True
     return step
 
@@ -210,8 +210,13 @@ def _files(
     ]
 
 
-def _previewed(output: Any) -> bool:
-    """Whether ``output`` is the stream's preview of a longer result (``events.preview``)."""
+def _previewed(outcome: ToolOutcome) -> bool:
+    """Whether ``outcome`` keeps the stream's preview of a longer result (``events.preview``):
+    marked so (:data:`~trellis.harness.events.TRUNCATED`), or — kept before it was marked — a
+    cut text."""
+    if outcome.metadata.get(TRUNCATED) is True:
+        return True
+    output = outcome.output
     return isinstance(output, str) and len(output) == PREVIEW_CHARS + 1 and output[-1] == "…"
 
 

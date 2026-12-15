@@ -90,7 +90,7 @@ from trellis.contracts import (
     ToolSpec,
 )
 from trellis.harness.bounded import LRU
-from trellis.harness.events import preview
+from trellis.harness.events import TRUNCATED, previewed
 from trellis.runs import NotFoundError
 from trellis.runs.payloads import SEGMENTS, ZSTD_LEVEL, PayloadRef, adecode, aencode
 
@@ -1260,8 +1260,10 @@ class Replay:
     def record_step(self, call: ToolCall, outcome: ToolOutcome) -> None:
         """A call that ran, and its outcome, on the run's trajectory (the call without the
         run's task, which every call repeats; the outcome's output as the stream previews
-        it)."""
-        kept = outcome.model_copy(update={"output": preview(outcome.output)})
+        it, marked :data:`~trellis.harness.events.TRUNCATED` in its metadata when cut)."""
+        shown, cut = previewed(outcome.output)
+        marked = {**outcome.metadata, TRUNCATED: True} if cut else outcome.metadata
+        kept = outcome.model_copy(update={"output": shown, "metadata": marked})
         seen = self.journal.seen  # what the run keeps past its end (``trail.py``)
         if kept.output is not outcome.output:
             seen.whole[id(kept)] = outcome.output
