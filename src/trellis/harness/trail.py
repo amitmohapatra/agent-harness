@@ -114,9 +114,12 @@ def record_of(
     size = steps_size = dropped = 0  # the results' characters, the steps' own
     seen = journal.seen_so_far  # read once: a pydantic private attribute's every read costs
     taken, kinds, opening = steps_of(journal, seen), facts.get("kinds", {}), []
+    named = {id(whole): call_id for call_id, whole in seen.shown.items()}
     for index, (call, outcome) in enumerate(taken):
         step = _step(call, outcome, kinds.get(call.tool, UNKNOWN), seen)
         output = seen.whole.get(id(outcome), outcome.output)
+        if id(output) in named:  # its event's preview was cut: the call it named
+            step["call_id"] = named[id(output)]
         result, step["size"] = _result(output, budget - size)
         own = json.dumps(step, default=str)
         steps_size += len(own)

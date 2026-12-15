@@ -75,6 +75,9 @@ PREVIEW_CHARS: Final = 2000
 #: What marks a result's preview as cut: its ``TOOL_CALL_RESULT``'s member, and the flag in
 #: the ``metadata`` of the outcome the run's trajectory keeps (``trail.py`` reads it).
 TRUNCATED: Final = "truncated"
+#: The ``TOOL_CALL_RESULT`` member naming the call whose whole result the chat surface's results
+#: route serves (``GET {path}/runs/{run_id}/results/{id}``), on a cut preview.
+RESULT: Final = "result"
 
 
 #: The most decisions a run's journal holds (each a short event's fields).
@@ -104,6 +107,7 @@ class RunEvents:
         "trace_run",
         "unsent",
         "warned",
+        "whole",
         "written",
     )
 
@@ -122,6 +126,10 @@ class RunEvents:
         #: the run's journal's decisions (``Journal.decisions``), where each ``decision`` event
         #: is kept too, watched or not (:func:`kept_decision`)
         self.decided: list[dict[str, Any]] | None = None
+        #: the whole results the run's cut previews stand for, by call (``journal.Seen.shown``),
+        #: where its results route reads them: a cut ``TOOL_CALL_RESULT`` names its call there
+        #: (``result``)
+        self.whole: dict[str, Any] | None = None
         #: what the attempt warned of so far, the latest message of each kind (its code), kept
         #: whether or not anyone listens: what ``list_runs`` says of a run at work here
         self.warned: dict[str, str] = {}
@@ -203,9 +211,13 @@ class RunEvents:
         if self.quiet:
             return
         if "output" in data:
-            data["output"], cut = previewed(data["output"])
+            whole = data["output"]
+            data["output"], cut = previewed(whole)
             if cut:
                 data[TRUNCATED] = True
+            if cut and self.whole is not None and type is RunEventType.TOOL_CALL_RESULT:
+                self.whole[tool_call_id] = whole
+                data[RESULT] = tool_call_id
         self.emit(type, tool_call_id=tool_call_id, message_id=message_id, data=data)
 
     def custom(self, name: str, **data: Any) -> None:

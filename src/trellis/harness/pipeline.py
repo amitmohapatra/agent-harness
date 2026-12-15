@@ -1668,6 +1668,7 @@ def _started(
     warning when another version of the agent started it."""
     events = runtime.events
     events.decided = runtime.replay.journal.decisions  # kept past the end (``trail.py``)
+    events.whole = runtime.replay.journal.seen.shown  # what a cut preview stands for
     for watching in agent.watchers(runtime.run_id):
         events.listen(watching)
     events.emit(RunEventType.RUN_STARTED, data={"agent_id": runtime.agent_id})

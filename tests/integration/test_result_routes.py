@@ -1,0 +1,219 @@
+"""The chat surface's stored-result routes over the harness's own readers (no stand-in): a page
+or an outline is read off the event loop, a bad request is a 4xx naming what is wrong, and a
+cut ``TOOL_CALL_RESULT`` names the call whose whole result ``GET {path}/runs/{run_id}/results/
+{id}`` serves, a part at a time."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from collections.abc import AsyncIterator
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+from fastapi import FastAPI, Request
+
+from tests.support.planned import PlannedChat
+from trellis import Harness, ReAct, Runtime, Settings, tool
+from trellis.harness.agui.sse import decode
+from trellis.harness.events import PREVIEW_CHARS
+from trellis.harness.journal import Journal
+from trellis.harness.tools import query, results, shown
+
+PATH = "/chat"
+#: A result of 300 tables (22 KB): its outline loads each in DuckDB (the review's ``p12``).
+WIDE = json.dumps({f"t{i}": [{"a": i}] for i in range(300)})
+ORDERS = json.dumps([{"id": n, "region": "EU" if n % 2 else "US"} for n in range(50)])
+#: A result between the stream's preview and the keep limit: the model reads it whole.
+REPORT = [{"line": n, "text": "z" * 60} for n in range(500)]
+
+
+async def echo(input: Any, agent: Runtime) -> str:
+    return f"echo {input}"
+
+
+@tool(side_effects="read")
+def report() -> list[dict[str, Any]]:
+    """The month's report."""
+    return REPORT
+
+
+def _served(harness: Harness, agent: Any) -> httpx.AsyncClient:
+    app = FastAPI()
+
+    def user_of(request: Request) -> str:
+        return request.headers.get("x-user", "")
+
+    agent.serve_chat(app, path=PATH, identity=user_of)
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://agui", headers={"x-user": "u1"}
+    )
+
+
+async def _ran(http: httpx.AsyncClient) -> tuple[str, list[dict[str, Any]]]:
+    body = {"threadId": "t1", "messages": [{"id": "m1", "role": "user", "content": "go"}]}
+    events = [e for _, e in decode((await http.post(f"{PATH}/run", json=body)).text)]
+    return str(events[-1]["runId"]), events
+
+
+@pytest.fixture
+async def stored(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[httpx.AsyncClient, str]]:
+    """A run whose stored results are ``wide`` and ``orders``, read by the real readers."""
+    harness = Harness(config=Settings())
+    async with _served(harness, harness.wrap(echo, id="chat")) as http:
+        run_id, _ = await _ran(http)
+        texts = {"wide": WIDE, "orders": ORDERS}
+
+        async def held(harness: Any, tenant: str, run: str, ref: str) -> str | None:
+            return texts.get(ref) if run == run_id else None
+
+        monkeypatch.setattr(results, "stored", held)
+        yield http, run_id
+    await harness.aclose()
+
+
+async def test_the_loop_goes_on_while_an_outline_and_a_page_are_read(
+    stored: tuple[httpx.AsyncClient, str],
+) -> None:
+    http, run_id = stored
+    gaps: list[float] = []
+
+    async def ticker() -> None:
+        last = time.monotonic()
+        while True:
+            await asyncio.sleep(0.02)
+            now = time.monotonic()
+            gaps.append(now - last)
+            last = now
+
+    ticking = asyncio.create_task(ticker())
+    route = f"{PATH}/runs/{run_id}/results/wide/tables"
+    began = time.monotonic()
+    listed, page = await asyncio.gather(http.get(route), http.get(f"{route}/t7"))
+    took = time.monotonic() - began
+    ticking.cancel()
+    assert listed.status_code == 200 and page.status_code == 200
+    assert page.json()["rows"] == [[7]]
+    assert max(gaps) < max(0.5, took / 4)  # the loop was never held for the read
+
+
+async def test_a_read_past_the_readers_slots_is_refused_to_try_again(
+    stored: tuple[httpx.AsyncClient, str],
+) -> None:
+    http, run_id = stored
+    taken = [query._RUNNING.acquire(blocking=False) for _ in range(query.CONCURRENT)]
+    try:
+        busy = await http.get(f"{PATH}/runs/{run_id}/results/orders/tables/result")
+    finally:
+        for _ in filter(None, taken):
+            query._RUNNING.release()
+    assert busy.status_code == 429 and busy.headers["retry-after"] == "1"
+    assert busy.json()["retryable"] is True and "ask again" in busy.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("params", "status", "said"),
+    [
+        ({"where": "id:like:1"}, 422, "like"),
+        ({"where": "id"}, 422, "column:op:value"),
+        ({"columns": "id,colour"}, 422, "colour"),
+        ({"sort": "-colour"}, 422, "colour"),
+        ({"limit": "ten"}, 422, "limit=ten"),
+        ({"limit": "-5"}, 422, "limit=-5"),
+        ({"rows": "tuples"}, 422, "rows is arrays or objects"),
+        ({"cursor": "garbage"}, 422, "cursor"),
+        ({"cursor": "1.5"}, 422, "cursor"),
+    ],
+)
+async def test_a_bad_page_of_a_real_result_is_refused_naming_what_is_wrong(
+    stored: tuple[httpx.AsyncClient, str], params: dict[str, str], status: int, said: str
+) -> None:
+    http, run_id = stored
+    refused = await http.get(f"{PATH}/runs/{run_id}/results/orders/tables/result", params=params)
+    assert refused.status_code == status and said in refused.json()["detail"]
+
+
+async def test_a_value_the_reader_cannot_take_is_a_400_and_an_engine_failure_a_503(
+    stored: tuple[httpx.AsyncClient, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    http, run_id = stored
+    route = f"{PATH}/runs/{run_id}/results/orders/tables/result"
+
+    def overflow(*args: Any, **kwargs: Any) -> Any:
+        raise OverflowError("cursor out of range")
+
+    monkeypatch.setattr(query, "page_of", overflow)
+    refused = await http.get(route, params={"cursor": "9" * 30})
+    assert refused.status_code == 400 and "cursor out of range" in refused.json()["detail"]
+
+    def failed(*args: Any, **kwargs: Any) -> Any:
+        raise query.ENGINE.duckdb.OutOfMemoryException("Out of Memory Error")
+
+    monkeypatch.setattr(query, "page_of", failed)
+    unread = await http.get(route)
+    assert unread.status_code == 503 and "Out of Memory" in unread.json()["detail"]
+
+
+async def test_another_users_or_an_unknown_run_or_result_is_not_found(
+    stored: tuple[httpx.AsyncClient, str],
+) -> None:
+    http, run_id = stored
+    route = f"{PATH}/runs/{run_id}/results"
+    assert (await http.get(f"{route}/orders", headers={"x-user": "u2"})).status_code == 404
+    assert (await http.get(f"{PATH}/runs/run_nope/results/orders")).status_code == 404
+    assert (await http.get(f"{route}/nothing")).status_code == 404
+    assert (await http.get(f"{route}/wide/tables/t999")).status_code == 404
+
+
+async def test_a_stored_result_is_served_whole_a_part_at_a_time(
+    stored: tuple[httpx.AsyncClient, str],
+) -> None:
+    http, run_id = stored
+    route = f"{PATH}/runs/{run_id}/results/orders"
+    first = (await http.get(route, params={"limit": "100"})).json()
+    assert first == {
+        "id": "orders",
+        "offset": 0,
+        "total": len(ORDERS),
+        "text": ORDERS[:100],
+        "next": 100,
+    }
+    rest = (await http.get(route, params={"offset": "100"})).json()
+    assert first["text"] + rest["text"] == ORDERS and rest["next"] is None
+    refused = await http.get(route, params={"offset": "-1"})
+    assert refused.status_code == 400 and "offset=-1" in refused.json()["detail"]
+
+
+async def test_a_cut_results_event_names_its_call_and_the_route_serves_it_whole() -> None:
+    harness = Harness(config=Settings())
+    model = PlannedChat([("report", {})])
+    agent = harness.wrap(ReAct("You report.", model, tools=[report]), id="reporter")
+    async with _served(harness, agent) as http:
+        run_id, events = await _ran(http)
+        (result,) = [e for e in events if e["type"] == "TOOL_CALL_RESULT"]
+        beside = result["metadata"]["trellis"]
+        assert beside["truncated"] is True and beside["result"] == result["toolCallId"]
+        assert len(result["content"]) <= PREVIEW_CHARS
+        route = f"{PATH}/runs/{run_id}/results/{beside['result']}"
+        whole = (await http.get(route)).json()
+        assert json.loads(whole["text"]) == REPORT and whole["next"] is None
+        assert (await http.get(route, headers={"x-user": "u2"})).status_code == 404
+    await harness.aclose()
+
+
+async def test_a_working_runs_cut_result_is_read_whole_as_the_run_holds_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def none_stored(*args: Any) -> None:
+        return None
+
+    monkeypatch.setattr(results, "stored", none_stored)
+    journal = Journal()
+    journal.seen.shown["call_1"] = REPORT
+    runtime = SimpleNamespace(tenant="t", replay=SimpleNamespace(journal=journal))
+    harness = SimpleNamespace(agents={"a": SimpleNamespace(running={"run_1": runtime})})
+    whole = await shown.whole(harness, "t", "run_1", "call_1")  # type: ignore[arg-type]
+    assert whole is not None and json.loads(whole) == REPORT

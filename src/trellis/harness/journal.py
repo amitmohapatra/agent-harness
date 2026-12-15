@@ -466,12 +466,15 @@ class Seen:
     outcome there; when it started, how long it took and how that is known (``timing``:
     :data:`RAN`, :data:`OBSERVED`, :data:`UNTIMED`); the calls its framework ran itself
     (``observed``: each with how many steps the trajectory held then); and when the harness saw
-    each call made (``called_at``, by its idempotency key, until its step is recorded)."""
+    each call made (``called_at``, by its idempotency key, until its step is recorded); and the
+    whole result each cut ``TOOL_CALL_RESULT`` stands for, by its call (``shown``:
+    ``events.RunEvents.whole``)."""
 
     whole: dict[int, Any] = field(default_factory=dict)
     timing: dict[int, tuple[float | None, float | None, str]] = field(default_factory=dict)
     observed: list[tuple[int, ToolCall, ToolOutcome]] = field(default_factory=list)
     called_at: dict[str, float] = field(default_factory=dict)
+    shown: dict[str, Any] = field(default_factory=dict)
 
 
 #: What a run that has taken no step keeps of its steps (:attr:`Journal.seen_so_far`): read,

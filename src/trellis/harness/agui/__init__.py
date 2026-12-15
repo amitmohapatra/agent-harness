@@ -61,6 +61,7 @@ from typing import TYPE_CHECKING, Any, Final, cast
 from fastapi import APIRouter, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel
+from starlette.datastructures import QueryParams
 
 from trellis.contracts import (
     ConfigurationError,
@@ -102,7 +103,7 @@ from trellis.harness.runlog import event_log
 from trellis.harness.runtime import answers, run_of
 from trellis.harness.schedules import zone_of
 from trellis.harness.tools import shown
-from trellis.harness.views import BadPage, TablePage
+from trellis.harness.views import BadPage, Outline, TablePage
 from trellis.memory.errors import AuthorizationError, NotFoundError
 from trellis.runs import ConflictError
 
@@ -127,13 +128,18 @@ SETTLE_PAUSE: Final = 0.02
 CANCELLED_BY_USER: Final = "cancelled by the user"
 #: The platform's problem code of each refusal the surface answers.
 PROBLEM_CODES: Final = {
+    400: "BAD_REQUEST",
     401: "AUTHENTICATION",
     404: "NOT_FOUND",
     409: "CONFLICT",
     422: "VALIDATION",
     429: "RATE_LIMIT",
+    503: "UNAVAILABLE",
 }
 PROBLEM_MEDIA_TYPE: Final = "application/problem+json"
+#: The most characters of a whole result one response of the results route carries: a few MB
+#: of JSON at most, so a result of any size is read a part at a time, never sent at once.
+WHOLE_CHARS: Final = 1_000_000
 #: The kept files a browser is given to show where they are (a picture a run drew): any other
 #: is a download.
 SHOWN: Final = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
@@ -184,7 +190,10 @@ def _refusals(*statuses: int) -> dict[int | str, dict[str, Any]]:
         422: "a runId that is not a fresh identifier, or a file part not attached by its "
         "document id (a problem document), or a body that is not a RunAgentInput (FastAPI's "
         "validation error)",
-        429: "agent-runs is rate limiting the tenant: try again after Retry-After seconds",
+        429: "agent-runs is rate limiting the tenant, or every reader of stored results is "
+        "busy: try again after Retry-After seconds",
+        400: "a value the stored result's reader cannot take (a cursor, an offset or limit)",
+        503: "the reader could not read the stored result (its engine's error, named)",
     }
     problem = {PROBLEM_MEDIA_TYPE: {"schema": Problem.model_json_schema()}}
     validation = {
@@ -489,30 +498,33 @@ class _Surface:
             raise HTTPException(404, f"no result {ref}")
         return text
 
-    async def page(self, request: Request, run_id: str, ref: str, table: str) -> TablePage:
-        """A page of ``table`` of the stored result, as the query string asks it: 404 for a
-        table it has not, 422 naming what else is wrong (:class:`~trellis.harness.views.
-        BadPage`)."""
+    async def outline(self, request: Request, run_id: str, ref: str) -> Outline:
+        """The tables of the stored result (:meth:`stored`), read off the event loop."""
         text = await self.stored(request, run_id, ref)
-        if table not in {t["name"] for t in shown.outline(ref, text)["tables"]}:
-            raise HTTPException(404, f"no table {table} in {ref}")
+        return await _read(shown.off_loop(lambda: shown.outline(ref, text)))
+
+    async def page(self, request: Request, run_id: str, ref: str, table: str) -> TablePage:
+        """A page of ``table`` of the stored result, as the query string asks it, read off the
+        event loop: 404 for a table it has not, 422 naming what else is wrong (:class:`~
+        trellis.harness.views.BadPage`), 400 for a value the reader cannot take."""
+        text = await self.stored(request, run_id, ref)
+        return await _read(shown.off_loop(lambda: _paged(ref, text, table, request.query_params)))
+
+    async def whole(self, request: Request, run_id: str, ident: str) -> dict[str, Any]:
+        """A part of the whole result the user's own run has under ``ident`` (``shown.whole``):
+        ``offset`` and ``limit`` in characters (at most :data:`WHOLE_CHARS` at once); 404 for
+        anyone else's run, or a result it does not keep."""
         asked = request.query_params
-        try:
-            return shown.page(
-                text,
-                table,
-                columns=_listed(asked.get("columns")) or None,
-                where=[_condition(w) for w in asked.getlist("where")],
-                search=asked.get("search"),
-                sort=[(c.removeprefix("-"), c.startswith("-")) for c in _listed(asked.get("sort"))],
-                group=_listed(asked.get("group")),
-                sums=_listed(asked.get("sum")),
-                limit=_limit(asked.get("limit")),
-                cursor=asked.get("cursor"),
-                rows=asked.get("rows", "arrays"),
-            )
-        except BadPage as exc:
-            raise HTTPException(422, str(exc)) from exc
+        offset = _count("offset", asked.get("offset"), 0)
+        limit = min(_count("limit", asked.get("limit"), WHOLE_CHARS), WHOLE_CHARS)
+        tenant = await self._own_run(request, run_id)
+        text = await _read(shown.whole(self.agent.harness, tenant, run_id, ident))
+        if text is None:
+            raise HTTPException(404, f"no result {ident}")
+        part = text[offset : offset + limit]
+        end = offset + len(part)
+        ahead = end if end < len(text) else None
+        return {"id": ident, "offset": offset, "total": len(text), "text": part, "next": ahead}
 
     async def logged(self, run_id: str, user: str, after: int) -> AsyncIterator[str]:
         """A run this process did not serve, from agent-runs' event log: its events numbered
@@ -672,6 +684,50 @@ def _version() -> str:
         return metadata.version("trellis-harness")
     except metadata.PackageNotFoundError:  # a source tree never installed
         return "0"
+
+
+def _paged(ref: str, text: Source, table: str, asked: QueryParams) -> TablePage:
+    """A page of ``table``, as the query string ``asked`` says (:meth:`_Surface.page`)."""
+    if table not in {t["name"] for t in shown.outline(ref, text)["tables"]}:
+        raise HTTPException(404, f"no table {table} in {ref}")
+    return shown.page(
+        text,
+        table,
+        columns=_listed(asked.get("columns")) or None,
+        where=[_condition(w) for w in asked.getlist("where")],
+        search=asked.get("search"),
+        sort=[(c.removeprefix("-"), c.startswith("-")) for c in _listed(asked.get("sort"))],
+        group=_listed(asked.get("group")),
+        sums=_listed(asked.get("sum")),
+        limit=_limit(asked.get("limit")),
+        cursor=asked.get("cursor"),
+        rows=asked.get("rows", "arrays"),
+    )
+
+
+async def _read[T](reading: Awaitable[T]) -> T:
+    """A read of a stored result as the routes answer it: 422 naming what the asker got wrong
+    (``BadPage``), 400 for a value the reader cannot take, 429 when every reader is busy
+    (``Retry-After``: ``shown.Busy``), 503 when the reader failed (``shown.Unreadable``)."""
+    try:
+        return await reading
+    except BadPage as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except (ValueError, OverflowError) as exc:
+        raise HTTPException(400, f"the request cannot be read: {exc}") from exc
+    except shown.Busy as exc:
+        raise HTTPException(429, str(exc), headers={"Retry-After": "1"}) from exc
+    except shown.Unreadable as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+def _count(name: str, value: str | None, default: int) -> int:
+    """A query parameter that is a count of characters, 0 or more (``default`` when not given)."""
+    if value is None:
+        return default
+    if not value.isdigit():
+        raise HTTPException(400, f"{name}={value}: say a number of characters, 0 or more")
+    return int(value)
 
 
 def _listed(value: str | None) -> list[str]:
@@ -834,22 +890,23 @@ def _router(surface: _Surface, path: str) -> APIRouter:
     @router.get(
         "/runs/{run_id}/results/{ref}/tables",
         summary="The tables of a result the run stored by reference",
-        responses=_refusals(401, 404),
+        responses=_refusals(401, 404, 429, 503),
     )
     async def tables(request: Request, run_id: str, ref: str) -> Response:
         """The tables of the result the run stored as `ref` (a `TOOL_CALL_RESULT`'s
         `artifacts`, a view's binding): each its name, path, rows, columns and a sample. Only
         the run's own user."""
         try:
-            text = await surface.stored(request, run_id, ref)
+            return JSONResponse({"tables": (await surface.outline(request, run_id, ref))["tables"]})
         except HTTPException as exc:
             return _problem(exc, request)
-        return JSONResponse({"tables": shown.outline(ref, text)["tables"]})
+
+    _whole_route(router, surface)
 
     @router.get(
         "/runs/{run_id}/results/{ref}/tables/{table}",
         summary="A page of a table of a result the run stored by reference",
-        responses=_refusals(401, 404, 422),
+        responses=_refusals(400, 401, 404, 422, 429, 503),
     )
     async def table(request: Request, run_id: str, ref: str, table: str) -> Response:
         """A page of `table`: `columns=a,b`, `where=col:op:value` (repeated; op one of eq ne gt
@@ -862,6 +919,26 @@ def _router(surface: _Surface, path: str) -> APIRouter:
             return _problem(exc, request)
 
     return router
+
+
+def _whole_route(router: APIRouter, surface: _Surface) -> None:
+    """``GET {path}/runs/{run_id}/results/{ident}``: the whole of a result (``_Surface.whole``)."""
+
+    @router.get(
+        "/runs/{run_id}/results/{ident}",
+        summary="The whole of a tool call's result whose event carried a cut preview",
+        responses=_refusals(400, 401, 404, 429, 503),
+    )
+    async def result(request: Request, run_id: str, ident: str) -> Response:
+        """The whole result a `TOOL_CALL_RESULT` stands for, by the call its cut preview names
+        (`result`) or the `ref` the run stored it under, a part at a time: `offset` and
+        `limit` in characters (at most 1,000,000). `{id, offset, total, text, next}`: `text`
+        the result's text (JSON for a structured one), `next` the offset of the part after.
+        Only the run's own user."""
+        try:
+            return JSONResponse(await surface.whole(request, run_id, ident))
+        except HTTPException as exc:
+            return _problem(exc, request)
 
 
 def _problem(exc: HTTPException, request: Request) -> JSONResponse:
