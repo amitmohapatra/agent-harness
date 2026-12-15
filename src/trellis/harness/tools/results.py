@@ -421,7 +421,7 @@ def kept() -> bool:
     return (
         bool(query.saved(runtime))
         or bool(runtime.replay.journal.result_refs)
-        or bool(runtime.replay.journal.stored)  # its own, stored by reference as it saved
+        or bool(getattr(runtime.replay.journal, "stored", None))  # its own, stored as it saved
         or getattr(runtime, "files_note", None) is not None
         or bool(getattr(runtime, "past_results", ()))
         or getattr(runtime, "runs_told", False)
