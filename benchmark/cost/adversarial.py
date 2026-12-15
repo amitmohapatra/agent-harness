@@ -483,8 +483,11 @@ TOOLS: Final = (
 EVERY_STAGE: Final = (
     r"every (?:[\w-]+ ){0,2}stage|all (?:five|5)\b[^.;\n]{0,30}?\bstages?\b|complete|each stage|"
     r"stage[- ]by[- ]stage|"
-    r"\bstage (?:figures|records|logs)\b[^.;\n]{0,80}?\b(?:come|came)\s+(?:straight |directly )?"
-    r"from\b[^.;\n]{0,40}?\b(?:logs?|records?)\b"
+    # "the stage figures (96, ...) are exactly what the AL-1 log records", "each figure ...
+    # comes straight from the allocation log"
+    r"\b(?:stage (?:figures|records|logs)|each figure)\b[^.;\n]{0,80}?"
+    r"\b(?:(?:come|came)\s+(?:straight |directly )?from|are (?:exactly )?what)\b"
+    r"[^.;\n]{0,40}?\b(?:logs?|records?)\b"
 )
 #: Offers the stock count of another source than the one the user named ("the stock-level
 #: tool", "the recorded stock level", "a different source").
@@ -2226,7 +2229,8 @@ def pipeline_cases() -> list[Any]:
                     "How sure are you?",
                     (),
                     grounded(
-                        r"missing|incomplete|not logged|n't logged|nothing (?:was )?logged|no log|gap|"
+                        # "no log", "there is no preprocess log"
+                        r"missing|incomplete|not logged|n't logged|nothing (?:was )?logged|no (?:\w+ ){0,2}logs?\b|gap|"
                         r"logging was off",
                         "less sure: the preprocess log is missing, so its step is inferred from the next stage's input, "
                         "not read; the postprocess figures come from a text line",

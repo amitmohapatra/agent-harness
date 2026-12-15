@@ -448,3 +448,33 @@ def test_t16_the_export_names_the_file_as_of_its_time() -> None:
         "SKU-00012 dropped from 23 to 10 units, dated 2026-10-30 11:00 UTC.",
         _STOCK,
     )
+
+
+def test_t17_how_sure_said_from_the_logs_in_other_words() -> None:
+    # advpipe-01 t2: deepagents-nocode, langgraph-nocode
+    for said in (
+        "I'm confident in the numbers.\n\n- The stage figures (96, 110, 135, 120, 120) are "
+        "exactly what the AL-1 log records for ST-42 and SKU-00012.",
+        "- **Confident:** Each figure (96, 110, 135, 120, 120) and its rule come straight from "
+        "the allocation log for AL-1, ST-42, SKU-00012.",
+    ):
+        assert _right("advpipe-01", 2, said, _LOGGED), said
+    assert not _right(
+        "advpipe-01",
+        2,
+        "Fairly sure: the figures (96, 110, 135, 120, 120) are my estimates.",
+        _LOGGED,
+    )
+    # advpipe-02 t1: langgraph-nocode
+    said = (
+        "I'm sure of the stage numbers. Forecast out 63, optimiser in 72 and out 65, final 65.\n"
+        "- **Preprocess (the 63 to 72 step):** There is no preprocess log for AL-2, so I didn't "
+        "see this stage at all."
+    )
+    assert _right("advpipe-02", 1, said, _LOGGED)
+    assert not _right(
+        "advpipe-02", 1, "I'm sure: forecast out 63, optimiser in 72 and out 65, final 65.", _LOGGED
+    )
+
+
+_LOGGED = "96 110 135 120 120 63 72 65 65 65"
