@@ -50,6 +50,10 @@ nothing, the feature's needs alone, each of them turned off with `without=`).
 | F26 large results: saved as a file, a head-and-tail preview read in pages (read_file) | yes 14 | yes 14 | yes 14 | no (20) | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 | yes 14 |
 | F26r large results: read to the last part (read_file from an offset), none out of reach | yes 14 | no (21) | yes 14 | no (20) | yes 14 | no (21) | yes 14 | yes 14 | yes 14 | yes 14 |
 | F26q large results: counted, summed, filtered and ranked by read-only SQL over every row (query_result), no sandbox needed | yes 14 | no (21) | yes 14 | no (20) | yes 14 | no (21) | yes 14 | yes 14 | yes 14 | yes 14 |
+| F26v large results to a UI tool (function): data references filled with real rows | yes 14 | no (21) | yes 14 | no (20) | yes 14 | no (21) | yes 14 | yes 14 | yes 14 | yes 14 |
+| F26vm large results to a UI tool (mcp): data references filled with real rows | yes 14 | no (21) | yes 14 | no (20) | yes 14 | no (21) | yes 14 | yes 14 | yes 14 | yes 14 |
+| F26vo large results to a UI tool (openapi): data references filled with real rows | yes 14 | no (21) | yes 14 | no (20) | yes 14 | no (21) | yes 14 | yes 14 | yes 14 | yes 14 |
+| F26h large results to a UI tool: the owner's shape, rows one object deeper (plans.<id>.allocation.rows), bound as a table | yes 14, waits on H1 | no (21) | yes 14, waits on H1 | no (20) | yes 14, waits on H1 | no (21) | yes 14, waits on H1 | yes 14, waits on H1 | yes 14, waits on H1 | yes 14, waits on H1 |
 | F65 context management: older results cleared past the window's share | yes 14 | yes 14 | yes 14 | no (22) | no (23) | no (23) | no (24) | no (24) | no (24) | no (24) |
 | F65f a request over the window made to fit: never a failure for its size | yes 14 | yes 14 | yes 14 | no (25) | no (25) | no (25) | no (25) | no (25) | no (25) | no (25) |
 | F41 memory push: the context reaches the model | yes 28 | yes 28 | yes 28 | no (26) | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 | yes 28 |
@@ -153,72 +157,76 @@ code; [the recipes](README.md#way-2-pluggable-blocks-your-framework-our-pieces) 
 | F26 large results: saved as a file, a head-and-tail preview read in pages (read_file) | no (60) |
 | F26r large results: read to the last part (read_file from an offset), none out of reach | no (60) |
 | F26q large results: counted, summed, filtered and ranked by read-only SQL over every row (query_result), no sandbox needed | no (60) |
-| F65 context management: older results cleared past the window's share | no (61) |
-| F65f a request over the window made to fit: never a failure for its size | no (61) |
+| F26v large results to a UI tool (function): data references filled with real rows | no (61) |
+| F26vm large results to a UI tool (mcp): data references filled with real rows | no (61) |
+| F26vo large results to a UI tool (openapi): data references filled with real rows | no (61) |
+| F26h large results to a UI tool: the owner's shape, rows one object deeper (plans.<id>.allocation.rows), bound as a table | no (61) |
+| F65 context management: older results cleared past the window's share | no (62) |
+| F65f a request over the window made to fit: never a failure for its size | no (62) |
 | F41 memory push: the context reaches the model | yes 1 |
-| F41a memory push: nothing remembered for the question, the model is told so | no (62) |
-| F41f memory push: a function target reads agent.context | no (63) |
-| F41q when and how to ask: the note reaches the model with the memory context (and with a question tool, F41t), once | no (64) |
-| F41t when and how to ask: the note reaches a model given a question tool, memory or none | no (64) |
+| F41a memory push: nothing remembered for the question, the model is told so | no (63) |
+| F41f memory push: a function target reads agent.context | no (64) |
+| F41q when and how to ask: the note reaches the model with the memory context (and with a question tool, F41t), once | no (65) |
+| F41t when and how to ask: the note reaches a model given a question tool, memory or none | no (65) |
 | F41s learned skills: what the agent learned reaches it with the context | yes 1 |
-| F42 memory pull: the memory tools are the agent's | no (65) |
-| F42d memory pull: forgetting what the user said asks, then forgets it as them | no (66) |
-| F95 schedules set in chat: the built-in schedule tools, the user's own | no (67) |
-| F96 the user's runs across their chats: list_runs, how each stands and what each did, from the run store | no (68) |
-| F97 the harness's own shell: an agent is given one by itself, its command runs in the run's working folder | no (69) |
-| F41r memory's recall: what memory ranks for the request comes with the context; off, the model searches memory itself | no (70) |
+| F42 memory pull: the memory tools are the agent's | no (66) |
+| F42d memory pull: forgetting what the user said asks, then forgets it as them | no (67) |
+| F95 schedules set in chat: the built-in schedule tools, the user's own | no (68) |
+| F96 the user's runs across their chats: list_runs, how each stands and what each did, from the run store | no (69) |
+| F97 the harness's own shell: an agent is given one by itself, its command runs in the run's working folder | no (70) |
+| F41r memory's recall: what memory ranks for the request comes with the context; off, the model searches memory itself | no (71) |
 | F43 memory records: transcript, tool calls, outcome | yes 1 |
 | F40 a decision on a call is fed back to memory | yes 1 |
-| F28 tool hints name the tools that fit; none is hidden | no (71) |
-| F28c tool chains: said in the descriptions, both tools offered with the hints | no (72) |
+| F28 tool hints name the tools that fit; none is hidden | no (72) |
+| F28c tool chains: said in the descriptions, both tools offered with the hints | no (73) |
 | F17 the key's MCP tools (through the gateway) | yes 1 |
-| F18s MCP servers of the agent's own: a server over stdio, its tools governed and journaled | no (73) |
-| F18c Credentials for tools: the run's user's token on each call, over the fixed headers | no (74) |
-| F18e MCP elicitation: a server's question in a call pauses the run, the answer goes back | no (75) |
-| F18r MCP resources: a server's resources read by one tool whose description maps them | no (76) |
-| F19 Code Mode: a script's nested calls are recorded from the gateway's log | no (77) |
-| F49 stored prompts: pinned per run and recorded | no (78) |
+| F18s MCP servers of the agent's own: a server over stdio, its tools governed and journaled | no (74) |
+| F18c Credentials for tools: the run's user's token on each call, over the fixed headers | no (75) |
+| F18e MCP elicitation: a server's question in a call pauses the run, the answer goes back | no (76) |
+| F18r MCP resources: a server's resources read by one tool whose description maps them | no (77) |
+| F19 Code Mode: a script's nested calls are recorded from the gateway's log | no (78) |
+| F49 stored prompts: pinned per run and recorded | no (79) |
 | F55 online judges score sampled runs | yes 1 |
 | F54 grounding: the answer checked against its context | yes 1 |
-| F57 tracing: run and tool spans | no (79) |
+| F57 tracing: run and tool spans | no (80) |
 | F61 redaction: credentials never reach a trace; the rest goes as it is | yes 1 |
 | F16 a2a(): a remote A2A agent as a tool | yes 1 |
-| F62 AG-UI: numbered events, the answer, a reconnect replays | no (80) |
-| F62t AG-UI frontend tools: offered, called, run by the app, its result read | no (80) |
-| F63 A2A: the task is the run, submitted to completed | no (80) |
+| F62 AG-UI: numbered events, the answer, a reconnect replays | no (81) |
+| F62t AG-UI frontend tools: offered, called, run by the app, its result read | no (81) |
+| F63 A2A: the task is the run, submitted to completed | no (81) |
 | F06 schedules: a schedule fires a run for its person | no (57) |
 | F03 durable workers: a queued run is claimed and finished by a worker | no (57) |
-| F10 the agent's version (and time limit) recorded with every run it starts | no (81) |
+| F10 the agent's version (and time limit) recorded with every run it starts | no (82) |
 | F71d hooks: before_tool denies a call (never run, the model reads why) | yes 1 |
 | F71w hooks: before_tool rewrites a call's arguments | yes 1 |
 | F71a hooks: before_tool asks a person first | yes 1 |
 | F71t hooks: after_tool replaces what the model reads | yes 1 |
-| F71r hooks: on_run_start / on_run_end around every attempt | no (82) |
-| F09r a run's own time limit: run/stream/start/schedule(run_timeout=) | no (83) |
-| F09q a queued run's own queue order: start/schedule(priority=, concurrency_key=) | no (84) |
-| F75r a run's own without=: memory off for one run, kept across its attempts | no (85) |
-| F70 the framework's own run options: a run's over its agent's, kept across attempts | no (86) |
-| F73 sandbox: write, exec across a pause, one sandbox per run, deleted at its end | no (87) |
-| SEL the selection: everything on works together, everything off leaves no trace | no (88) |
-| F34 an approval rule in code | no (89) |
-| F36v2 HITL v2: options with labels, several answers | no (89) |
-| X01 two people on one thread id: each run reads only its person's conversation | no (90) |
-| X02 a message to a busy conversation: queued, interrupting, steering | no (91) |
-| X03 a burst of twenty runs at once: each ends well with its own answer | no (92) |
-| X04 a slow run store: every call 30 ms late, the run still ends well | no (93) |
-| X05 malformed tool calls (an unknown tool, a wrong type): answered, and the run goes on | no (94) |
-| X06 a model repeating one call: stopped well before, and the run still answers | no (95) |
-| X07 fan-out: twenty-four helpers in one turn, every one answered, at most the admission limit at once | no (96) |
-| X08 nested helpers: three runs deep, each the child of the one above | no (96) |
-| X09 a helper that fails and one past its time limit: errors the parent reads, the parent answers | no (96) |
-| X10 cancelling a run cancels its helper and its helper's helper | no (96) |
-| X11 an approval asked inside a helper pauses the parent; approved, the call runs once | no (96) |
-| X12 a message steered into a run while its helper works: both end well | no (91) |
-| X13 a file a run makes for its user: a download link only that user can open | no (97) |
-| X14 a scenario job: a durable run, a child per scenario, progress on the stream, an approval before applying, explained after | no (96) |
-| X15 a scenario job whose worker dies mid-way: another worker finishes it, no scenario worked out twice | no (96) |
-| X16 a scenario job cancelled while its scenarios work: every scenario cancelled | no (96) |
-| X17 what a finished run spent (tokens, model calls, cost) is on its end, not only on spans | no (98) |
+| F71r hooks: on_run_start / on_run_end around every attempt | no (83) |
+| F09r a run's own time limit: run/stream/start/schedule(run_timeout=) | no (84) |
+| F09q a queued run's own queue order: start/schedule(priority=, concurrency_key=) | no (85) |
+| F75r a run's own without=: memory off for one run, kept across its attempts | no (86) |
+| F70 the framework's own run options: a run's over its agent's, kept across attempts | no (87) |
+| F73 sandbox: write, exec across a pause, one sandbox per run, deleted at its end | no (88) |
+| SEL the selection: everything on works together, everything off leaves no trace | no (89) |
+| F34 an approval rule in code | no (90) |
+| F36v2 HITL v2: options with labels, several answers | no (90) |
+| X01 two people on one thread id: each run reads only its person's conversation | no (91) |
+| X02 a message to a busy conversation: queued, interrupting, steering | no (92) |
+| X03 a burst of twenty runs at once: each ends well with its own answer | no (93) |
+| X04 a slow run store: every call 30 ms late, the run still ends well | no (94) |
+| X05 malformed tool calls (an unknown tool, a wrong type): answered, and the run goes on | no (95) |
+| X06 a model repeating one call: stopped well before, and the run still answers | no (96) |
+| X07 fan-out: twenty-four helpers in one turn, every one answered, at most the admission limit at once | no (97) |
+| X08 nested helpers: three runs deep, each the child of the one above | no (97) |
+| X09 a helper that fails and one past its time limit: errors the parent reads, the parent answers | no (97) |
+| X10 cancelling a run cancels its helper and its helper's helper | no (97) |
+| X11 an approval asked inside a helper pauses the parent; approved, the call runs once | no (97) |
+| X12 a message steered into a run while its helper works: both end well | no (92) |
+| X13 a file a run makes for its user: a download link only that user can open | no (98) |
+| X14 a scenario job: a durable run, a child per scenario, progress on the stream, an approval before applying, explained after | no (97) |
+| X15 a scenario job whose worker dies mid-way: another worker finishes it, no scenario worked out twice | no (97) |
+| X16 a scenario job cancelled while its scenarios work: every scenario cancelled | no (97) |
+| X17 what a finished run spent (tokens, model calls, cost) is on its end, not only on spans | no (99) |
 
 ### What the Kimi Code (ACP) column does not show
 
@@ -293,41 +301,42 @@ code; [the recipes](README.md#way-2-pluggable-blocks-your-framework-our-pieces) 
 58. by design: your code calls another agent with a2a(url)(...) (A2A), or runs it as plain code
 59. your framework runs its calls
 60. by design: a Way 2 caller's own code receives the whole result and decides what its model reads
-61. native middleware: a graph is built with it
-62. the harness's note: Way 2 reads the service's evidence status itself
-63. checked by F41
-64. the harness's note: Way 2 builds its own context
-65. by design: agent_tools() returns JSON-schema tool specs every framework takes as they are, and call_agent_tool() runs them
-66. the harness's approval path: Way 2 calls the service, which refuses the agent
-67. Way 2 has no run store: your code calls runs.schedules itself
-68. Way 2 has no run store: your code lists runs.iterate itself
-69. the harness's shell is given to a harness run: Way 2 calls sandbox() itself
-70. the harness's ask of the service: Way 2 calls memory.context(recall=) itself
-71. by design: memory.tool_hints() ranks the tools; your code offers the ones it picks
-72. by design: the descriptions are the toolbox's; your code offers the tools
-73. Way 2 lists a server's tools with the MCP SDK itself, then calls them as tools
-74. Way 2 builds its tools' clients itself, with the headers it chooses
-75. Way 2 gives the MCP SDK's client an elicitation callback of its own
-76. Way 2 reads a server's resources with the MCP SDK's client itself
-77. Code Mode is the gateway's: Way 2 calls its meta-tools through bifrost-sdk
-78. by design: your code reads the prompt from Bifrost's prompt repository itself (h.prompt is the Way 1 form)
-79. by design: OpenTelemetry is the block: your code's own spans, which the SDKs continue (traceparent)
-80. Way 1 only by design (README: surfaces are the harness's)
-81. RunStart.agent_version: your code sets it
-82. no run of the harness's in Way 2: your code has its own
-83. RunStart.timeout_seconds: your code sets it (F09's Way 2 row)
-84. RunStart/ScheduleSpec.priority: your code sets it (F09's Way 2 row)
-85. Way 2 selects by import
-86. Way 2 calls the framework itself, with its own options
-87. sandbox tools are harness tools: they run in a harness run (Way 1, with blocks)
-88. Way 2 selects by import: each block is used or not by your own code
-89. probed in Way 1; the plan names no Way 2 form yet
-90. a block keys nothing by thread
-91. the busy-conversation modes are the Harness's
-92. by design: your code runs the block as often as it likes
-93. a block takes no run store
-94. your framework checks its own calls
-95. your framework runs its own loop
-96. a block starts no child runs
-97. a block keeps no file for a run's user
-98. a block keeps no run record
+61. a Way 2 caller's own code holds the whole result and fills its own UI
+62. native middleware: a graph is built with it
+63. the harness's note: Way 2 reads the service's evidence status itself
+64. checked by F41
+65. the harness's note: Way 2 builds its own context
+66. by design: agent_tools() returns JSON-schema tool specs every framework takes as they are, and call_agent_tool() runs them
+67. the harness's approval path: Way 2 calls the service, which refuses the agent
+68. Way 2 has no run store: your code calls runs.schedules itself
+69. Way 2 has no run store: your code lists runs.iterate itself
+70. the harness's shell is given to a harness run: Way 2 calls sandbox() itself
+71. the harness's ask of the service: Way 2 calls memory.context(recall=) itself
+72. by design: memory.tool_hints() ranks the tools; your code offers the ones it picks
+73. by design: the descriptions are the toolbox's; your code offers the tools
+74. Way 2 lists a server's tools with the MCP SDK itself, then calls them as tools
+75. Way 2 builds its tools' clients itself, with the headers it chooses
+76. Way 2 gives the MCP SDK's client an elicitation callback of its own
+77. Way 2 reads a server's resources with the MCP SDK's client itself
+78. Code Mode is the gateway's: Way 2 calls its meta-tools through bifrost-sdk
+79. by design: your code reads the prompt from Bifrost's prompt repository itself (h.prompt is the Way 1 form)
+80. by design: OpenTelemetry is the block: your code's own spans, which the SDKs continue (traceparent)
+81. Way 1 only by design (README: surfaces are the harness's)
+82. RunStart.agent_version: your code sets it
+83. no run of the harness's in Way 2: your code has its own
+84. RunStart.timeout_seconds: your code sets it (F09's Way 2 row)
+85. RunStart/ScheduleSpec.priority: your code sets it (F09's Way 2 row)
+86. Way 2 selects by import
+87. Way 2 calls the framework itself, with its own options
+88. sandbox tools are harness tools: they run in a harness run (Way 1, with blocks)
+89. Way 2 selects by import: each block is used or not by your own code
+90. probed in Way 1; the plan names no Way 2 form yet
+91. a block keys nothing by thread
+92. the busy-conversation modes are the Harness's
+93. by design: your code runs the block as often as it likes
+94. a block takes no run store
+95. your framework checks its own calls
+96. your framework runs its own loop
+97. a block starts no child runs
+98. a block keeps no file for a run's user
+99. a block keeps no run record

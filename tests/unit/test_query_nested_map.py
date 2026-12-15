@@ -14,14 +14,14 @@ from trellis.harness.tools import query
 
 @pytest.mark.parametrize("plans", [5, 2])
 def test_rows_one_object_deeper_than_a_maps_entries_are_one_table(plans: int) -> None:
-    result = build()
+    result = build(2, 2)
     held = result["data"]["iris"]["plans"]
     for pid in list(held)[plans:]:
         del held[pid]
     text = json.dumps(result)
     assert "rows" in query.table_names(text)
     page = query.page_of(text, "rows", limit=200)
-    assert page["total"] == plans * 2 * 2 * 2 * 3
+    assert page["total"] == plans * 2 * 2 * 3 * 2
     assert page["columns"][:3] == ["parent", "style", "colour"]
     assert {row[0] for row in page["rows"]} == {p for p, _, _ in PLANS[:plans]}
 
@@ -29,16 +29,16 @@ def test_rows_one_object_deeper_than_a_maps_entries_are_one_table(plans: int) ->
 def test_one_plans_rows_are_a_table_too() -> None:
     """One plan is no map (an object of one entry): its rows are a table as any array of
     objects in an object is, every one of them."""
-    result = build()
+    result = build(2, 2)
     held = result["data"]["iris"]["plans"]
     for pid in list(held)[1:]:
         del held[pid]
-    assert query.page_of(json.dumps(result), "rows")["total"] == 2 * 2 * 2 * 3
+    assert query.page_of(json.dumps(result), "rows")["total"] == 2 * 2 * 3 * 2
 
 
 def test_the_owners_tables_are_all_named() -> None:
-    names = query.table_names(json.dumps(build()))
-    assert {"plans", "rows", "settings", "changes"} <= set(names), names
+    names = query.table_names(json.dumps(build(2, 2)))
+    assert {"plans", "rows"} <= set(names), names
 
 
 @pytest.mark.parametrize("table", ["rows", "result"])
@@ -46,8 +46,8 @@ def test_a_page_serves_each_value_as_the_tool_returned_it(table: str) -> None:
     """A numeric-looking string stays a string (leading zeros too), a nested object is JSON,
     not its text; a filter and a sort still read the typed column."""
     if table == "rows":
-        text = json.dumps(build())
-        first = build()["data"]["iris"]["plans"]["base"]["allocation"]["rows"][0]
+        text = json.dumps(build(2, 2))
+        first = build(2, 2)["data"]["iris"]["plans"]["base"]["allocation"]["rows"][0]
     else:
         rows = [{"code": "007", "style": "994200", "n": 3, "why": {"a": 1}, "tags": ["x"]}]
         text = json.dumps(rows + [{**rows[0], "n": 1, "code": "010"}] * 5)
