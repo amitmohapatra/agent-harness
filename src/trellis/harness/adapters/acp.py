@@ -1764,7 +1764,7 @@ class _Records:
         most = min(results.MAX_CHARS, getattr(self.profile, "results", None) or results.MAX_CHARS)
         text = text_of(output)
         if not failed and call.name.startswith("mcp__") and not results.fits(text, most):
-            results.keep(text, tool=call.name, call=(call.name, call.args))
+            results.of_call(results.keep(text, tool=call.name), (call.name, call.args))
         outcome = ToolOutcome(
             tool=call.name,
             status=ToolStatus.ERROR if failed else ToolStatus.OK,
