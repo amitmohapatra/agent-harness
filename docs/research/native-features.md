@@ -1081,7 +1081,6 @@ NOT COVERED (tools):
 | `agent:chats_said` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
 | `agent:checkpoints` | test | tests/integration/test_agent_rewind.py |
 | `agent:conversation_budget` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
-| `agent:declared` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
 | `agent:earlier_stale` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
 | `agent:evals` | matrix | F54, F55 |
 | `agent:events` | matrix | F60 |
@@ -1101,6 +1100,7 @@ NOT COVERED (tools):
 | `agent:recorded_outcome` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
 | `agent:recorded_run` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
 | `agent:remembered` | memory | memory's: off here |
+| `agent:remote` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
 | `agent:replays_itself` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
 | `agent:resent_records` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
 | `agent:resume` | case | hitl-approve, hitl-reject, hitl-edit, hitl-ask |
