@@ -985,3 +985,21 @@ async def test_a_claude_call_whose_arguments_do_not_fit_is_not_made_where_it_is_
     paused[0] = object()  # the paused call, made again
     await claude._unfit(runtime, "count", {"n": "x"}, "c2")  # type: ignore[arg-type]
     assert made == [{"n": "x"}]
+
+
+async def test_a_claude_call_that_is_a_data_reference_whole_is_said_refused_and_not_made(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Arguments that are one data reference and nothing else are no reference the harness
+    could fill (it stands for a value inside): Claude's refusal of them is said, nothing run."""
+    from types import SimpleNamespace
+
+    from trellis.harness.adapters import claude
+    from trellis.harness.tools import bound
+
+    monkeypatch.setattr(claude.bridge, "call", lambda *a, **k: pytest.fail("made"))
+    said: list[Any] = []
+    events = SimpleNamespace(warning=lambda code, message: said.append(code))
+    runtime = SimpleNamespace(toolbox={"count": object()}, events=events)
+    await claude._unfit(runtime, "count", {bound.ROWS_KEY: {}}, "c1")  # type: ignore[arg-type]
+    assert said == [claude.REFERENCE_REFUSED]

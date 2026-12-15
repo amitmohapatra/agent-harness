@@ -2327,11 +2327,6 @@ def _pointed(key: str) -> str:
     return "/" + key.replace("~", "~0").replace("/", "~1")
 
 
-def _pointer(key: str) -> str:
-    """The JSON pointer to ``key`` of an object, as a SQL string."""
-    return _quoted(_pointed(key))
-
-
 #: The most characters of a JSON result read whole (``json.loads``) to find its tables and
 #: read their rows: what a query loads (:data:`LOAD_CHARS`). Read whole, 33 MiB of rows load in
 #: 2.2 s (main read them in 2.0 to 2.9 s), streamed in 3.4 s, both in about 450 MB. A longer
