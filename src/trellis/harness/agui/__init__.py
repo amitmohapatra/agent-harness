@@ -596,8 +596,10 @@ class _Surface:
         async for _, event in buffer.read(-1):
             if event.name in (DECISION, NOTICE):
                 risk = event.value.get("side_effects", risk)
-            if risk is not None and (risk == "read" or not buffer.finished):
-                return None if risk == "read" else run_id  # a read; else no read, running
+            if risk == "read":
+                return None
+            if risk and not buffer.finished:  # decided no read, running
+                return run_id
         ended = buffer.events[-1][1].outcome  # its last attempt's end: a pause, or its end
         return run_id if getattr(ended, "type", None) is OutcomeType.INTERRUPT else None
 

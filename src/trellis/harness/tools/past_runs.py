@@ -34,7 +34,7 @@ from trellis.harness.identity import run_user
 from trellis.harness.journal import OBSERVED, RAN
 from trellis.harness.redaction import DEFAULT as REDACTOR
 from trellis.harness.runtime import Runtime, current
-from trellis.harness.tools import results, stored
+from trellis.harness.tools import query, results, stored
 
 #: Where the model reads an earlier run's.
 PREFIX: Final = "/runs"
@@ -68,6 +68,13 @@ DROPPED: Final = (
 )
 #: The most tools a run's record names as offered to it.
 OFFERED: Final = 200
+#: The most large results of a chat's earlier turns a later turn is told of (:func:`earlier`),
+#: the newest; the rest counted.
+EARLIER_NOTED: Final = 10
+EARLIER_HEAD: Final = (
+    "Large results this chat's earlier turns kept, newest first (a data reference names one by "
+    "the last part of its path):"
+)
 #: The harness's readers, offered beside a run's own tools (``results.READERS``).
 _READERS: Final = frozenset(r[0] for r in results.READERS)
 #: What :func:`kind_of` reads of a tool of the run's toolbox: with the names, a tool set's key
@@ -164,6 +171,31 @@ def told(runtime: Runtime, said: str | None) -> None:
     after the files it is told of (``tools.stored.told``)."""
     if said is not None:
         runtime.context = "\n\n".join(p for p in (runtime.pushed_context, said) if p)
+
+
+def earlier(runtime: Runtime) -> str | None:
+    """What a turn is told of the large results its chat's earlier turns kept (handed on by
+    reference, held in this process, saved in its graph's state): a line each — its path, the
+    tool that returned it, when — the newest :data:`EARLIER_NOTED`; ``None`` for none. Said
+    where the turns are replayed without their calls: not where the framework holds them
+    (``Agent.keeps_turns``), nor where memory replays them."""
+    journal = runtime.replay.journal
+    known: dict[str, None] = dict.fromkeys([*journal.result_refs, *runtime.earlier_results])
+    paths = [p for p in reversed(known) if p not in journal.results]
+    if not paths or runtime.run_memory is not None or runtime.agent.keeps_turns(runtime):
+        return None
+    lines = [EARLIER_HEAD, *(_earlier_line(runtime, p) for p in paths[:EARLIER_NOTED])]
+    if len(paths) > EARLIER_NOTED:
+        lines.append(f"- and {len(paths) - EARLIER_NOTED} more")
+    return "\n".join(lines)
+
+
+def _earlier_line(runtime: Runtime, path: str) -> str:
+    """One kept result of an earlier turn: its path, its tool, when it was fetched."""
+    ref = runtime.replay.journal.result_refs.get(path)
+    at = getattr(ref, "fetched_at", None) or runtime.kept_at.get(path)
+    tool = query.returned_by(runtime, path) or "a tool"
+    return f"- {path}: {tool}'s result, fetched {stored.when(at)}"  # unknown: said so
 
 
 def readable(runtime: Runtime) -> bool:

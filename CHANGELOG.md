@@ -26,7 +26,9 @@ and sends an event on what the call put on the screen to `POST {path}/runs/{run_
 {call_id}/actions/{tool}`, for the run's own user: one call of the agent's tool by a turn of the
 run's conversation, through the bridge as every call (an approval pauses that turn). Its data
 references may name the rendering run's results after it ended or while it waits on the user.
-A run with no such call is as before ([tools.md](docs/tools.md#rows-of-a-stored-result-in-a-ui-tools-call)).
+A later turn is told the large results its chat's earlier turns kept (path, tool, when; the newest 10),
+so it can name one without calling the tool again. A run with no such call is as before
+([tools.md](docs/tools.md#rows-of-a-stored-result-in-a-ui-tools-call)).
 
 ### Fixed: a large structured tool result's preview is valid JSON
 

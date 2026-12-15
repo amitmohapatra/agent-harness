@@ -652,7 +652,11 @@ result's rows; it puts them in such a tool's call by reference:
   rendering run's results, after it ended or while it waits on the user.
 
 A ref is the name a large result is kept under: the last part of the path its stub names
-(`/large_tool_results/<ref>`). The service can read a result's tables itself:
+(`/large_tool_results/<ref>`). A later turn of the chat is told the large results its earlier
+turns kept, a line each (its path, the tool that returned it, when), the newest 10 and how many
+more (`past_runs.earlier`), so its model can name one without calling the tool again — where
+the harness replays those turns itself; a framework that holds them (its session continued, its
+own thread) or memory's replay has their stubs already. Nothing is said where nothing was kept. The service can read a result's tables itself:
 `GET {path}/runs/{run_id}/results/{ref}/tables` ([surfaces.md](surfaces.md)).
 
 | Engine | A data reference in arguments |

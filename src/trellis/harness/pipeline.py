@@ -1317,6 +1317,7 @@ async def _worked(
         )
         stored.told(runtime, files)
         past_runs.told(runtime, fired)
+        past_runs.told(runtime, past_runs.earlier(runtime))  # once push said who keeps turns
         # a CLI's own tools (a read that asks nobody) find them in its folder from the start
         await query.files_on_disk(runtime)
     else:
