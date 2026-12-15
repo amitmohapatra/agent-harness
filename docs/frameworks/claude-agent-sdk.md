@@ -59,14 +59,16 @@ memory on, the memory tools — reach Claude as one more in-process MCP server n
 path or its JSON text); the harness's permission callback lets them through: the bridge is
 their check. Claude Code defers every MCP server's tools behind its own tool search
 (`ToolSearch`: the model is told each tool's name and loads the ones it needs) unless the
-server's config, or the tool's own `_meta`, says `anthropic/alwaysLoad`. Every tool on the
-harness's server in a run — the app's (its front end's own controls, such as a date picker),
-those your agent's builder declared, and the harness's own (`list_runs`, the schedule tools,
-`read_file`, `query_result`, memory's) — is listed with `_meta` `anthropic/alwaysLoad` (seen
-with the bundled CLI, 2.1.325): the model is told them whole, up front, as every other adapter
-offers them. A part the run is `without` is not served, so not listed. The server's config
-says nothing of it, and your own servers in `mcp_servers` and Claude Code's own tools are not
-touched: their loading is Claude Code's. Memory's tool
+server's config, or the tool's own `_meta`, says `anthropic/alwaysLoad`. The tools on the
+harness's server in a run that are the app's (its front end's own controls, such as a date
+picker), those your agent's builder declared, and the harness's own (`list_runs`, the schedule
+tools, `read_file`, `query_result`, memory's) are listed with `_meta` `anthropic/alwaysLoad`
+(seen with the bundled CLI, 2.1.325): the model is told them whole, up front, as every other
+adapter offers them. The gateway's MCP tools on it (the virtual key's, which may be 40 and
+more) are not: Claude Code's search takes them as it takes your own servers'. A part the run
+is `without` is not served, so not listed. The server's config says nothing of it, and your
+own servers in `mcp_servers` and Claude Code's own tools are not touched: their loading is
+Claude Code's. Memory's tool
 hints disallow none: the query's `disallowed_tools` are the options' own, then only the
 built-ins no run can serve (those whose work outlives the query, `OUTLIVES_THE_QUERY`:
 `CronCreate`, `CronDelete`, `CronList`, `ScheduleWakeup`, ...; the agents no run holds,

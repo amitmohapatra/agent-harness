@@ -20,8 +20,10 @@ from claude_agent_sdk import (
     PermissionResultDeny,
 )
 
+from tests.conftest import deployment
 from tests.support.arm import arm, with_governance
 from tests.support.catalog import FakeCatalog
+from tests.support.gateway import FakeGateway
 from tests.support.memory import MEMORY_TOOLS, FakeMemoryService, pushed
 from tests.support.today import noted
 from trellis import Deny, Harness, Hooks, Rewrite, Settings, current, tool
@@ -1702,6 +1704,32 @@ async def test_every_tool_the_harness_serves_is_listed_loaded_and_a_teams_server
     servers = json.loads(started["mcp_config"])["mcpServers"]
     assert servers["trellis"] == {"type": "sdk", "name": "trellis"}
     assert servers["erp"] == erp
+
+
+@pytest.mark.parametrize("thread", [None, "t1"])
+async def test_the_gateways_mcp_tools_are_left_to_claude_codes_tool_search(
+    request: pytest.FixtureRequest, tmp_path: Path, thread: str | None
+) -> None:
+    """The virtual key's MCP tools (a deployment's gateway may serve 40 and more) are neither
+    the harness's own nor the app's: on the harness's server they are left to Claude Code's
+    tool search, as a team's own servers' are, while the rest of what it serves is listed
+    loaded — a query's process and a conversation's live one (its relayed server) alike."""
+    remote = [f"g{i}" for i in range(40)]
+    picker = {"name": "pick_date", "description": "Show the person a date picker in the app."}
+    gateway = FakeGateway(tools=remote).gateway()
+    async with Harness(config=deployment(request), gateway=gateway) as h:
+        target = options(tmp_path, [{"text": "done"}])
+        agent = arm(h.wrap(target, id="keyed"), [tool(refund.fn, side_effects="write")])
+        app = Frontend(tools=(picker,))
+        record = await agent._opened("go", user="u1", thread=thread, tenant=None, app=app)
+        assert (await pipeline.attempt(agent, record, "go")).answer == "done"
+    started = started_with(tmp_path)
+    loaded = {"pick_date", "refund", "read_file", "query_result"}
+    if thread is not None:
+        loaded |= {"schedule_task", "list_schedules", "list_runs"}
+    assert set(remote) <= set(started["tools"]), started["tools"]
+    assert loaded <= set(started["always_load"]), started["always_load"]
+    assert sorted(started["always_load"]) == sorted(set(started["tools"]) - set(remote))
 
 
 async def test_a_part_the_run_is_without_is_not_served_so_not_listed_loaded(

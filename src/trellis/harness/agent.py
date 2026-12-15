@@ -1572,6 +1572,11 @@ class Agent:
         and Kimi's ``AskUserQuestion``, which any other run does not offer or declines)."""
         return self.asks_user(runtime) or runtime.asks_natively
 
+    def remote(self, runtime: Runtime) -> list[str]:
+        """The run's MCP tools of the gateway (the virtual key's), as its toolbox last listed
+        them: neither the harness's own tools nor the app's."""
+        return self._toolbox(runtime.tenant).remote()
+
     def asks_user(self, runtime: Runtime) -> bool:
         """Whether the run's model is offered the harness's ``ask_user``: among the run's tools,
         or bound in a graph built with it (``Adapter.binds``: ``h.harness_tools()``) where the

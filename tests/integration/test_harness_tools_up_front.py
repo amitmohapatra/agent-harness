@@ -1,8 +1,10 @@
-"""Every tool the harness serves a run is offered to the model in its first request, on every
-adapter: never left to a framework's tool search or deferral. On Claude Code, whose MCP tools
-are deferred behind its ``ToolSearch`` unless listed ``anthropic/alwaysLoad``, that is each tool
-of the harness's server listed loaded (``convert.loading``); on the others the harness's tools
-are among the tools of the first request. A part the run is ``without`` is not served, so not
+"""Every tool the harness serves a run — its own and the app's, not the gateway's MCP tools (the
+virtual key's, none here: on Claude they are left to Claude Code's tool search, as a team's own
+servers' tools are) — is offered to the model in its first request, on every adapter: never
+left to a framework's tool search or deferral. On Claude Code, whose MCP tools are deferred
+behind its ``ToolSearch`` unless listed ``anthropic/alwaysLoad``, that is each such tool of the
+harness's server listed loaded (``convert.loading``); on the others the harness's tools are
+among the tools of the first request. A part the run is ``without`` is not served, so not
 offered.
 
 Kimi Code is not here: its stand-in (``tests.support.fake_acp_agent``) does not list the tools of

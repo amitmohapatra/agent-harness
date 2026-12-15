@@ -15,7 +15,7 @@ tools and `list_runs`). It is now said only to an agent offered the run's comman
 (`results.coding_tool`); another is told the rest as it was (`schedules.dated(commands=False)`).
 No wording changes.
 
-### Changed: on Claude every tool the harness serves is listed loaded, up front
+### Changed: on Claude the harness's own tools and the app's are listed loaded, up front
 
 Claude Code defers an MCP server's tools behind its `ToolSearch` unless a tool's `_meta` says
 `anthropic/alwaysLoad`; the harness marked only the app's and the agent's builder's tools so,
@@ -23,11 +23,13 @@ and left its own (`list_runs`, the schedule tools, `read_file`, `query_result`) 
 In the r7 run the search returned plan-mode tools and never `list_runs`, which the harness's
 note names (2 failed turns), a schedules turn searched nothing, a `read_file` call failed on a
 schema never loaded, and schedules turns took 4.10 model calls against `react`'s 2.88. Every
-tool the harness's server lists in a run is now listed loaded, as every other adapter offers
-the harness's tools up front (`convert.loading`, one rule: no list of names); a part the run is
-`without` is not served, so not listed. A team's own MCP servers and Claude Code's own tools
-keep their own loading. `Agent.declared` and `Toolbox.own`, which only chose that list, are
-removed. No wording changes.
+tool the harness's server lists in a run but the gateway's MCP tools (the virtual key's,
+`Toolbox.remote`) is now listed loaded, as every other adapter offers the harness's tools up
+front (`convert.loading`, one rule: no list of names); a part the run is `without` is not
+served, so not listed. The gateway's MCP tools, which may be 40 and more, are left to Claude
+Code's search as a team's own MCP servers' tools are, and those servers and Claude Code's own
+tools keep their own loading. `Agent.declared` and `Toolbox.own`, which only chose the old
+list, are removed. No wording changes.
 
 ### Changed: a graph at LangGraph's recursion limit ends `PARTIAL`, not `ERROR`
 

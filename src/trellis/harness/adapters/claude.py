@@ -1760,9 +1760,14 @@ async def _options(
         changes["session_store_flush"] = SESSION_FLUSH
     if run.native_tools is not None:
         servers = configured_servers(options.mcp_servers)
-        # every tool the harness serves the run is listed loaded, as every adapter offers it
-        # up front (``convert.loading``); a team's servers keep their own loading
-        changes["mcp_servers"] = {**servers, convert.SERVER: convert.loading(run.native_tools)}
+        # the harness's own tools and the app's are listed loaded, as every adapter offers them
+        # up front (``convert.loading``); the gateway's MCP tools are left to Claude Code's
+        # tool search, as a team's servers' are
+        remote = runtime.agent.remote(runtime)
+        changes["mcp_servers"] = {
+            **servers,
+            convert.SERVER: convert.loading(run.native_tools, remote),
+        }
     # the network the tool catalog refuses every call of: not offered
     offline = await bridge.offline(runtime, sorted(CLAUDE_NETWORK))
     changes["disallowed_tools"] = _disallowed(runtime, options.disallowed_tools, offline)

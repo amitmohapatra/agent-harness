@@ -119,9 +119,10 @@ Columns: **Claude** (Agent SDK with Claude Code), **Kimi** (Kimi Code over ACP),
   still go to skills; a graph you build keeps its default.
 * **Tool search.** The harness turns on no framework's experimental one. Claude Code defers MCP
   tools behind its `ToolSearch` unless a server or a tool's `_meta` says `alwaysLoad`; the
-  harness's server sets none in its config, and lists every tool it serves the run with
-  `_meta` `anthropic/alwaysLoad` (up front, as every adapter offers the harness's tools; a team's
-  servers and Claude Code's own tools keep their own loading). With memory on, memory's `tool_search` is offered on top (memory work, parked).
+  harness's server sets none in its config, and lists every tool it serves the run but the
+  gateway's MCP tools (the virtual key's) with `_meta` `anthropic/alwaysLoad` (up front, as every
+  adapter offers the harness's tools; the gateway's MCP tools, a team's servers and Claude
+  Code's own tools keep Claude Code's own loading). With memory on, memory's `tool_search` is offered on top (memory work, parked).
   With memory off, `ReAct` and a graph with `middleware()` are offered `FitWindow`'s own
   `tool_search` only on a call whose window holds a tool back (none of the framework's own:
   Deep Agents and `create_agent` have no tool search); a call that fits is sent as the
@@ -193,7 +194,7 @@ Claude Code answers two of these itself, changing the tools it offers — **deci
 `can_use_tool` (the harness's, to answer Claude's own questions and approvals) it offers its
 plan tools (`EnterPlanMode`, `ExitPlanMode`), which a team that gave none does not see alone;
 with `SendMessage` off, its `Agent` tool's text no longer names it. The harness's own tools
-are added to its tools, listed loaded (its MCP server, above).
+are added to its tools, listed loaded (its MCP server, above; the gateway's MCP tools deferred).
 
 Checked by [test_native_claude.py](../../tests/contract/test_native_claude.py): the same
 options alone and wrapped against Claude Code itself (the CLI the SDK bundles), for a team
