@@ -177,8 +177,9 @@ async def test_claude_run_options_the_harness_owns_are_refused(harness: Any) -> 
 #: harness's after them), its MCP servers (governed), its handoffs (to copies of their agents).
 OPENAI_CHANGED_AGENT: Final = {"tools", "mcp_servers", "handoffs"}
 #: RunConfig fields the harness sets: its input filter after the team's; a made-up tool's call
-#: answered as an error the model reads where the team says nothing.
-OPENAI_CHANGED_CONFIG: Final = {"call_model_input_filter"}
+#: answered as an error the model reads where the team says nothing; its model settings, a
+#: streamed reply asked for its usage where the team says nothing of it (H16).
+OPENAI_CHANGED_CONFIG: Final = {"call_model_input_filter", "model_settings"}
 #: ``Runner.run`` arguments the harness gives itself (refused as options): the agent, its input.
 OPENAI_OWN: Final = {"starting_agent", "input"}
 #: ``Runner.run`` arguments the harness adds to: its ``RunHooks`` around the team's.
@@ -282,6 +283,9 @@ async def test_every_openai_option_reaches_the_runner_as_the_team_set_it(
     for field in dataclasses.fields(agents.RunConfig):
         if field.name not in OPENAI_CHANGED_CONFIG:
             assert getattr(config, field.name) == getattr(team, field.name), field.name
+    # the team's model settings, a streamed reply asked for its usage besides (H16)
+    assert config.model_settings.include_usage is True
+    assert dataclasses.replace(config.model_settings, include_usage=None) == team.model_settings
     # the model's retries, as the team set them (``export:ModelRetry*``, ``RetryPolicy``)
     assert config.model_settings.retry == team.model_settings.retry
     assert config.model_settings.retry.max_retries == 2
@@ -455,3 +459,29 @@ async def test_kimis_own_options_reach_its_session(
     servers = {s["name"] for s in seen["sessions"][0]["servers"]}
     assert {"own", "trellis"} <= servers
     assert "plan" in seen["modes"]
+
+
+async def test_openai_usage_the_team_says_is_kept(
+    harness: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run whose ``RunConfig`` says whether a streamed reply carries its usage keeps its word
+    (H16 asks only where nothing says it)."""
+    import agents
+    from agents import ModelSettings, RunConfig
+
+    agent, _ = openai_samples()
+    said = RunConfig(model_settings=ModelSettings(include_usage=False))
+    handed: list[dict[str, Any]] = []
+
+    async def run(starting: Any, given: Any, **kw: Any) -> Any:
+        handed.append(kw)
+        raise Stop
+
+    h = harness()
+    try:
+        wrapped = h.wrap(agent, id="usage", framework_options={"run_config": said})
+        monkeypatch.setattr(agents.Runner, "run", run)
+        await wrapped.run("hi", user="u")
+    finally:
+        await h.aclose()
+    assert handed[0]["run_config"].model_settings.include_usage is False
