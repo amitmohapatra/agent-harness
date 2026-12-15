@@ -4,12 +4,14 @@ composes for an intent over a stored result's outline (``POST /compose``)."""
 
 from __future__ import annotations
 
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import httpx
 
 from trellis.contracts import ErrorCategory, ToolError
-from trellis.harness.views import Outline, View
+
+if TYPE_CHECKING:
+    from trellis.harness.views import Outline, View
 
 #: The most one request to the UI service may take, in seconds.
 TIMEOUT_SECONDS: Final = 10.0

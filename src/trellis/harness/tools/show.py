@@ -17,13 +17,15 @@ UI service is configured or a skill of the agent carries a view template (:func:
 
 from __future__ import annotations
 
+import hashlib
 import json
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from trellis.contracts import ToolError, ToolSpec
-from trellis.harness import shown, views
+from trellis.harness import views
 from trellis.harness.runtime import Runtime, current
-from trellis.harness.tools.base import Tool
+from trellis.harness.tools import shown
+from trellis.harness.tools.base import Tool, arguments_problem
 
 SHOW: Final = "show"
 #: The ``CUSTOM`` event name a view is sent to the front end as.
@@ -81,6 +83,58 @@ async def offered(runtime: Runtime) -> bool:
     return False
 
 
+#: What a binding may say: any other key is refused.
+BINDING_KEYS: Final = frozenset(views.Binding.__annotations__)
+
+
+def checked(view: Any, catalog: list[dict[str, Any]] | None) -> views.View:
+    """``view`` as the UI service or the template made it — every key of each node kept, as
+    it is: the format around the bindings is theirs — with its parts filled in (its id:
+    :func:`_view_id`), each of its
+    components in ``catalog`` and its props fitting the component's ``props_schema``
+    (``None``: no catalog to check against, a skill's own template); :class:`BadView` naming
+    what is not."""
+    if not isinstance(view, dict) or not isinstance(view.get("component"), str):
+        raise views.BadView("a view is an object naming its component")
+    known = {c["name"]: c for c in catalog or ()}
+    component = view["component"]
+    if catalog is not None and component not in known:
+        raise views.BadView(f"no component {component} in the UI service's catalog")
+    props = view.get("props") or {}
+    schema = known.get(component, {}).get("props_schema")
+    problem = arguments_problem(schema, props) if schema else None
+    if problem is not None:
+        raise views.BadView(f"{component} props: {problem}")
+    filled = {
+        "tool_call_id": view.get("tool_call_id"),
+        "props": props,
+        "children": [checked(c, catalog) for c in view.get("children") or ()],
+        "bind": _bindings(view.get("bind") or {}),
+    }
+    shown = cast("views.View", {**view, **filled, "data": {}})
+    shown["view_id"] = str(view.get("view_id") or _view_id(shown))
+    return shown
+
+
+def _bindings(bind: dict[str, Any]) -> dict[str, views.Binding]:
+    """A view's bindings, each an object of :data:`BINDING_KEYS` only."""
+    for prop, binding in bind.items():
+        if not isinstance(binding, dict):
+            raise views.BadView(f"binding {prop}: an object naming its ref and table")
+        unknown = sorted(set(binding) - BINDING_KEYS)
+        if unknown:
+            raise views.BadView(f"binding {prop}: unknown key {', '.join(unknown)}")
+    return dict(bind)
+
+
+def _view_id(view: views.View) -> str:
+    """A view's id when it names none: the same for the same view every time (all it says,
+    its children's ids with it), so a later view of it can name the one it replaces."""
+    made = {k: v for k, v in view.items() if k not in ("view_id", "data")}
+    digest = hashlib.sha256(json.dumps(made, sort_keys=True, default=str).encode()).hexdigest()
+    return f"view_{digest[:16]}"
+
+
 async def _show(args: dict[str, Any]) -> str:
     runtime = current()
     assert runtime is not None  # the bridge runs a tool inside a run
@@ -99,7 +153,7 @@ async def _show(args: dict[str, Any]) -> str:
         catalog = await ui.catalog()
         made = await ui.compose(str(args.get("intent") or ""), outlines)
     try:
-        view = views.checked(made, catalog)
+        view = checked(made, catalog)
     except views.BadView as exc:
         raise ToolError(str(exc)) from exc
     said = [await _filled(runtime, node, sources) for node in _nodes(view)]

@@ -74,7 +74,7 @@ from trellis.contracts import (
     ToolError,
     safe_id,
 )
-from trellis.harness import pipeline, shown
+from trellis.harness import pipeline
 from trellis.harness.agent import Throttled
 from trellis.harness.agui.activity import Activity
 from trellis.harness.agui.events import (
@@ -101,6 +101,7 @@ from trellis.harness.result import Result
 from trellis.harness.runlog import event_log
 from trellis.harness.runtime import answers, run_of
 from trellis.harness.schedules import zone_of
+from trellis.harness.tools import shown
 from trellis.harness.views import BadPage, TablePage
 from trellis.memory.errors import AuthorizationError, NotFoundError
 from trellis.runs import ConflictError
@@ -469,16 +470,21 @@ class _Surface:
         }
         return StreamingResponse(store.chunks(folder, name), media_type=kind, headers=headers)
 
-    async def stored(self, request: Request, run_id: str, ref: str) -> Source:
-        """The result the user's own run stored as ``ref`` (``shown.source``): 404 for anyone
-        else's run, or a ref it did not store."""
-        user = await self.user(request)
-        agent = self.agent
+    async def _own_run(self, request: Request, run_id: str) -> str:
+        """The tenant of the caller's own run ``run_id`` (one it acts for): 404 for anyone
+        else's."""
+        user, agent = await self.user(request), self.agent
         tenant = await agent.harness._tenant()
         record = await agent.harness.runs.get(run_id, tenant=tenant)
         if record is None or record.agent_id != agent.id or run_user(record) != user:
             raise HTTPException(404, f"no run {run_id}")
-        text = await shown.source(agent.harness, tenant, run_id, ref)
+        return tenant
+
+    async def stored(self, request: Request, run_id: str, ref: str) -> Source:
+        """The result the user's own run stored as ``ref`` (``shown.source``): 404 for anyone
+        else's run, or a ref it did not store."""
+        tenant = await self._own_run(request, run_id)
+        text = await shown.source(self.agent.harness, tenant, run_id, ref)
         if text is None:
             raise HTTPException(404, f"no result {ref}")
         return text

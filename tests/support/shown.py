@@ -1,4 +1,4 @@
-"""Stand-ins for the stored-result readers ``trellis.harness.shown`` calls in
+"""Stand-ins for the stored-result readers ``trellis.harness.tools.shown`` calls in
 ``tools/query.py`` (``stored``, ``outline_of``, ``page_of``): in-memory, over tables of dict
 rows, so the screen's side is tested on its own."""
 

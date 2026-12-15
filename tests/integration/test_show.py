@@ -174,6 +174,8 @@ async def test_the_same_view_has_the_same_id(harness: Harness) -> None:
         ({"component": "DataTable", "bind": {"rows": {"ref": "r7", "table": "orders"}}},
          "no stored result r7"),
         ([1], "a view is an object naming its component"),
+        ({"component": "DataTable", "bind": {"rows": "r1"}},
+         "binding rows: an object naming its ref and table"),
     ],
 )  # fmt: skip
 async def test_a_view_that_cannot_be_shown_is_a_tool_error_naming_what(
@@ -285,3 +287,29 @@ def test_a_render_event_reaches_an_a2a_caller_as_data() -> None:
     update = update_for(event)
     assert update is not None
     assert values(update.parts) == [{"event": "CUSTOM", "name": "render", "view": view}]
+
+
+async def test_a_views_own_keys_are_kept_and_a_bindings_unknown_key_refused(
+    harness: Harness,
+) -> None:
+    """What the UI service puts on a view's nodes is its own: sent back as it is. A binding
+    is the harness's: a key it does not know is refused, named."""
+    view = {
+        "component": "Dashboard",
+        "layout": {"columns": 2},
+        "children": [
+            {"component": "DataTable", "slot": "left", "props": {"title": "Orders"},
+             "bind": {"rows": {"ref": "r1", "table": "orders", "limit": 1}}},
+        ],
+    }  # fmt: skip
+    harness.ui = ui_service(LAYOUTS["dashboard"][0], view, [])
+    agent = harness.wrap(ReAct("You report.", PlannedChat([SHOW])), id="reports")
+    (shown,) = rendered(await chat(agent))
+    assert shown["layout"] == {"columns": 2} and shown["children"][0]["slot"] == "left"
+    (again,) = rendered(await chat(agent))
+    assert again["view_id"] == shown["view_id"]
+    loose = {"component": "DataTable",
+             "bind": {"rows": {"ref": "r1", "table": "orders", "colour": "red"}}}  # fmt: skip
+    harness.ui = ui_service(LAYOUTS["dashboard"][0], loose, [])
+    events = await chat(harness.wrap(ReAct("You report.", PlannedChat([SHOW])), id="loose"))
+    assert not rendered(events) and "binding rows: unknown key colour" in result_of(events)
