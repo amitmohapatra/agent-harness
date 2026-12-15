@@ -75,6 +75,7 @@ import weakref
 from collections import ChainMap, OrderedDict
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
+from datetime import UTC, datetime
 from decimal import Decimal
 from functools import cached_property
 from pathlib import Path
@@ -647,6 +648,22 @@ def carried_results(state: Mapping[str, Any]) -> dict[str, str]:
         text = "\n".join(content) if isinstance(content, list) else content
         if str(path).startswith(KEPT_PREFIX) and isinstance(text, str):
             found[str(path)] = text
+    return found
+
+
+def carried_at(state: Mapping[str, Any]) -> dict[str, datetime]:
+    """When a Deep Agents graph saved each large result its state holds (:func:`carried_results`):
+    its file's ``modified_at``, else ``created_at``; one without either is left out."""
+    files = state.get("files") if isinstance(state, Mapping) else None
+    found = {}
+    for path, held in (files or {}).items():
+        said = (
+            held.get("modified_at") or held.get("created_at") if isinstance(held, Mapping) else None
+        )
+        if str(path).startswith(KEPT_PREFIX) and isinstance(said, str):
+            with contextlib.suppress(ValueError):
+                at = datetime.fromisoformat(said)
+                found[str(path)] = at if at.tzinfo is not None else at.replace(tzinfo=UTC)
     return found
 
 

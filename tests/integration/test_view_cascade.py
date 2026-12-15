@@ -251,8 +251,6 @@ NOT_YET: Final = {
     "result of list_regions'",
     "graph": "missing capability: a graph built by hand binds h.harness_tools(), which holds no "
     "show, so the plan's show is no tool of the graph and no view is sent",
-    "deepagents": "fault: after pick_region the view is made again with the FIRST list_stores "
-    "call's stores (R00-…), not the newest (R07-…): a stale level 2, silently",
 }
 FRAMEWORKS: Final = [
     pytest.param(f, marks=pytest.mark.xfail(strict=True, reason=NOT_YET[f])) if f in NOT_YET else f

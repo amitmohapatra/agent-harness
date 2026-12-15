@@ -849,6 +849,8 @@ async def _earlier_results(agent: Agent, runtime: Runtime, *, crashed: bool) -> 
     # what the conversation carries, or the graph's own thread
     held = {**await own_thread_state(agent.target, runtime), **runtime.carried}
     carried = query.carried_results(held)
+    for path, at in query.carried_at(held).items():  # when, so the newest call is known
+        runtime.kept_at.setdefault(path, at)
     runtime.earlier_results = {**carried, **runtime.earlier_results}
 
 

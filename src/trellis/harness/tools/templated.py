@@ -29,6 +29,7 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Final
 
 from trellis.contracts import ToolError
@@ -162,7 +163,16 @@ def calls(runtime: Runtime) -> list[tuple[str, str, str | None, dict[str, Any] |
         else:  # a result its framework kept itself (Deep Agents), else only its table's name
             tool, args = query.graph_call(path) or (named.get(path), None)
         found.append((path, saved[path], tool, args))
-    return found
+    # in the order their calls returned, where known (``Runtime.kept_at``, an earlier turn's
+    # ``ResultRef.fetched_at``): the tables' own order puts an earlier turn's kept results
+    # before the ones its graph saved, whichever came first
+    at = getattr(runtime, "kept_at", None) or {}
+
+    def when(path: str) -> datetime:
+        known = at.get(path) or (refs[path].fetched_at if path in refs else None)
+        return datetime.min.replace(tzinfo=UTC) if known is None else known
+
+    return sorted(found, key=lambda c: when(c[0]))
 
 
 def _calls(runtime: Runtime, tool: str) -> list[tuple[str, str, dict[str, Any] | None]]:

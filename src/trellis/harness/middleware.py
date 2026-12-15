@@ -1392,6 +1392,7 @@ def _graph_saved(
     if calls is not None:  # the run's: its conversation's later turns read them
         for path, call in made.items():
             calls.setdefault(path, call)
+            runtime.kept_at.setdefault(path, snapshots.now())  # type: ignore[union-attr]
     return files, tools, made
 
 
