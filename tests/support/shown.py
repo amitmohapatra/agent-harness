@@ -1,5 +1,5 @@
 """Stand-ins for the stored-result readers ``trellis.harness.tools.shown`` calls in
-``tools/query.py`` (``stored``, ``outline_of``, ``page_of``): in-memory, over tables of dict
+``tools/query.py`` (``stored``, ``outline_of``, ``page_of``, ``table_names``): in-memory, over tables of dict
 rows, so the screen's side is tested on its own."""
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ class Stored:
         monkeypatch.setattr(results, "stored", self.stored)
         monkeypatch.setattr(query, "outline_of", outline_of, raising=False)
         monkeypatch.setattr(query, "page_of", page_of, raising=False)
+        monkeypatch.setattr(query, "table_names", list, raising=False)  # its tables' names
 
     async def stored(self, harness: Any, tenant: str, run_id: str, ref: str) -> Any:
         return self.results.get(ref) if self.run_id in (None, run_id) else None

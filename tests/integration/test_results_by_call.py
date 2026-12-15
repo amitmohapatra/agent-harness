@@ -6,6 +6,7 @@ the run's record finds the reference its step was kept under."""
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Final
 
@@ -13,15 +14,16 @@ import pytest
 
 from tests.support.adapters import BUILDERS
 from tests.support.arm import arm
-from tests.support.models import ScriptedChat
+from tests.support.models import Script, ScriptedChat
 from tests.support.planned import Call
 from trellis import Harness, ReAct, tool
-from trellis.contracts import RunEventType
+from trellis.contracts import RunEventType, RunStatus
 from trellis.harness import trail
 from trellis.harness.automatic import JournalBackend
 from trellis.harness.events import RESULT
 from trellis.harness.journal import content_key
 from trellis.harness.tools import results, shown
+from trellis.harness.tools.bound import ROWS_KEY
 
 #: 3,000 rows as a JSON array: about 190,000 characters, past every engine's keep limit.
 ROWS: Final = [{"sku": f"S{n:05d}", "units": n % 97, "note": "y" * 30} for n in range(3000)]
@@ -136,3 +138,69 @@ async def test_a_result_deep_agents_saved_itself_is_paged_by_its_call(harness: H
     held = await shown.kept(harness, record, event.data[RESULT])
     assert held == WHOLE
     assert shown.page(held, "result", limit=1)["total"] == len(ROWS)
+
+
+# --------------------------------------------------------------------------- names (3b)
+#: 2,000 orders, each with its lines: a table and its child table (``list_orders_lines``).
+ORDERS: Final = [
+    {"id": n, "region": "EU" if n % 2 else "US", "lines": [{"sku": f"S{n}", "qty": n % 7}]}
+    for n in range(2000)
+]
+
+
+@tool(side_effects="read")
+def list_orders() -> str:
+    """Every order with its lines, as JSON."""
+    return json.dumps(ORDERS)
+
+
+@tool(side_effects="read")
+def chart(spec: dict[str, Any]) -> str:
+    """Chart the rows a spec gives."""
+    rows = spec["rows"]
+    return f"charted {len(rows)} rows, first {json.dumps(rows[0], sort_keys=True)}"
+
+
+class Charting(Script):
+    """Calls ``list_orders``, then ``chart`` with a data reference to the table ``table`` of the
+    result its stub names (by the stub's own path: a content name, or a Deep Agents call id)."""
+
+    def __init__(self, table: str) -> None:
+        super().__init__([])
+        self.table = table
+
+    def next(self, body: dict[str, Any]) -> Any:
+        if len(self.requests) == 1:
+            return ("list_orders", {})
+        if len(self.requests) == 2:
+            told = str(body["messages"][-1].get("content"))
+            ref = re.search(r"/large_tool_results/([\w-]+)", told)
+            assert ref is not None, told[:500]
+            reference = {ROWS_KEY: {"ref": ref.group(1), "table": self.table}}
+            return ("chart", {"spec": {"rows": reference}})
+        return "done"
+
+
+@pytest.mark.parametrize(
+    ("table", "first", "deep"),
+    [
+        ("list_orders", {"id": 0, "region": "US"}, False),  # the SQL name the stub gives it
+        ("list_orders_lines", {"sku": "S0", "qty": 0}, False),  # its child table's SQL name
+        ("result", {"id": 0, "region": "US"}, False),  # the outline's name
+        ("lines", {"sku": "S0", "qty": 0}, False),
+        ("list_orders", {"id": 0, "region": "US"}, True),  # saved by Deep Agents itself
+        ("list_orders_lines", {"sku": "S0", "qty": 0}, True),
+    ],
+)
+async def test_a_data_reference_names_a_table_as_the_stub_or_the_outline_does(
+    harness: Harness, table: str, first: dict[str, Any], deep: bool
+) -> None:
+    script = Charting(table)
+    model = ScriptedChat(script=script)
+    target = ReAct(system_prompt="s", model=model, backend=JournalBackend() if deep else None)
+    agent = arm(harness.wrap(target, id="names"), [list_orders, chart])
+    done = await agent.run("chart the orders", user="u")
+    assert done.status is RunStatus.SUCCESS, done.error
+    said = str(script.requests[2]["messages"][-1].get("content"))
+    assert said.startswith("charted 50 rows, first "), said[:300]
+    assert {k: v for k, v in json.loads(said.split("first ", 1)[1]).items() if k in first} == first

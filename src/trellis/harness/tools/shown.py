@@ -45,6 +45,22 @@ def outline(ref: str, text: Source) -> Outline:
     return query.outline_of(ref, text)
 
 
+def names(text: Source) -> list[str]:
+    """Every table of a stored result, by its outline's names (``query.table_names``)."""
+    return query.table_names(text)
+
+
+def table_of(runtime: Any, ref: str, text: Source, table: str) -> str | None:
+    """``table`` of the result the run keeps as ``ref``, as its outline names it: so named, or
+    named by the SQL name the model read in the result's stub (``query.sql_names``); ``None``:
+    no table so named, among all of them."""
+    tables = names(text)
+    if table in tables:
+        return table
+    base = query.tables(runtime).get(f"{results.PREFIX}/{ref}")
+    return None if base is None else query.sql_names(tables, base).get(table)
+
+
 def page(
     text: Source,
     table: str,

@@ -307,6 +307,21 @@ def parts_of(text: Source) -> list[tuple[str | None, list[str]]]:
     return [(None, column_names(rows_of(text)[0]))]
 
 
+def table_names(text: Source) -> list[str]:
+    """Every table a kept result is, by the name its outline and pages give it
+    (:func:`outline_of`) — all of them, not an outline cut to its budget."""
+    held = _held(text)
+    if held:
+        return [t.name for t in held]
+    return [TABLE, *map(str, list(text)[1:])] if isinstance(text, Mapping) else [TABLE]
+
+
+def sql_names(names: Sequence[str], base: str) -> dict[str, str]:
+    """A kept result's tables (``names``: :func:`table_names`) by the SQL names its stub gives
+    them — its own ``base``, each other ``<base>_<name>`` (:func:`also`)."""
+    return {base: names[0], **{part(base, n): n for n in names[1:]}}
+
+
 def part(table: str, name: str) -> str:
     """The table a result's part (an array its JSON holds, a sheet) is: ``<table>_<name>``."""
     return column_names([f"{table}_{name}"])[0]

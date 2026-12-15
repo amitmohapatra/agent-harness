@@ -277,3 +277,14 @@ async def test_a_kept_results_tables_and_pages_are_read_by_the_call_its_event_na
         refused = await http.get(f"{route}/{read}/tables")
         assert refused.status_code == 404 and read in refused.json()["detail"]
     await harness.aclose()
+
+
+async def test_a_page_is_served_of_any_table_not_only_those_the_outline_fits(
+    stored: tuple[httpx.AsyncClient, str],
+) -> None:
+    http, run_id = stored
+    route = f"{PATH}/runs/{run_id}/results/wide/tables"
+    listed = (await http.get(route)).json()["tables"]
+    assert "t299" not in {t["name"] for t in listed}  # past the outline's budget
+    page = await http.get(f"{route}/t299")
+    assert page.status_code == 200 and page.json()["rows"] == [[299]]

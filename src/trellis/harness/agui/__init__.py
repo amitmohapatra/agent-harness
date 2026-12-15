@@ -716,7 +716,7 @@ def _version() -> str:
 
 def _paged(ref: str, text: Source, table: str, asked: QueryParams) -> TablePage:
     """A page of ``table``, as the query string ``asked`` says (:meth:`_Surface.page`)."""
-    if table not in {t["name"] for t in shown.outline(ref, text)["tables"]}:
+    if table not in shown.names(text):  # every table, not the outline cut to its budget
         raise HTTPException(404, f"no table {table} in {ref}")
     return shown.page(
         text,
