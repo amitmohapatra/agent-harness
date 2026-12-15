@@ -34,6 +34,7 @@ UNCHANGED: dict[str, list[str]] = {
     "deepagents": _COUNTED,
     "function": _COUNTED,
     "graph": _COUNTED,
+    "kimi": _COUNTED,
     "langgraph": _COUNTED,
     "middleware": ["call_1_0", "call_2_0", "call_3_0"],
     "openai_agents": ["call_<turn>_1", "call_<turn>_2", "call_<turn>_3"],
