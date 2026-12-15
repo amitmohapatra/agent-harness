@@ -433,7 +433,9 @@ then each table's rows read back one at a time (ijson's Python parser, ten times
 said in the log, where a whole number passes 64 bits). Each table's rows are written to a file
 once (each field a column of JSON, which DuckDB's reader takes out of the row), and a table is
 typed when a query, an outline or a page first reads it, into zstd Parquet; a process keeps the
-rows and the typed tables by the result's content (`query.Typed`), so a result is read once. A query
+rows and the typed tables by the result's content (`query.Typed`), so a result is read once. An outline's or a page's load may take `LOAD_SECONDS` for each
+64 MiB of the result, and spills to its own folder past DuckDB's memory (at most 8 GiB:
+`query.SPILL_BYTES`); a query's never does. A query
 loads only the results whose tables its SQL names (DuckDB's parse of it), and the file asked
 about; one that reads the catalog, names a table no result is, or does not parse loads them
 all, as before. A result that cannot be read fails only the queries that name it, with an

@@ -2387,7 +2387,11 @@ def _loaded(db: Any, ref: str, text: Source, only: str | None = None) -> list[_L
     if what not in (None, MARKUP):
         raise views.BadPage(not_rows(ref, what))
     out = []
-    path = os.path.join(ENGINE.folders[id(db)], "t")
+    folder = ENGINE.folders[id(db)]
+    path = os.path.join(folder, "t")
+    # typing a table of millions of rows keeps them in order past DB_BYTES: spilled to disk
+    db.execute(f"SET temp_directory = {_quoted(folder)}")
+    db.execute(f"SET max_temp_directory_size = '{SPILL_BYTES // 2**20}MiB'")
     with _scoped():
         held = _held(text)
         wanted = None if only is None else {n for n, t in enumerate(table_names(text)) if t == only}
@@ -2399,6 +2403,12 @@ def _loaded(db: Any, ref: str, text: Source, only: str | None = None) -> list[_L
             known = dataclasses.replace(known, table=f"t{n}", file=file)
         out.append(known)
     return out
+
+
+#: The most an outline's or a page's load spills to disk (its database's own folder): a query
+#: never spills (it loads at most :data:`LOAD_CHARS`). Measured: typing 1 GB of flat rows (10
+#: million) in order ran out of :data:`DB_BYTES` without it.
+SPILL_BYTES: Final = 8 * 2**30
 
 
 def _load_seconds(text: Source) -> float:

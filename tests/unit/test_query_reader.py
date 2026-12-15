@@ -9,6 +9,7 @@ import asyncio
 import json
 import re
 import tracemalloc
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -29,15 +30,18 @@ TEXTS = {
             "kpis": {"n": 3, "share": "12.5%"},
             "grid": [["sku", "q"], ["a", 1], ["b", 2]],
             "series": {"w": [1, 2, 3], "v": ["1.5", "2", "x"]},
-            "stores": {"878000": {"city": "Zürich", "lines": [{"q": 1}]}, "9": {"city": "東京"}},
+            "stores": {
+                "878000": {"city": "Zürich", "lines": [{"q": 1}], "geo": {"x": 1}},
+                "9": {"city": "東京", "lines": [], "geo": {"x": 2}},
+            },
             "plan": [
-                {"id": 1, "sizes": [{"s": "S", "st": [{"n": 1}]}, {"s": "M"}]},
-                {"id": 2, "sizes": [3, {"s": "L"}]},
+                {"id": 1, "sizes": [{"s": "S", "st": [{"n": 1}], "o": {"a": [1]}}, {"s": "M"}]},
+                {"id": 2, "sizes": [3, {"s": "L"}], "tags": ["a"], "m": [[1, [2]], [{"x": 1}]]},
             ],
         },
         ensure_ascii=False,
     ),
-    "lines": "\n".join(json.dumps({"id": n, "tags": [{"t": n}]}) for n in range(4)),
+    "lines": "\n".join(json.dumps({"id": n, "tags": [{"t": n}]}) for n in range(4)) + "\n\n",
 }
 
 
@@ -57,9 +61,17 @@ def test_a_streamed_result_is_the_tables_it_is_read_whole(
 ) -> None:
     text = TEXTS[kind]
     whole = every_table(text)
+    streamed(monkeypatch)
+    assert query.json_parts(text)[0].backend is not None  # type: ignore[index]
+    assert every_table(text) == whole
+
+
+def streamed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every result streamed from here, nothing known of one read before."""
     monkeypatch.setattr(query, "STREAM_CHARS", 0)
     monkeypatch.setattr(query, "TYPED", query.Typed())
-    assert every_table(text) == whole
+    monkeypatch.setattr(query, "_SHAPES", query.LRU(16))
+    monkeypatch.setattr(query, "_HELD", query.LRU())
 
 
 def test_a_streamed_results_memory_is_its_shape_not_its_rows(
@@ -69,7 +81,7 @@ def test_a_streamed_results_memory_is_its_shape_not_its_rows(
     its rows' lines take a chunk of it (``jsonread.CHUNK_CHARS``) and a batch of rows
     (``BATCH_LINES``) at a time."""
     text = re.sub(r'"id": \d+', '"id": 7', big(4 * 2**20))  # ijson's C parser reads it
-    monkeypatch.setattr(query, "STREAM_CHARS", 0)
+    streamed(monkeypatch)
     monkeypatch.setattr(query, "BATCH_LINES", 50)
     monkeypatch.setattr(jsonread, "CHUNK_CHARS", 2**16)
     tracemalloc.start()
@@ -87,13 +99,16 @@ def test_whole_numbers_past_64_bits_are_streamed_by_the_exact_parser(
     scanned = jsonread.scanned(text)
     assert scanned is not None and scanned[2] is jsonread.EXACT
     assert jsonread.scanned(json.dumps({"rows": [{"id": 1}]}))[2] is jsonread.FAST  # type: ignore[index]
-    monkeypatch.setattr(query, "STREAM_CHARS", 0)
+    streamed(monkeypatch)
     assert ask(text, "SELECT max(id) m FROM result") == f"m\n{2**70}"
 
 
-@pytest.mark.parametrize("text", ["[1] x", '{"a": [1', "{} {", "﻿[]", "nope"])
+@pytest.mark.parametrize(
+    "text",
+    ["[1] x", '{"a": [1', "{} {", "\ufeff[]", "nope", '"just text"', '{"a": 1}\n{"a": ['],
+)
 def test_what_streams_as_no_json_is_no_table(text: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(query, "STREAM_CHARS", 0)
+    streamed(monkeypatch)
     assert query.json_parts(text) is None
 
 
@@ -103,15 +118,16 @@ def test_a_key_with_a_dot_that_reads_back_otherwise_is_said(
     """ijson's paths join keys with dots: ``a.b`` and ``a`` → ``b`` are one path; rows read
     back that its structure did not count are an error, never a table of mixed rows."""
     text = json.dumps({"a.b": [{"v": 1}], "a": {"b": [{"v": 2}]}})
-    monkeypatch.setattr(query, "STREAM_CHARS", 0)
+    streamed(monkeypatch)
     said = ask(text, "SELECT count(*) FROM result")
     assert (
         said.startswith("Error: the query failed: the saved result") and "a key with a dot" in said
     )
 
 
-def test_text_lines_are_split_as_splitlines_splits_them() -> None:
-    text = "a\r\nb\u2028c\n\nd"
+@pytest.mark.parametrize("end", ["", "\n"])
+def test_text_lines_are_split_as_splitlines_splits_them(end: str) -> None:
+    text = "a\r\nb\u2028c\n\nd" + end
     assert [line for line in jsonread.text_lines(text, size=2) if line] == ["a", "b", "c", "d"]
 
 
@@ -192,3 +208,34 @@ def test_a_cursor_pages_only_the_query_it_came_from() -> None:
 def test_a_larger_results_outline_may_take_longer_in_proportion() -> None:
     assert query._load_seconds("x") == query.LOAD_SECONDS
     assert query._load_seconds("x" * (2 * query.LOAD_CHARS)) == 2 * query.LOAD_SECONDS
+
+
+def test_a_load_past_its_time_stops_while_it_writes_the_rows(tmp_path: Any) -> None:
+    text = json.dumps({"rows": [{"v": n} for n in range(5)]})
+    with pytest.raises(TimeoutError, match="too long"):
+        query.json_lines(str(tmp_path / "t"), text, query.json_parts(text) or [], until=0.0)
+
+
+def test_kept_rows_are_let_go_with_their_text_or_once_typed(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A text's untyped rows (``Untyped``) are removed once each of its tables is typed, or
+    when the text is forgotten; a table typed by two loads at once is kept once; a file is
+    copied where it cannot be linked."""
+    typed = query.Typed(most=1)
+    rows = tmp_path / "rows.json"
+    rows.write_text("[]")
+    untyped = query.Untyped({("a",): (str(rows), 2)})
+    typed.put(b"k", [(None, untyped)])
+    [kept] = typed.get(b"k") or []
+    file = tmp_path / "t.parquet"
+    file.write_bytes(b"pq")
+    typed.typed(b"k", 0, file)
+    typed.typed(b"k", 0, file)  # typed already: the second is let go
+    typed.typed(b"gone", 0, file)  # forgotten meanwhile
+    assert not any(Path(f).exists() for f, _ in kept[1].files.values())  # type: ignore[union-attr]
+    typed.put(b"j", [(None, untyped)])
+    typed.put(b"i", [(None, b"x")])  # past the bound: "k" and "j" go, their files too
+    assert typed.get(b"j") is None and typed.size == 1
+    monkeypatch.setattr(query.os, "link", lambda *a: (_ for _ in ()).throw(OSError("EXDEV")))
+    assert query._link(file, str(tmp_path / "copy")).read_bytes() == b"pq"
