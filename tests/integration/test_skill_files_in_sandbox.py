@@ -494,10 +494,12 @@ def test_the_shells_paths_section_goes_whole_and_its_block_with_it() -> None:
     text = f"Work.\n\n{section}\n\nMore."
     bare = skills_request(SystemMessage(content=text))
     bare = bare.override(tools=[t for t in bare.tools if getattr(t, "name", "") != "execute"])
-    assert _shell_unsaid(bare).system_message.text == "Work.\n\nMore."
+    said = _shell_unsaid(bare).system_message
+    assert said is not None and said.text == "Work.\n\nMore."
     blocks: Any = [{"type": "text", "text": "Work."}, {"type": "text", "text": f"\n\n{section}"}]
     given = bare.override(system_message=SystemMessage(content=blocks))
-    assert _shell_unsaid(given).system_message.content == [blocks[0]]
+    kept = _shell_unsaid(given).system_message
+    assert kept is not None and kept.content == [blocks[0]]
     offered = skills_request(SystemMessage(content=text))
     assert _shell_unsaid(offered) is offered
 

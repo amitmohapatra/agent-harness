@@ -1103,7 +1103,8 @@ async def run_case(  # noqa: PLR0915 - the chat driven turn by turn, as the sche
         chat = Chat(own="AskUserQuestion" if agent.adapter.asks(agent.target) else None)
         replies = list(case.replies)
         started = time.monotonic()
-        with runner.metered(Captured(Spend(None, None)), adapter=adapter) as meter:
+        captured = Captured(Spend(None, None))
+        with runner.metered(captured, adapter=adapter) as meter:
             turns = deque(() if case.fired else case.turns)
             while turns:
                 text = turns.popleft()
@@ -1127,7 +1128,7 @@ async def run_case(  # noqa: PLR0915 - the chat driven turn by turn, as the sche
         chat.asks_open = bool(offered.runs) and offered.runs[-1]  # the last run's: its reply
         problems = case.check(chat)
     if sent is not None:
-        sent += meter.requests or wire
+        sent += captured.requests or wire
     price = prices.price_of(model) if isinstance(model, str) else None  # else a model object
     usd = (
         prices.dollars(price, input_tokens=meter.input_tokens, output_tokens=meter.output_tokens,

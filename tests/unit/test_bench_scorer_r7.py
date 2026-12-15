@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from datetime import UTC, datetime
+from typing import Any
 
 from benchmark.cost import complex as cx
 from benchmark.cost import schedules
@@ -125,7 +127,7 @@ def test_t1_memory_off_budget_answers_that_hold_no_figure_are_read() -> None:
 
 
 def _checks(
-    case_id: str, calls: list[dict[str, object]], tool_said: str, at: int = 0
+    case_id: str, calls: Sequence[dict[str, Any]], tool_said: str, at: int = 0
 ) -> dict[str, bool]:
     turn = {c.id: c for c in cx.cases()}[case_id].turns[at]
     sent = [{"messages": [{"role": "user", "content": turn.text},
