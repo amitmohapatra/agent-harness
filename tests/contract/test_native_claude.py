@@ -334,6 +334,20 @@ def told(body: dict[str, Any], notes: list[str]) -> dict[str, int]:
     return {line: stored[line] for line in lines}
 
 
+#: The tool Claude Code adds to keep deferred loading on (``defer_loading``; never called).
+PLACEHOLDER = "DeferredToolPlaceholder"
+
+
+def unplaced(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The tools of a request but Claude Code's placeholder of deferred loading."""
+    return [t for t in tools if t["name"] != PLACEHOLDER]
+
+
+def placed(tools: list[dict[str, Any]]) -> list[tuple[int, dict[str, Any]]]:
+    """Claude Code's placeholder of deferred loading, with its place counted from the end."""
+    return [(n - len(tools), t) for n, t in enumerate(tools) if t["name"] == PLACEHOLDER]
+
+
 def plain(value: Any, root: Path) -> str:
     """``value`` as JSON with the test's folder and Claude Code's per-folder names of it made
     one, Claude's own date made one (the two runs may straddle midnight), and the cache marks
@@ -427,7 +441,11 @@ async def test_requests_are_claudes_own_with_listed_additions(
         added = [t for t in theirs["tools"] if t["name"].startswith(ours)]
         claudes = [t for t in theirs["tools"] if not t["name"].startswith(ours)]
         assert added, tool_names(theirs)  # the harness's tools, loaded up front
-        assert plain(claudes, tmp_path) == plain(mine["tools"], tmp_path)
+        assert not any(t.get("defer_loading") for t in added), tool_names(theirs)
+        # Claude Code's placeholder of deferred loading is put before the request's last tool:
+        # with the harness's tools after Claude's own by name, its place moves, not it
+        assert plain(unplaced(claudes), tmp_path) == plain(unplaced(mine["tools"]), tmp_path)
+        assert placed(theirs["tools"]) == placed(mine["tools"])
         expected = [b.replace(SYSTEM, f"{SYSTEM}\n\n{DELIVERS_HERE}") for b in system_text(mine)]
         assert plain(system_text(theirs), tmp_path) == plain(expected, tmp_path)
         assert plain(claudes_own(theirs, notes), tmp_path) == plain(claudes_own(mine, []), tmp_path)
