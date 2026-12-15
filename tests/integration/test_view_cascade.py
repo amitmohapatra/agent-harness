@@ -780,3 +780,22 @@ async def test_a_run_resumed_on_another_harness_shows_its_sources_again(
     (shown,) = views(resumed)
     assert shown["content"]["props"]["note"] == "open"
     assert options(shown, 1, "store") == stores_of("R00")
+
+
+async def test_a_column_named_like_an_empty_source_hides_nothing(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """A node's ``when`` is false over an optional source with no rows only when it reads that
+    source as a table: a column or a text of the same name reads the table it names."""
+    template = {
+        **OPTIONAL,
+        "props": {"region": "{{ sql: SELECT 'stores' AS stores FROM regions LIMIT 1 }}"},
+        "children": [{"component": "Card", "props": {},
+                      "when": "SELECT region AS stores FROM regions WHERE 'stores' <> '' LIMIT 1"},
+                     {"component": "Card", "props": {}, "when": "SELECT 1 FROM stores LIMIT 1"}],
+    }  # fmt: skip
+    agent = await built(harness, "react", tmp_path, [Decided()], plan=[PLAN[0], PLAN[3]],
+                        src=skill_source(tmp_path, template))  # fmt: skip
+    (shown,) = views(await Front(served(agent)).run("Pick a store"))
+    assert shown["content"]["props"]["region"] == "stores"
+    assert len(shown["content"]["children"]) == 1  # the one reading regions; stores: no rows

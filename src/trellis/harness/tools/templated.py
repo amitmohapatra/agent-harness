@@ -368,8 +368,13 @@ async def _answer(made: _Filling, sql: str, params: Any = ()) -> list[list[str]]
 
 
 def _over_empty(made: _Filling, sql: str) -> bool:
-    """Whether ``sql`` reads a source with no rows (:attr:`_Filling.empty`)."""
-    return any(re.search(rf"\b{re.escape(n)}\b", sql, re.IGNORECASE) for n in made.empty)
+    """Whether ``sql`` reads a source with no rows (:attr:`_Filling.empty`): a table it reads,
+    as DuckDB parses it — not a column or a text of the same name."""
+    if not made.empty:
+        return False
+    with query.ENGINE.opened() as db:
+        read = {t.lower() for t in query.ENGINE.asked(db, sql)}
+    return bool(read & {n.lower() for n in made.empty})
 
 
 def _ran(found: Any) -> Any:
