@@ -400,3 +400,34 @@ async def test_claudes_own_check_refuses_a_reference_where_the_schema_says_array
         e.data for e in events if e.type is RunEventType.CUSTOM and e.data.get("name") == "warning"
     ]
     assert any("data reference" in str(w.get("message")) for w in warned), warned
+
+
+# --------------------------------------------------------------------------- a template on Deep Agents
+TEMPLATE_VIEW: Final = {
+    "view_id": "board",
+    "sources": {"o": {"tool": "list_orders"}},
+    "component": "page",
+    "props": {"title": "{{ sql: SELECT count(*) FROM o }} orders"},
+    "bind": {"rows": {"ref": "o", "table": "result", "limit": 3}},
+}
+
+
+@pytest.mark.parametrize("framework", ["react_deep", "deepagents", "react"])
+async def test_a_template_finds_a_result_its_framework_kept_itself(
+    harness: Harness, framework: str, tmp_path: Path
+) -> None:
+    """H15: a skill's template names a tool's result; on Deep Agents engines the graph saved it
+    itself (in its state, ``/large_tool_results/<call id>``), and the template finds it by the
+    call in the graph's messages, as it finds one the harness kept."""
+    from tests.integration.test_show_skill import SHOW, chat, rendered, skill_folder
+
+    src = skill_folder(tmp_path, TEMPLATE_VIEW)
+    builder = {"react_deep": "react-deep"}.get(framework, framework)
+    from tests.support.adapters import ARMS
+
+    plan: list[Call] = [("list_orders", {}), SHOW]
+    target, own = await ARMS[builder](harness, [list_orders], tmp_path, plan, skills=src)
+    events = await chat(arm(harness.wrap(target, id=f"tpl-{framework}"), own))
+    (view,) = rendered(events)
+    assert view["props"]["title"] == f"{len(ORDERS)} orders"
+    assert view["data"]["rows"]["total"] == len(ORDERS)

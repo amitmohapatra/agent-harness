@@ -612,15 +612,34 @@ _GRAPH: ContextVar[tuple[Mapping[str, str], Mapping[str, str]]] = ContextVar(
 )
 
 
+#: The call that returned each result a Deep Agents graph saved, by its path: its tool and
+#: arguments (:func:`graph_results`, :func:`graph_call`).
+_GRAPH_CALLS: ContextVar[Mapping[str, tuple[str, dict[str, Any]]] | None] = ContextVar(
+    "graph_calls", default=None
+)
+
+
 @contextlib.contextmanager
-def graph_results(files: Mapping[str, str], tools: Mapping[str, str]) -> Iterator[None]:
-    """While it lasts, the graph's saved results ``files`` (by path; ``tools``: the tool that
-    returned each) are results of the run's (:func:`saved`), each a table named by its tool."""
-    token = _GRAPH.set((files, tools))
+def graph_results(
+    files: Mapping[str, str],
+    tools: Mapping[str, str],
+    calls: Mapping[str, tuple[str, dict[str, Any]]] | None = None,
+) -> Iterator[None]:
+    """While it lasts, the graph's saved results ``files`` (by path; ``tools``: the table each
+    is named as) are results of the run's (:func:`saved`), each a table named by its tool;
+    ``calls``: the call that returned each (:func:`graph_call`)."""
+    token, made = _GRAPH.set((files, tools)), _GRAPH_CALLS.set(calls or {})
     try:
         yield
     finally:
+        _GRAPH_CALLS.reset(made)
         _GRAPH.reset(token)
+
+
+def graph_call(path: str) -> tuple[str, dict[str, Any]] | None:
+    """The call — its tool and arguments — that returned the result a Deep Agents graph saved
+    at ``path``, as its messages hold it; ``None`` for none such."""
+    return (_GRAPH_CALLS.get() or {}).get(path)
 
 
 def saved(runtime: Any) -> Mapping[str, str]:

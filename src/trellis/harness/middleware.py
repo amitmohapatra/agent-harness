@@ -1245,7 +1245,7 @@ async def _kept_read(runtime: Runtime, request: ToolCallRequest) -> ToolMessage 
             if cleared is not None:
                 return results.read(given, text=cleared)
             return await results.aread(given)
-        with query.graph_results(*_graph_results(request.state, runtime)):
+        with query.graph_results(*_graph_saved(request.state, runtime)):
             # a file Deep Agents saved in the state, else a result still in its messages —
             # either as the table the run already keeps of it (:func:`_kept_copy`)
             saved = None if kept else _state_file(request.state, path, runtime)
@@ -1363,9 +1363,38 @@ def _graph_results(
     """The results Deep Agents saved in the graph's state (``/large_tool_results/<call id>``),
     by path, and the tool whose call returned each (named in the state's messages) — less the
     copies of results ``runtime``'s run keeps itself (:func:`_kept_copy`): tables already."""
+    files, tools, _ = _graph_saved(state, runtime)
+    return files, tools
+
+
+def _graph_saved(
+    state: Any, runtime: Runtime | None = None
+) -> tuple[dict[str, str], dict[str, str], dict[str, tuple[str, dict[str, Any]]]]:
+    """:func:`_graph_results`, and the call that returned each — its tool and arguments, as
+    the state's messages hold it (``query.graph_call``)."""
     held: Mapping[str, Any] = state if isinstance(state, Mapping) else {}
     prefix = results.PREFIX + "/"
-    files = {
+    files = _saved_files(held, prefix, runtime)
+    if not files:  # none saved: no message is read (every tool call asks, ``_for_commands``)
+        return {}, {}, {}
+    ids = {p[len(prefix) :] for p in files}
+    calls = {
+        str(c["id"]): (m, c)
+        for m in held.get("messages") or ()
+        if isinstance(m, AIMessage)
+        for c in m.tool_calls
+        if str(c["id"]) in ids
+    }
+    found = {p: calls[p[len(prefix) :]] for p in files if p[len(prefix) :] in calls}
+    tools = {p: _table(m, c) for p, (m, c) in found.items()}
+    made = {p: (str(c["name"]), dict(c.get("args") or {})) for p, (_, c) in found.items()}
+    return files, tools, made
+
+
+def _saved_files(held: Mapping[str, Any], prefix: str, runtime: Runtime | None) -> dict[str, str]:
+    """The results Deep Agents saved in the graph's state (``held``) under ``prefix``, by path,
+    less the copies of results ``runtime``'s run keeps itself (:func:`_kept_copy`)."""
+    return {
         str(p): text
         for p in held.get("files") or {}
         if str(p).startswith(prefix)
@@ -1373,18 +1402,6 @@ def _graph_results(
         and (text := _state_file(held, str(p))) is not None
         and (runtime is None or _kept_copy(runtime, text) is None)
     }
-    if not files:  # none saved: no message is read (every tool call asks, ``_for_commands``)
-        return {}, {}
-    ids = {p[len(prefix) :] for p in files}
-    calls = {
-        str(c["id"]): _table(m, c)
-        for m in held.get("messages") or ()
-        if isinstance(m, AIMessage)
-        for c in m.tool_calls
-        if str(c["id"]) in ids
-    }
-    tools = {p: calls[p[len(prefix) :]] for p in files if p[len(prefix) :] in calls}
-    return files, tools
 
 
 @contextlib.contextmanager
@@ -1396,7 +1413,7 @@ def _for_commands(runtime: Runtime, request: ToolCallRequest) -> Iterator[None]:
     (:func:`_coded`) among them — is given each at the path its stub names
     (``SandboxSource.with_results``), as the run's own are: it reads the file the model was
     told of."""
-    with query.graph_results(*_graph_results(request.state, runtime)):
+    with query.graph_results(*_graph_saved(request.state, runtime)):
         yield
 
 
@@ -2326,13 +2343,13 @@ def _stubs_tabled(runtime: Runtime, request: ModelRequest[Any]) -> ModelRequest[
     model not told its name took ``result`` for it in another file's query (the priced pilot's
     ``long-data-02`` on ``ReAct`` with a backend: a failed query, one step more over 80,000
     tokens of results). The request's copy says it, once, never the graph's state."""
-    files, tools = _graph_results(request.state, runtime)
+    files, tools, made = _graph_saved(request.state, runtime)
     # a copy of a result the run keeps (:func:`_kept_copy`) is that result's table
     whole = _graph_results(request.state)[0]
     copies = {p: k for p in whole.keys() - files.keys() if (k := _kept_copy(runtime, whole[p]))}
     if not files and not copies:
         return request
-    with query.graph_results(files, tools):
+    with query.graph_results(files, tools, made):
         named = query.tables(runtime)
     kept: Mapping[str, str] = runtime.replay.journal.results
     messages = list(request.messages)
