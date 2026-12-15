@@ -271,7 +271,7 @@ async def test_a_streamed_result_reaches_the_screen_exactly(
 ) -> None:
     """The streamed reader's limit lowered (``query.STREAM_CHARS``): every kind as before."""
     monkeypatch.setattr(query, "STREAM_CHARS", 50_000)
-    rows = rows_of(600)
+    rows = rows_of(601)
     await assert_exact(await screen(json.dumps(rows)), "result", rows)
 
 
