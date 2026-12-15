@@ -39,6 +39,9 @@ _TEXT_EVENTS: Final = frozenset(
         RunEventType.TEXT_MESSAGE_END,
     }
 )
+#: What a ``TOOL_CALL_RESULT`` carries beside its ``content``: whether that preview was cut,
+#: and where the whole result is kept.
+SHOWN_BESIDE: Final = ("truncated", "artifacts")
 _TOOL_EVENTS: Final = frozenset(
     {
         RunEventType.TOOL_CALL_START,
@@ -126,6 +129,7 @@ def _tool_members(event: RunEvent, data: dict[str, Any]) -> dict[str, Any]:
         members["message_id"] = event.message_id or f"result_{event.tool_call_id}"
         members["content"] = _json(data.get("output"))
         members["role"] = "tool"
+        members.update({k: data[k] for k in SHOWN_BESIDE if k in data})
     return members
 
 

@@ -1541,6 +1541,8 @@ def _events(runtime: Runtime, ref: str, call: ToolCall, outcome: ToolOutcome) ->
     its framework said (:data:`MADE_BY`)."""
     _started(runtime, ref, call.tool, call.args)
     by = {MADE_BY: outcome.metadata[MADE_BY]} if MADE_BY in outcome.metadata else {}
+    if outcome.artifacts:  # where the whole result is kept, for a screen to fetch it
+        by["artifacts"] = [a.model_dump(mode="json", exclude_none=True) for a in outcome.artifacts]
     _ended(
         runtime,
         ref,

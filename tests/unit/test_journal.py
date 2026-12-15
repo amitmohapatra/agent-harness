@@ -319,9 +319,9 @@ def test_the_trajectory_keeps_a_long_output_as_the_stream_previews_it() -> None:
     (kept, long), (_, short) = journal.trajectory
     assert kept.task is None and kept.args == {"a": 1}
     assert long.output == "x" * 2000 + "…" and short.output == {"n": 1}  # 2000 characters
-    exact = ["y" * 1996]  # its repr: 2000 characters, kept whole and as it is
-    assert preview("z" * 2000) == "z" * 2000 and preview(exact) == exact
-    assert preview(["y" * 1997]) == repr(["y" * 1997])[:2000] + "…"
+    exact = ["y" * 1996]  # as JSON: 2000 characters, kept whole and as it is
+    assert preview("z" * 2000) == "z" * 2000 and preview(exact) is exact
+    assert preview(["y" * 1997]) == ["y" * 1990 + "…"]  # cut as JSON, still a list
 
 
 # --------------------------------------------------------------------------- segments
