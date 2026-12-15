@@ -577,7 +577,7 @@ async def test_without_a_saved_file_week_two_is_given_week_ones_reply(
     if table:
         assert f"last_week\n{total(weeks[0])}" in output, output
     else:
-        assert "fetch_figures does not exist" in output, output
+        assert "there is no table fetch_figures" in output, output
 
 
 async def test_the_third_weekly_run_compares_with_the_most_recent(
