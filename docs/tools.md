@@ -587,7 +587,14 @@ A view's nodes may declare actions (`{tool, args, target?}` by event name): an e
 end sends ([surfaces.md](surfaces.md)) becomes one call of that tool, its arguments filled from
 the event, made through the same decision point as every call (policy, hooks, approval,
 budgets) by a turn of the run's conversation with no model step; its result is a tool result as
-any, and once it succeeds the target view is shown again under its id. A later turn's model
+any (a table or a large one kept, with its call), and once it succeeds the target view is
+shown again under its id. A view made from a skill's template is made again: its sources are
+found again (of the same call made again, the newest result: the action's own, when its tool is
+the call a source names) and its SQL runs again, so it shows what the action changed. A view
+bound to fixed refs reads the same stored results again: a stored result is named by its
+content and never changes, so such a view shows other data only through a new `show`. Data
+references in an action's arguments are decided on as declared and filled before the tool
+runs, the filled arguments checked against its schema. A later turn's model
 reads the turn as the conversation keeps it: `Action <name> on view <id>: <tool> <args>`, and the
 call's output.
 
