@@ -123,3 +123,18 @@ async def test_a_childs_table_keeps_its_name_in_its_parent_after_the_parent_ends
     assert record is not None
     ref = told["path"].removeprefix(f"{results.PREFIX}/")
     assert await shown.told_base(harness, record, ref) == told["name"] == "analyst_1_query_result"
+
+
+async def test_a_child_runs_prefix_is_the_same_when_asked_again(harness: Harness) -> None:
+    """``subagents._prefix``: a child run's prefix is decided once, by its run id — asked
+    again (its resume), the same; another run of the same agent the next one."""
+    from types import SimpleNamespace
+
+    from trellis.harness import subagents
+    from trellis.harness.journal import Journal
+
+    parent = Journal()
+    agent = SimpleNamespace(id="analyst")
+    first, second = SimpleNamespace(run_id="run_a"), SimpleNamespace(run_id="run_b")
+    said = [subagents._prefix(parent, agent, r) for r in (first, second, first)]  # type: ignore[arg-type]
+    assert said == ["analyst_1", "analyst_2", "analyst_1"]

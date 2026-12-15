@@ -544,6 +544,13 @@ async def test_a_view_made_again_on_another_server_finds_a_result_deep_agents_ke
 
     monkeypatch.setattr(langgraph, "_carrying", seen)
     first, again = await _turn_then_action_elsewhere(tmp_path, framework)
+    assert len(rendered(first)) == 1
+    warned = [e.get("value") for e in again if e.get("name") == "warning"]
+    (after,) = rendered(again) or [{"warned": warned}]
+    assert after.get("view_id") == "board", after
+    assert after["data"]["rows"]["total"] == len(ORDERS)
+    inputs = [g if isinstance(g, dict) else g.update for g in given]  # a ``Command``'s too
+    assert inputs and all(pipeline.CARRIED_CALLS not in i for i in inputs), inputs
 
 
 async def test_a_view_made_again_finds_a_result_a_deep_agent_with_its_own_checkpointer_kept(
@@ -580,8 +587,6 @@ async def test_a_view_made_again_finds_a_result_a_deep_agent_with_its_own_checkp
     (after,) = rendered(again) or [{"warned": warned}]
     assert after.get("view_id") == "board", after
     assert after["data"]["rows"]["total"] == len(ORDERS)
-    inputs = [g if isinstance(g, dict) else g.update for g in given]  # a ``Command``'s too
-    assert inputs and all(pipeline.CARRIED_CALLS not in i for i in inputs), inputs
 
 
 async def test_a_carried_state_without_its_calls_still_loads(tmp_path: Path) -> None:
@@ -620,4 +625,39 @@ async def test_carried_calls_past_the_bound_are_said_as_any_carried_state_is(
     assert any("what the conversation carries was not kept" in m for m in said), said
 
 
+async def test_the_base_name_is_the_running_runs_own_and_none_for_a_run_that_kept_nothing(
+    harness: Harness,
+) -> None:
+    """``shown.told_base``: while its run works here, the name the run told the model the
+    result by (``query.tables``); for a run with no journal here or saved (one not started
+    yet: no checkpoint), ``None``."""
+    seen: dict[str, Any] = {}
 
+    async def keeper(input: str, agent: Any) -> str:
+        path = results.keep(
+            json.dumps([{"n": n, "pad": "x" * 60} for n in range(40)]), tool="ledger"
+        )
+        record = await harness.runs.get(agent.run_id)
+        assert record is not None
+        ref = str(path).removeprefix(f"{results.PREFIX}/")
+        seen["base"] = await shown.told_base(harness, record, ref)
+        return "ok"
+
+    async def quiet(input: str, agent: Any) -> str:
+        return "ok"
+
+    await harness.wrap(keeper, id="keeper").run("go", user="u")
+    done = await harness.wrap(quiet, id="quiet").run("go", user="u")
+    record = await harness.runs.get(done.run_id)
+    assert record is not None
+    unstarted = record.model_copy(update={"checkpoint": None})
+    assert seen["base"] == "ledger"
+    assert await shown.told_base(harness, unstarted, "nothing") is None
+
+
+def test_an_outline_names_only_the_tables_its_stub_named() -> None:
+    """Two parts whose SQL names fall together (``a-b``, ``a_b``: both ``<base>_a_b``) — the
+    stub names the later, so the outline gives only that one its ``sql``."""
+    text = json.dumps({"x": [{"a": 1}], "a-b": [{"b": 2}], "a_b": [{"c": 3}]})
+    found = shown.outline("r", text, "base")
+    assert [t.get("sql") for t in found["tables"]] == ["base", None, "base_a_b"]
