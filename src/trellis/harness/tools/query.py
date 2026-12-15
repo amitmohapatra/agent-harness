@@ -1774,23 +1774,11 @@ def json_parts(text: str, *, values: bool = True) -> list[JsonPart] | None:
             return found
         return alike.setdefault(found, found)
 
-    hook = None if values else keys
     kind = dict if values else _Keys
-    lines = False
-    try:
-        found = json.loads(text, object_pairs_hook=hook)
-    except ValueError as exc:
-        if not (str(exc).startswith("Extra data") and text.lstrip().startswith("{")):
-            return None
-        try:  # JSON Lines
-            found = [
-                json.loads(line, object_pairs_hook=hook)
-                for line in text.splitlines()
-                if line.strip()
-            ]
-        except ValueError:
-            return None
-        lines = True
+    read = _parsed(text, None if values else keys)
+    if read is None:
+        return None
+    found, lines = read
     parts: list[JsonPart] = []
     children: list[JsonPart] = []
     level: list[tuple[tuple[str, ...], Any]] = [((), found)]
@@ -1807,6 +1795,30 @@ def json_parts(text: str, *, values: bool = True) -> list[JsonPart] | None:
     if not parts:
         return None
     parts[0].lines = lines
+    return _ordered(parts, children)
+
+
+def _parsed(
+    text: str, hook: Callable[[list[tuple[str, Any]]], Any] | None
+) -> tuple[Any, bool] | None:
+    """A JSON result read (``hook``: what an object is read as), and whether it is JSON Lines
+    (an object a line); ``None`` when it is no JSON."""
+    try:
+        return json.loads(text, object_pairs_hook=hook), False
+    except ValueError as exc:
+        if not (str(exc).startswith("Extra data") and text.lstrip().startswith("{")):
+            return None
+    try:  # JSON Lines
+        lines = [
+            json.loads(line, object_pairs_hook=hook) for line in text.splitlines() if line.strip()
+        ]
+    except ValueError:
+        return None
+    return lines, True
+
+
+def _ordered(parts: list[JsonPart], children: list[JsonPart]) -> list[JsonPart]:
+    """A result's tables (:func:`json_parts`) in order, the result's own first, each named."""
     own = next((p for p in parts if p.kind == "rows"), parts[0])
     found_parts = [own, *(p for p in parts if p is not own), *children]
     # the arrays of objects at the shallowest depth keep their last key as their name, as
@@ -1934,7 +1946,11 @@ def column_names(columns: Sequence[str]) -> list[str]:
 
 
 # --------------------------------------------------------------------------- outlines and pages
-#: An outline's most tokens (``chats.tokens``' estimate), and the sample rows it shows a table.
+#: The characters a token is, as ``chats.tokens`` and ``frontend`` count (an import of either
+#: here is a cycle).
+CHARS_PER_TOKEN: Final = 4
+#: An outline's most tokens (:data:`CHARS_PER_TOKEN` characters a token, as ``chats.tokens``
+#: counts), and the sample rows it shows a table.
 OUTLINE_TOKENS: Final = 4_000
 SAMPLE: Final = 3
 #: A typed column's type, as an outline says it (``views.Column``).
@@ -1967,16 +1983,7 @@ def _loaded(db: Any, ref: str, text: Source) -> list[_Loaded]:
     what = document(text) if isinstance(text, str) else None
     if what not in (None, MARKUP):
         raise views.BadPage(not_rows(ref, what))
-    digest = TYPED.key(text) if isinstance(text, str) else None
-    held = _HELD.get(digest) if digest is not None else None
-    if held is None:
-        found = json_parts(text, values=False) if isinstance(text, str) else None
-        held = [
-            _Loaded(
-                p.name, ".".join(p.path), p.parent and p.parent.name, (p.extra() or [None])[0], ""
-            )
-            for p in found or ()
-        ]
+    held = _held(text)
     out = []
     with tempfile.TemporaryDirectory(prefix="trellis-query-") as folder:
         until = time.monotonic() + LOAD_SECONDS
@@ -1984,18 +1991,32 @@ def _loaded(db: Any, ref: str, text: Source) -> list[_Loaded]:
             db.execute(f"ALTER TABLE {LOADED} RENAME TO t{n}")
             known = held[n] if held else _Loaded(key or TABLE, "", None, None, "")
             out.append(dataclasses.replace(known, table=f"t{n}"))
-    if digest is not None:
-        _HELD[digest] = held
     return out
+
+
+def _held(text: Source) -> list[_Loaded]:
+    """The tables a text's JSON holds (:func:`json_parts`), walked once a content
+    (:data:`_HELD`); none of a workbook or of text that is no JSON."""
+    if not isinstance(text, str):
+        return []
+    digest = TYPED.key(text)
+    held = _HELD.get(digest)
+    if held is None:
+        held = [
+            _Loaded(
+                p.name, ".".join(p.path), p.parent and p.parent.name, (p.extra() or [None])[0], ""
+            )
+            for p in json_parts(text, values=False) or ()
+        ]
+        _HELD[digest] = held
+    return held
 
 
 def outline_of(ref: str, text: Source, *, budget_tokens: int = OUTLINE_TOKENS) -> views.Outline:
     """What a stored result (``ref``) holds, as tables (``views.Outline``): each one's name,
     path, rows, typed columns and :data:`SAMPLE` rows — in at most ``budget_tokens``
-    (``chats.tokens``): past it, the samples are left out, then columns, then tables, and it
-    says so (``truncated``)."""
-    from trellis.harness.chats import tokens  # noqa: PLC0415 - chats reads results: a cycle
-
+    (:data:`CHARS_PER_TOKEN` characters a token): past it, the samples are left out, then
+    columns, then tables, and it says so (``truncated``)."""
     tables: list[views.OutlineTable] = []
     with ENGINE.opened() as db:
         for t in _loaded(db, ref, text):
@@ -2025,7 +2046,7 @@ def outline_of(ref: str, text: Source, *, budget_tokens: int = OUTLINE_TOKENS) -
     }
 
     def over() -> bool:
-        return tokens(json.dumps(outline, ensure_ascii=False)) > budget_tokens
+        return len(json.dumps(outline, ensure_ascii=False)) > budget_tokens * CHARS_PER_TOKEN
 
     if over():
         outline["truncated"] = True
@@ -2070,40 +2091,10 @@ def page_of(
             db.execute(f"SELECT column_name, column_type FROM (DESCRIBE {source})").fetchall()
         )
         named = [*(columns or ()), *(c for c, _, _ in where), *(c for c, _ in sort), *group, *sums]
-        for name in named:
-            if name not in types:
-                raise views.BadPage(
-                    f"no column {name!r} in {table}: its columns are {', '.join(types)}"
-                )
-        for name in sums:
-            if types[name] == "VARCHAR":
-                raise views.BadPage(f"the column {name!r} of {table} is text: it has no sum")
-        conditions, params = [], []
-        for name, op, value in where:
-            if op == "contains":
-                conditions.append(f"contains(lower(CAST({_name(name)} AS VARCHAR)), lower(?))")
-            elif op in OPS:
-                conditions.append(f"{_name(name)} {OPS[op]} TRY_CAST(? AS {types[name]})")
-            else:
-                raise views.BadPage(f"no operator {op!r}: they are {', '.join(OPS)}, contains")
-            params.append(value)
-        if search:
-            texts = [c for c, kind in types.items() if kind == "VARCHAR"]
-            said = " OR ".join(f"contains(lower({_name(c)}), lower(?))" for c in texts)
-            conditions.append(f"({said or 'false'})")
-            params += [search] * len(texts)
+        _known(table, types, named, sums)
+        conditions, params = _conditions(types, where, search)
         filtered = f"{source} WHERE {' AND '.join(conditions)}" if conditions else source
-        if group:
-            out = [*group, *sums]
-            listed = ", ".join(
-                [*map(_name, group), *(f"sum({_name(c)}) AS {_name(c)}" for c in sums)]
-            )
-            body = f"SELECT {listed} FROM {filtered} GROUP BY {', '.join(map(_name, group))}"
-            last = list(map(_name, group))
-        else:
-            out = list(columns or types)
-            body = f"SELECT {', '.join(map(_name, out))}, rowid AS __row FROM {filtered}"
-            last = ["__row"]
+        out, body, last = _body(filtered, list(columns or types), group, sums)
         order = [f"{_name(c)} {'DESC' if down else 'ASC'}" for c, down in sort] + last
         total = db.execute(f"SELECT count(*) FROM ({body})", params).fetchone()[0]
         most = max(1, min(limit, ROWS))
@@ -2119,6 +2110,56 @@ def page_of(
         "total": total,
         "next": _cursor(after) if after < total else None,
     }
+
+
+def _body(
+    filtered: str, columns: list[str], group: Sequence[str], sums: Sequence[str]
+) -> tuple[list[str], str, list[str]]:
+    """A page's columns, its rows' SQL (over ``filtered``: a table and its conditions) and what
+    orders them last, so a page is the same each time: its groups, or the table's order."""
+    if not group:
+        listed = ", ".join(map(_name, columns))
+        return columns, f"SELECT {listed}, rowid AS __row FROM {filtered}", ["__row"]
+    grouped = list(map(_name, group))
+    listed = ", ".join([*grouped, *(f"sum({_name(c)}) AS {_name(c)}" for c in sums)])
+    return (
+        [*group, *sums],
+        f"SELECT {listed} FROM {filtered} GROUP BY {', '.join(grouped)}",
+        grouped,
+    )
+
+
+def _known(table: str, types: Mapping[str, str], named: Sequence[str], sums: Sequence[str]) -> None:
+    """``views.BadPage`` for a column ``table`` lacks, or a text column summed."""
+    for name in named:
+        if name not in types:
+            raise views.BadPage(
+                f"no column {name!r} in {table}: its columns are {', '.join(types)}"
+            )
+    for name in sums:
+        if types[name] == "VARCHAR":
+            raise views.BadPage(f"the column {name!r} of {table} is text: it has no sum")
+
+
+def _conditions(
+    types: Mapping[str, str], where: Sequence[tuple[str, str, str]], search: str | None
+) -> tuple[list[str], list[str]]:
+    """A page's conditions in SQL (:func:`page_of`) and their values, as parameters."""
+    conditions, params = [], []
+    for name, op, value in where:
+        if op == "contains":
+            conditions.append(f"contains(lower(CAST({_name(name)} AS VARCHAR)), lower(?))")
+        elif op in OPS:
+            conditions.append(f"{_name(name)} {OPS[op]} TRY_CAST(? AS {types[name]})")
+        else:
+            raise views.BadPage(f"no operator {op!r}: they are {', '.join(OPS)}, contains")
+        params.append(value)
+    if search:
+        texts = [c for c, kind in types.items() if kind == "VARCHAR"]
+        said = " OR ".join(f"contains(lower({_name(c)}), lower(?))" for c in texts)
+        conditions.append(f"({said or 'false'})")
+        params += [search] * len(texts)
+    return conditions, params
 
 
 def _cursor(offset: int) -> str:

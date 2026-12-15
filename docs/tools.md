@@ -383,6 +383,40 @@ has to. In order of preference:
 `benchmark/cost` measures it (`--suite classes --classes aggregate`: a count, a sum, a filter,
 a top-N and a group over 10,000 SKUs).
 
+### A nested result's tables, outline and pages
+
+A kept JSON result is every table it holds, found from its structure (`tools.query.json_parts`)
+and read by DuckDB (`->>` over the result read once as JSON), each typed as before:
+
+| Shape | Its table |
+|---|---|
+| an array of objects, at any depth | a row an object, a column a key any of them has |
+| an object keyed by id (`{"878285": {...}}`: values objects alike, or every key a number) | a row a value, its key the column `key` |
+| an array of objects inside rows | a child table: its parent's row number (from 1) or `key` in the column `parent` |
+| an array of arrays | its first row the columns when it is all text and a later one is not, else `c1`…`cn` |
+| an object of equally long arrays (column-wise) | a row an index |
+| an object of values only | one row |
+
+The result's own table (`result`) is the first array of objects at the shallowest depth, and
+the other arrays at that depth keep the names they always had (`result_<key>`); every other
+table is `result_<key>` by its last key, or by its dotted path where that key is taken
+(`result_data_x_refunds`). An array of values, `[]`, `{}`, `null` and an empty text hold no
+table, as before.
+
+`query.outline_of(ref, text)` is what a stored result holds for the model: each table's name,
+path, rows, typed columns (`integer`, `decimal`, `number`, `text`) and 3 sample rows, in at
+most 4,000 tokens (samples left out first, then columns, then tables; `truncated` says so).
+`query.page_of(text, table, ...)` is a page of one table for a screen: columns, `where`
+(`eq`, `ne`, `gt`, `ge`, `lt`, `le`, `contains`), a text `search`, `sort`, `group` with `sums`
+(a drill-down: group by a level, then filter on the parent's value), at most 200 rows
+(`query.ROWS`) from a stable cursor. Neither takes SQL: names are checked against the table
+first, and anything unknown is a `views.BadPage` naming it. A kept result is read back by its
+content name (`results.ref_of(path)`, `results.stored(runtime, ref)`).
+
+Not yet: a result is still kept whole in the journal (not by reference), and the whole text is
+read as one JSON value: 10 MB of nested JSON (measured: 6.6 s to flatten and type, about 700 MB
+peak) loads; 30 MB fails DuckDB's 512 MiB memory limit (`query.DB_BYTES`).
+
 ### A query's result as a file
 
 In a run with no tool that runs code, `query_result` also takes `save_as` (`"csv"`, or `"xlsx"`

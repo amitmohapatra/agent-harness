@@ -5,6 +5,22 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Added: every table a nested JSON result holds, its outline and its pages
+
+`query_result` read only the arrays of objects at a JSON result's shallowest depth: rows held
+deeper (an allocation result's 24k `row_data` under a `table_config.columns` array) were no
+table. Every table a result holds is now read from its structure — arrays of objects at any
+depth, maps keyed by id, arrays inside rows (child tables), arrays of arrays, column-wise data,
+an object of values — each by its last key, or its dotted path where that is taken; tables read
+before keep their names. `query.outline_of` (a fixed-size outline for the model),
+`query.page_of` (a table's page for a screen, built without SQL from the caller) and
+`results.stored` (a kept result by its content name) are new; `views` holds their shapes.
+
+### Fixed: two parts of one result with the same view name no longer fail every query
+
+A result whose parts made the same `result_<key>` view twice failed every query over it
+(`View "result_..." already exists`); the first keeps the name.
+
 ### Fixed: a sandboxed Kimi reaches its model behind a proxy or a company CA
 
 A Kimi (ACP) run given a sandbox started Kimi with `PATH`, `LANG`, `LC_ALL`, `TZ` and the agent's

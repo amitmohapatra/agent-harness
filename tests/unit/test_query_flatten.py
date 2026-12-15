@@ -233,3 +233,9 @@ def test_a_tables_rows_are_read_as_its_shape_says(held: dict[str, Any], rows: li
 
 def test_json_that_holds_no_table_is_none() -> None:
     assert query.json_parts(json.dumps({"a": [1, 2], "b": [[{"x": 1}]]})) is None
+
+
+@pytest.mark.parametrize("text", ["", "null", "{}", "[]", "[1]"])
+def test_an_empty_result_holds_no_table_as_before(text: str) -> None:
+    assert query.json_parts(text) is None
+    assert query.parts_of(text) == [(None, ["line"])]
