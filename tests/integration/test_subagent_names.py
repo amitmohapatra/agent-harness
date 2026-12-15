@@ -96,3 +96,18 @@ async def test_an_earlier_turns_table_names_stay_its_own_in_a_later_turn(harness
     assert seen["first"] == ["query_result", "query_result_2"]
     assert seen["second"] == ["query_result_3", "query_result_4"]
     assert seen["second-owners"] == {"query_result": "first", "query_result_2": "first"}
+
+
+async def test_a_child_runs_prefix_is_the_same_when_asked_again(harness: Harness) -> None:
+    """``subagents._prefix``: a child run's prefix is decided once, by its run id — asked
+    again (its resume), the same; another run of the same agent the next one."""
+    from types import SimpleNamespace
+
+    from trellis.harness import subagents
+    from trellis.harness.journal import Journal
+
+    parent = Journal()
+    agent = SimpleNamespace(id="analyst")
+    first, second = SimpleNamespace(run_id="run_a"), SimpleNamespace(run_id="run_b")
+    said = [subagents._prefix(parent, agent, r) for r in (first, second, first)]  # type: ignore[arg-type]
+    assert said == ["analyst_1", "analyst_2", "analyst_1"]

@@ -219,6 +219,20 @@ async def test_a_result_nested_2000_deep_is_a_table_or_refused_by_name(
     assert page.json()["rows"] == [[1]], page.text
 
 
+async def test_a_cell_nested_past_what_is_walked_is_served_as_typed(
+    stored: dict[str, Any],
+) -> None:
+    """A cell nested 1,200 deep in a result short enough to serve its cells as returned
+    (``query._cells``): too deep to walk, it is served as the query typed it — its JSON text —
+    and the rest of its row as returned."""
+    stored["texts"]["r"] = '[{"id": 1, "deep": ' + _deep(1200) + "}]"
+    (table,) = (await stored["http"].get(_route(stored))).json()["tables"]
+    page = await stored["http"].get(_route(stored, table=table["name"]))
+    assert page.status_code == 200, page.text
+    ((ident, deep),) = page.json()["rows"]
+    assert ident == 1 and isinstance(deep, str) and deep.startswith('{"a":{"a":'), deep[:20]
+
+
 async def test_a_value_the_engine_cannot_read_is_a_503_naming_it(stored: dict[str, Any]) -> None:
     """R-26: a lone surrogate (``\\ud800``) that DuckDB's JSON reader rejects: that one result
     is refused, named; the run's other results are read."""
