@@ -5,6 +5,16 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a second answer that corrects a figure the check did not flag is the run's
+
+When an answer was sent back for its figures and the model's next answer stated the flagged
+figures again, the first answer was kept, even where the second corrected another figure
+(`langgraph` cxE `long-flow-02`: the flagged figures restated, S20's 9.04 corrected to 9.00, and
+the run answered 9.04). The first answer is now kept only when the second states each flagged
+figure again and no figure the first does not (`figures.stated`: a number with a decimal part,
+or a whole number past `COUNTED`); otherwise the second is the run's. No model call or wording
+changes.
+
 ### Changed: an OpenAI Agents run at its turn limit answers once more without tools
 
 The SDK stops a run at `max_turns` only after a reply that called tools, so the run ended

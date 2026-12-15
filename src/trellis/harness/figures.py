@@ -204,4 +204,19 @@ def restated(answer: str, flagged: list[str]) -> bool:
     )
 
 
-__all__ = ["COUNTED", "PASSES", "TOLERANCE", "numbers", "restated", "unbacked", "worked"]
+def stated(answer: str) -> list[str]:
+    """The figures ``answer`` states, each at the places it shows: a number written with a
+    decimal part, or a whole number past :data:`COUNTED`."""
+    return [f"{value:.{places}f}" for value, places in _read(answer) if places or value > COUNTED]
+
+
+__all__ = [
+    "COUNTED",
+    "PASSES",
+    "TOLERANCE",
+    "numbers",
+    "restated",
+    "stated",
+    "unbacked",
+    "worked",
+]

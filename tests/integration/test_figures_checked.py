@@ -243,6 +243,25 @@ async def test_a_flagged_figure_the_second_answer_changes_is_the_runs(
     assert done.answer == MARKDOWN
 
 
+async def test_a_figure_the_second_answer_corrects_beside_the_flagged_one_is_the_runs(
+    harness: Harness, boxes: FakeSandboxes
+) -> None:
+    """The flagged total is stated again unchanged, but the second answer corrects another
+    figure the check did not flag (a margin a tool returned, for the wrong SKU): the answers
+    do not agree on every figure, so the second, corrected, is the run's."""
+    wrong = MARKDOWN.replace("£980.15", "£402.65")  # SKU-00077's margin, backed but wrong here
+    turns: list[Any] = [("priced", {"floor": 400}), wrong, MARKDOWN]
+    model = ScriptedChatModel(turns=turns)
+    agent = harness.wrap(
+        ReAct(model=model, tools=[priced], system_prompt="You list the catalogue."),
+        id="figures-corrected",
+    )
+    done = await agent.run("list the SKUs priced £400 or more", user="ada")
+    assert done.status is RunStatus.SUCCESS and len(model.seen) == 3
+    assert "4148.50" in told(model, 2) and "402.65" not in told(model, 2)
+    assert done.answer == MARKDOWN
+
+
 def test_an_answer_after_the_checks_is_settled_is_the_models_own() -> None:
     """Once the check settled what it sent back (agreed, replaced, or left on a reply of
     neither), a later answer of the run is the model's own: nothing to compare it with."""

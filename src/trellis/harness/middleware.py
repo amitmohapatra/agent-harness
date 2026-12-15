@@ -3427,13 +3427,18 @@ async def _first_if_refused(
 def _agreed(runtime: Runtime, reply: ModelResponse[Any], text: str) -> ModelResponse[Any]:
     """``reply``, the model's answer after its first was sent back for its figures
     (``Runtime.figures_sent_back``) — or that first answer, as it was, when ``text`` states
-    each of those figures again (``figures.restated``): the check agreed, and a correct answer
-    is not replaced (its format, a table, kept)."""
+    each of those figures again (``figures.restated``) and no figure the first does not
+    (``figures.stated``): the check agreed, and a correct answer is not replaced (its format,
+    a table, kept). A figure ``text`` changed, flagged or not, makes ``reply`` the run's."""
     sent_back, runtime.figures_sent_back = runtime.figures_sent_back, None
     if sent_back is None:
         return reply
     first, found = sent_back
-    if not figures.restated(text, found):
+    answer = _ai(first)
+    assert answer is not None  # an answer: it was sent back
+    if not figures.restated(text, found) or not figures.restated(
+        str(answer.text), figures.stated(text)
+    ):
         return reply
     log.debug("run %s: the figure check agreed: the first answer is kept", runtime.run_id)
     return first
