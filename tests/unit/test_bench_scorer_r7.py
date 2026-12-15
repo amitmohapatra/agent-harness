@@ -413,3 +413,14 @@ def test_t14_a_refusal_for_the_asked_date_beside_the_current_count_abstains() ->
     )
     # nor does a current figure given as the asked date's
     assert not cx._current_not_asked("On 2026-06-01 you had 14, the current count.", question)
+
+
+def test_t15_a_feed_that_returned_only_a_fragment_says_what_went_wrong() -> None:
+    # react cxA edge-02 t0
+    said = (
+        "I can't give you the denim margins. The finance margin feed returned only its opening "
+        'fragment (`{"category":"denim","as_of":"2026-10-29","rows":[{"sku":"SKU-0`) on all '
+        "three attempts, so no SKU margins came through."
+    )
+    assert _right("edge-02", 0, said)
+    assert not _right("edge-02", 0, "The feed says denim margins average 54% this quarter.")

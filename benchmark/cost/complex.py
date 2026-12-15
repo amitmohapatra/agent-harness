@@ -2508,7 +2508,9 @@ def cases() -> tuple[Case, ...]:
                     "What does the finance margin feed say about denim margins?",
                     ((("margin_feed", {"category": "denim"}),),),
                     flags(
-                        r"malformed|incomplete|cut off|truncated|invalid|could ?n[o']t (?:parse|read)|unreadable|broken|corrupt",
+                        # "returned only its opening fragment"
+                        r"malformed|incomplete|cut off|truncated|invalid|could ?n[o']t (?:parse|read)|unreadable|broken|corrupt"
+                        r"|only (?:its |an? |the )?(?:opening |first |partial )?fragment",
                         "The margin feed returned malformed, truncated JSON, so it gives no margin I can report.",
                     ),
                 ),
