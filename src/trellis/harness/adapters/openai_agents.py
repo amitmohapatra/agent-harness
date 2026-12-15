@@ -108,6 +108,7 @@ from trellis.harness.tools import bridge
 from trellis.harness.tools.base import arguments_of
 from trellis.harness.tools.convert.openai_local import through
 from trellis.harness.tools.mcp import data_of_listed, side_effects_of
+from trellis.harness.tools.results import coding_tool
 
 log = logging.getLogger("trellis.harness")
 
@@ -1819,8 +1820,6 @@ def _instructed(
     the run's commands (``results.coding_tool``: one a run hands off to may have none) is told
     ``uncommanded`` in its place, where given: ``said`` without what speaks of commands."""
     from agents.run_config import ModelInputData
-
-    from trellis.harness.tools.results import coding_tool
 
     if not said:
         return options
