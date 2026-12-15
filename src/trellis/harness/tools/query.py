@@ -84,6 +84,7 @@ from trellis.harness import views
 from trellis.harness.bounded import LRU
 from trellis.harness.conversation import of_this
 from trellis.harness.files import file_name
+from trellis.harness.journal import stored_text
 from trellis.harness.runtime import current
 from trellis.harness.tools import export, jsonread
 from trellis.harness.tools.base import arguments_problem, not_run
@@ -639,7 +640,9 @@ def tables(runtime: Any) -> dict[str, str]:
     journal = runtime.replay.journal
     used = {TABLE}
     found: dict[str, str] = {}
-    order = dict.fromkeys([*journal.result_refs, *earlier, *journal.results, *graph])
+    order = dict.fromkeys(
+        [*journal.result_refs, *earlier, *getattr(journal, "stored", {}), *journal.results, *graph]
+    )
     for n, path in enumerate(order, start=1):
         base = column_names([tools.get(path) or f"{TABLE}_{n}"])[0]
         name, more = base, 1
@@ -666,13 +669,17 @@ async def load(runtime: Any, path: str | None = None) -> None:
     tool that returned it (:data:`GONE`)."""
     if runtime is None:
         return
-    refs = runtime.replay.journal.result_refs
+    journal = runtime.replay.journal
+    own: dict[str, ResultRef] = getattr(journal, "stored", {})  # a stand-in journal has none
+    refs = {**journal.result_refs, **own}
     held = saved(runtime)
     wanted = [p for p in (refs if path is None else [path]) if p in refs and p not in held]
-    texts = await asyncio.gather(*(_read_back(runtime, refs[p]) for p in wanted))
+    texts = await asyncio.gather(*(_read_back(runtime, refs[p], mine=p in own) for p in wanted))
     for kept, text in zip(wanted, texts, strict=True):
-        if text is None:
-            runtime.results_gone[kept] = refs.pop(kept).tool
+        if kept in own:  # the run's own, stored as it saved: whole, or an error
+            journal.results[kept] = text
+        elif text is None:
+            runtime.results_gone[kept] = journal.result_refs.pop(kept).tool
         else:
             runtime.earlier_results[kept] = text
 
@@ -703,15 +710,15 @@ async def kept_result(runtime: Any, path: str) -> str:
     raise ResultGone(f"the result {path} is not kept here")
 
 
-async def _read_back(runtime: Any, ref: ResultRef) -> str | None:
+async def _read_back(runtime: Any, ref: ResultRef, *, mine: bool = False) -> str | None:
     """The text ``ref`` names, read from the run store for ``runtime``'s tenant — ``None``
     when its run is gone or no turn of ``runtime``'s conversation, or its artifact is gone."""
     runs, tenant = runtime.agent.harness.runs, runtime.tenant
-    record = await runs.get(ref.run_id, tenant=tenant)
-    if record is None or not of_this(record, runtime):
-        return None
-    data = await runs.artifacts.download(ref.artifact.artifact_id, tenant=tenant)
-    return None if data is None else data.decode()
+    if not mine:  # an earlier turn's: while its run is a turn of this conversation
+        record = await runs.get(ref.run_id, tenant=tenant)
+        if record is None or not of_this(record, runtime):
+            return None
+    return await stored_text(runs.artifacts, ref, tenant=tenant)
 
 
 def saving(runtime: Any) -> bool:

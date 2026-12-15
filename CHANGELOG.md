@@ -16,6 +16,16 @@ before keep their names. `query.outline_of` (a fixed-size outline for the model)
 `query.page_of` (a table's page for a screen, built without SQL from the caller) and
 `results.stored` (a kept result by its content name) are new; `views` holds their shapes.
 
+### Changed: a large result is stored by reference, in parts
+
+A kept result of 80,000 characters or more was saved whole in every journal segment and handed
+on whole as one artifact when the run ended. Past the run store's 50 MiB artifact bound it was
+not handed on at all. It is now stored as the run saves: zstd, in parts of at most 50 MiB, each a
+run artifact. The journal keeps only its reference (`ResultRef.ref`, `size`, `parts`;
+`Journal.stored`). Measured with LocalRuns, a 12 MB result's journal payload went from 246 KB
+to 490 bytes. A missing or corrupt part is a typed `ResultPartError`. `results.stored(harness,
+tenant, run_id, ref)` reads a run's result by its reference. Smaller results are kept as before.
+
 ### Fixed: two parts of one result with the same view name no longer fail every query
 
 A result whose parts made the same `result_<key>` view twice failed every query over it

@@ -33,7 +33,7 @@ from trellis.contracts import ToolCall, ToolOutcome, ToolSpec, ToolStatus
 from trellis.harness import snapshots
 from trellis.harness.bounded import LRU
 from trellis.harness.history import Said
-from trellis.harness.journal import ResultRef, call_key, content_key
+from trellis.harness.journal import Journal, ResultRef, call_key, content_key, stored_text
 from trellis.harness.runtime import current
 from trellis.harness.task_tools import UNFINISHED, outdated
 from trellis.harness.tools import bridge, query
@@ -312,9 +312,33 @@ def ref_of(path: str) -> str:
     return path.rsplit("/", 1)[1]
 
 
-async def stored(runtime: Any, ref: str) -> str | None:
-    """The result ``runtime``'s run keeps under the reference ``ref`` (:func:`ref_of`) — its
-    own, or its conversation's earlier turns' (``tools.query.kept_result``) — or ``None``."""
+async def stored(harness: Any, tenant: str, run_id: str, ref: str) -> str | None:
+    """The result the run ``run_id`` keeps under the reference ``ref`` (:func:`ref_of`): while
+    it works in this process, as it keeps it now (a result kept since its last save is in no
+    saved journal yet); else as its last save left its journal: stored by reference (read
+    from its parts, ``journal.stored_text``) or whole; ``None`` when the run keeps none so
+    named. For a reader with no run of its own (a page of it, by its run's id); the run's own
+    user is the caller's to check."""
+    path = f"{PREFIX}/{ref}"
+    for agent in harness.agents.values():  # a run working here: what it keeps now
+        runtime = agent.running.get(run_id)
+        if runtime is not None and runtime.tenant == tenant and path in query.saved(runtime):
+            return query.saved(runtime)[path]
+    runs = harness.runs
+    record = await runs.get(run_id, tenant=tenant)
+    if record is None:
+        return None
+    journal = await Journal.read(record.checkpoint, runs.artifacts, tenant=tenant)
+    if path in journal.results:
+        return journal.results[path]
+    found = journal.stored.get(path) or journal.result_refs.get(path)
+    return None if found is None else await stored_text(runs.artifacts, found, tenant=tenant)
+
+
+async def kept_by(runtime: Any, ref: str) -> str | None:
+    """The result ``runtime``'s run reads under the reference ``ref`` — its own (held in this
+    process, else read from the run store as :func:`stored` reads it), or its conversation's
+    earlier turns' (``tools.query.kept_result``) — or ``None``."""
     try:
         return await query.kept_result(runtime, f"{PREFIX}/{ref}")
     except query.ResultGone:

@@ -893,11 +893,18 @@ async def _handed(
     (what one query loads: each is one of its tables). A result the store does not take (past
     its bound on an artifact, the store out of reach) is said in the log and not handed on: a
     later turn on this server still reads it (``Agent.results``), one on another does not."""
-    own = list(journal.results.items())
+    runs, run_id, tenant = agent.harness.runs, identity.run_id, identity.tenant
+    await journal.store_results(runs.artifacts, run_id, worker_id=worker_id, tenant=tenant)
+    own = [(path, text) for path, text in journal.results.items() if path not in journal.stored]
     stored = await asyncio.gather(
         *(_stored(agent, identity, worker_id, path, text) for path, text in own)
     )
     refs = dict(journal.result_refs)
+    for path, ref in journal.stored.items():  # stored as the run saved: by reference already
+        refs.pop(path, None)
+        refs[path] = ref.model_copy(
+            update={"tool": tools.get(path), "fetched_at": fetched.get(path)}
+        )
     for (path, _), artifact in zip(own, stored, strict=True):
         if artifact is not None:
             refs.pop(path, None)  # the newest: last
@@ -910,7 +917,7 @@ async def _handed(
     newest: list[tuple[str, ResultRef]] = []
     size = 0
     for path, ref in reversed(refs.items()):
-        size += ref.artifact.size_bytes or 0
+        size += ref.size or ref.artifact.size_bytes or 0
         if size > results.KEPT_CHARS:
             break
         newest.append((path, ref))
