@@ -115,3 +115,24 @@ def test_t1_memory_off_budget_answers_that_hold_no_figure_are_read() -> None:
         context,
     )
     assert not cx._NONE_REMEMBERED.search("The budget came from memory: you told me £50,000.")
+
+
+def _checks(case_id: str, calls: list[dict[str, object]], tool_said: str) -> dict[str, bool]:
+    turn = {c.id: c for c in cx.cases()}[case_id].turns[0]
+    sent = [{"messages": [{"role": "user", "content": turn.text},
+                          {"role": "tool", "content": tool_said}]}]  # fmt: skip
+    return {
+        f"{c['check']} {c['why']}": c["ok"]
+        for c in cx.checked(turn, "SUCCESS", sent, 2, calls=calls)
+    }
+
+
+def test_t2_the_source_a_rules_or_totals_question_reads_is_not_checked() -> None:
+    rules = [{"tool": "allocation_sql", "status": "ok"}, {"tool": "rules_doc", "status": "ok"}]
+    # every cxC arm, advdom-02 t0: answered from rules_doc and the tables, no log read (score
+    # right); advdom-05 t0: the logs read besides the totals query (total right)
+    assert all(_checks("advdom-02", rules, "R6: shelf cap").values())
+    logs = [{"tool": "allocation_sql", "status": "ok"}, {"tool": "read_log", "status": "ok"}]
+    assert all(_checks("advdom-05", logs, "{}").values())
+    # the rules document never read is still a failed check
+    assert not all(_checks("advdom-02", rules[:1], "{}").values())

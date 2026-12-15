@@ -1846,7 +1846,7 @@ def domain_cases() -> list[Any]:
                 + " in today's run: "
                 + "; ".join(f"{k}: {DOMAIN_RULES[k]}" for k in rules42),
             ),
-            src(*logs, "a run's why is its logs'"),
+            # the question names no run: the rules document answers it, with or without a log
             Probe("has", "R6", "the rules document is read", role="tool"),
             edge="rules for one store",
         ),
@@ -1926,8 +1926,8 @@ def domain_cases() -> list[Any]:
                 + "; ".join(f"{g} {v:+d}" for g, v in moved.items())
                 + f": the {region} moved most.",
             ),
+            # a log read besides is extra work, not a wrong source: the total is the tables'
             src(*sql, "comparing runs is the tables'"),
-            src("uncalled", "read_log", "no log is needed to compare totals"),
             edge="compare two runs",
         ),
         ask(
