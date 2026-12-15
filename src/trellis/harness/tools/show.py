@@ -173,6 +173,7 @@ async def _sent(runtime: Runtime, view: views.View, sources: dict[str, Any]) -> 
         await bound.filled(runtime, node["bind"], node["data"], node, sources)
         for node in _nodes(view)
     ]
+    bound.within(view)  # before its actions are kept
     await _with_actions(runtime, view)
     bound.send(runtime, view)
     lines = [line for part in said for line in part]

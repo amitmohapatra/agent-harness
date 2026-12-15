@@ -42,6 +42,11 @@ BINDING_KEYS: Final = frozenset(views.Binding.__annotations__)
 #: which a deeper one reaches where it is hashed, copied or sent (a ``RecursionError``).
 MAX_DEPTH: Final = 64
 MAX_NODES: Final = 10_000
+#: The most characters of JSON a view sent to the screen, or a call's arguments with the rows
+#: their data references stand for, may be once filled: as much as one part of the whole-result
+#: route (``agui.WHOLE_CHARS``). Past it, a typed error naming the size, so the model asks for
+#: fewer rows or columns.
+MAX_VIEW_CHARS: Final = 1_000_000
 
 
 def _strings(value: Any) -> bool:
@@ -237,8 +242,20 @@ def send(runtime: Runtime, view: Any) -> None:
     """Send ``view`` to the run's front end: the one place a view is sent (``show``'s, a
     skill's, a tool's own, one shown again under its id, which replaces it on screen) — the
     ``render`` event, which the AG-UI surface carries as an activity keyed by the view's id
-    (``agui.translate``)."""
+    (``agui.translate``) — within :data:`MAX_VIEW_CHARS` (:func:`within`)."""
+    within(view)
     runtime.events.custom(RENDER, view=view)
+
+
+def within(filled: Any) -> None:
+    """``filled`` (a view, a call's arguments with their rows) at most :data:`MAX_VIEW_CHARS`
+    characters of JSON: :class:`~trellis.harness.views.BadView` naming its size."""
+    size = len(json.dumps(filled, default=str))
+    if size > MAX_VIEW_CHARS:
+        raise views.BadView(
+            f"{size:,} characters filled, past what is sent at once (at most "
+            f"{MAX_VIEW_CHARS:,}): ask for fewer rows or columns"
+        )
 
 
 def references(value: Any) -> dict[str, Any]:
@@ -278,6 +295,7 @@ async def expanded(
     rows = copy.deepcopy(args)
     data: dict[str, views.TablePage] = {}
     await filled(runtime, bind, data, rows, {})
+    within(rows)
     return rows, bind, data
 
 

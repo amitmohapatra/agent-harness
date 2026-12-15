@@ -25,6 +25,7 @@ from tests.support.planned import PlannedChat
 from tests.support.shown import Stored
 from trellis import Harness, ReAct, Settings, mcp, openapi, stdio, tool
 from trellis.contracts import RunEventType
+from trellis.harness.tools import bound
 from trellis.harness.tools.tool_view import VIEW_KEY
 
 POINTER = "/2/updateDataModel/value/regions"
@@ -346,3 +347,15 @@ async def test_an_engines_text_result_is_read_as_json_only_when_it_is(
     warned = [e["value"]["message"] for e in events if e.get("name") == "warning"]
     assert not rendered(events)
     assert (said in warned[0]) if said else not warned
+
+
+async def test_a_view_filled_past_the_screens_bound_is_a_tool_error_naming_its_size(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bound, "MAX_VIEW_CHARS", 500)
+    model = PlannedChat([CALL])
+    agent = harness.wrap(ReAct("x", model, tools=[ui_tool(marked(GOOD))]), id="f")
+    events = await chat(agent)
+    assert not rendered(events)
+    said = result_of(events)
+    assert "characters filled" in said and "at most 500" in said, said

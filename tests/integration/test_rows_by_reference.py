@@ -28,6 +28,7 @@ from tests.support.planned import PlannedChat
 from tests.support.shown import Stored
 from trellis import Harness, Hooks, ReAct, Settings, mcp, stdio, tool
 from trellis.harness.agui.sse import decode
+from trellis.harness.tools import bound
 from trellis.harness.tools.bound import BOUND_ROWS, ROWS_KEY
 
 SERVER = Path(__file__).parents[1] / "support" / "mcp_ui_server.py"
@@ -195,3 +196,15 @@ async def test_claude_codes_own_mcp_tool_runs_with_the_rows(
         assert [e["value"]["tool_call_id"] for e in events if e.get("name") == BOUND_ROWS]
     else:
         assert not ran and "no table nope in r2" in answer
+
+
+async def test_rows_past_the_bound_refuse_the_call_naming_their_size(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bound, "MAX_VIEW_CHARS", 20)
+    model = PlannedChat([("ui-render_ui", {"payload": payload()})])
+    server = mcp(stdio(sys.executable, str(SERVER)), name="ui")
+    agent = harness.wrap(ReAct("x", model, tools=[server]), id="render")
+    events = await chat(agent)
+    said = result_of(events)
+    assert "characters filled" in said and "at most 20" in said, said

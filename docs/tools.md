@@ -620,7 +620,9 @@ an **opaque view**, `{"view": <its payload>, "bind": {"/json/pointer": Binding}}
 `component`): no catalog is read for it, and its bindings name places in the payload by JSON
 Pointer. A service may serve no catalog (`GET {ui}/catalog` answering `404`): nothing is checked
 against one. A view, a binding or a catalog that is malformed is a `BadView` naming the bad
-part; a view nests at most 64 levels and holds at most 10,000 objects and lists. Checking and
+part; a view nests at most 64 levels and holds at most 10,000 objects and lists, and once
+filled is at most 1,000,000 characters of JSON (`bound.MAX_VIEW_CHARS`; so is a call's arguments
+with the rows its data references stand for): past it, a `BadView` naming the size. Checking and
 filling bindings is one implementation (`tools/bound.py`) for `show` and for the two ways below.
 
 ### A UI service given to the agent as a tool
