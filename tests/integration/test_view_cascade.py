@@ -311,6 +311,10 @@ async def test_a_three_level_cascade_from_a_skill_template(
     events = ok(await front.pick(run_id, "pick_region", {"value": "R11"}))
     (again,) = views(events)
     assert options(again, 1, "store") == stores_of("R11")
+    # back to the first choice: its options again, though its result is one kept before
+    events = ok(await front.pick(run_id, "pick_region", {"value": "R00"}))
+    (again,) = views(events)
+    assert options(again, 1, "store") == stores_of("R00")
     # another user
     other = Front(served(agent), user="u2")
     refused = await other.pick(run_id, "pick_region", {"value": "R01"})
@@ -373,6 +377,10 @@ async def test_the_cascade_goes_on_after_the_run_ended_on_another_harness_sharin
         events = ok(await front.pick(run_id, "pick_store", {"value": "R07-S03", "region": "R07"}))
         (again,) = views(events)
         assert options(again, 2, "style") == styles_of("R07", "R07-S03")
+        # back to the first choice there: its options again
+        events = ok(await front.pick(run_id, "pick_region", {"value": "R00"}))
+        (again,) = views(events)
+        assert options(again, 1, "store") == stores_of("R00")
         refused = await Front(served(replica), user="u2").pick(
             run_id, "pick_region", {"value": "R01"}
         )
@@ -518,6 +526,8 @@ async def test_the_cascade_through_a_ui_tools_own_payload_and_the_calls_route(
     )
     events = ok(await pick("list_stores", {"region": "R11"}))
     assert [r["store"] for r in await page(events, "list_stores", "stores")] == stores_of("R11")
+    events = ok(await pick("list_stores", {"region": "R00"}))  # back to the first choice
+    assert [r["store"] for r in await page(events, "list_stores", "stores")] == stores_of("R00")
     assert (await pick("list_stores", {"region": "R01"}, user="u2")).status_code == 404
 
 
