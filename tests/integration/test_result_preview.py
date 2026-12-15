@@ -167,6 +167,7 @@ def test_a_value_json_has_no_place_for_is_written_as_its_text_as_everywhere() ->
         "nan",
     ]
     assert preview({(1, 2): "x", 1: "y", None: "z"}) == {"(1, 2)": "x", "1": "y", "null": "z"}
+    assert [preview(v) for v in (None, 3, 1.5, float("inf"))] == [None, 3, 1.5, "inf"]
 
 
 def test_a_result_that_was_plain_json_is_the_same_object_and_not_marked() -> None:
