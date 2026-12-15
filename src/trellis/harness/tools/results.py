@@ -339,10 +339,9 @@ async def stored(harness: Any, tenant: str, run_id: str, ref: str) -> str | None
     named. For a reader with no run of its own (a page of it, by its run's id); the run's own
     user is the caller's to check."""
     path = f"{PREFIX}/{ref}"
-    for agent in harness.agents.values():  # a run working here: what it keeps now
-        runtime = agent.running.get(run_id)
-        if runtime is not None and runtime.tenant == tenant and path in query.saved(runtime):
-            return query.saved(runtime)[path]
+    working = _working(harness, tenant, run_id, path)
+    if working is not None:
+        return working
     runs = harness.runs
     record = await runs.get(run_id, tenant=tenant)
     if record is None:
@@ -352,6 +351,15 @@ async def stored(harness: Any, tenant: str, run_id: str, ref: str) -> str | None
         return journal.results[path]
     found = journal.stored.get(path) or journal.result_refs.get(path)
     return None if found is None else await stored_text(runs.artifacts, found, tenant=tenant)
+
+
+def _working(harness: Any, tenant: str, run_id: str, path: str) -> str | None:
+    """The result a run working in this process keeps now at ``path``; ``None``: none."""
+    for agent in harness.agents.values():
+        runtime = agent.running.get(run_id)
+        if runtime is not None and runtime.tenant == tenant and path in query.saved(runtime):
+            return query.saved(runtime)[path]
+    return None
 
 
 async def kept_by(runtime: Any, ref: str) -> str | None:

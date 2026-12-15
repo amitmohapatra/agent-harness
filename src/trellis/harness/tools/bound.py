@@ -71,17 +71,23 @@ def bindings(bind: Any) -> dict[str, views.Binding]:
     if not isinstance(bind, dict):
         raise views.BadView("bind is an object of bindings")
     for prop, binding in bind.items():
-        if not isinstance(binding, dict) or not all(
-            isinstance(binding.get(k), str) for k in ("ref", "table")
-        ):
-            raise views.BadView(f"binding {prop}: an object naming its ref and table")
-        unknown = sorted(set(binding) - BINDING_KEYS)
-        if unknown:
-            raise views.BadView(f"binding {prop}: unknown key {', '.join(unknown)}")
-        for key, (fits, what) in _FIELDS.items():
-            if key in binding and not fits(binding[key]):
-                raise views.BadView(f"binding {prop}: {key} is {what}")
+        _binding(prop, binding)
     return dict(bind)
+
+
+def _binding(prop: str, binding: Any) -> None:
+    """Binding ``prop`` an object of :data:`BINDING_KEYS` only, each of the right type:
+    :class:`~trellis.harness.views.BadView` naming the first that is not."""
+    if not isinstance(binding, dict) or not all(
+        isinstance(binding.get(k), str) for k in ("ref", "table")
+    ):
+        raise views.BadView(f"binding {prop}: an object naming its ref and table")
+    unknown = sorted(set(binding) - BINDING_KEYS)
+    if unknown:
+        raise views.BadView(f"binding {prop}: unknown key {', '.join(unknown)}")
+    for key, (fits, what) in _FIELDS.items():
+        if key in binding and not fits(binding[key]):
+            raise views.BadView(f"binding {prop}: {key} is {what}")
 
 
 def bounded(view: Any) -> None:
@@ -176,24 +182,29 @@ async def filled(
         names = {t["name"] for t in shown.outline(str(ref), text)["tables"]}
         if table not in names:
             raise views.BadView(f"binding {prop}: no table {table} in {ref}")
-        try:
-            page = shown.page(
-                text,
-                str(table),
-                columns=binding.get("columns"),
-                where=[(str(c), str(op), str(v)) for c, op, v in binding.get("where") or ()],
-                sort=[(c.removeprefix("-"), c.startswith("-")) for c in binding.get("sort") or ()],
-                limit=int(binding.get("limit") or shown.PAGE_ROWS),
-                rows=binding.get("rows", "arrays"),
-            )
-        except views.BadPage as exc:
-            raise views.BadView(f"binding {prop}: {exc}") from exc
+        page = _page(prop, binding, text)
         data[prop] = page
         if prop.startswith("/"):  # a place in the view's own payload: its rows there
             at, key = place(payload, prop)
             at[key] = page["rows"]
         said.append(f"{prop}: {table} of {ref}, {page['total']} rows")
     return said
+
+
+def _page(prop: str, binding: views.Binding, text: Any) -> views.TablePage:
+    """The first page binding ``prop`` names of a stored result's ``text``."""
+    try:
+        return shown.page(
+            text,
+            str(binding.get("table")),
+            columns=binding.get("columns"),
+            where=[(str(c), str(op), str(v)) for c, op, v in binding.get("where") or ()],
+            sort=[(c.removeprefix("-"), c.startswith("-")) for c in binding.get("sort") or ()],
+            limit=int(binding.get("limit") or shown.PAGE_ROWS),
+            rows=binding.get("rows", "arrays"),
+        )
+    except views.BadPage as exc:
+        raise views.BadView(f"binding {prop}: {exc}") from exc
 
 
 async def opaque(

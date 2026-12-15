@@ -68,15 +68,21 @@ def declared(view: Mapping[str, Any], nodes: list[Any]) -> dict[str, dict[str, A
         if not isinstance(given, dict):
             raise BadView(f"{ACTIONS} of {view['view_id']}: an object of actions by event name")
         for name, action in given.items():
-            try:
-                made = ViewAction.model_validate(action).model_dump()
-            except ValidationError as exc:
-                problem = exc.errors()[0]
-                where = ".".join(str(p) for p in problem["loc"])
-                raise BadView(f"action {name}: {where}: {problem['msg']}") from exc
+            made = _action(name, action)
             if found.setdefault(name, made) != made:
                 raise BadView(f"action {name} is declared twice, differently")
     return found
+
+
+def _action(name: str, action: Any) -> dict[str, Any]:
+    """Action ``name`` as declared, a :class:`ViewAction` as JSON: :class:`BadView` naming
+    where it is not one."""
+    try:
+        return ViewAction.model_validate(action).model_dump()
+    except ValidationError as exc:
+        problem = exc.errors()[0]
+        where = ".".join(str(p) for p in problem["loc"])
+        raise BadView(f"action {name}: {where}: {problem['msg']}") from exc
 
 
 def folder(identity: Identity) -> str:

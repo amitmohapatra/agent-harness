@@ -537,13 +537,7 @@ class _Surface:
         if found is None or declared is None:
             raise HTTPException(404, f"no action {name} on view {view_id} of run {run_id}")
         tool = declared["tool"]
-        try:
-            args = actions.filled(declared["args"], body.event)
-        except actions.BadAction as exc:
-            raise HTTPException(422, f"action {name}: {exc}") from exc
-        problem = arguments_problem(found["schemas"][tool], args)
-        if problem is not None:
-            raise HTTPException(422, f"action {name}: {tool}: {problem}")
+        args = _action_args(name, declared, found["schemas"][tool], body.event)
         target = declared["target"] or view_id
         asked = {"name": name, "tool": tool, "args": args, "target": target, "kept_in": run_id}
         app = dataclasses.replace(Frontend.of(record.metadata) or Frontend(), action=asked)
@@ -1100,3 +1094,18 @@ def _ending(result: Any, thread_id: str, run_id: str, message: str) -> AGUIEvent
         message=message,
         code=RUN_ABORTED,
     )
+
+
+def _action_args(
+    name: str, declared: dict[str, Any], schema: dict[str, Any], event: Any
+) -> dict[str, Any]:
+    """The arguments action ``name`` (as ``declared``) calls its tool with, filled from the
+    front end's ``event`` and fitting the tool's ``schema``: 422 naming what does not."""
+    try:
+        args = actions.filled(declared["args"], event)
+    except actions.BadAction as exc:
+        raise HTTPException(422, f"action {name}: {exc}") from exc
+    problem = arguments_problem(schema, args)
+    if problem is not None:
+        raise HTTPException(422, f"action {name}: {declared['tool']}: {problem}")
+    return args

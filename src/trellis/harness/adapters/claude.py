@@ -162,7 +162,7 @@ from trellis.harness.prompts import CUSTOM_HEADERS, NO_GATEWAY_TOOLS
 from trellis.harness.runtime import Paused, Runtime, current
 from trellis.harness.sandbox.base import IDLE_DAYS
 from trellis.harness.telemetry import gateway_headers, lasting_headers
-from trellis.harness.tools import bound, bridge
+from trellis.harness.tools import bound, bridge, results
 from trellis.harness.tools.ask import ask_own
 from trellis.harness.tools.base import UNDECLARED, SideEffects, arguments_problem, not_run
 from trellis.harness.tools.convert import NOT_RUN, WAITING
@@ -2177,8 +2177,6 @@ def _shell(options: Any, env: Mapping[str, str]) -> Shell:
     folder (the skills written for the run: ``skills.for_run``), where a kept result is read
     (``results.PREFIX``: the name the model is told, which it also tries in its shell); and
     the environment the SDK starts it with (this process's, under the options' ``env``)."""
-    from trellis.harness.tools import results
-
     plugins = [p for p in options.plugins or () if isinstance(p, Mapping)]
     given = [str(p["path"]) for p in plugins if p.get("path")]
     added = [str(d) for d in options.add_dirs or ()]
@@ -2422,14 +2420,20 @@ def _recorded(steps: Steps, shell: Shell) -> Any:
             stub = [{"type": "text", "text": told}]
         # a file its call left in its outputs/ that is not the user's: said, as a sandbox's is
         said = None if failed else sandbox.folder_said(steps.runtime)
-        answer: PostToolUseHookSpecificOutput = {"hookEventName": RAN_EVENT}
-        if said is not None:
-            answer["additionalContext"] = said
-        if stub is not None:
-            answer["updatedToolOutput"] = stub
-        return {"hookSpecificOutput": answer} if len(answer) > 1 else {}
+        return _ran_answer(said, stub)
 
     return harness_matcher(post_tool_use)
+
+
+def _ran_answer(said: str | None, stub: Any | None) -> SyncHookJSONOutput:
+    """A ``PostToolUse`` hook's answer: what is said after the call, and what the model reads
+    in its result's place; none when there is neither."""
+    answer: PostToolUseHookSpecificOutput = {"hookEventName": RAN_EVENT}
+    if said is not None:
+        answer["additionalContext"] = said
+    if stub is not None:
+        answer["updatedToolOutput"] = stub
+    return {"hookSpecificOutput": answer} if len(answer) > 1 else {}
 
 
 def _stub(name: str, response: Any) -> Any | None:
@@ -2440,8 +2444,6 @@ def _stub(name: str, response: Any) -> Any | None:
     tool's result is (Claude Code takes it for an MCP tool's: the contract test); a shorter
     result is the model's as it was (``None``) — past Claude Code's own limit
     (:data:`CLAUDE_RESULT_CHARS`, where it saves the result itself), kept in the run too."""
-    from trellis.harness.tools import results
-
     text = _result_text(response)
     if results.fits(text, CLAUDE_RESULT_CHARS):
         return None

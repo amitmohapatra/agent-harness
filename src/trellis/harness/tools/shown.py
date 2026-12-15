@@ -109,15 +109,9 @@ async def whole(harness: Harness, record: RunRecord, ident: str) -> str | None:
     its record kept it past its end (``trail.py``). Both of those mask credentials, as the
     record does; a result past the record's budget, or of a run paused on another worker, is
     not kept anywhere. ``None``: none."""
-    tenant, run_id = record.tenant_id, record.run_id
-    runtime = next(
-        (a.running[run_id] for a in harness.agents.values() if run_id in a.running), None
-    )
-    journal = runtime.replay.journal if runtime is not None and runtime.tenant == tenant else None
-    if journal is None and record.checkpoint:
-        journal = await Journal.read(record.checkpoint, harness.runs.artifacts, tenant=tenant)
+    journal = await _journal(harness, record)
     ref = ident if journal is None else journal.cut_refs.get(ident, ident)
-    found = await source(harness, tenant, run_id, ref)
+    found = await source(harness, record.tenant_id, record.run_id, ref)
     if isinstance(found, str):
         return found
     held = journal.seen_so_far.shown if journal is not None else {}
@@ -126,6 +120,20 @@ async def whole(harness: Harness, record: RunRecord, ident: str) -> str | None:
     kept = await trail.read(harness.runs.artifacts, record)
     steps = (kept or {}).get("steps", [])
     return next((s.get("output") for s in steps if s.get("call_id") == ident), None)
+
+
+async def _journal(harness: Harness, record: RunRecord) -> Journal | None:
+    """Run ``record``'s journal: as it works in this process, else as its checkpoint saved
+    it; ``None``: neither."""
+    tenant, run_id = record.tenant_id, record.run_id
+    runtime = next(
+        (a.running[run_id] for a in harness.agents.values() if run_id in a.running), None
+    )
+    if runtime is not None and runtime.tenant == tenant:
+        return runtime.replay.journal
+    if record.checkpoint:
+        return await Journal.read(record.checkpoint, harness.runs.artifacts, tenant=tenant)
+    return None
 
 
 def _masked(output: Any) -> str:

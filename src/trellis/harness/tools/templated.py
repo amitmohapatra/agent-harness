@@ -83,12 +83,7 @@ async def _sources(made: _Filling, given: Any) -> None:
         raise BadView("sources: an object of sources by name")
     await query.load(made.runtime)  # its conversation's earlier results, read by reference
     for name, source in given.items():
-        if not _NAME.fullmatch(name) or name == query.TABLE:
-            raise BadView(f"source {name}: a source's name is a SQL name, not {query.TABLE}")
-        if not isinstance(source, dict) or not SOURCE_KEYS & set(source):
-            raise BadView(f"source {name}: names a tool, a ref or sql")
-        if unknown := sorted(set(source) - SOURCE_KEYS):
-            raise BadView(f"source {name}: unknown key {', '.join(unknown)}")
+        _source_checked(name, source)
         try:
             ref, text = await _source(made, source)
         except BadView as exc:
@@ -100,6 +95,17 @@ async def _sources(made: _Filling, given: Any) -> None:
         made.refs[name], made.texts[name] = ref, text
 
 
+def _source_checked(name: str, source: Any) -> None:
+    """A source's name a SQL name, and it naming a tool, a ref or SQL and nothing else:
+    :class:`BadView` saying which it is not."""
+    if not _NAME.fullmatch(name) or name == query.TABLE:
+        raise BadView(f"source {name}: a source's name is a SQL name, not {query.TABLE}")
+    if not isinstance(source, dict) or not SOURCE_KEYS & set(source):
+        raise BadView(f"source {name}: names a tool, a ref or sql")
+    if unknown := sorted(set(source) - SOURCE_KEYS):
+        raise BadView(f"source {name}: unknown key {', '.join(unknown)}")
+
+
 async def _source(made: _Filling, source: dict[str, Any]) -> tuple[str, str]:
     """A source's stored ref (none yet for a derived one) and its text."""
     if "sql" in source:
@@ -109,6 +115,11 @@ async def _source(made: _Filling, source: dict[str, Any]) -> tuple[str, str]:
         if text is None:
             raise BadView(f"no stored result {source['ref']}")
         return str(source["ref"]), text
+    return await _of_tool(made, source)
+
+
+async def _of_tool(made: _Filling, source: dict[str, Any]) -> tuple[str, str]:
+    """A tool's source: the one call of it its ``args`` match, or every one (``all``)."""
     tool, args = str(source.get("tool")), source.get("args")
     if source.get("all") and args is not None:
         raise BadView("args narrows a tool's calls, all takes every one: not both")
@@ -191,11 +202,17 @@ async def _every(made: _Filling, found: list[tuple[str, str, dict[str, Any] | No
     texts, selects, params = {}, [], []
     for n, (_, text, args) in enumerate(found, start=1):
         texts[f"call_{n}"] = text
-        given = args or {}
-        named = "".join(f", ? AS {query._name(_free(k, taken))}" for k in sorted(given))
-        selects.append(f"SELECT *{named} FROM call_{n}")
-        params += [_plain(given[k]) for k in sorted(given)]
+        select, values = _select(f"call_{n}", args or {}, taken)
+        selects.append(select)
+        params += values
     return await _derived(made, " UNION ALL BY NAME ".join(selects), texts, params)
+
+
+def _select(table: str, given: dict[str, Any], taken: set[str]) -> tuple[str, list[Any]]:
+    """The SQL reading one call's rows (``table``) with its arguments (``given``) as columns
+    after them, and their values."""
+    named = "".join(f", ? AS {query._name(_free(k, taken))}" for k in sorted(given))
+    return f"SELECT *{named} FROM {table}", [_plain(given[k]) for k in sorted(given)]
 
 
 def _free(name: str, taken: set[str]) -> str:
@@ -317,20 +334,31 @@ async def _node(
         return []
     shown = {k: v for k, v in node.items() if k not in OWN_KEYS}
     try:
-        if "props" in shown:
-            shown["props"] = await _text(made, shown["props"], row)
-        if isinstance(shown.get("bind"), dict):
-            shown["bind"] = {p: _bound(made, b, row) for p, b in shown["bind"].items()}
+        await _filled_text(made, shown, row)
     except BadView as exc:
         raise BadView(f"{_where('text', node, at)}: {exc}") from exc
     if isinstance(shown.get("children"), list):
-        children = shown["children"]
-        shown["children"] = [
-            n
-            for i, c in enumerate(children)
-            for n in await _node(made, c, row, f"{at}/children/{i}")
-        ]
+        shown["children"] = await _children(made, shown["children"], row, at)
     return [shown]
+
+
+async def _filled_text(
+    made: _Filling, shown: dict[str, Any], row: Mapping[str, str] | None
+) -> None:
+    """A node's props with their text filled, its bindings naming stored refs."""
+    if "props" in shown:
+        shown["props"] = await _text(made, shown["props"], row)
+    if isinstance(shown.get("bind"), dict):
+        shown["bind"] = {p: _bound(made, b, row) for p, b in shown["bind"].items()}
+
+
+async def _children(
+    made: _Filling, children: list[Any], row: Mapping[str, str] | None, at: str
+) -> list[dict[str, Any]]:
+    """A node's children as they are shown (:func:`_node`, each where it is)."""
+    return [
+        n for i, c in enumerate(children) for n in await _node(made, c, row, f"{at}/children/{i}")
+    ]
 
 
 async def _rows(

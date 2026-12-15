@@ -163,7 +163,12 @@ async def _show(args: dict[str, Any]) -> str:
         return ROOT_NOT_SHOWN
     if isinstance(made, dict) and "view" in made and "component" not in made:
         return await bound.opaque(runtime, made, None, sources)  # its own format
-    view = checked(made, catalog)
+    return await _sent(runtime, checked(made, catalog), sources)
+
+
+async def _sent(runtime: Runtime, view: views.View, sources: dict[str, Any]) -> str:
+    """A checked ``view`` filled, kept for its actions and sent to the screen; what the model
+    is told of it."""
     said = [
         await bound.filled(runtime, node["bind"], node["data"], node, sources)
         for node in _nodes(view)

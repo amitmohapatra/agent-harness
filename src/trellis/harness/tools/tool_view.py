@@ -64,11 +64,22 @@ async def shown(runtime: Runtime, ref: str, outcome: ToolOutcome) -> ToolOutcome
         made = held[VIEW_KEY] if held is not None else meta[VIEW_KEY]  # type: ignore[index]
         said = await _rendered(runtime, ref, made)
     except views.BadView as exc:
-        error = {"status": ToolStatus.ERROR, "error_class": type(exc).__name__}
-        return outcome.model_copy(update={**error, "output": failed_output(outcome.tool, exc)})
+        return _refused(outcome, exc)
     if held is not None:
         return outcome.model_copy(update={"output": {**held, VIEW_KEY: said}})
-    rest = {k: v for k, v in meta.items() if k != VIEW_KEY}  # on the render event, not twice
+    return _out_of_meta(outcome, meta)
+
+
+def _refused(outcome: ToolOutcome, exc: views.BadView) -> ToolOutcome:
+    """``outcome`` as the call's error a view it carries that cannot be shown is, naming why."""
+    error = {"status": ToolStatus.ERROR, "error_class": type(exc).__name__}
+    return outcome.model_copy(update={**error, "output": failed_output(outcome.tool, exc)})
+
+
+def _out_of_meta(outcome: ToolOutcome, meta: dict[str, Any]) -> ToolOutcome:
+    """``outcome`` without the view its MCP ``_meta`` carried (on the render event, not
+    twice)."""
+    rest = {k: v for k, v in meta.items() if k != VIEW_KEY}
     metadata = {k: v for k, v in outcome.metadata.items() if k != META}
     return outcome.model_copy(update={"metadata": {**metadata, **({META: rest} if rest else {})}})
 

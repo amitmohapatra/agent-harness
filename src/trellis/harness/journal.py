@@ -412,24 +412,26 @@ async def stored_text(artifacts: RunArtifacts, ref: ResultRef, *, tenant: str) -
     if not ref.parts:
         data = await artifacts.download(ref.artifact.artifact_id, tenant=tenant)
         return None if data is None else data.decode()
-    read = []
-    for n, part in enumerate(ref.parts, start=1):
-        data = await artifacts.download(part.artifact_id, tenant=tenant)
-        if data is None:
-            raise ResultPartError(
-                f"the result {ref.ref} is missing its part {n} ({part.artifact_id})"
-            )
-        algorithm, _, digest = (part.checksum or "").partition(":")
-        if algorithm == "sha256" and hashlib.sha256(data).hexdigest() != digest:
-            raise ResultPartError(
-                f"the result {ref.ref} has its part {n} corrupt ({part.artifact_id})"
-            )
-        read.append(data)
+    read = [
+        _part_read(ref, n, part, await artifacts.download(part.artifact_id, tenant=tenant))
+        for n, part in enumerate(ref.parts, start=1)
+    ]
     try:
         whole = await asyncio.to_thread(zstandard.ZstdDecompressor().decompress, b"".join(read))
         return whole.decode()
     except (zstandard.ZstdError, UnicodeDecodeError) as exc:
         raise ResultPartError(f"the result {ref.ref} reads back corrupt: {exc}") from exc
+
+
+def _part_read(ref: ResultRef, n: int, part: Any, data: bytes | None) -> bytes:
+    """Part ``n`` of ``ref`` as read (``data``), there and as stored: else a
+    :class:`ResultPartError` saying which."""
+    if data is None:
+        raise ResultPartError(f"the result {ref.ref} is missing its part {n} ({part.artifact_id})")
+    algorithm, _, digest = (part.checksum or "").partition(":")
+    if algorithm == "sha256" and hashlib.sha256(data).hexdigest() != digest:
+        raise ResultPartError(f"the result {ref.ref} has its part {n} corrupt ({part.artifact_id})")
+    return data
 
 
 class SessionNote(BaseModel):
