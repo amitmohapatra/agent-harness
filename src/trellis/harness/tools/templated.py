@@ -105,7 +105,7 @@ async def _source(made: _Filling, source: dict[str, Any]) -> tuple[str, str]:
     if "sql" in source:
         return "", await _derived(made, await _sql(made, source["sql"]), {}, ())
     if "ref" in source:
-        text = await results.stored(made.runtime, str(source["ref"]))
+        text = await results.kept_by(made.runtime, str(source["ref"]))
         if text is None:
             raise BadView(f"no stored result {source['ref']}")
         return str(source["ref"]), text
