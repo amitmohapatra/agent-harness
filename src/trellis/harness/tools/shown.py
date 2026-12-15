@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Final
 
-from trellis.harness.tools import query
+from trellis.harness.tools import query, results
 from trellis.harness.views import BadPage
 
 #: The rows of a page when the asker names no ``limit``; at most ``query_result``'s.
@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 async def source(harness: Harness, tenant: str, run_id: str, ref: str) -> Source | None:
     """The result run ``run_id`` stored as ``ref``; ``None`` when it stored none so named."""
-    return await query.stored(harness, tenant, run_id, ref)
+    return await results.stored(harness, tenant, run_id, ref)
 
 
 def outline(ref: str, text: Source) -> Outline:
