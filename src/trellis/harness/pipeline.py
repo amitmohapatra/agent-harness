@@ -832,6 +832,7 @@ async def _earlier_results(agent: Agent, runtime: Runtime, *, crashed: bool) -> 
         runtime.kept_calls.setdefault(path, call)
     journal = runtime.replay.journal
     journal.result_refs = {**await _handed_on(agent, runtime), **journal.result_refs}
+    await _waited_on(agent, runtime)
     told = {path: ref.tool for path, ref in journal.result_refs.items() if ref.tool is not None}
     for path, tool in {**told, **tools}.items():
         runtime.kept_from.setdefault(path, tool)
@@ -879,6 +880,31 @@ async def _handed_on(agent: Agent, runtime: Runtime) -> dict[str, ResultRef]:
             exc,
         )
         return {}
+
+
+async def _waited_on(agent: Agent, runtime: Runtime) -> None:
+    """The results of the conversation's turn that waits on a person (``conversation.waiting``),
+    this turn's earlier ones as an ended turn's are (:func:`_handed_on`): what it stored by
+    reference and was handed, by reference, the rest whole: what a call the calls route makes
+    meanwhile reads by its data references. A read that fails is a warning."""
+    try:
+        checkpoint = await conversation.waiting(runtime)
+        if checkpoint is None:
+            return
+        held = await Journal.read(checkpoint, agent.harness.runs.artifacts, tenant=runtime.tenant)
+    except Exception as exc:
+        log.warning(
+            "run %s: the results of the turn that waits were not read: %s: %s",
+            runtime.run_id,
+            type(exc).__name__,
+            exc,
+        )
+        return
+    journal = runtime.replay.journal
+    refs = {**held.result_refs, **held.stored}
+    journal.result_refs = {**refs, **journal.result_refs}
+    whole = {p: t for p, t in held.results.items() if p not in held.stored}
+    runtime.earlier_results = {**whole, **runtime.earlier_results}
 
 
 def _piece(checkpoint: Mapping[str, Any]) -> str:

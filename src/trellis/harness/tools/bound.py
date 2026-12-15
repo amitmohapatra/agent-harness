@@ -15,7 +15,7 @@ from typing import Any, Final
 
 from trellis.harness import views
 from trellis.harness.runtime import Runtime
-from trellis.harness.tools import base, shown
+from trellis.harness.tools import base, results, shown
 
 #: The one key of an object that stands, anywhere in a tool call's arguments, for a stored
 #: table's rows (a data reference): ``{"trellis/rows": Binding}``.
@@ -115,9 +115,13 @@ def _step(at: Any, step: str, pointer: str) -> Any:
 
 
 async def source(runtime: Runtime, ref: str) -> Any:
-    """The result the run stored as ``ref``: :class:`~trellis.harness.views.BadView` when it
-    stored none so named."""
+    """The result the run stored as ``ref``, else one its conversation's earlier turns kept, or
+    its turn that waits on a person (``results.kept_by``): what a call the calls route makes
+    reads by the references the rendering run's call held. :class:`~trellis.harness.views.BadView`
+    when it reads none so named."""
     text = await shown.source(runtime.agent.harness, runtime.tenant, runtime.run_id, ref)
+    if text is None:
+        text = await results.kept_by(runtime, ref)
     if text is None:
         raise views.BadView(f"no stored result {ref} in this run")
     shown.named(runtime, ref, text)

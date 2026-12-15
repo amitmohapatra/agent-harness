@@ -1,0 +1,364 @@
+"""A three-level cascading selection through a UI tool's own payload and the calls route, on
+every arm: ``render_ui`` shows dropdown 1 from a data reference to the regions' stored result
+(``{"trellis/rows": {...}}`` in its arguments); each pick is ``POST {path}/runs/{run}/calls/
+{render_ui's call}/actions/{tool}`` with the args, one governed call whose cut result the front
+end pages by its handle (``metadata.trellis.result``) for the next dropdown. Nothing per case:
+the agent's tools, and a front end driving the routes exactly as one would.
+
+Each level's result is large enough to be kept (a data reference names only stored results).
+A pick made while the run that rendered waits on the user (``ask_user``) reads that run's
+results by its data references, and a run resumed on another Harness renders them again."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any, Final
+
+import httpx
+import pytest
+from fastapi import FastAPI, Request
+
+from tests.support.adapters import BUILDERS, options_of
+from tests.support.arm import arm
+from tests.support.planned import Reworded
+from trellis import Harness, Hooks, Settings, tool
+from trellis.harness.agui.sse import decode
+from trellis.harness.journal import content_key
+from trellis.harness.runs import LocalRuns
+from trellis.harness.tools.bound import BOUND_ROWS, ROWS_KEY
+from trellis.harness.tools.convert import text_of
+
+PATH: Final = "/chat"
+THREAD: Final = "cascade"
+PAD: Final = "x" * 1800  # each row's detail: a few dozen rows make a result past the keep limit
+REGIONS: Final = [f"R{n:02d}" for n in range(50)]
+
+#: every call the cascade's tools ran, in order
+RAN: list[tuple[str, Any]] = []
+
+
+def stores_of(region: str) -> list[str]:
+    return [f"{region}-S{n:02d}" for n in range(50)]
+
+
+def styles_of(region: str, store: str) -> list[str]:
+    return [f"{store}-Y{n:02d}" for n in range(50)]
+
+
+@tool(side_effects="read")
+def list_regions() -> dict[str, Any]:
+    """Every region: the first level of the store picker."""
+    RAN.append(("list_regions", {}))
+    return {"regions": [{"region": r, "detail": PAD} for r in REGIONS]}
+
+
+@tool(side_effects="read")
+def list_stores(region: str) -> dict[str, Any]:
+    """The stores of a region: the picker's second level.
+
+    Args:
+        region: the region picked.
+    """
+    RAN.append(("list_stores", {"region": region}))
+    return {"stores": [{"store": s, "region": region, "detail": PAD} for s in stores_of(region)]}
+
+
+@tool(side_effects="read")
+def list_styles(region: str, store: str) -> dict[str, Any]:
+    """The styles a store of a region carries: the picker's third level.
+
+    Args:
+        region: the region picked.
+        store: the store picked.
+    """
+    RAN.append(("list_styles", {"region": region, "store": store}))
+    return {"styles": [{"style": y, "store": store, "region": region, "detail": PAD}
+                       for y in styles_of(region, store)]}  # fmt: skip
+
+
+@tool(side_effects="read")
+def render_ui(payload: dict[str, Any]) -> str:
+    """Render the UI service's own payload; rows of a stored result as {"trellis/rows": {...}}.
+
+    Args:
+        payload: the payload.
+    """
+    RAN.append(("render_ui", payload))
+    return "rendered"
+
+
+@tool(side_effects="read")
+def review_regions(regions: list[Any]) -> str:
+    """Review the given regions.
+
+    Args:
+        regions: the regions' rows.
+    """
+    RAN.append(("review_regions", regions))
+    return f"{len(regions)} regions reviewed"
+
+
+TOOLS: Final = [list_regions, list_stores, list_styles, render_ui, review_regions]
+
+
+class Decided(Hooks):
+    """Every decision of the run's calls, in order."""
+
+    def __init__(self) -> None:
+        self.seen: list[tuple[str, dict[str, Any]]] = []
+
+    async def before_tool(self, call: Any) -> Any:
+        self.seen.append((call.tool, dict(call.args)))
+        return None
+
+
+#: the regions' content name: the ref where the harness keeps the result (a CLI's script is fixed
+#: when it is built)
+REGIONS_KEY: Final = content_key(
+    "result", text_of({"regions": [{"region": r, "detail": PAD} for r in REGIONS]})
+)
+
+
+def regions_ref(ref: str) -> dict[str, Any]:
+    return {ROWS_KEY: {"ref": ref, "table": "regions", "columns": ["region"], "limit": 200}}
+
+
+class KeptRegions(Reworded):
+    """``render_ui``'s arguments with the regions' stored ref the model was told: the run's
+    kept result holding them, found when the call is made (its ref is the engine's: a content
+    name, or the call's id where Deep Agents kept it)."""
+
+    def worded(self) -> dict[str, Any]:
+        from trellis import current
+        from trellis.harness.tools import query, results
+
+        runtime = current()
+        kept = query.saved(runtime) if runtime is not None else {}
+        path = next((p for p, text in kept.items() if '"regions"' in text[:40]), None)
+        ref = results.ref_of(path) if path else REGIONS_KEY
+        return {"payload": {"region": regions_ref(ref)}}
+
+
+#: the ref the model is told where it is fixed: Deep Agents keeps the result under its call's id
+#: (the stub's /large_tool_results/call_1_0); a CLI's script is fixed when it is built (the
+#: content name)
+FIXED: Final = {"deepagents": "call_1_0", "claude_agent_sdk": REGIONS_KEY, "function": REGIONS_KEY}
+
+
+def rendered(framework: str) -> Any:
+    """The model's ``render_ui`` call's arguments on ``framework``."""
+    fixed = FIXED.get(framework)
+    return (
+        KeptRegions({}, again={}) if fixed is None else {"payload": {"region": regions_ref(fixed)}}
+    )
+
+
+#: Why an arm does not run the cascade (each one checked: strict, so a fix shows).
+NOT_YET: Final = {
+    "function": "missing capability: a function target keeps no result, so render_ui's reference "
+    "is refused: 'render_ui was not run: no stored result … in this run'",
+    "graph": "missing capability: a graph built by hand keeps no result (its model is given it "
+    "whole: docs/tools.md), so render_ui's reference is refused: 'render_ui was not run: no "
+    "stored result … in this run'",
+}
+FRAMEWORKS: Final = [
+    pytest.param(f, marks=pytest.mark.xfail(strict=True, reason=NOT_YET[f])) if f in NOT_YET else f
+    for f in BUILDERS
+]
+
+
+class Front:
+    """A front end on one chat surface: a user, a thread, its requests."""
+
+    def __init__(self, app: FastAPI, user: str = "u1") -> None:
+        self.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                      base_url="http://a", headers={"x-user": user})  # fmt: skip
+
+    async def run(self, text: str) -> list[dict[str, Any]]:
+        body = {"threadId": THREAD, "messages": [{"id": "m1", "role": "user", "content": text}]}
+        return [e for _, e in decode((await self.http.post(f"{PATH}/run", json=body)).text)]
+
+    async def pick(
+        self, run_id: str, call: str, tool_name: str, args: dict[str, Any], user: str = "u1"
+    ) -> httpx.Response:
+        route = f"{PATH}/runs/{run_id}/calls/{call}/actions/{tool_name}"
+        return await self.http.post(route, json={"args": args}, headers={"x-user": user})
+
+    async def resume(self, interrupt: str, payload: Any) -> list[dict[str, Any]]:
+        body = {"threadId": THREAD, "messages": [],
+                "resume": [{"interruptId": interrupt, "payload": payload}]}  # fmt: skip
+        return [e for _, e in decode((await self.http.post(f"{PATH}/run", json=body)).text)]
+
+
+def served(agent: Any) -> FastAPI:
+    app = FastAPI()
+
+    def user_of(request: Request) -> str:
+        return request.headers.get("x-user", "")
+
+    agent.serve_chat(app, path=PATH, identity=user_of)
+    return app
+
+
+async def built(
+    h: Harness, framework: str, tmp: Path, plan: list[Any], hooks: list[Any] | None = None
+) -> Any:
+    target, tools = await BUILDERS[framework](h, list(TOOLS), tmp, list(plan))
+    wrapped = h.wrap(target, id=f"calls-{framework}", hooks=hooks or [],
+                     framework_options=options_of(target))  # fmt: skip
+    return arm(wrapped, tools)
+
+
+@pytest.fixture(autouse=True)
+def fresh() -> None:
+    RAN.clear()
+
+
+@pytest.fixture
+async def harness(tmp_path: Path) -> AsyncIterator[Harness]:
+    async with Harness(
+        config=Settings(files_url=(tmp_path / "files").as_uri()), runs=LocalRuns()
+    ) as h:
+        yield h
+
+
+def calls_in(events: list[dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]:
+    """Each call a stream made: its tool and the arguments it was made with."""
+    names = {e["toolCallId"]: e["toolCallName"] for e in events if e["type"] == "TOOL_CALL_START"}
+    args: dict[str, str] = {}
+    for e in events:
+        if e["type"] == "TOOL_CALL_ARGS":
+            args[e["toolCallId"]] = args.get(e["toolCallId"], "") + e["delta"]
+    return [(n, json.loads(args.get(i) or "{}")) for i, n in names.items()]
+
+
+def ok(response: httpx.Response) -> list[dict[str, Any]]:
+    assert response.status_code == 200, response.text
+    return [e for _, e in decode(response.text)]
+
+
+def kept_page(events: list[dict[str, Any]], tool_name: str) -> str | None:
+    """The handle on the cut result of the stream's ``tool_name`` call (its call id)."""
+    names = {e["toolCallId"]: e["toolCallName"] for e in events if e["type"] == "TOOL_CALL_START"}
+    for e in events:
+        if e["type"] == "TOOL_CALL_RESULT" and names.get(e["toolCallId"]) == tool_name:
+            return ((e.get("metadata") or {}).get("trellis") or {}).get("result")
+    return None
+
+
+def ui_call(events: list[dict[str, Any]]) -> str:
+    (call,) = [e["toolCallId"] for e in events if e.get("toolCallName") == "render_ui"]
+    return str(call)
+
+
+def shown_regions() -> list[str]:
+    shown = [p for n, p in RAN if n == "render_ui"]
+    assert shown, RAN
+    return [r["region"] for r in shown[-1]["region"]]
+
+
+@pytest.mark.parametrize("framework", FRAMEWORKS)
+async def test_the_cascade_through_a_ui_tools_own_payload_and_the_calls_route(
+    harness: Harness, tmp_path: Path, framework: str
+) -> None:
+    """Dropdown 1 from a data reference; picks R00, then R07 and its third store's styles, then
+    back to R00: each pick one governed call, decided once, its cut result paged by its handle
+    in the pick's own run (a pick is a turn of its own). Another user's pick is not found."""
+    decided = Decided()
+    plan = [("list_regions", {}), ("render_ui", rendered(framework))]
+    agent = await built(harness, framework, tmp_path, plan, [decided])
+    front = Front(served(agent))
+    first = await front.run("Pick a store")
+    assert first[-1]["type"] == "RUN_FINISHED", first[-1]
+    assert shown_regions() == REGIONS
+    run_id, call = first[-1]["runId"], ui_call(first)
+
+    async def picked(tool_name: str, args: dict[str, Any], table: str) -> list[dict[str, Any]]:
+        """The pick's call, decided once, and the next dropdown's options: its cut result,
+        paged by its handle in that pick's run."""
+        before = len(decided.seen)
+        events = ok(await front.pick(run_id, call, tool_name, args))
+        assert calls_in(events) == [(tool_name, args)]
+        assert decided.seen[before:] == [(tool_name, args)]
+        handle = kept_page(events, tool_name)
+        assert handle, events
+        r = await front.http.get(f"{PATH}/runs/{events[-1]['runId']}/results/{handle}/tables/{table}",
+                                 params={"rows": "objects", "limit": 200})  # fmt: skip
+        assert r.status_code == 200, r.text
+        return r.json()["rows"]
+
+    stores = await picked("list_stores", {"region": "R00"}, "stores")
+    assert [r["store"] for r in stores] == stores_of("R00")
+    stores = await picked("list_stores", {"region": "R07"}, "stores")
+    assert [r["store"] for r in stores] == stores_of("R07")
+    styles = await picked("list_styles", {"region": "R07", "store": "R07-S03"}, "styles")
+    assert [r["style"] for r in styles] == styles_of("R07", "R07-S03")
+    stores = await picked("list_stores", {"region": "R00"}, "stores")  # back to the first choice
+    assert [r["store"] for r in stores] == stores_of("R00")
+    other = await front.pick(run_id, call, "list_stores", {"region": "R01"}, user="u2")
+    assert other.status_code == 404
+
+
+#: Why a pick does not read the rendering run's results (strict, so a fix shows).
+WAITING_NOT_YET: Final = (
+    "missing capability: a Deep Agents turn paused by ask_user keeps its saved result only in "
+    "the graph's state (Deep Agents' files), which a paused turn neither carries nor stores by "
+    "reference, so the pick's reference is refused: 'review_regions was not run: no stored "
+    "result call_1_0 in this run'"
+)
+PICKS: Final = [
+    pytest.param(f, w, marks=pytest.mark.xfail(strict=True, reason=WAITING_NOT_YET))
+    if (f, w) == ("deepagents", True)
+    else (f, w)
+    for f in ["react", "deepagents", "langgraph"]
+    for w in [False, True]
+]
+
+
+@pytest.mark.parametrize("elsewhere", [False, True])
+@pytest.mark.parametrize(("framework", "waits"), PICKS)
+async def test_a_pick_reads_the_rendering_runs_results_by_its_data_reference(
+    harness: Harness, tmp_path: Path, framework: str, waits: bool, elsewhere: bool
+) -> None:
+    """A pick is a turn of its own: the data reference the front end read of ``render_ui``'s
+    call (the ``bound_rows`` event) names the rendering run's stored result, and the pick's
+    call is given its rows — after that run ended, or while it waits on the user
+    (``ask_user``: ``conversation.waiting``), here or on another Harness sharing its stores."""
+    asks = [("ask_user", {"question": "Which one?"})] if waits else []
+    plan = [("list_regions", {}), ("render_ui", rendered(framework)), *asks]
+    agent = await built(harness, framework, tmp_path, plan)
+    first = await Front(served(agent)).run("Pick a store")
+    assert first[-1]["outcome"]["type"] == ("interrupt" if waits else "success"), first[-1]
+    (bound,) = [e["value"] for e in first if e.get("name") == BOUND_ROWS]
+    (reference,) = bound["bind"].values()  # what the front end reads of render_ui's reference
+    rows = {ROWS_KEY: {**reference, "where": [["region", "eq", "R07"]]}}
+    files = (tmp_path / "files").as_uri()
+    async with Harness(config=Settings(files_url=files), runs=harness.runs) as other:
+        picker = await built(other, framework, tmp_path / "replica", plan) if elsewhere else agent
+        response = await Front(served(picker)).pick(
+            first[-1]["runId"], ui_call(first), "review_regions", {"regions": rows}
+        )
+    events = ok(response)
+    assert events[-1]["outcome"]["type"] == "success", events[-1]
+    assert RAN[-1] == ("review_regions", [{"region": "R07"}])
+
+
+@pytest.mark.parametrize("framework", ["react", "langgraph"])
+async def test_a_run_resumed_on_another_harness_renders_its_results_again(
+    harness: Harness, tmp_path: Path, framework: str
+) -> None:
+    """The run asks the user, and another Harness sharing its stores resumes it: ``render_ui``
+    is given the rows of the result kept before the pause, by its data reference."""
+    plan = [("list_regions", {}), ("ask_user", {"question": "Which one?"}),
+            ("render_ui", rendered(framework))]  # fmt: skip
+    agent = await built(harness, framework, tmp_path, plan)
+    first = await Front(served(agent)).run("Pick a store")
+    (asked,) = first[-1]["outcome"]["interrupts"]
+    files = (tmp_path / "files").as_uri()
+    async with Harness(config=Settings(files_url=files), runs=harness.runs) as other:
+        replica = await built(other, framework, tmp_path / "replica", plan)
+        resumed = await Front(served(replica)).resume(asked["id"], "R00")
+    assert resumed[-1]["outcome"]["type"] == "success", resumed[-1]
+    assert shown_regions() == REGIONS

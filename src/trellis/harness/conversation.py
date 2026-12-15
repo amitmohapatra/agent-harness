@@ -666,14 +666,7 @@ async def handed_on(runtime: Runtime) -> dict[str, Any] | None:
     of a conversation: the caller's to say."""
     agent, tenant = runtime.agent, runtime.tenant
     ended: list[str] = []
-    async for summary in agent.harness.runs.iterate(
-        agent_id=runtime.agent_id,
-        thread_id=runtime.thread,
-        user=runtime.user,  # the user's own: a thread's name is theirs
-        top_level=True,
-        tenant=tenant,
-        max_pages=1,
-    ):
+    async for summary in _turns_of(runtime):
         if summary.status.final and summary.run_id != runtime.run_id:
             ended.append(summary.run_id)
             if len(ended) == HANDED_TURNS:
@@ -681,6 +674,37 @@ async def handed_on(runtime: Runtime) -> dict[str, Any] | None:
     for turn in await asyncio.gather(*(_turn(agent, run_id, tenant) for run_id in ended)):
         if turn is not None and turn.user == runtime.user and not turn.child and turn.checkpoint:
             return turn.checkpoint
+    return None
+
+
+def _turns_of(runtime: Runtime) -> AsyncIterator[Any]:
+    """The conversation's runs of this agent, tenant and user (a thread's name is the user's
+    own), the newest first: one page."""
+    return runtime.agent.harness.runs.iterate(
+        agent_id=runtime.agent_id,
+        thread_id=runtime.thread,
+        user=runtime.user,
+        top_level=True,
+        tenant=runtime.tenant,
+        max_pages=1,
+    )
+
+
+async def waiting(runtime: Runtime) -> dict[str, Any] | None:
+    """The checkpoint of the conversation's newest turn, when it waits on a person (``PAUSED``,
+    no turn ended after it) — of this agent, tenant and user, a turn of its own, not this run:
+    what a turn made meanwhile (a call of the calls route) reads that turn's results from, as
+    an ended turn's are handed on (:func:`handed_on`); else ``None``."""
+    agent, tenant = runtime.agent, runtime.tenant
+    async for summary in _turns_of(runtime):
+        if summary.run_id == runtime.run_id or summary.status is not RunStatus.PAUSED:
+            if summary.status.final:
+                return None  # a turn ended after any that waits: it handed their results on
+            continue
+        record = await agent.harness.runs.get(summary.run_id, tenant=tenant)
+        if record is None or not a_turn(record) or turn_user(record) != runtime.user:
+            return None
+        return record.checkpoint or None
     return None
 
 
