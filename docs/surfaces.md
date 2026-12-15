@@ -174,9 +174,14 @@ outcome's `artifacts` (where the whole result is kept, when it is) and `meta` (a
 `_meta`: data for the screen, never shown to the model). A2A carries the same in the event's
 data part.
 
-A view the model shows with `show` ([tools.md](tools.md#showing-a-view-show)) arrives as the
-`CUSTOM` event `render`: `value` is `{"view": {view_id, tool_call_id, component, props,
-children, bind, data}}`, the components the user's UI service's own, each `bind` entry a prop
+A view the model shows with `show` ([tools.md](tools.md#showing-a-view-show)) arrives as
+AG-UI's own addressable activity: an `ACTIVITY_SNAPSHOT` with `messageId` the view's `view_id`,
+`activityType` `trellis.view` (a name of the harness's own, prefixed as the protocol asks),
+`replace: true` and `content` the view `{view_id, tool_call_id, component, props, children,
+bind, data}` — nothing else on it (the 1.0 schema allows no thread or run on an activity). A
+later view of that id (a later step, a later turn of the conversation such as a background
+task's outcome, an action's) replaces it on screen; an update is the whole view again, with no
+patch format of the harness's (AG-UI's `ACTIVITY_DELTA` is not sent). The components the user's UI service's own, each `bind` entry a prop
 bound to a stored result's table (`{ref, table, columns?, where?, sort?, limit?, rows?}`) and
 `data` that prop's first page; the client pages the rest with the tables route above. Every
 other key the UI service put on a node comes back as it put it. A `bind` key that starts with
@@ -184,14 +189,7 @@ other key the UI service put on a node comes back as it put it. A `bind` key tha
 (else the view is refused, naming it) and the page's rows are written at it, so a format of the
 service's own (a declarative UI's data model) is filled without the harness reading it; `data`
 keeps the whole page under the pointer, for its `total` and `next`. The same view has the same
-`view_id`: a later view that names it can replace it.
-
-Each view is also sent as AG-UI's own addressable activity, right after its `render` event and
-under its `id:`: an `ACTIVITY_SNAPSHOT` with `messageId` the view's `view_id`, `activityType`
-`view`, `content` the view as `render` carries it, and `replace: true` — so a later view of that
-id (a later step, a later turn of the conversation such as a background task's outcome, an
-action's) replaces it on screen; on `/run`, a reconnect and the thread stream alike. An update is
-the whole view again: no patch format (AG-UI's `ACTIVITY_DELTA` is not sent).
+`view_id`: a later view that names it replaces it.
 
 A node of a view may declare actions: `"actions": {<event name>: {"tool": <one of the run's
 tools>, "args": {...}, "target"?: <view id>}}` — the event names are the UI service's own;

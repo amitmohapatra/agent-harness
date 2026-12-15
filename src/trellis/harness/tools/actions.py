@@ -17,8 +17,8 @@ governed call of one of the run's tools, its arguments filled in from what the e
   conversation's turn works waits for it (``conversation.Mode.QUEUE``), one sent after the run
   ended is the conversation's next turn.
 * **Re-rendered**: once the call succeeds, the target view is shown again (its bindings read
-  again, ``show.shown_again``) under its id: on the stream its ``render`` event and the
-  ``ACTIVITY_SNAPSHOT`` that replaces it on screen (``agui.activity.view_of``).
+  again, ``show.shown_again``) under its id (``show.send``): on AG-UI the
+  ``ACTIVITY_SNAPSHOT`` that replaces it on screen (``agui.translate``).
 """
 
 from __future__ import annotations

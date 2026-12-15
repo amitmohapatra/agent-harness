@@ -26,7 +26,6 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from typing import TYPE_CHECKING, Final, cast
 
 from trellis.contracts import RunEvent, RunEventType, RunRecord, RunStatus
-from trellis.harness.agui.activity import view_of
 from trellis.harness.agui.events import AGUIEvent, AGUIEventType, Outcome, OutcomeType
 from trellis.harness.agui.translate import translate
 from trellis.harness.background import NOTIFIED
@@ -166,10 +165,9 @@ class Threads:
                 cast("AsyncGenerator[RunEventEntry]", logged)
             ) as entries:
                 async for entry in entries:
-                    shown = agent.hooks.event(entry.event)
-                    for said in (translate(shown, files=self.files), view_of(shown)):
-                        if said is not None:
-                            yield entry.position, said
+                    translated = translate(agent.hooks.event(entry.event), files=self.files)
+                    if translated is not None:
+                        yield entry.position, translated
             return
         # in process: what its attempts emit from now, its reply said from its record
         number, finished = 0, None
@@ -179,17 +177,13 @@ class Threads:
                 async for event in live:
                     if event.type in _TEXT:  # said in full from the record at the end
                         continue
-                    shown = agent.hooks.event(event)
-                    translated = translate(shown, files=self.files)
+                    translated = translate(agent.hooks.event(event), files=self.files)
                     if translated is None:
                         continue
                     if _ends(translated):
                         finished = translated
                         continue
                     yield number, translated
-                    viewed = view_of(shown)  # a view: its activity too, under its number
-                    if viewed is not None:
-                        yield number, viewed
                     number += 1
         ended = await agent.harness.runs.get(record.run_id, tenant=tenant)
         replied = _reply(ended, finished) if ended is not None and ended.final else []

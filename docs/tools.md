@@ -577,8 +577,8 @@ props_schema, accepts}]`), its props against that `props_schema`, and every bind
 table and columns against the stored results. One view may bind tables of several results; a binding names a prop, or a place in the
 service's own payload by JSON Pointer ([surfaces.md](surfaces.md)), and may ask for rows as
 objects (`rows: "objects"`).
-Each binding's first page goes in the view, which the front end gets as the `render` event
-([surfaces.md](surfaces.md)); the model reads which component was shown and how many rows
+Each binding's first page goes in the view, which the front end gets as an AG-UI activity keyed
+by the view's id ([surfaces.md](surfaces.md)); the model reads which component was shown and how many rows
 each binding has, never the rows. A view that does not check, or a UI service that does not
 answer, is a tool error the model reads and can act on. Anywhere else `show` is not offered
 and the model's request is as it was.

@@ -18,20 +18,20 @@ ran the call, so the model still reads Kimi's own. A shorter result is unchanged
 nothing of it is kept.
 ### Added: a view replaced by its id, and actions on a view as governed calls
 
-A view `show` sends is also AG-UI's `ACTIVITY_SNAPSHOT` keyed by its `view_id` (`activityType`
-`view`, `replace: true`), so a later view of that id replaces it on screen; `render` is sent as
-before. A view's nodes may declare actions (`{tool, args, target?}` by event name): `POST
+A view `show` sends is AG-UI's own `ACTIVITY_SNAPSHOT` keyed by its `view_id` (`activityType`
+`trellis.view`, `replace: true`), in place of a `CUSTOM` event, so a later view of that id
+replaces it on screen. A view's nodes may declare actions (`{tool, args, target?}` by event name): `POST
 {path}/runs/{run_id}/views/{view_id}/actions/{name}`, for the run's own user, fills the
 arguments from the event and makes the one call by a turn of the run's conversation, through the
 bridge as every call (an approval pauses that turn), then shows the target view again. A view
 without actions, and a run that shows none, are as before ([surfaces.md](docs/surfaces.md)).
 
-### Added: views of a run's stored results on its front end (`show`, `render`, the tables route)
+### Added: views of a run's stored results on its front end (`show`, the tables route)
 
 In a run a chat front end started, with the user's UI service (`TRELLIS_UI_URL`) or a skill's
 view template, the model is offered `show`: a view of the user's own components bound to tables
-of the run's stored results, checked against the service's catalog and sent as the AG-UI
-`CUSTOM` event `render` with each binding's first page; the run does not pause. The client
+of the run's stored results, checked against the service's catalog and sent as an AG-UI
+activity with each binding's first page; the run does not pause. The client
 pages the rest with `GET {path}/runs/{run_id}/results/{ref}/tables[/{table}]`, for the run's own
 user. Without a front end, a UI service or a template, nothing changes
 ([tools.md](docs/tools.md#showing-a-view-show)).

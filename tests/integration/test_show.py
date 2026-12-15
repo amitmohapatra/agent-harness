@@ -1,5 +1,5 @@
-"""``show``: a view of the run's stored results sent to its front end (an AG-UI ``CUSTOM``
-event named ``render``) without pausing the run. The harness knows no component: two UI
+"""``show``: a view of the run's stored results sent to its front end (an AG-UI
+``ACTIVITY_SNAPSHOT`` of type ``trellis.view``, keyed by the view's id) without pausing the run. The harness knows no component: two UI
 services with different catalogs and layouts are shown the same results; a view may bind
 several results. Offered only in a run a front end started, with a UI service or a skill's
 view template; anywhere else the model's request is what it was without it.
@@ -111,8 +111,12 @@ async def chat(agent: Any, text: str = "show my orders") -> list[dict[str, Any]]
     return [event for _, event in decode(response.text)]
 
 
+def activities(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [e for e in events if e.get("activityType") == "trellis.view"]
+
+
 def rendered(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [e["value"]["view"] for e in events if e.get("name") == "render"]
+    return [e["content"] for e in activities(events)]
 
 
 def result_of(events: list[dict[str, Any]]) -> str:
@@ -400,16 +404,13 @@ async def test_a_template_that_is_not_json_or_a_skill_gone_is_said(
     assert "show" not in offered(model)
 
 
-def activities(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [e for e in events if e["type"] == "ACTIVITY_SNAPSHOT" and e["activityType"] == "view"]
-
-
 async def test_a_view_is_an_activity_its_id_names_a_later_view_of_that_id_replaces(
     harness: Harness, tmp_path: Path
 ) -> None:
-    """A view is sent as AG-UI's own addressable activity as well as the ``render`` event: an
-    ``ACTIVITY_SNAPSHOT`` whose ``messageId`` is the view's id, ``replace`` set — so a later
-    view of that id (a later step, a later turn) replaces it on screen."""
+    """A view is AG-UI's own addressable activity, and only that: an ``ACTIVITY_SNAPSHOT``
+    whose ``messageId`` is the view's id, ``replace`` set — so a later view of that id (a
+    later step, a later turn) replaces it on screen. Its members are the 1.0 schema's alone
+    (no thread or run on an activity)."""
     folder = skill_folder(tmp_path)
     fixed = {"view_id": "regions", "component": "region-table",
              "bind": {"rows": {"ref": "r2", "table": "regions", "limit": 1}}}  # fmt: skip
@@ -422,26 +423,26 @@ async def test_a_view_is_an_activity_its_id_names_a_later_view_of_that_id_replac
     events = await chat(agent)
     first, second = activities(events)
     assert first["messageId"] == second["messageId"] == "regions"
-    assert first["replace"] is True and first["content"] == rendered(events)[0]
+    assert set(first) == {"type", "timestamp", "messageId", "activityType", "content", "replace"}
+    assert first["type"] == "ACTIVITY_SNAPSHOT" and first["replace"] is True
     assert first["content"]["data"]["rows"]["rows"] == [["EU", 3600]]
-    kinds = [e["type"] for e in events]
-    shown_at = kinds.index("CUSTOM", kinds.index("TOOL_CALL_START"))
-    assert kinds[shown_at + 1] == "ACTIVITY_SNAPSHOT"  # right after its render event
+    assert not [e for e in events if e.get("name") == "render"]  # one carrier
     later = activities(await chat(agent))
     assert [a["messageId"] for a in later] == ["regions", "regions"]
 
 
-async def test_only_a_render_with_a_view_is_an_activity() -> None:
+def test_only_a_render_with_a_view_is_an_activity() -> None:
+    """A ``render`` event with no view naming its id is the ``CUSTOM`` event it is."""
     from trellis.contracts import AgentExecutionContext, RunEvent, RunEventType
-    from trellis.harness.agui.activity import view_of
+    from trellis.harness.agui.translate import translate
 
     context = AgentExecutionContext.create(tenant_id="t", agent_id="a", agent_run_id="run_1")
 
-    def custom(**data: Any) -> RunEvent:
-        return RunEvent.of(context, RunEventType.CUSTOM, 0, data=data)
+    def kind(**data: Any) -> str | None:
+        found = translate(RunEvent.of(context, RunEventType.CUSTOM, 0, data=data))
+        return None if found is None else found.type.value
 
-    assert view_of(custom(name="render", view={"view_id": "v1", "component": "x"})) is not None
-    assert view_of(custom(name="render", view="v1")) is None
-    assert view_of(custom(name="render", view={"component": "x"})) is None
-    assert view_of(custom(name="file", file="a.csv")) is None
-    assert view_of(RunEvent.of(context, RunEventType.RUN_STARTED, 0)) is None
+    assert kind(name="render", view={"view_id": "v1", "component": "x"}) == "ACTIVITY_SNAPSHOT"
+    assert kind(name="render", view="v1") == "CUSTOM"
+    assert kind(name="render", view={"component": "x"}) == "CUSTOM"
+    assert kind(name="file", file="a.csv") == "CUSTOM"

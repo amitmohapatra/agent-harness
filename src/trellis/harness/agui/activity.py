@@ -1,7 +1,5 @@
 """What a run did, grouped as AG-UI's ``ACTIVITY_SNAPSHOT``: one line a chat UI shows
 collapsed above the answer — "used 3 tools · ran 1 command" — replaced as each tool call ends.
-And each view a run showed (the ``CUSTOM`` event ``render``, ``tools.show``) as an activity of
-its own, keyed by the view's id (:func:`view_of`), which a later view of that id replaces.
 
 It is derived from the tool events the stream already carries (each call once, by its id), so
 nothing is recorded for it: a run's line counts its calls in every attempt this replica served
@@ -12,10 +10,9 @@ the result it follows (``hub.number_of``).
 
 from __future__ import annotations
 
-from typing import Any, Final
+from typing import Final
 
 from trellis.contracts import RunEvent, RunEventType
-from trellis.contracts.views import RENDER_EVENT
 from trellis.harness.agui.events import AGUIEvent, AGUIEventType
 from trellis.harness.sandbox import EXEC
 from trellis.harness.tools.bridge import PAUSED
@@ -23,8 +20,6 @@ from trellis.harness.tools.results import EXECUTE
 
 #: The ``activityType`` of the line.
 ACTIVITY_TYPE: Final = "tools"
-#: The ``activityType`` of a view.
-VIEW_TYPE: Final = "view"
 #: The tools that run a command: the harness's sandbox, Deep Agents' backend, Claude's shell.
 COMMANDS: Final = frozenset({EXEC, EXECUTE, "Bash"})
 
@@ -50,8 +45,16 @@ class Activity:
         self.calls.add(call)
         self.commands += event.data.get("tool") in COMMANDS
         commands, tools = self.commands, len(self.calls) - self.commands
-        said = {"summary": summary(tools, commands), "tools": tools, "commands": commands}
-        return _snapshot(event, f"{event.run_id}:activity", ACTIVITY_TYPE, said)
+        return AGUIEvent(
+            type=AGUIEventType.ACTIVITY_SNAPSHOT,
+            timestamp=int(event.timestamp.timestamp() * 1000),
+            thread_id=event.thread_id,
+            run_id=event.run_id,
+            message_id=f"{event.run_id}:activity",
+            activity_type=ACTIVITY_TYPE,
+            content={"summary": summary(tools, commands), "tools": tools, "commands": commands},
+            replace=True,
+        )
 
 
 def summary(tools: int, commands: int) -> str:
@@ -62,31 +65,3 @@ def summary(tools: int, commands: int) -> str:
         if n
     ]
     return " · ".join(parts)
-
-
-def view_of(event: RunEvent) -> AGUIEvent | None:
-    """A view the run showed (the ``CUSTOM`` event ``render``) as AG-UI's own addressable
-    activity: an ``ACTIVITY_SNAPSHOT`` whose ``messageId`` is the view's id, replacing what an
-    earlier view of that id showed — a later step's, a later turn's of the conversation, an
-    action's (``tools.actions``). ``None`` for any other event. Sent beside the ``render``
-    event, which a client that reads it keeps."""
-    view = event.data.get("view") if event.type is RunEventType.CUSTOM else None
-    if event.data.get("name") != RENDER_EVENT or not isinstance(view, dict):
-        return None
-    if not view.get("view_id"):
-        return None
-    return _snapshot(event, str(view["view_id"]), VIEW_TYPE, view)
-
-
-def _snapshot(event: RunEvent, message_id: str, kind: str, content: Any) -> AGUIEvent:
-    """The activity ``message_id`` as ``event`` leaves it, in place of what it showed."""
-    return AGUIEvent(
-        type=AGUIEventType.ACTIVITY_SNAPSHOT,
-        timestamp=int(event.timestamp.timestamp() * 1000),
-        thread_id=event.thread_id,
-        run_id=event.run_id,
-        message_id=message_id,
-        activity_type=kind,
-        content=content,
-        replace=True,
-    )

@@ -8,7 +8,8 @@ children, its props bound to tables of stored results). It comes from a skill's 
 outlines)``). The harness knows no component: a name is checked only against the catalog the
 UI service returns, and its props against that component's ``props_schema``. Every binding's
 result, table and columns are checked, and its first page is put in the view's ``data``; the
-view goes to the front end as the ``CUSTOM`` event :data:`RENDER`. The model reads which
+view goes to the front end as the event :data:`RENDER` (:func:`send`), which the AG-UI surface
+carries as an ``ACTIVITY_SNAPSHOT`` keyed by the view's id. The model reads which
 component was shown and how many rows each binding has, never the rows.
 
 Offered (``Agent.tools_for``) only in a run a front end started (``Runtime.frontend``) when a
@@ -185,9 +186,16 @@ async def _show(args: dict[str, Any]) -> str:
         raise ToolError(str(exc)) from exc
     said = [await _filled(runtime, node, sources) for node in _nodes(view)]
     await _with_actions(runtime, view)
-    runtime.events.custom(RENDER, view=view)
+    send(runtime, view)
     lines = [line for part in said for line in part]
     return f"Shown {view['component']} ({view['view_id']})" + "".join(f"; {x}" for x in lines)
+
+
+def send(runtime: Runtime, view: views.View) -> None:
+    """Send ``view`` to the run's front end: the one place a view is sent, a new one or one
+    shown again under its id (which replaces it on screen) — the ``render`` event, which the
+    AG-UI surface carries as an activity keyed by the view's id (``agui.translate``)."""
+    runtime.events.custom(RENDER, view=view)
 
 
 async def _made(
@@ -306,5 +314,5 @@ async def shown_again(runtime: Runtime, kept_in: str, view_id: str) -> None:
     except ToolError as exc:
         runtime.events.warning(NOT_SHOWN, f"view {view_id} not shown again: {exc}")
         return
-    runtime.events.custom(RENDER, view=view)
+    send(runtime, view)
     await actions.keep(runtime, view, found["actions"], binds=binds)

@@ -111,7 +111,7 @@ def events_of(response: httpx.Response) -> list[dict[str, Any]]:
 
 
 def views(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [e for e in events if e["type"] == "ACTIVITY_SNAPSHOT" and e["activityType"] == "view"]
+    return [e for e in events if e.get("activityType") == "trellis.view"]
 
 
 async def test_a_read_action_is_one_governed_call_and_shows_its_view_again(chat: Chat) -> None:
