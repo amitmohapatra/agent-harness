@@ -220,11 +220,10 @@ call; one without waits as `"queue"`, said once ([runs.md](../runs.md#a-message-
   on a sandbox backend of your own the note does not say so, and names no command to read
   it with, as nothing is written there. A result Deep Agents itself saved in the graph's state
   (`/large_tool_results/<id>`) is placed in the run's sandbox before any call that runs code or
-  reads a file there (`execute`, `sandbox_exec`, `sandbox_read`). It is kept by the run too,
-  under Deep Agents' own name (the call's id, not a name by its content) and with its tool's
-  table: the run's journal holds it as it holds a result the harness cut itself, so
-  `query_result` and what the run hands on name it as the model's stub does. Deep Agents' cut,
-  its file and its stub stay as Deep Agents made them.
+  reads a file there (`execute`, `sandbox_exec`, `sandbox_read`). It stays Deep Agents' own:
+  its cut, its file (named by the call's id) and its stub are as Deep Agents made them, and
+  `query_result` reads that file in the graph's state by the name the stub gives; the run keeps
+  no second copy of it under another name.
 * Tools are bound when the graph is built, as for `create_agent`: give it the harness's
   middleware (`create_deep_agent(..., middleware=[ModelHooks()])`) to hide from the model the
   tools of a part turned off later; without it they are offered, and a call is refused

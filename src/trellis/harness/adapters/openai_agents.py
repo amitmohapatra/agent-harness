@@ -57,6 +57,7 @@ import copy
 import dataclasses
 import functools
 import inspect
+import io
 import json
 import logging
 import posixpath
@@ -758,7 +759,7 @@ def governed_capability(capability: Any) -> Any:
 
 
 #: What a ``SandboxAgent``'s shell is told once its run keeps a result: the file its code
-#: reads (``tools.convert.openai_agents.with_results``).
+#: reads (:func:`_with_results`).
 KEPT_FILES: Final = (
     f"Each result this run keeps ({KEPT_PREFIX}<name>, which read_file and query_result read) "
     f"is a file in this sandbox too, at {KEPT_FOLDER}/<name> in its workspace: code reads it "
@@ -778,9 +779,9 @@ def _governing(kind: type) -> type:
     from agents import FunctionTool
 
     from trellis.harness.tools.convert.openai_agents import (
-        CAPABILITY_TOOL,
         governed,
         held,
+        marked,
         own_spec,
         shell_of_sandbox,
     )
@@ -788,9 +789,7 @@ def _governing(kind: type) -> type:
     class Governing(kind):  # type: ignore[misc,valid-type]
         def tools(self) -> list[Any]:
             own = super().tools()
-            for tool in own:  # its risk is the capability's (``CAPABILITY_SIDE_EFFECTS``)
-                with contextlib.suppress(AttributeError, TypeError):
-                    setattr(tool, CAPABILITY_TOOL, kind)  # which capability made it
+            marked(own, kind, _writer(self.session))
             made = [governed(tool) for tool in own]
             runtime = current()
             # the SDK makes them as it prepares the run's sandbox agent, in ``Runner.run``
@@ -831,7 +830,7 @@ def _governing(kind: type) -> type:
             )
             said = boxes.WORKS_IN if kept is not None else boxes.DELIVERED
             # where its code finds the results the run keeps, once it keeps one
-            # (``tools.convert.openai_agents.with_results``)
+            # (:func:`_with_results`)
             journal = runtime.replay.journal
             files = KEPT_FILES if query.saved(runtime) or journal.result_refs else None
             return "\n".join(part for part in (own, said, files) if part)
@@ -840,6 +839,35 @@ def _governing(kind: type) -> type:
 
     Governing.__name__ = Governing.__qualname__ = kind.__name__
     return Governing
+
+
+def _writer(session: Any) -> Any:
+    """What writes the run's kept results into ``session``, the SDK's sandbox a capability's
+    tools are bound to (:func:`_with_results`); ``None`` for a capability bound to none."""
+    return None if session is None else functools.partial(_with_results, session=session)
+
+
+#: The results written into each SDK sandbox session (:func:`_with_results`), by their path.
+_WRITTEN: weakref.WeakKeyDictionary[Any, set[str]] = weakref.WeakKeyDictionary()
+
+
+async def _with_results(runtime: Runtime, *, session: Any) -> None:
+    """The results the run keeps (its conversation's earlier turns' too: ``tools.query.saved``)
+    written into ``session`` — the SDK's sandbox a ``SandboxAgent``'s capability is bound to —
+    in its workspace at ``.results/<name>`` (``tools.query.KEPT_FOLDER``; the SDK writes
+    nowhere outside its workspace) before a call of the capability's tool runs there, as the
+    harness's own sandbox is given them (``SandboxSource.with_results``): its code reads one
+    whole. Each once per session; one that cannot be written is said in a warning."""
+    written = _WRITTEN.setdefault(session, set())
+    await query.load(runtime)  # those its conversation's earlier turns kept, by reference
+    kept = query.saved(runtime)
+    for path in [p for p in kept if p not in written]:
+        written.add(path)
+        where = f"{KEPT_FOLDER}/{path.removeprefix(KEPT_PREFIX)}"
+        try:
+            await session.write(Path(where), io.BytesIO(kept[path].encode()))
+        except Exception as exc:  # any failure of the SDK's sandbox is said
+            runtime.events.warning(boxes.EVENT, f"{path} was not written in the sandbox: {exc}")
 
 
 @dataclass
