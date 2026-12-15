@@ -2465,14 +2465,14 @@ async def _unfit(runtime: Runtime, name: str, args: dict[str, Any], call_id: str
     bridge refuses before anything runs — a failure the tool's handler gave was the bridge's —
     and not where the bridge would take it for an answered paused call made again."""
     tool = runtime.toolbox.get(name)
-    if tool is None or arguments_problem(tool.spec.input_schema or {}, args) is None:
-        return
-    if _referenced(args):  # Claude's check refused a data reference: not run, said
+    if tool is not None and _referenced(args):  # Claude's check refused it: not run, said
         runtime.events.warning(
             REFERENCE_REFUSED,
             f"{name}: Claude's SDK refused a data reference where the tool's schema does not "
             "take an object; the tool may declare that parameter to accept one",
         )
+        return
+    if tool is None or arguments_problem(tool.spec.input_schema or {}, args) is None:
         return
     if runtime.replay.paused_call(name, args) is not None:
         return  # the bridge would make it as the answered paused call, which fits: not run here

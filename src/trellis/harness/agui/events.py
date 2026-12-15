@@ -81,6 +81,10 @@ class Outcome(_Wire):
     type: OutcomeType
     interrupts: list[InterruptEntry] | None = None
     pending_tool_call_ids: list[str] | None = None
+    #: The run's own ending where the protocol's ``type`` does not name it: ``partial``, a
+    #: ``success`` whose answer came when the run's budget was spent (the ``budget`` warning
+    #: says which limit).
+    run_outcome: str | None = None
 
 
 class AGUIEvent(_Wire):
@@ -220,6 +224,13 @@ class ActionInput(_Wire):
     action's argument template (``{{row.region}}``)."""
 
     event: dict[str, Any] = Field(default_factory=dict)
+
+
+class CallInput(_Wire):
+    """The body of an event on what a tool call put on the screen (``POST {path}/runs/{run}/
+    calls/{call}/actions/{tool}``): the arguments the front end calls the tool with."""
+
+    args: dict[str, Any] = Field(default_factory=dict)
 
 
 class FrontendTool(_Wire):

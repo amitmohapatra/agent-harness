@@ -292,6 +292,19 @@ async def _attempt(
     finally:
         del children[record.run_id]
         branch.spent = dict(journal.spent)
+        _kept_up(parent.replay.journal, journal)
+
+
+def _kept_up(parent: Journal, child: Journal) -> None:
+    """The large results the child kept (its journal's, whole or stored by reference), its
+    parent's own from now on: the child keeps no checkpoint of its own (``pipeline``'s
+    ``_kept_state``), so the parent reads, binds, pages and hands them on by the ref the child
+    answered with, through the one resolver every reader uses (``tools.query.saved``,
+    ``tools.results.stored``) and in its sandbox (``SandboxSource.with_results``)."""
+    for path, text in child.results.items():
+        parent.results.setdefault(path, text)
+    for path, ref in child.stored.items():
+        parent.stored.setdefault(path, ref)
 
 
 def _left(parent: Runtime, record: RunRecord) -> float | None:

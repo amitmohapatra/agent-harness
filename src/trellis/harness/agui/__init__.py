@@ -88,6 +88,7 @@ from trellis.harness.agui.events import (
     ActionInput,
     AGUIEvent,
     AGUIEventType,
+    CallInput,
     InputMessage,
     Outcome,
     OutcomeType,
@@ -540,8 +541,31 @@ class _Surface:
         args = _action_args(name, declared, found["schemas"][tool], body.event)
         target = declared["target"] or view_id
         asked = {"name": name, "tool": tool, "args": args, "target": target, "kept_in": run_id}
+        return await self._acted(record, asked, actions.said(name, view_id, tool, args))
+
+    async def call_action(
+        self, request: Request, run_id: str, call_id: str, tool: str, body: CallInput
+    ) -> tuple[RunBuffer, int]:
+        """An event on what call ``call_id`` of the user's own run put on the screen (a
+        payload the harness reads as no view, its stored rows by data reference:
+        ``tools.actions.keep_call``): a call of the agent's ``tool`` with the arguments the
+        front end gives, asked of a turn of the run's conversation as a view's action is —
+        decided there, at the one decision point, as any call. 404 for anyone else's run, or
+        a call that put no stored rows on its screen."""
+        record = await self._own_run(request, run_id)
+        found = await actions.kept_call(self.agent.harness, RunIdentity.of(record), call_id)
+        if found is None:
+            raise HTTPException(404, f"no call {call_id} of run {run_id} put rows on the screen")
+        asked = {"name": tool, "tool": tool, "args": body.args, "target": None, "kept_in": run_id}
+        return await self._acted(record, asked, actions.said(tool, call_id, tool, body.args))
+
+    async def _acted(
+        self, record: RunRecord, asked: dict[str, Any], payload: str
+    ) -> tuple[RunBuffer, int]:
+        """The action ``asked`` made by a turn of ``record``'s conversation (``tools.actions.
+        turn``), its input ``payload``: the turn's events."""
+        agent, who = self.agent, RunIdentity.of(record)
         app = dataclasses.replace(Frontend.of(record.metadata) or Frontend(), action=asked)
-        payload = actions.said(name, view_id, tool, args)
         turn = await agent._opened(
             payload, user=who.user, thread=record.thread_id, tenant=record.tenant_id, app=app
         )
@@ -969,7 +993,26 @@ def _whole_route(router: APIRouter, surface: _Surface) -> None:
 
 
 def _action_route(router: APIRouter, surface: _Surface) -> None:
-    """``POST {path}/runs/{run_id}/views/{view_id}/actions/{name}`` (``tools.actions``)."""
+    """``POST {path}/runs/{run_id}/views/{view_id}/actions/{name}`` and ``POST {path}/runs/
+    {run_id}/calls/{call_id}/actions/{tool}`` (``tools.actions``)."""
+
+    @router.post(
+        "/runs/{run_id}/calls/{call_id}/actions/{tool}",
+        summary="Make a call of an event on what a tool call of the run put on the screen",
+        response_class=EventStream,
+        responses={200: _SSE_DOC, **_refusals(401, 404, 429)},
+    )
+    async def call_action(
+        request: Request, run_id: str, call_id: str, tool: str, body: CallInput
+    ) -> Response:
+        """An event on the payload call `call_id` put on the screen with stored rows in it
+        (a UI tool's own arguments, data references in them): one governed call of the
+        agent's `tool` with `args`, made by a turn of the run's conversation whose AG-UI
+        events stream back, as a view's action is; no view is shown again. Only the run's
+        own user, and only a call that put stored rows on its screen."""
+        return await _streamed(
+            request, lambda: surface.call_action(request, run_id, call_id, tool, body)
+        )
 
     @router.post(
         "/runs/{run_id}/views/{view_id}/actions/{name}",

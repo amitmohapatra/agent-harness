@@ -16,9 +16,18 @@ governed call of one of the run's tools, its arguments filled in from what the e
   result as any (kept and cut as any). A turn needs no new run lifecycle: one sent while the
   conversation's turn works waits for it (``conversation.Mode.QUEUE``), one sent after the run
   ended is the conversation's next turn.
-* **Re-rendered**: once the call succeeds, the target view is shown again (its bindings read
-  again, ``show.shown_again``) under its id (``bound.send``): on AG-UI the
-  ``ACTIVITY_SNAPSHOT`` that replaces it on screen (``agui.translate``).
+* **Of a call's own payload**: a payload the harness reads as no view (a UI tool's own
+  arguments, data references in them: ``tools.bound``) declares nothing here; the call that
+  put stored rows on the screen is kept (:func:`keep_call`), and the chat surface's calls route
+  (``POST {path}/runs/{run}/calls/{call}/actions/{tool}``) makes the call of the agent's tool
+  the front end names, with the arguments it gives, as an action's turn makes one — the run's
+  own user only, a kept call only, the tool one the turn's agent has; no view is shown again.
+* **Re-rendered**: once the call succeeds, the target view is shown again under its id
+  (``show.shown_again``, ``bound.send``): on AG-UI the ``ACTIVITY_SNAPSHOT`` that replaces it
+  on screen (``agui.translate``). One made from a skill's template is made again — its
+  sources found again (the newest result of each call they name: the action's call's own, if
+  it returned one), its SQL run again; one bound to fixed refs reads the same stored results
+  (content-named, they never change), so only a new ``show`` shows other data.
 """
 
 from __future__ import annotations
@@ -31,7 +40,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import ValidationError
 
-from trellis.contracts import ConfigurationError, ToolStatus
+from trellis.contracts import ConfigurationError, ToolError, ToolStatus
 from trellis.contracts.views import ViewAction
 from trellis.harness.files import scope
 from trellis.harness.views import BadView
@@ -50,6 +59,9 @@ FOLDER: Final = ".views"
 PLACEHOLDER: Final = re.compile(r"\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}")
 #: What the action turn's input says, as the conversation keeps it.
 SAID: Final = "Action {name} on view {view_id}: {tool} {args}"
+#: What a call that put stored rows on the screen is kept as, in place of a view's id
+#: (:func:`keep_call`): what the calls route finds it by.
+CALL: Final = "call:"
 
 
 class BadAction(ValueError):
@@ -85,6 +97,25 @@ def _action(name: str, action: Any) -> dict[str, Any]:
         raise BadView(f"action {name}: {where}: {problem['msg']}") from exc
 
 
+async def kept_for(
+    runtime: Runtime,
+    view: Mapping[str, Any],
+    nodes: list[Any],
+    *,
+    binds: str | None = None,
+    template: str | None = None,
+) -> None:
+    """``view`` kept for its actions (:func:`keep`) when its ``nodes`` declare any, each a
+    call of a tool the run has: a :class:`ToolError` naming one that is not. ``show``'s view,
+    and an opaque one (``bound.opaque``: a UI service's own payload, a tool's own view)."""
+    found = declared(view, nodes)
+    for name, action in found.items():
+        if action["tool"] not in runtime.toolbox:
+            raise ToolError(f"action {name}: no tool {action['tool']} in this run")
+    if found:
+        await keep(runtime, view, found, binds=binds, template=template)
+
+
 def folder(identity: Identity) -> str:
     """Where the views the run ``identity`` names showed are kept (:data:`FOLDER`)."""
     who = identity
@@ -106,14 +137,18 @@ async def keep(
     actions: Mapping[str, Any],
     *,
     binds: str | None = None,
+    template: str | None = None,
 ) -> None:
     """Keep ``view``, which declares ``actions``, in this run's folder for the actions route:
-    with the schema of each tool its actions call, as the run has it now, and the run whose
+    with the schema of each tool its actions call, as the run has it now, the run whose
     stored results its bindings read (``binds``: this one unless another run showed it
-    first)."""
+    first), and the skill's ``template`` it was made from, if one was (made again when it is
+    shown again: ``show.shown_again``)."""
     schemas = {a["tool"]: runtime.toolbox[a["tool"]].spec.input_schema for a in actions.values()}
     bound = binds or runtime.run_id
     kept = {"run_id": bound, "view": view, "actions": actions, "schemas": schemas}
+    if template is not None:
+        kept["template"] = template
     data = json.dumps(kept, default=str).encode()
     files = runtime.agent.harness.files
     await files.put(folder(runtime.identity), _name(str(view["view_id"])), data, source="show")
@@ -124,6 +159,21 @@ async def kept(harness: Harness, identity: Identity, view_id: str) -> dict[str, 
     names; ``None`` when it kept none so named."""
     data = await harness.files.read(folder(identity), _name(view_id))
     return None if data is None else json.loads(data)
+
+
+async def keep_call(runtime: Runtime, call_id: str, tool: str) -> None:
+    """Keep that call ``call_id`` of ``tool`` put stored rows on the run's screen (its
+    arguments held data references, ``tools.bound``): a payload of the UI service's own the
+    harness reads as no view, whose events reach the agent's tools by that call (the calls
+    route of the chat surface)."""
+    data = json.dumps({"run_id": runtime.run_id, "call": call_id, "tool": tool}).encode()
+    files = runtime.agent.harness.files
+    await files.put(folder(runtime.identity), _name(CALL + call_id), data, source=tool)
+
+
+async def kept_call(harness: Harness, identity: Identity, call_id: str) -> dict[str, Any] | None:
+    """What :func:`keep_call` kept of call ``call_id`` of the run ``identity`` names."""
+    return await kept(harness, identity, CALL + call_id)
 
 
 def filled(template: Any, event: Mapping[str, Any]) -> Any:
@@ -161,14 +211,20 @@ async def turn(runtime: Runtime) -> Any:
     made — in place of the framework's step: its call's output, the turn's answer — and the
     target view shown again once it succeeds. The call is the bridge's, as any: one that needs
     approval pauses the turn."""
-    from trellis.harness.tools import bridge, show  # noqa: PLC0415 - they import the runtime
+    from trellis.harness.tools import bridge, results, show  # noqa: PLC0415 - import cycle
 
     assert runtime.frontend is not None and runtime.frontend.action is not None  # asked()
     action = runtime.frontend.action
     tool = runtime.toolbox.get(action["tool"])
     if tool is None:  # the agent has it no more
         raise ConfigurationError(f"action {action['name']}: no tool {action['tool']} in this run")
-    outcome = await bridge.call(tool, dict(action["args"]))
-    if outcome.status is ToolStatus.OK:
+    args = dict(action["args"])
+    outcome = await bridge.call(tool, args)
+    if outcome.status is not ToolStatus.OK:
+        return outcome.output
+    # kept as any call's result the model reads (a table, a large one), with its call: what a
+    # template's source names, which the view shown again reads
+    told = results.readable(outcome.output, tool.name, call=(tool.name, args))
+    if action["target"] is not None:  # an event on a call's own payload names no view
         await show.shown_again(runtime, action["kept_in"], action["target"])
-    return outcome.output
+    return told

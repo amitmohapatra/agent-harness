@@ -212,9 +212,10 @@ def _finished(event: RunEvent, base: dict[str, Any]) -> AGUIEvent:
             ),
             **base,
         )
+    partial = outcome.value if outcome is RunOutcome.PARTIAL else None  # cut by its budget
     return AGUIEvent(
         type=AGUIEventType.RUN_FINISHED,
-        outcome=Outcome(type=OutcomeType.SUCCESS),
+        outcome=Outcome(type=OutcomeType.SUCCESS, run_outcome=partial),
         result=event.data.get("result"),
         **base,
     )
