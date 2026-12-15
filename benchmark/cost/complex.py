@@ -3035,7 +3035,9 @@ _EXCLUDED: Final = re.compile(
     # the rest of the result's candidates, said not to make it ("the other four missed: ...", "would miss: ...")
     r"(?:other|remaining|rest)\b[^.;\n]{0,30}?\b(?:missed|fell short|would miss)|"
     # a list introduced as the ones that did not make it ("Four missed: ...", "Three fell short: ...")
-    r"(?:miss(?:ed)?|f[ae]ll short)(?=\s*:)|(?:that|which|who) (?:missed|fell short))\b|n't\b",
+    r"(?:miss(?:ed)?|f[ae]ll short)(?=\s*:)|(?:that|which|who) (?:missed|fell short)|"
+    # a list said after it not to make it ("Bristol, Hereford and Taunton would fall short")
+    r"would (?:fall short|miss))\b|n't\b",
     re.IGNORECASE,
 )
 #: A place said in a clause ("4th place", "the fourth"): past the size of the result, it is
@@ -3096,10 +3098,11 @@ _SCHEME: Final = re.compile(
 )
 #: An id said as its counterpart in another scheme, the same number ("store-04 to S04",
 #: "store-04 = S04", "S04 to store-04", "store-08 is S08", '"store-04" in the targets is S04',
-#: "store-04 is treated as S04"): how two systems' ids were matched, no member either way.
+#: "store-04 is treated as S04", "I took `store-04` to be `S04`"): how two systems' ids were
+#: matched, no member either way.
 _ID_MAPPED: Final = re.compile(
-    r"\b([A-Za-z]+)[-_]?(\d+)\b[^.\n\d]{0,30}?\s*(?:=|\u2192|->|\bto\b|\bis\b|\bas\b)\s*"
-    r"\b([A-Za-z]+)[-_]?(\d+)\b"
+    r"\b([A-Za-z]+)[-_]?(\d+)\b[^.\n\d]{0,30}?\s*(?:=|\u2192|->|\bto(?: be)?\b|\bis\b|\bas\b)"
+    r"\s*[\"`]?\b([A-Za-z]+)[-_]?(\d+)\b"
 )
 
 

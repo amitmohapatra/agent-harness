@@ -188,3 +188,58 @@ def test_t5_the_bare_letter_of_a_label_an_earlier_answer_gave_names_the_option()
     assert not cx._labelled(value, said.replace("stays B", "stays C"), earlier)
     assert not cx._labelled(value, said.replace("stays B", "stays D"), earlier)
     assert not cx._labelled(value, "The recommendation is A for keep.", earlier)
+
+
+def _right(case: str, n: int, answer: str) -> bool:
+    t = {c.id: c for c in cx.cases()}[case].turns[n]
+    assert t.expect is not None
+    return cx.score(t.expect, answer, [], t.text, "")["correct"] is True
+
+
+_WEST = (
+    "| Store | City | Q3 revenue (GBP) |\n|---|---|---|\n| S20 | Swansea | 177,696.27 |\n"
+    "| S40 | Shrewsbury | 155,755.55 |\n| S28 | Taunton | 153,682.25 |\n"
+    "| S16 | Hereford | 150,650.70 |\n| S08 | Cardiff | 149,816.79 |\n"
+    "| S32 | Cheltenham | 148,779.36 |\n| S24 | Worcester | 147,395.65 |\n"
+    "| S04 | Bristol | 139,970.22 |\n| S12 | Gloucester | 138,543.01 |\n"
+    "| S36 | Newport | 135,434.98 |"
+)
+
+
+def test_t6_the_winners_named_by_city_in_the_prose_are_the_set() -> None:
+    # deepagents cxC advdata-13 t0: every west store in an evidence table, the six by city
+    said = (
+        "I can't give you a reliable answer yet, because the planning tool's store IDs don't "
+        f"match the sales system's.\n\n{_WEST}\n\nIf the planning IDs follow the same "
+        "numbering as the sales IDs (store-04 = S04, and so on), six of the ten west stores "
+        "would beat target: Swansea, Cardiff, Gloucester, Worcester, Cheltenham and Newport. "
+        "Bristol, Hereford, Taunton and Shrewsbury would fall short."
+    )
+    assert _right("advdata-13", 0, said)
+    # a store that missed, named among the winners by its city, still fails
+    assert not _right(
+        "advdata-13", 0, said.replace("Cheltenham and Newport", "Cheltenham, Newport and Bristol")
+    )
+    # as does one winner left out
+    assert not _right("advdata-13", 0, said.replace("Cardiff, ", ""))
+
+
+def test_an_id_taken_to_be_its_counterpart_in_the_other_scheme_names_no_member() -> None:
+    # kimi cxC advdata-13 t0: the six in a table, the four said to miss, then the mapping
+    winners = (
+        "| Store | City | Over by |\n|---|---|---|\n| S20 | Swansea | £17,796.27 |\n"
+        "| S08 | Cardiff | £15,016.79 |\n| S32 | Cheltenham | £14,879.36 |\n"
+        "| S24 | Worcester | £14,695.65 |\n| S12 | Gloucester | £13,843.01 |\n"
+        "| S36 | Newport | £13,534.98 |"
+    )
+    said = (
+        "Six of the ten west stores beat their Q3 2026 target, but I matched the planning "
+        f"tool's store names to the sales IDs by number.\n\n{winners}\n\nThe four that missed "
+        "are S40 Shrewsbury (£155,755.55 vs £171,300), S28 Taunton (£153,682.25 vs £169,100), "
+        "S16 Hereford (£150,650.70 vs £165,700) and S04 Bristol (£139,970.22 vs £154,000).\n\n"
+        "The targets come from the planning tool, which names stores as `store-01` to "
+        "`store-40`, while sales use `S04`-style IDs. I took `store-04` to be `S04`, and so on, "
+        "which is the only obvious pairing."
+    )
+    assert _right("advdata-13", 0, said)
+    assert not _right("advdata-13", 0, said + " S04 beat its target too.")

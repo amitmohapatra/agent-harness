@@ -1477,6 +1477,9 @@ def cases() -> tuple[Any, ...]:
 
     beat = beat_target("west")
     west = [s.store for s in w.stores if s.region == "west"]
+    # a store is named by its id or its city: an answer may give the set by city, the ids in
+    # an evidence table of every store
+    city = {s.store: s.city for s in w.stores if s.region == "west"}
     add(
         Case(
             "advdata-13", "adv_data", 3,
@@ -1484,7 +1487,8 @@ def cases() -> tuple[Any, ...]:
                 Turn("Which west stores beat their Q3 2026 revenue target?",
                      ((("store_targets", {"quarter": "2026-Q3"}),
                        ("sales_summary", {"group_by": "store", "metric": "revenue", "region": "west", **q3})),),
-                     idset(beat, forbidden=[s for s in west if s not in beat])),
+                     idset(beat, forbidden=[x for s in west if s not in beat for x in (s, city[s])],
+                           names=city)),
             ),
             ("join whose keys do not match (store-08 vs S08)",),
             tools=(store_targets,),
