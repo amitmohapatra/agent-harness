@@ -1388,6 +1388,10 @@ def _graph_saved(
     found = {p: calls[p[len(prefix) :]] for p in files if p[len(prefix) :] in calls}
     tools = {p: _table(m, c) for p, (m, c) in found.items()}
     made = {p: (str(c["name"]), dict(c.get("args") or {})) for p, (_, c) in found.items()}
+    calls: dict[str, Any] | None = getattr(runtime, "kept_calls", None)
+    if calls is not None:  # the run's: its conversation's later turns read them
+        for path, call in made.items():
+            calls.setdefault(path, call)
     return files, tools, made
 
 

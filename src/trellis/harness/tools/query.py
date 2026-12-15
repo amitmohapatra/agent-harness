@@ -636,6 +636,20 @@ def graph_results(
         _GRAPH.reset(token)
 
 
+def carried_results(state: Mapping[str, Any]) -> dict[str, str]:
+    """The large results a Deep Agents graph saved in its state (its ``files`` channel, under
+    :data:`KEPT_PREFIX`), by path: what a conversation's turn carries to its next
+    (``Runtime.carried``), whose runs read them as its earlier turns' results."""
+    files = state.get("files") if isinstance(state, Mapping) else None
+    found = {}
+    for path, held in (files or {}).items():
+        content = held.get("content") if isinstance(held, Mapping) else None
+        text = "\n".join(content) if isinstance(content, list) else content
+        if str(path).startswith(KEPT_PREFIX) and isinstance(text, str):
+            found[str(path)] = text
+    return found
+
+
 def graph_call(path: str) -> tuple[str, dict[str, Any]] | None:
     """The call — its tool and arguments — that returned the result a Deep Agents graph saved
     at ``path``, as its messages hold it; ``None`` for none such."""

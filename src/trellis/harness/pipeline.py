@@ -827,6 +827,8 @@ async def _earlier_results(agent: Agent, runtime: Runtime, *, crashed: bool) -> 
     if runtime.parent is not None or runtime.conversation == runtime.run_id:
         return
     runtime.earlier_results, tools = agent.results.of(runtime.conversation)
+    for path, call in agent.results.calls(runtime.conversation).items():
+        runtime.kept_calls.setdefault(path, call)
     journal = runtime.replay.journal
     journal.result_refs = {**await _handed_on(agent, runtime), **journal.result_refs}
     told = {path: ref.tool for path, ref in journal.result_refs.items() if ref.tool is not None}
@@ -835,6 +837,9 @@ async def _earlier_results(agent: Agent, runtime: Runtime, *, crashed: bool) -> 
     runtime.carried = agent.results.state(runtime.conversation)
     if carries(agent.target):
         runtime.carried = merged_state(runtime.carried, await _carried(agent, runtime))
+    # the results its graph saved itself in an earlier turn: read as earlier turns' are
+    carried = query.carried_results(runtime.carried)
+    runtime.earlier_results = {**carried, **runtime.earlier_results}
 
 
 async def _handed_on(agent: Agent, runtime: Runtime) -> dict[str, ResultRef]:
@@ -978,8 +983,9 @@ async def _kept_results(agent: Agent, runtime: Runtime, journal: Journal, result
     tasks reached after it last read them is told (``background.left``)."""
     if runtime.parent is not None or runtime.conversation == runtime.run_id:
         return
-    if journal.results and result.status is not RunStatus.PAUSED:
-        agent.results.add(runtime.conversation, journal.results, runtime.kept_from)
+    if (journal.results or runtime.kept_calls) and result.status is not RunStatus.PAUSED:
+        given = runtime.kept_calls  # its framework's own results' calls too (Deep Agents')
+        agent.results.add(runtime.conversation, journal.results, runtime.kept_from, given)
     # an outcome its background tasks reached since it last read them, told by a turn of its own
     await background.left(agent, runtime, result)
 

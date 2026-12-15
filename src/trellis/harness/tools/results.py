@@ -460,6 +460,11 @@ class Conversations:
         found = self._found(conversation)
         return (found.texts, found.tools) if found is not None else ({}, {})
 
+    def calls(self, conversation: str) -> dict[str, tuple[str, dict[str, Any]]]:
+        """The call each result ``conversation``'s earlier turns kept is of, by path."""
+        found = self._found(conversation)
+        return dict(found.calls) if found is not None else {}
+
     def turns(self, conversation: str) -> dict[str, list[Said]]:
         """The transcripts of ``conversation``'s earlier turns kept here, by run."""
         found = self._found(conversation)
@@ -481,9 +486,17 @@ class Conversations:
         kept.state = state
         self._bounded()
 
-    def add(self, conversation: str, texts: Mapping[str, str], tools: Mapping[str, str]) -> None:
-        """A turn's saved results (``texts``) and their tools, kept for ``conversation``."""
+    def add(
+        self,
+        conversation: str,
+        texts: Mapping[str, str],
+        tools: Mapping[str, str],
+        calls: Mapping[str, tuple[str, dict[str, Any]]] | None = None,
+    ) -> None:
+        """A turn's saved results (``texts``) and their tools, kept for ``conversation``; and
+        the call each of its results is of (``calls``), its framework's own too."""
         kept = self._kept.setdefault(conversation, _Kept())
+        kept.calls.update(calls or {})
         self._kept.move_to_end(conversation)
         for path, text in texts.items():
             if path not in kept.texts:
@@ -522,6 +535,9 @@ class _Kept:
 
     texts: dict[str, str] = field(default_factory=dict)
     tools: dict[str, str] = field(default_factory=dict)
+    #: the call each result is of — its tool and arguments — by path: a result its framework
+    #: kept itself (Deep Agents' in its graph's state) too, which ``texts`` does not hold
+    calls: dict[str, tuple[str, dict[str, Any]]] = field(default_factory=dict)
     turns: dict[str, list[Said]] = field(default_factory=dict)
     state: dict[str, Any] = field(default_factory=dict)
 
