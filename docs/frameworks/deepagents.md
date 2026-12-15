@@ -213,7 +213,7 @@ call; one without waits as `"queue"`, said once ([runs.md](../runs.md#a-message-
   `trellis.current().tools.use(...)` in a hook's `on_run_start`; a sandbox through its backend
   (`**sandbox().deep_agent()`). A graph wrapped without `middleware()` gets no prompt cache,
   no fitting of its history to the window, no figures check of its answer and no answer at its
-  step limit (LangGraph's `recursion_limit` ends the run with an error)
+  step limit (LangGraph's `recursion_limit` ends the run `PARTIAL`, with the last text the model wrote)
   ([langgraph.md](langgraph.md#limits)).
 * A result the run keeps is said to be "in your sandbox" only where the harness writes it
   there (the default shell's working folder, `sandbox().deep_agent()`, `ReAct`'s backend):

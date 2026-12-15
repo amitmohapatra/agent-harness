@@ -349,7 +349,7 @@ a2a(url)(message)`, as the run inside one.
 | Sandbox | by default: `sandbox_exec`, offered per call to a `create_agent` graph (with `middleware()` or without it) and among `h.harness_tools()` for one built by hand ([sandbox.md](../sandbox.md#a-shell-by-default); `without=["code"]` turns it off); a sandbox of yours: `sandbox().tools()`, from a node through the run: `await trellis.current().tools.use(box.tools())`, then `tools.call("sandbox_exec", command=...)` ([sandbox.md](../sandbox.md)); a `ReAct` or Deep Agent of yours takes it as its backend |
 | Skills | none of its own: a `create_agent` or Deep Agents graph built with `middleware(skills=src)` gets `list_skills` and `load_skill` per model call; one that binds its tools (built by hand, or without the harness's middleware) binds them, `tools=[*yours, *await h.harness_tools(), *skills.tools(src)]`; a graph that binds neither is told no skills ([skills.md](../skills.md#what-each-framework-does-with-them)) |
 | Hooks | `h.wrap(hooks=[...])`: the run and tool hooks ([hooks.md](../hooks.md)); a model call is LangChain middleware: `create_agent(..., middleware=[...])` |
-| Limits | `budget=Budget(...)` (`h.wrap` or `run`) is the one cross-engine cap: tokens, dollars and harness tool calls over the whole run, sub-agents included ([api.md](../api.md#budget)); its native turn limit is `framework_options={"recursion_limit": n}` |
+| Limits | `budget=Budget(...)` (`h.wrap` or `run`) is the one cross-engine cap: tokens, dollars and harness tool calls over the whole run, sub-agents included ([api.md](../api.md#budget)); its native turn limit is `framework_options={"recursion_limit": n}`: a run that reaches it ends `PARTIAL` with a `step_limit` warning, its answer the last text the model wrote in the turn (none: no answer), with no further model call |
 
 ## Native or ours: skills, prompts, sandbox
 
@@ -386,7 +386,7 @@ the graph's messages and in the run's transcript); any other graph waits as `"qu
   without `middleware()` — a `create_agent` or Deep Agents graph wrapped without it, and every
   hand-built `StateGraph`, which takes no middleware — gets no prompt cache, no fitting of its
   history to the window, no figures check of its answer and no answer at its step limit
-  (LangGraph's `recursion_limit` ends the run with an error): `h.wrap` says so once, in a log
+  (LangGraph's `recursion_limit` ends the run `PARTIAL`, with the last text the model wrote): `h.wrap` says so once, in a log
   warning, for the first two.
 * `middleware()`'s planning is named as itself (`Planning`), and steps aside for a
   `TodoListMiddleware` of yours, before or after it in `create_agent` (found when the graph is

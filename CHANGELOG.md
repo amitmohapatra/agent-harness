@@ -5,6 +5,26 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: a graph at LangGraph's recursion limit ends `PARTIAL`, not `ERROR`
+
+A graph that reached LangGraph's `recursion_limit` (`GraphRecursionError`) ended `ERROR` with
+LangGraph's bare message and no answer (2 graph-arm runs in r5), where every other adapter's
+own limit ends `PARTIAL`. The LangGraph adapter (`ReAct`, a `create_agent` or Deep Agents
+graph, a hand-built graph) now ends it the same way: `PARTIAL`, a `step_limit` warning and the
+budget's ("stopped: the graph's recursion limit (N) was reached"), its answer the last text the
+model wrote in the turn (none: no answer), with no model call of the harness's.
+
+### Fixed: Deep Agents' shell paths section is sent only where `execute` is offered
+
+Deep Agents adds its "## Shell paths vs. virtual paths" section where `execute` is among the
+tools at its `FilesystemMiddleware`; the harness may take `execute` out after it (commands off,
+or held back to fit the window: 34 `react` and 30 `react-deep` calls in r5), and the section,
+which names `execute`, was still sent. `ModelHooks` now leaves the section out, whole, where the
+request offers no `execute`, and a system block it alone held with it; its wording is unchanged.
+The log warning for a `create_agent` or Deep Agents graph wrapped without `middleware()` also
+names the prompt cache, the window fitting, the figures check and the answer at a limit it goes
+without.
+
 ### Fixed: a second answer that corrects a figure the check did not flag is the run's
 
 When an answer was sent back for its figures and the model's next answer stated the flagged
