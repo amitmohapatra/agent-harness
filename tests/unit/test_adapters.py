@@ -412,7 +412,10 @@ async def test_the_context_moves_into_the_users_turn_after_the_runs_own_filter()
     moved = _asked_with(runtime, options)["run_config"].call_model_input_filter  # type: ignore[arg-type]
 
     async def given(*items: Any) -> list[Any]:
-        data = SimpleNamespace(model_data=ModelInputData(input=list(items), instructions="i"))
+        # the agent making the call: a field the SDK's ``CallModelData`` always has
+        data = SimpleNamespace(
+            model_data=ModelInputData(input=list(items), instructions="i"), agent=None
+        )
         return list((await moved(data)).input)
 
     earlier = {"role": "user", "content": "before"}
