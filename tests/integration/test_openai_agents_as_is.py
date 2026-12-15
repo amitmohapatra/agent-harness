@@ -836,15 +836,13 @@ def stock() -> str:
 
 
 class Journaled(Hooks):
-    """What the run kept (``Journal.results``), and the call each is of, read as it ends."""
+    """What the run kept (``Journal.results``), read as it ends."""
 
     def __init__(self) -> None:
         self.kept: dict[str, str] = {}
-        self.calls: dict[str, Any] = {}
 
     async def on_run_end(self, run: Any, result: Any) -> None:
         self.kept = dict(run.replay.journal.results)
-        self.calls = dict(run.kept_calls)
 
 
 async def test_a_sandbox_agents_large_command_output_is_kept_and_a_file_in_its_sandbox(
@@ -870,7 +868,6 @@ async def test_a_sandbox_agents_large_command_output_is_kept_and_a_file_in_its_s
         result = await agent.run("go", user="u")
     assert result.status is RunStatus.SUCCESS, result.error
     [(path, text)] = seen.kept.items()
-    assert seen.calls == {path: ("exec_command", {"cmd": PRINTS_ROWS})}  # what a view names
     stub, counted = (str(o) for o in model.outputs())
     assert stub.startswith(results.EVICTED) and path in stub and len(stub) < len(text) // 4
     assert f"{len(text.encode())} .results/{path.rsplit('/', 1)[1]}" in counted

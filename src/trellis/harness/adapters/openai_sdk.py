@@ -139,7 +139,7 @@ class GovernedMCPServer(MCPServer, GovernedServer):  # type: ignore[misc]
         if not self._paged:  # its model reads no kept result back: whole, as the SDK has it
             return made
         structured = bool(getattr(inner, "use_structured_content", False))
-        return _readable(made, (tool_name, dict(arguments or {})), structured)
+        return _readable(made, tool_name, structured)
 
 
 def _mcp_result(outcome: ToolOutcome, raised: list[Exception]) -> CallToolResult:
@@ -158,16 +158,14 @@ def _mcp_result(outcome: ToolOutcome, raised: list[Exception]) -> CallToolResult
     return CallToolResult(content=[TextContent(type="text", text=text)], is_error=not outcome.ok)
 
 
-def _readable(
-    result: CallToolResult, call: tuple[str, dict[str, Any]], structured: bool
-) -> CallToolResult:
+def _readable(result: CallToolResult, tool: str, structured: bool) -> CallToolResult:
     """``result`` as the SDK hands it to the model, unchanged — unless what the model reads of
     it (its structured content where the server uses it, ``use_structured_content``; else its
     text) is longer than a model reads whole (``results.MAX_CHARS``): then kept in the run as a
     converted tool's result is (``results.readable``) — its structured content where it has
     some (its text is a copy of it, at best), else its text — and the model reads the stub
-    naming where, beside the result's parts that are not text (an image); ``call``, its
-    tool's name and arguments, kept with it."""
+    naming where, beside the result's parts that are not text (an image); ``tool``: its
+    tool's name."""
     if result.is_error:  # what the bridge says, or a hook's words
         return result
     data = result.structured_content
@@ -175,7 +173,7 @@ def _readable(
     read = json.dumps(data) if structured and data else "".join(texts)
     if results.fits(read, results.MAX_CHARS):
         return result
-    stub = results.readable(json.dumps(data) if data else "".join(texts), call[0], call=call)
+    stub = results.readable(json.dumps(data) if data else "".join(texts), tool)
     others = [c for c in result.content if not isinstance(c, TextContent)]
     return CallToolResult(content=[TextContent(type="text", text=stub), *others])
 

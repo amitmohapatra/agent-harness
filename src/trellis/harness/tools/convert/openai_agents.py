@@ -206,17 +206,15 @@ async def _invoked(
     except WaitsInside as waiting:
         return waiting.answer
     answer = await _handed_on(carried, outcome, original, context, arguments)
-    return _readable(tool, context, answer, args)
+    return _readable(tool, context, answer)
 
 
-def _readable(
-    tool: FunctionTool, context: ToolContext[Any], answer: Any, args: dict[str, Any]
-) -> Any:
+def _readable(tool: FunctionTool, context: ToolContext[Any], answer: Any) -> Any:
     """What the model reads of a sandbox capability's call (:data:`CAPABILITY_TOOL`: a command's
     output): as the tool returned it — unless it is text longer than a model reads whole
     (``results.MAX_CHARS``) and the agent is offered the harness's reader (:func:`reads_kept`):
     then kept in the run as a converted tool's result is (``results.readable``), the model
-    reading the stub, its call (``args``) kept with it. An agent's own function's result is
+    reading the stub. An agent's own function's result is
     its own, whatever its length."""
     long = isinstance(answer, str) and not results.fits(answer, results.MAX_CHARS)
     if not long or not getattr(tool, CAPABILITY_TOOL, None):
@@ -224,7 +222,7 @@ def _readable(
     offered = getattr(getattr(context, "agent", None), "tools", ())
     if not any(map(reads_kept, offered)):
         return answer
-    return results.readable(answer, tool.name, call=(tool.name, args))
+    return results.readable(answer, tool.name)
 
 
 def reads_kept(tool: Any) -> bool:
@@ -516,7 +514,7 @@ def _one(tool: Tool) -> FunctionTool:
         outcome = _repeat(context, arguments, args)
         if outcome is None:
             outcome = await bridge.call(tool, args, call_id=context.tool_call_id)
-        return results.readable(outcome.output, tool.name, call=(tool.name, args))
+        return results.readable(outcome.output, tool.name)
 
     return FunctionTool(
         name=tool.name,

@@ -498,7 +498,6 @@ async def test_a_servers_large_result_is_kept_and_the_model_reads_a_stub(
     assert stub.startswith(kept_results.EVICTED) and kept in stub
     assert len(stub) < kept_results.MAX_CHARS // 4
     assert seen.kept == {kept: text}
-    assert seen.calls == {kept: ("rows", {})}  # the call it is of, what a view names
     assert "3000" in counted
 
 
@@ -576,12 +575,10 @@ async def test_a_servers_result_under_the_limit_is_handed_on_as_it_is(
 
 
 class Journaled(Hooks):
-    """What the run kept (``Journal.results``), and the call each is of, read as it ends."""
+    """What the run kept (``Journal.results``), read as it ends."""
 
     def __init__(self) -> None:
         self.kept: dict[str, str] = {}
-        self.calls: dict[str, Any] = {}
 
     async def on_run_end(self, run: Any, result: Any) -> None:
         self.kept = dict(run.replay.journal.results)
-        self.calls = dict(run.kept_calls)

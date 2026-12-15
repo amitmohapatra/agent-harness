@@ -169,19 +169,17 @@ def readable(
     output: Any,
     tool: str | None = None,
     most: int = MAX_CHARS,
-    *,
-    call: tuple[str, dict[str, Any]] | None = None,
 ) -> str:
     """A tool's result (``tool``'s, when named) as the model of the current run reads it: its
     text, or — longer than ``most`` (:data:`MAX_CHARS`; less for a framework that keeps a
     shorter result itself, Kimi's ``Profile.results``: the harness keeps it first), with
     what :func:`tabled` adds to a table counted — the stub naming where it is kept, with a
-    preview. ``call``: the call it is the result of, kept with it (:func:`of_call`)."""
+    preview."""
     text = text_of(output)
-    told = tabled(text, tool, most, call=call) if fits(text, most) else None
+    told = tabled(text, tool, most) if fits(text, most) else None
     if told is not None and fits(told, most):  # a table with its note after it too
         return told
-    path = of_call(keep(text, tool=tool), call)
+    path = keep(text, tool=tool)
     runtime = current()
     if path is None or runtime is None:
         return text
@@ -258,22 +256,19 @@ def tabled(
     text: str,
     tool: str | None = None,
     most: int = MAX_CHARS,
-    *,
-    call: tuple[str, dict[str, Any]] | None = None,
 ) -> str:
     """``text`` read whole, as it is — and, when it is a table of :data:`TABLE_ROWS` rows or
     more (``tools.query.rows_of``: CSV with a header, or JSON objects), kept as well, followed
     by where and how ``query_result`` computes over its rows, so a count, a sum or a ranking is
     exact rather than done by hand. Parsed only when long enough to hold that many rows; a text
-    over ``most`` is the cut's (:func:`readable`, or the framework's own), not this. ``call``:
-    the call it is the result of (:func:`of_call`)."""
+    over ``most`` is the cut's (:func:`readable`, or the framework's own), not this."""
     runtime = current()
     if runtime is None or len(text) < TABLE_ROWS * MIN_ROW_CHARS or not fits(text, most):
         return text
     columns, rows = query.rows_of(text)
     if len(rows) < TABLE_ROWS or columns == ["line"]:
         return text
-    kept = of_call(keep(text, tool=tool), call)
+    kept = keep(text, tool=tool)
     assert kept is not None  # in a run
     name = query.tables(runtime)[kept]
     path = query.told_path(kept, runtime)  # the file the agent's own tools open (a CLI's)
@@ -317,17 +312,6 @@ def keep(text: str, *, tool: str | None = None) -> str | None:
         runtime.kept_from.setdefault(path, tool)
     if getattr(runtime, "kept_at", None) is not None:
         runtime.kept_at.setdefault(path, snapshots.now())  # when it was fetched
-    return path
-
-
-def of_call(path: str | None, call: tuple[str, dict[str, Any]] | None) -> str | None:
-    """``path`` (a result :func:`keep` kept) with ``call``, the call it is the result of — its
-    tool's name and its arguments (``Runtime.kept_calls``): what a skill's view names it by
-    (``tools.templated``)."""
-    runtime = current()
-    calls = getattr(runtime, "kept_calls", None)
-    if path is not None and call is not None and calls is not None:
-        calls.setdefault(path, call)
     return path
 
 

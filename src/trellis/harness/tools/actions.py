@@ -92,4 +92,4 @@ async def turn(runtime: Runtime) -> Any:
     if outcome.status is not ToolStatus.OK:
         return outcome.output
     # kept as any call's result the model reads (a table, a large one), with its call
-    return results.readable(outcome.output, tool.name, call=(tool.name, args))
+    return results.readable(outcome.output, tool.name)

@@ -80,7 +80,6 @@ async def test_a_result_of_kimis_own_mcp_server_is_kept_past_its_cut(
     output = TEAM_ROWS if large else "sku,units\nS1,3"
     seen: list[str] = []
     kept: list[str] = []
-    calls: list[Any] = []
 
     class Seen(Hooks):
         async def after_tool(self, call: Any, outcome: Any) -> Any:
@@ -89,7 +88,6 @@ async def test_a_result_of_kimis_own_mcp_server_is_kept_past_its_cut(
 
         async def on_run_end(self, run: Any, result: Any) -> None:
             kept.extend(run.replay.journal.results.values())
-            calls.extend(run.kept_calls.values())
 
     script = [
         {"builtin": "mcp__erp__rows", "args": {"team": "north"}, "ask": True, "output": output},
@@ -103,4 +101,3 @@ async def test_a_result_of_kimis_own_mcp_server_is_kept_past_its_cut(
     assert len(TEAM_ROWS) > KIMI_RESULT_CHARS
     assert done.answer == output and seen == [output]
     assert kept == ([output] if large else [])
-    assert calls == ([("mcp__erp__rows", {"team": "north"})] if large else [])

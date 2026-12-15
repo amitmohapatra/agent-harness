@@ -899,12 +899,10 @@ async def _handed(
     tools: Mapping[str, str],
     *,
     fetched: Mapping[str, datetime],
-    calls: Mapping[str, tuple[str, dict[str, Any]]],
 ) -> dict[str, ResultRef]:
     """The large results a conversation's turn hands on to its later turns as it ends, by
     reference (``Journal.result_refs``): those its earlier turns handed on to it, then its own
-    (``Journal.results``; ``tools``: the tool each came from, ``fetched``: when, ``calls``:
-    the call it is the result of, whose arguments go with it), each stored
+    (``Journal.results``; ``tools``: the tool each came from, ``fetched``: when), each stored
     as an artifact of its run — where a pause's large payload is stored
     (``Runtime.interrupt``), the run store's blob store, on GCS or disk — kept as the run
     store keeps the run's artifacts: the newest as far as :data:`results.KEPT_CHARS` of them
@@ -923,7 +921,6 @@ async def _handed(
         refs[path] = ref.model_copy(
             update={
                 "tool": tools.get(path),
-                "args": calls.get(path, ("", None))[1],
                 "fetched_at": fetched.get(path),
             }
         )
@@ -934,7 +931,6 @@ async def _handed(
                 run_id=identity.run_id,
                 artifact=artifact,
                 tool=tools.get(path),
-                args=calls.get(path, ("", None))[1],
                 fetched_at=fetched.get(path),
             )
     newest: list[tuple[str, ResultRef]] = []
@@ -990,8 +986,7 @@ async def _kept_state(agent: Agent, runtime: Runtime) -> None:
 def _carry_calls(runtime: Runtime) -> None:
     """The call each result its graph saved in its state came from (``Runtime.kept_calls``:
     its tool, its arguments), carried with that state under :data:`CARRIED_CALLS`, so a later
-    turn on any server knows a saved result by its call (``tools.templated``), as this
-    process does."""
+    turn on any server names a saved result's table by its tool, as this process does."""
     saved = query.carried_results(runtime.carried)
     calls = {p: {"tool": c[0], "args": c[1]} for p, c in runtime.kept_calls.items() if p in saved}
     if calls:
@@ -2068,7 +2063,6 @@ async def _ended(agent: Agent, runtime: Runtime, status: RunStatus, **fields: An
         refused=runtime.session_refused,
         tools=runtime.kept_from,
         fetched=runtime.kept_at,
-        calls=runtime.kept_calls,
         ending=(stopped, budget.spent(runtime)),
         facts=functools.partial(_facts, runtime),
     )
@@ -2103,7 +2097,6 @@ async def _history_kept(
     *,
     tools: Mapping[str, str],
     fetched: Mapping[str, datetime] | None = None,
-    calls: Mapping[str, tuple[str, dict[str, Any]]] | None = None,
     refused: bool = False,
     ending: tuple[Mapping[str, Any], Mapping[str, float]] | None = None,
     facts: Callable[[], Mapping[str, Any]] | None = None,
@@ -2128,7 +2121,7 @@ async def _history_kept(
         return {}
     if identity.conversation != identity.run_id:
         journal.result_refs = await _handed(
-            agent, identity, worker_id, journal, tools, fetched=fetched or {}, calls=calls or {}
+            agent, identity, worker_id, journal, tools, fetched=fetched or {}
         )
     record = None
     if ending is not None and identity.parent_run is None:
@@ -2422,7 +2415,6 @@ async def _settle_cancelled(
             parent,
             tools=tools,
             fetched=fetched,
-            calls=getattr(runtime, "kept_calls", None),
             ending=(stopped, spent),
             facts=None if runtime is None else functools.partial(_facts, runtime),
         )
