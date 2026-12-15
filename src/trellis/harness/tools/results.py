@@ -307,6 +307,20 @@ def keep(text: str, *, tool: str | None = None) -> str | None:
     return path
 
 
+def ref_of(path: str) -> str:
+    """A kept result's reference: the content name its path ends in (:func:`keep`)."""
+    return path.rsplit("/", 1)[1]
+
+
+async def stored(runtime: Any, ref: str) -> str | None:
+    """The result ``runtime``'s run keeps under the reference ``ref`` (:func:`ref_of`) — its
+    own, or its conversation's earlier turns' (``tools.query.kept_result``) — or ``None``."""
+    try:
+        return await query.kept_result(runtime, f"{PREFIX}/{ref}")
+    except query.ResultGone:
+        return None
+
+
 def line_at(text: str, chars: int) -> int:
     """The line (0-indexed, as ``read_file`` numbers them: :func:`_lines`) that character
     ``chars`` of ``text`` is on — where reading on from the first ``chars`` characters starts."""

@@ -33,6 +33,21 @@ trajectory) as its Python `repr` cut mid-token. It is now a copy cut at its entr
 and `TOOL_CALL_RESULT` says `truncated: true`; it also carries the outcome's `artifacts` and an
 MCP result's `_meta` (as `meta`), which the MCP converter used to drop. The model still reads
 no `_meta`. A shorter result is sent as before.
+### Added: every table a nested JSON result holds, its outline and its pages
+
+`query_result` read only the arrays of objects at a JSON result's shallowest depth: rows held
+deeper (an allocation result's 24k `row_data` under a `table_config.columns` array) were no
+table. Every table a result holds is now read from its structure — arrays of objects at any
+depth, maps keyed by id, arrays inside rows (child tables), arrays of arrays, column-wise data,
+an object of values — each by its last key, or its dotted path where that is taken; tables read
+before keep their names. `query.outline_of` (a fixed-size outline for the model),
+`query.page_of` (a table's page for a screen, built without SQL from the caller) and
+`results.stored` (a kept result by its content name) are new; `views` holds their shapes.
+
+### Fixed: two parts of one result with the same view name no longer fail every query
+
+A result whose parts made the same `result_<key>` view twice failed every query over it
+(`View "result_..." already exists`); the first keeps the name.
 
 ### Fixed: a sandboxed Kimi reaches its model behind a proxy or a company CA
 
