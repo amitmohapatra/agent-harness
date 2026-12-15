@@ -2517,13 +2517,14 @@ def _padded(row: Sequence[str], width: int) -> list[str | None]:
 
 def column_names(columns: Sequence[str]) -> list[str]:
     """Column names SQL takes as they are: letters (of any script, their marks too), digits and
-    ``_``, each once; a run of anything else is one ``_``."""
+    ``_``, each once — as SQL tells names apart, whatever their case (``Name`` and ``name`` are
+    one name: the second is ``name_2``); a run of anything else is one ``_``."""
     seen: dict[str, int] = {}
     out = []
     for n, column in enumerate(columns):
         name = _NAME.sub("_", "".join(map(_letter, str(column)))).strip("_") or f"c{n + 1}"
-        seen[name] = seen.get(name, 0) + 1
-        out.append(name if seen[name] == 1 else f"{name}_{seen[name]}")
+        seen[name.lower()] = seen.get(name.lower(), 0) + 1
+        out.append(name if seen[name.lower()] == 1 else f"{name}_{seen[name.lower()]}")
     return out
 
 
