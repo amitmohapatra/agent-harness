@@ -703,9 +703,9 @@ A ref is the name a large result is kept under: the last part of the path its st
 
 | Engine | A view in a result | A data reference in arguments |
 |---|---|---|
-| Every call the harness runs (`ReAct`, LangGraph, Deep Agents, OpenAI Agents' function tools, MCP, OpenAPI, front-end tools) | yes | yes |
+| Every call the harness runs (`ReAct`, LangGraph, Deep Agents, OpenAI Agents' function tools, MCP, OpenAPI, front-end tools; a harness tool on Kimi Code too) | yes | yes |
 | Claude Code's own MCP servers | yes: the text it gives `PostToolUse`, replaced (`updatedToolOutput`); not `_meta`, which it does not pass on | yes: `PreToolUse` `updatedInput` (its own permission check then sees the rows) |
-| Kimi Code (ACP) and other calls the harness only observes | shown, but the model has read the result already (a bad view is a `warning` event) | no: ACP's permission answer carries no arguments |
+| Kimi Code's own tools (ACP) and other calls the harness only observes | shown, but the model has read the result already (a bad view is a `warning` event) | no: ACP's permission answer carries no arguments |
 
 ## The run's tool set
 
