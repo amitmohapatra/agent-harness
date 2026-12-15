@@ -1488,7 +1488,9 @@ def _options(runtime: Runtime, target: Any, native_input: Any) -> dict[str, Any]
     skills = runtime.skills_said
     # what it is told of schedules, then the day (``schedules.dated``): the run's own agent's
     told = _instructed(
-        _instructed(_told_unknown_tools(options, given), skills), schedules.dated(runtime)
+        _instructed(_told_unknown_tools(options, given), skills),
+        schedules.dated(runtime),
+        schedules.dated(runtime, commands=False),
     )
     if _yours(runtime):
         asked = _instructed(told, apart(runtime.pushed_context or "", skills))
@@ -1643,11 +1645,11 @@ def _child_config(runtime: Runtime, agent: Any, own: Any) -> Any:
     return _routed(runtime, agent, _dated(runtime, told))["run_config"]
 
 
-def _filtered(options: dict[str, Any], change: Callable[[Any], Any]) -> dict[str, Any]:
+def _filtered(options: dict[str, Any], change: Callable[[Any, Any], Any]) -> dict[str, Any]:
     """The options with ``change`` made to the input of each model call (its
-    ``ModelInputData``: the items and the instructions), after the run's own filter
-    (``RunConfig.call_model_input_filter``). Only the model's input changes; the input a
-    session keeps does not."""
+    ``ModelInputData``: the items and the instructions; and the agent making it), after the
+    run's own filter (``RunConfig.call_model_input_filter``). Only the model's input changes;
+    the input a session keeps does not."""
     from agents import RunConfig
 
     config = options.get("run_config") or RunConfig()
@@ -1659,7 +1661,7 @@ def _filtered(options: dict[str, Any], change: Callable[[Any], Any]) -> dict[str
             given = theirs(data)
             if inspect.isawaitable(given):
                 given = await given
-        return change(given)
+        return change(given, data.agent)
 
     return {**options, "run_config": dataclasses.replace(config, call_model_input_filter=changed)}
 
@@ -1705,7 +1707,7 @@ def _asked_with(runtime: Runtime, options: dict[str, Any], question: Any = None)
         return options
     memory = runtime.run_memory is not None
 
-    def asked(given: Any) -> Any:
+    def asked(given: Any, _agent: Any) -> Any:
         items: list[Any] = list(given.input)
         at = next(
             (
@@ -1808,17 +1810,26 @@ def _dated(runtime: Runtime, options: dict[str, Any]) -> dict[str, Any]:
     return _instructed(options, snapshots.today(runtime))
 
 
-def _instructed(options: dict[str, Any], said: str | None) -> dict[str, Any]:
+def _instructed(
+    options: dict[str, Any], said: str | None, uncommanded: str | None = None
+) -> dict[str, Any]:
     """The options with ``said`` after each agent's instructions on every model call (the
     SDK's own per-call instructions, ``ModelInputData.instructions``), the input as it is;
-    the options as they are when there is nothing to say."""
+    the options as they are when there is nothing to say. An agent offered no tool that runs
+    the run's commands (``results.coding_tool``: one a run hands off to may have none) is told
+    ``uncommanded`` in its place, where given: ``said`` without what speaks of commands."""
     from agents.run_config import ModelInputData
+
+    from trellis.harness.tools.results import coding_tool
 
     if not said:
         return options
 
-    def instructed(given: Any) -> Any:
-        told = "\n\n".join(part for part in (given.instructions, said) if part)
+    def instructed(given: Any, agent: Any) -> Any:
+        commands = uncommanded is None or coding_tool() in {t.name for t in agent.tools}
+        told = "\n\n".join(
+            part for part in (given.instructions, said if commands else uncommanded) if part
+        )
         return ModelInputData(input=given.input, instructions=told)
 
     return _filtered(options, instructed)
@@ -1837,7 +1848,7 @@ def _steering(runtime: Runtime, options: dict[str, Any], again: str | None) -> d
     kept: list[tuple[int, dict[str, Any]]] = []
     said = [again] if again else []
 
-    def steered(given: Any) -> Any:
+    def steered(given: Any, _agent: Any) -> Any:
         items: list[Any] = list(given.input)
         said.extend(s.text for s in runtime.steered())
         said.extend(unsaid(runtime))  # computer actions not run since: why (the bridge's words)

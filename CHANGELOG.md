@@ -5,6 +5,16 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: an OpenAI agent handed off to with no shell is told nothing of commands
+
+On the OpenAI Agents adapter, what a run is told of its working folder ("Commands start in your
+working folder…", `sandbox.DELIVERED`) was said after every agent's instructions, the agent a
+run hands off to included, though one given only the harness's own tools has no tool that runs
+commands (`openai-remote` `native-handoff`: the writer was told it, offered only the schedule
+tools and `list_runs`). It is now said only to an agent offered the run's command tool
+(`results.coding_tool`); another is told the rest as it was (`schedules.dated(commands=False)`).
+No wording changes.
+
 ### Changed: on Claude every tool the harness serves is listed loaded, up front
 
 Claude Code defers an MCP server's tools behind its `ToolSearch` unless a tool's `_meta` says

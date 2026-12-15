@@ -428,15 +428,17 @@ def told(runtime: Runtime) -> str | None:
     return " ".join(p for p in said if p)
 
 
-def dated(runtime: Runtime) -> str:
+def dated(runtime: Runtime, *, commands: bool = True) -> str:
     """What a run's model is told after its instructions, where the harness says the day:
     what it is told of schedules (:func:`told`, of the tools this run is offered: a
     sub-agent's run is told them where it is offered them, as any run) and of the folder its
-    commands work in (``sandbox.worked_in``), text that never changes, ahead of the day line
-    that does (``snapshots.today``). The OpenAI Agents SDK's
+    commands work in (``sandbox.worked_in``; not for an agent offered no tool that runs them:
+    ``commands=False``), text that never changes, ahead of the day line that does
+    (``snapshots.today``). The OpenAI Agents SDK's
     agent tool (``Agent.as_tool``) works inside its caller's run and is given none of the
     schedule tools: it is told the day alone (``adapters.openai_agents._child_config``)."""
-    said = (told(runtime), sandbox.worked_in(runtime), snapshots.today(runtime))
+    folder = sandbox.worked_in(runtime) if commands else None
+    said = (told(runtime), folder, snapshots.today(runtime))
     return "\n\n".join(p for p in said if p)
 
 

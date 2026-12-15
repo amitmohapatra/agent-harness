@@ -83,7 +83,10 @@ as a copy whose own tools are governed like the wrapped agent's — hooks, the c
 the journal — and that answers in the wrapped agent's place, so after its own tools it has the
 harness's: the memory tools, the scheduling tools, `list_runs`, `ask_user` and the shell, as the
 wrapped agent has them (not the tools you gave the wrapped agent through the harness); your
-agents are not changed. An agent your agent calls as a tool has the memory tools. A `Handoff` object
+agents are not changed. What each agent is told of the run's working folder (where commands
+start, which files the user is given) is said only to an agent offered the tool that runs the
+run's commands: one handed off to with none (a sandbox you gave the wrapped agent through the
+harness, `sandbox().tools()`) is told nothing of it. An agent your agent calls as a tool has the memory tools. A `Handoff` object
 (`handoff(agent, ...)`, with its name, `input_filter`, `on_handoff` and input type kept) hands
 off to the governed copy of its agent the same way; its agent is read from the SDK's
 `Handoff` where the agent is wrapped, and an SDK release whose `Handoff` no longer says it is

@@ -719,6 +719,44 @@ async def test_an_agent_handed_off_to_runs_the_same_shell(
     assert billing.tools == [] and desk.tools == []
 
 
+async def test_an_agent_handed_off_to_with_no_shell_is_told_nothing_of_commands(
+    harness: Harness,
+) -> None:
+    """A run whose agent brings a sandbox of the app's (``sandbox().tools()``) hands off to an
+    agent offered no tool that runs commands (the harness's own tools only): the first is told
+    where its commands start and which files the user is given (``sandbox.DELIVERED``), once,
+    after its instructions; the one handed off to is told nothing of commands or a working
+    folder it has no tool for."""
+    from tests.support.arm import arm
+    from trellis.harness.sandbox import DELIVERED, WORKS_IN
+
+    model = ScriptedModel([("transfer_to_writer", {}), "done"])
+    writer = Agent(name="writer", model=model)
+    desk = Agent(name="desk", model=model, handoffs=[writer])
+    agent = arm(harness.wrap(desk, id="openai-handoff-unboxed"), [sandbox(FakeSandboxes()).tools()])
+    done = await agent.run("go", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert EXEC in model.tools[0] and EXEC not in model.tools[1], model.tools
+    assert str(model.system[0]).count(DELIVERED) == 1, model.system[0]
+    assert WORKS_IN not in str(model.system[1]), model.system[1]
+
+
+async def test_an_agent_handed_off_to_with_the_runs_shell_is_told_of_its_folder(
+    harness: Harness, boxes: FakeSandboxes
+) -> None:
+    """The agent a run hands off to is offered the harness's shell as the first one is (the
+    SDK's ``ShellTool``): each is told where its files go, once, after its instructions."""
+    from trellis.harness.sandbox import DELIVERED
+
+    model = ScriptedModel([("transfer_to_billing", {}), "done"])
+    billing = Agent(name="billing", model=model)
+    desk = Agent(name="desk", model=model, handoffs=[billing])
+    done = await harness.wrap(desk, id="openai-handoff-told").run("go", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    assert "shell" in model.tools[0] and "shell" in model.tools[1]
+    assert [str(s).count(DELIVERED) for s in model.system[:2]] == [1, 1], model.system
+
+
 @pytest.mark.parametrize("refusal", _refusals(), ids=["sdk", "api"])
 async def test_an_openai_agent_whose_model_refuses_the_shell_gets_sandbox_exec(
     harness: Harness, boxes: FakeSandboxes, refusal: Exception, monkeypatch: pytest.MonkeyPatch
