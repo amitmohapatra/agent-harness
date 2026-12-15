@@ -168,8 +168,8 @@ def test_a_kept_result_is_read_back_by_its_content_name() -> None:
     assert path is not None
     ref = results.ref_of(path)
     assert ref.isalnum() and results.ref_of(results.keep(TREE) or "") == ref  # kept once
-    assert asyncio.run(results.stored(run, ref)) == TREE
-    assert asyncio.run(results.stored(run, "0" * len(ref))) is None
+    assert asyncio.run(results.kept_by(run, ref)) == TREE
+    assert asyncio.run(results.kept_by(run, "0" * len(ref))) is None
 
 
 def test_a_workbooks_sheets_are_its_tables() -> None:
