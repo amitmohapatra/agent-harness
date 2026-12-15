@@ -10,7 +10,9 @@ import re
 from pathlib import Path
 from typing import Any, Final
 
+import httpx
 import pytest
+from fastapi import FastAPI
 
 from tests.support.adapters import BUILDERS
 from tests.support.arm import arm
@@ -19,6 +21,7 @@ from tests.support.planned import Call
 from trellis import Deny, Harness, Hooks, ReAct, tool
 from trellis.contracts import RunEventType, RunStatus
 from trellis.harness import trail
+from trellis.harness.agui.sse import decode
 from trellis.harness.automatic import JournalBackend
 from trellis.harness.events import RESULT
 from trellis.harness.journal import content_key
@@ -446,3 +449,33 @@ async def test_a_reference_to_no_such_table_lists_the_tables_by_the_stubs_names(
     assert (
         "no table orders in" in said and "its tables are list_orders, list_orders_lines" in said
     ), said
+
+
+@pytest.mark.parametrize("framework", ["react_deep", "deepagents", "react"])
+async def test_a_view_made_again_by_an_action_finds_a_result_deep_agents_kept(
+    harness: Harness, framework: str, tmp_path: Path
+) -> None:
+    """H18: the action (another tool's call) is a later run of the conversation; on Deep Agents'
+    files the source's result is the graph's own, saved in the earlier run — the view made
+    again finds it, as on ``ReAct``."""
+    from tests.integration.test_show_skill import SHOW, rendered, skill_folder
+    from tests.support.adapters import ARMS
+
+    view = {**TEMPLATE_VIEW, "actions": {"refresh": {"tool": "one_sku", "args": {}}}}
+    src = skill_folder(tmp_path, view)
+    builder = {"react_deep": "react-deep"}.get(framework, framework)
+    plan: list[Call] = [("list_orders", {}), SHOW]
+    target, own = await ARMS[builder](harness, [list_orders, one_sku], tmp_path, plan, skills=src)
+    agent = arm(harness.wrap(target, id=f"again-{framework}"), own)
+    app = FastAPI()
+    agent.serve_chat(app, path="/c", identity=lambda request: "u1")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://a") as c:
+        body = {"threadId": "t-again", "messages": [{"id": "m1", "role": "user", "content": "go"}]}
+        first = [e for _, e in decode((await c.post("/c/run", json=body)).text)]
+        route = f"/c/runs/{first[-1]['runId']}/views/board/actions/refresh"
+        again = [e for _, e in decode((await c.post(route, json={"event": {}})).text)]
+    assert len(rendered(first)) == 1
+    warned = [e.get("value") for e in again if e.get("name") == "warning"]
+    (after,) = rendered(again) or [{"warned": warned}]
+    assert after.get("view_id") == "board", after
+    assert after["data"]["rows"]["total"] == len(ORDERS)
