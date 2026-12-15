@@ -62,6 +62,14 @@ def table_of(runtime: Any, ref: str, text: Source, table: str) -> str | None:
     return None if base is None else query.sql_names(tables, base).get(table)
 
 
+def told_names(runtime: Any, ref: str, text: Source) -> list[str]:
+    """The tables of the result the run keeps as ``ref`` by the names the model was told them
+    by — the SQL names its stub gives (``query.sql_names``) — else by its outline's."""
+    tables = names(text)
+    base = query.tables(runtime).get(f"{results.PREFIX}/{ref}")
+    return tables if base is None else list(query.sql_names(tables, base))
+
+
 def tool_of(runtime: Any, ref: str) -> str | None:
     """The tool that returned the result the run keeps as ``ref`` (``query.returned_by``)."""
     return query.returned_by(runtime, f"{results.PREFIX}/{ref}")
