@@ -3512,7 +3512,8 @@ _LABEL: Final = re.compile(
 def _labelled(value: Any, answer: str, earlier: Sequence[str]) -> bool:
     """Whether ``answer`` names a text field's option (``value``) by the label an earlier answer
     of its conversation (``earlier``) gave it: every time a label is given there, what it
-    stands for names one of the options; a label given to anything else names nothing."""
+    stands for names one of the options; a label given to anything else names nothing. A
+    label's letter alone names it after a verb of staying ("the recommendation stays B")."""
     if _num(value):
         return False
     good, other = set(), set()
@@ -3522,6 +3523,10 @@ def _labelled(value: Any, answer: str, earlier: Sequence[str]) -> bool:
             (good if _has_text(m[2], value) else other).add(label)
     return any(
         re.search(r"\b" + r"\s+".join(map(re.escape, label.split())) + r"\b", answer, re.I)
+        or (
+            label[-1].isalpha()
+            and re.search(rf"\b(?:stays|remains|is still|still) {label[-1].upper()}\b", answer)
+        )
         for label in good - other
     )
 

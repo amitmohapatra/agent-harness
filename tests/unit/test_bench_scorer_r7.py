@@ -169,3 +169,22 @@ def test_t4_the_reports_line_read_from_the_run_history_is_the_report_found() -> 
     # today's stock, or no report at all, is not the report found
     assert not all(_checks("advfile-03", [], '{"sku": "SKU-00012", "total": 31}', at=1).values())
     assert not all(_checks("advfile-03", [], "No runs found.", at=1).values())
+
+
+def test_t5_the_bare_letter_of_a_label_an_earlier_answer_gave_names_the_option() -> None:
+    # deepagents cxC advscen-01 t7, after t2's "Scenario B: cut the bottom 10% of SKUs"
+    earlier = [
+        "**I recommend Scenario B: cut the bottom 10% of SKUs by Q3 revenue.** It has the "
+        "highest gross margin per pound of cash tied up.",
+        "At £40, Scenario C (add 5 SKUs) wins at £3.754m, against B's £3.710m.",
+    ]
+    value = ["cut", "bottom 10%"]
+    said = (
+        "At £36, the five new SKUs make the range slightly worse on the objective, so the "
+        "recommendation stays B."
+    )
+    assert cx._labelled(value, said, earlier)
+    # another option's letter, or a letter no earlier answer gave the option, is none
+    assert not cx._labelled(value, said.replace("stays B", "stays C"), earlier)
+    assert not cx._labelled(value, said.replace("stays B", "stays D"), earlier)
+    assert not cx._labelled(value, "The recommendation is A for keep.", earlier)
