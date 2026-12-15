@@ -106,15 +106,13 @@ def bounded(view: Any) -> None:
     """``view`` within :data:`MAX_DEPTH` and :data:`MAX_NODES` (walked without recursion):
     :class:`~trellis.harness.views.BadView` saying which it is past."""
     nodes, level = 0, [view]
-    for depth in range(MAX_DEPTH + 1):
+    for _ in range(MAX_DEPTH + 1):
         inner = [v for v in level if isinstance(v, dict | list)]
         if not inner:
             return
         nodes += len(inner)
         if nodes > MAX_NODES:
             raise views.BadView(f"a view holds at most {MAX_NODES} objects and lists")
-        if depth == MAX_DEPTH:
-            break
         level = [c for v in inner for c in (v.values() if isinstance(v, dict) else v)]
     raise views.BadView(f"a view nests at most {MAX_DEPTH} levels deep")
 
