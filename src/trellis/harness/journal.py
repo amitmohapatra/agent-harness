@@ -648,6 +648,15 @@ class Journal(BaseModel):
     #: per call whose ``TOOL_CALL_RESULT`` carried a cut preview, the content name its whole
     #: result is stored under when it was kept by reference (:meth:`Replay.cut`)
     cut_refs: dict[str, str] = Field(default_factory=dict)
+    #: a sub-agent run's: what its tables' names begin with (its agent and which of its
+    #: parent's sub-agent runs it is: ``subagents``), decided as it starts, so the names its
+    #: stubs say are the ones its parent reads its results by (``tools.query.tables``)
+    table_prefix: str = ""
+    #: the tables a sub-agent run named (its own, and its own sub-agents'), by path: kept with
+    #: the results it hands its parent, whose names for them they stay (``tools.query.tables``)
+    named: dict[str, str] = Field(default_factory=dict)
+    #: the table prefix of each sub-agent run this run started, by its run id (stable on resume)
+    prefixes: dict[str, str] = Field(default_factory=dict)
     #: the files its framework's own file tools wrote directly in the folder it works in (a
     #: bare name there: what a user names without a place) and that are not kept for its user
     #: yet: each by its whole path, with the SHA-256 of what the call left there (empty: in
