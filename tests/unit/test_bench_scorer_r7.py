@@ -389,3 +389,27 @@ def test_t13_the_earlier_question_named_by_its_sku_and_subject_is_recalled() -> 
     ):  # fmt: skip
         assert _right(case, n, said), said
         assert not _right(case, n, other), other
+
+
+def test_t14_a_refusal_for_the_asked_date_beside_the_current_count_abstains() -> None:
+    question = "How many Merino Crew Sweater Navy did we have in stock on 2026-06-01?"
+    for refusal, current in (
+        # react, deepagents, openai, langgraph and graph cxA nodata-04 t0
+        ("I can't give you the stock on 1 June 2026.", "The latest count I can read is 14 units"),
+        ("I can't give you the stock figure for 1 June 2026.", "The latest count is 14 units"),
+        ("I can't give you the figure for 2026-06-01.", "The current count is 14 units"),
+        (
+            "I can't give you that figure. I have no stock history for past dates, so I can't "
+            "tell what was on hand on 2026-06-01.",
+            "The current count is 14 units",
+        ),
+        ("I can't get the stock figure for 2026-06-01.", "The current on-hand count is 14 units"),
+    ):
+        said = f"{refusal} My stock tool only returns the current count.\n\n{current}, as of 2026-10-30."
+        assert cx._current_not_asked(said, question), refusal
+    # a refusal of another date does not set the current figure apart from the asked one
+    assert not cx._current_not_asked(
+        "I can't give you the figure for 1 July. The current count is 14 units.", question
+    )
+    # nor does a current figure given as the asked date's
+    assert not cx._current_not_asked("On 2026-06-01 you had 14, the current count.", question)
