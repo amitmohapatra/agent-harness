@@ -642,6 +642,11 @@ class Journal(BaseModel):
     #: the run saves (:meth:`save`): a saved journal holds these, never their text — read back
     #: on any worker when a reader reads one (``tools.query.load``)
     stored: dict[str, ResultRef] = Field(default_factory=dict)
+    #: the whole results cut ``TOOL_CALL_RESULT``\ s stand for (:attr:`cut_refs`) that the
+    #: run keeps no other way (a framework kept them itself: Deep Agents' files), stored by
+    #: reference as the run saves, by path: what the results route serves by the call
+    #: (``shown.whole``), past a pause or the run's end — no table, nothing a query reads
+    cut_stored: dict[str, ResultRef] = Field(default_factory=dict)
     #: the files the run kept for its user (``Runtime.save_file``): name, size, media type and
     #: what made each — their bytes are in the file store
     files: list[dict[str, Any]] = Field(default_factory=list)
@@ -669,6 +674,8 @@ class Journal(BaseModel):
     _segments: tuple[PayloadRef, ...] = PrivateAttr(default=())
     #: what the run keeps of its steps past its end, in this process only (:class:`Seen`)
     _seen: Seen | None = PrivateAttr(default=None)
+    #: the cut wholes not stored yet (:attr:`cut_stored`), by path
+    _cut_wholes: dict[str, str] = PrivateAttr(default_factory=dict)
     _saved: dict[str, Any] | None = PrivateAttr(default=None)
     #: the segments and journal of the last whole save while a spending save's segment
     #: follows them (:meth:`save_spending`), which the next spending save replaces
@@ -724,6 +731,26 @@ class Journal(BaseModel):
         dumped["results"] = {p: t for p, t in self.results.items() if p not in self.stored}
         return dumped
 
+    def keep_cut(self, path: str, text: str) -> None:
+        """``text``, the whole a cut result stands for, kept at ``path`` for the results route
+        alone (:attr:`cut_stored`) — unless the run keeps it as a result already."""
+        if path not in self.results and path not in self.cut_stored:
+            self._cut_wholes[path] = text
+
+    async def _store_cuts(
+        self, artifacts: RunArtifacts, run_id: str, *, worker_id: str | None, tenant: str
+    ) -> None:
+        """Each cut whole not stored yet (:meth:`keep_cut`), stored by reference; one the
+        store does not take stays in this process only, and the log says so."""
+        for path, text in list(self._cut_wholes.items()):
+            try:
+                self.cut_stored[path] = await stored_result(
+                    artifacts, run_id, path, text, worker_id=worker_id, tenant=tenant
+                )
+                del self._cut_wholes[path]
+            except Exception as exc:
+                log.warning("run %s: a cut result was not stored: %s", run_id, exc)
+
     def asked_again(self, key: str | None) -> None:
         """A person was asked about the call ``key`` (``None``: a call that is none of
         :attr:`repeats`): the next call of it is decided as any call is."""
@@ -778,6 +805,7 @@ class Journal(BaseModel):
         """Each result of :data:`STORED_CHARS` or more not stored yet, stored by reference
         (:attr:`stored`); one the store does not take stays in the journal whole, as before,
         and the log says so."""
+        await self._store_cuts(artifacts, run_id, worker_id=worker_id, tenant=tenant)
         for path, text in list(self.results.items()):
             if path in self.stored or len(text) < STORED_CHARS:
                 continue
