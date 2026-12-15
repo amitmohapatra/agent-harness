@@ -9,6 +9,7 @@ byte for byte) and a link stays its URI; the model reads a line naming each, nev
 from __future__ import annotations
 
 import base64
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -107,4 +108,41 @@ async def test_content_alone_is_kept_and_named_to_the_model(tmp_path: Path, form
     want = _bytes(form)
     assert (SIGNED if want is None else await _file_served(http, events, want)) in said
     await http.aclose()
+    await harness.aclose()
+
+
+#: Every adapter's arm (``test_every_call_decided``'s), each given the MCP server's tools as
+#: the harness gives them: what each one's model reads of an image result.
+ARMS = ("react", "react-deep", "langgraph", "graph", "deepagents", "middleware", "openai",
+        "claude", "kimi")  # fmt: skip
+
+
+@pytest.mark.parametrize("adapter", ARMS)
+async def test_on_every_adapter_the_model_reads_the_image_as_a_kept_file_never_base64(
+    tmp_path: Path, adapter: str
+) -> None:
+    """A harness MCP tool's result reaches every adapter's model as text (each converter reads
+    the outcome as text: ``results.readable``), so on main an image block was its base64 in a
+    JSON dump; now it is a line naming the file kept for the user — on every adapter alike.
+    The model's last answer repeats the result it read (``Done. {last}``)."""
+    from tests.integration import test_every_call_decided as arms
+    from tests.support.adapters import options_of
+    from tests.support.arm import arm, declaring
+
+    plan = [("shapes-alone", {"form": "image"})]
+    server = mcp(stdio(sys.executable, str(SERVER)), name="shapes")
+    harness = Harness(config=Settings(files_url=(tmp_path / "files").as_uri()))
+    declaring(harness, **{"shapes-alone": "read"})
+    if adapter in ("claude", "kimi"):
+        target: Any = arms.cli(harness, adapter, tmp_path, plan, [server])
+        script = [{"tool": "shapes-alone", "args": {"form": "image"}}, {"text": "Done. {last}"}]
+        key = "FAKE_CLAUDE_SCRIPT" if adapter == "claude" else "FAKE_ACP_SCRIPT"
+        target.env[key] = json.dumps(script)
+    else:
+        target = await arms.target_of(harness, adapter, tmp_path, plan, [server])
+    agent = arm(harness.wrap(target, id="w", framework_options=options_of(target)), [server])
+    result = await agent.run("show the chart", user="u", thread="t")
+    read = str(result.answer)
+    assert "iVBORw0KGgo" not in read, read[:500]
+    assert CONTENT in read and "image image/png, 70 bytes: kept for the user as the file" in read
     await harness.aclose()
