@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any, NotRequired, TypedDict
 
+from trellis.contracts import ToolError
+
 # --------------------------------------------------------------------------- outline, pages
 
 
@@ -81,5 +83,8 @@ class View(TypedDict):
     data: dict[str, TablePage]
 
 
-class BadView(ValueError):
-    """A view that cannot be shown: the message names its bad component, prop or binding."""
+class BadView(ToolError):
+    """A view that cannot be shown: the message names its bad part or binding. A tool error,
+    which the model reads and can act on."""
+
+    code = "BAD_VIEW"

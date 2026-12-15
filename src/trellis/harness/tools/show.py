@@ -11,25 +11,29 @@ result, table and columns are checked, and its first page is put in the view's `
 view goes to the front end as the ``CUSTOM`` event :data:`RENDER`. The model reads which
 component was shown and how many rows each binding has, never the rows.
 
+A view in a format of its own (A2UI or any other) is opaque: ``{"view": <payload>, "bind":
+{...}}`` — no ``component`` — its bindings by JSON Pointer into the payload, no catalog
+checked (``bound.opaque``, which a tool's own view shares: ``tools/tool_view.py``). Checking
+and filling bindings is ``tools/bound.py``'s, for both.
+
 Offered (``Agent.tools_for``) only in a run a front end started (``Runtime.frontend``) when a
 UI service is configured or a skill of the agent carries a view template (:func:`offered`).
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 from typing import Any, Final, cast
 
 from trellis.contracts import ToolError, ToolSpec
 from trellis.harness import views
 from trellis.harness.runtime import Runtime, current
-from trellis.harness.tools import shown
+from trellis.harness.tools import bound, shown
 from trellis.harness.tools.base import Tool, arguments_problem
 
 SHOW: Final = "show"
 #: The ``CUSTOM`` event name a view is sent to the front end as.
-RENDER: Final = "render"
+RENDER: Final = bound.RENDER
 #: Where a skill keeps its view templates.
 TEMPLATES: Final = "views/"
 
@@ -83,104 +87,80 @@ async def offered(runtime: Runtime) -> bool:
     return False
 
 
-#: What a binding may say: any other key is refused.
-BINDING_KEYS: Final = frozenset(views.Binding.__annotations__)
+#: The keys of a view node the harness fills: a binding's pointer may not name them.
+OWN_KEYS: Final = frozenset(
+    {"", "view_id", "tool_call_id", "bind", "data", "children", "component"}
+)
 
 
 def checked(view: Any, catalog: list[dict[str, Any]] | None) -> views.View:
     """``view`` as the UI service or the template made it — every key of each node kept, as
     it is: the format around the bindings is theirs — with its parts filled in (its id:
-    :func:`_view_id`), each of its
-    components in ``catalog`` and its props fitting the component's ``props_schema``
-    (``None``: no catalog to check against, a skill's own template); :class:`BadView` naming
-    what is not."""
+    ``bound.view_id``), each of its components in ``catalog`` and its props fitting the
+    component's ``props_schema`` (``None``: no catalog to check against, a skill's own
+    template, or a UI service that serves none); :class:`BadView` naming what is not (past
+    ``bound.MAX_DEPTH`` or ``bound.MAX_NODES`` too)."""
+    bound.bounded(view)
+    return _node(view, _known(catalog))
+
+
+def _known(catalog: Any) -> dict[str, dict[str, Any]] | None:
+    """The catalog's components by name: :class:`BadView` for one that is no list of named
+    components."""
+    if catalog is None:
+        return None
+    if not isinstance(catalog, list) or not all(
+        isinstance(c, dict) and isinstance(c.get("name"), str) for c in catalog
+    ):
+        raise views.BadView("the UI service's catalog is not a list of named components")
+    return {c["name"]: c for c in catalog}
+
+
+def _node(view: Any, known: dict[str, dict[str, Any]] | None) -> views.View:
     if not isinstance(view, dict) or not isinstance(view.get("component"), str):
         raise views.BadView("a view is an object naming its component")
-    props = _props(view["component"], view.get("props") or {}, catalog)
+    children = view.get("children") or []
+    if not isinstance(children, list):
+        raise views.BadView(f"{view['component']}: children is a list of views")
+    props = _props(view["component"], view.get("props") or {}, known)
     filled = {
         "tool_call_id": view.get("tool_call_id"),
         "props": props,
-        "children": [checked(c, catalog) for c in view.get("children") or ()],
-        "bind": _bindings(view.get("bind") or {}),
+        "children": [_node(c, known) for c in children],
+        "bind": bound.bindings(view.get("bind") or {}),
     }
     shown = cast("views.View", {**view, **filled, "data": {}})
-    for key in shown["bind"]:
-        if key.startswith("/"):
-            _place(shown, key)  # it names a place there, or the view is refused
-    shown["view_id"] = str(view.get("view_id") or _view_id(shown))
+    bound.placed(shown, shown["bind"], OWN_KEYS)
+    shown["view_id"] = str(view.get("view_id") or bound.view_id(dict(shown)))
     return shown
 
 
-def _props(component: str, props: Any, catalog: list[dict[str, Any]] | None) -> Any:
-    """``component``'s ``props``, when it is in ``catalog`` and they fit its
+def _props(component: str, props: Any, known: dict[str, dict[str, Any]] | None) -> Any:
+    """``component``'s ``props``, when it is in the catalog (``known``) and they fit its
     ``props_schema``."""
-    known = {c["name"]: c for c in catalog or ()}
-    if catalog is not None and component not in known:
+    if known is not None and component not in known:
         raise views.BadView(f"no component {component} in the UI service's catalog")
-    schema = known.get(component, {}).get("props_schema")
-    problem = arguments_problem(schema, props) if schema else None
+    schema = (known or {}).get(component, {}).get("props_schema")
+    problem = arguments_problem(schema, props) if isinstance(schema, dict) else None
     if problem is not None:
         raise views.BadView(f"{component} props: {problem}")
     return props
-
-
-def _place(view: Any, pointer: str) -> tuple[Any, Any]:
-    """The object or list a JSON Pointer's last step is in, in ``view``, and that step (a key
-    of the object, there or not yet; an index within the list):
-    :class:`~trellis.harness.views.BadView` when its parent is not there."""
-    steps = [s.replace("~1", "/").replace("~0", "~") for s in pointer[1:].split("/")]
-    place: Any = view
-    for step in steps[:-1]:
-        place = _step(place, step, pointer)
-    last = steps[-1]
-    if isinstance(place, list):
-        _step(place, last, pointer)  # an index within it
-        return place, int(last)
-    if not isinstance(place, dict):
-        raise views.BadView(f"binding {pointer}: no such place in the view")
-    return place, last
-
-
-def _step(place: Any, step: str, pointer: str) -> Any:
-    """What one step of ``pointer`` leads to from ``place``."""
-    if isinstance(place, dict) and step in place:
-        return place[step]
-    if isinstance(place, list) and step.isdigit() and int(step) < len(place):
-        return place[int(step)]
-    raise views.BadView(f"binding {pointer}: no such place in the view")
-
-
-def _bindings(bind: dict[str, Any]) -> dict[str, views.Binding]:
-    """A view's bindings, each an object of :data:`BINDING_KEYS` only."""
-    for prop, binding in bind.items():
-        if not isinstance(binding, dict):
-            raise views.BadView(f"binding {prop}: an object naming its ref and table")
-        unknown = sorted(set(binding) - BINDING_KEYS)
-        if unknown:
-            raise views.BadView(f"binding {prop}: unknown key {', '.join(unknown)}")
-    return dict(bind)
-
-
-def _view_id(view: views.View) -> str:
-    """A view's id when it names none: the same for the same view every time (all it says,
-    its children's ids with it), so a later view of it can name the one it replaces."""
-    made = {k: v for k, v in view.items() if k not in ("view_id", "data")}
-    digest = hashlib.sha256(json.dumps(made, sort_keys=True, default=str).encode()).hexdigest()
-    return f"view_{digest[:16]}"
 
 
 async def _show(args: dict[str, Any]) -> str:
     runtime = current()
     assert runtime is not None  # the bridge runs a tool inside a run
     refs = [str(r) for r in args.get("results") or ()]
-    sources = {ref: await _source(runtime, ref) for ref in refs}
+    sources = {ref: await bound.source(runtime, ref) for ref in refs}
     outlines = [shown.outline(ref, text) for ref, text in sources.items()]
     made, catalog = await _made(runtime, args, outlines)
-    try:
-        view = checked(made, catalog)
-    except views.BadView as exc:
-        raise ToolError(str(exc)) from exc
-    said = [await _filled(runtime, node, sources) for node in _nodes(view)]
+    if isinstance(made, dict) and "view" in made and "component" not in made:
+        return await bound.opaque(runtime, made, None, sources)  # its own format
+    view = checked(made, catalog)
+    said = [
+        await bound.filled(runtime, node["bind"], node["data"], node, sources)
+        for node in _nodes(view)
+    ]
     runtime.events.custom(RENDER, view=view)
     lines = [line for part in said for line in part]
     return f"Shown {view['component']} ({view['view_id']})" + "".join(f"; {x}" for x in lines)
@@ -190,7 +170,7 @@ async def _made(
     runtime: Runtime, args: dict[str, Any], outlines: list[views.Outline]
 ) -> tuple[Any, list[dict[str, Any]] | None]:
     """The view as the skill's template or the UI service made it, and the catalog to check
-    it against (``None``: a template with no UI service)."""
+    it against (``None``: a template with no UI service, or a UI service with no catalog)."""
     ui = runtime.agent.harness.ui
     template = args.get("template")
     if template:
@@ -206,13 +186,6 @@ def _nodes(view: views.View) -> list[views.View]:
     return [view, *(n for child in view["children"] for n in _nodes(child))]
 
 
-async def _source(runtime: Runtime, ref: str) -> Any:
-    text = await shown.source(runtime.agent.harness, runtime.tenant, runtime.run_id, ref)
-    if text is None:
-        raise ToolError(f"no stored result {ref} in this run")
-    return text
-
-
 async def _template(runtime: Runtime, template: str) -> Any:
     """The view a skill's template file holds (``<skill>/<path>``)."""
     skill, _, path = template.partition("/")
@@ -223,35 +196,5 @@ async def _template(runtime: Runtime, template: str) -> Any:
         return json.loads(await skills.read_file(skill, path))
     except ValueError as exc:
         raise ToolError(f"the view template {template} is not JSON") from exc
-
-
-async def _filled(runtime: Runtime, view: views.View, sources: dict[str, Any]) -> list[str]:
-    """Each binding of ``view`` checked and its first page put in its ``data``; what the
-    model is told of each."""
-    said = []
-    for prop, binding in view["bind"].items():
-        ref, table = binding.get("ref"), binding.get("table")
-        if ref not in sources:
-            sources[ref] = await _source(runtime, str(ref))
-        text = sources[ref]
-        names = {t["name"] for t in shown.outline(str(ref), text)["tables"]}
-        if table not in names:
-            raise ToolError(f"binding {prop}: no table {table} in {ref}")
-        try:
-            page = shown.page(
-                text,
-                str(table),
-                columns=binding.get("columns"),
-                where=[(str(c), str(op), str(v)) for c, op, v in binding.get("where") or ()],
-                sort=[(c.removeprefix("-"), c.startswith("-")) for c in binding.get("sort") or ()],
-                limit=int(binding.get("limit") or shown.PAGE_ROWS),
-                rows=binding.get("rows", "arrays"),
-            )
-        except views.BadPage as exc:
-            raise ToolError(f"binding {prop}: {exc}") from exc
-        view["data"][prop] = page
-        if prop.startswith("/"):  # a place in the view's own payload: its rows there
-            place, key = _place(view, prop)
-            place[key] = page["rows"]
-        said.append(f"{prop}: {table} of {ref}, {page['total']} rows")
-    return said
+    except RecursionError as exc:  # deeper than JSON is read: far past what a view may be
+        raise views.BadView(f"a view nests at most {bound.MAX_DEPTH} levels deep") from exc
