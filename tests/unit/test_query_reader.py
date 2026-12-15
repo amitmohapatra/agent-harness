@@ -187,3 +187,8 @@ def test_a_cursor_pages_only_the_query_it_came_from() -> None:
     assert query.page_of(text, "rows", sort=[("v", True)], cursor=first["next"])["rows"][0] == [6]
     with pytest.raises(views.BadPage, match="another page's cursor"):
         query.page_of(text, "rows", sort=[("v", False)], cursor=first["next"])
+
+
+def test_a_larger_results_outline_may_take_longer_in_proportion() -> None:
+    assert query._load_seconds("x") == query.LOAD_SECONDS
+    assert query._load_seconds("x" * (2 * query.LOAD_CHARS)) == 2 * query.LOAD_SECONDS

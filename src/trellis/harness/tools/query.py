@@ -2391,7 +2391,7 @@ def _loaded(db: Any, ref: str, text: Source, only: str | None = None) -> list[_L
     with _scoped():
         held = _held(text)
         wanted = None if only is None else {n for n, t in enumerate(table_names(text)) if t == only}
-        found = ENGINE._tables(db, path, text, time.monotonic() + LOAD_SECONDS, wanted)
+        found = ENGINE._tables(db, path, text, time.monotonic() + _load_seconds(text), wanted)
     for n, (key, file) in enumerate(found):
         known = held[n] if held else _Loaded(key or TABLE, "", None, None, [])
         if file is not None:
@@ -2399,6 +2399,13 @@ def _loaded(db: Any, ref: str, text: Source, only: str | None = None) -> list[_L
             known = dataclasses.replace(known, table=f"t{n}", file=file)
         out.append(known)
     return out
+
+
+def _load_seconds(text: Source) -> float:
+    """How long an outline's or a page's load may take: :data:`LOAD_SECONDS` for each
+    :data:`LOAD_CHARS` of the result (a query loads no more than that). Measured: 231 MB of
+    allocation plans loaded, streamed, in 42 s; 1 GB of them takes some minutes."""
+    return LOAD_SECONDS * max(1.0, _size(text) / LOAD_CHARS)
 
 
 def _held(text: Source) -> list[_Loaded]:
