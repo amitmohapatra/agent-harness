@@ -21,6 +21,11 @@
 * ``GET {path}/runs/{run_id}/files/{name}`` — a file the run kept for its user (its ``file``
   event names it): a redirect to a link the store signs for :data:`~trellis.harness.files.
   LINK_SECONDS` (GCS, S3, Azure), else its bytes streamed. Only the run's own user.
+* ``GET {path}/runs/{run_id}/results/{ref}/tables`` — the tables of a result the run stored
+  by reference (``ref``: a ``TOOL_CALL_RESULT``'s ``artifacts``, a view's binding), and
+  ``.../tables/{table}`` a page of one: ``columns``, ``where`` (``col:op:value``, repeated),
+  ``search``, ``sort`` (``col``, ``-col``), ``group`` and ``sum``, ``limit`` (at most
+  ``query_result``'s), ``cursor``. Only the run's own user.
 
 Identity is the deployment's, read as ``serve_a2a`` reads it: the trusted header the platform's
 authenticating edge sets, ``X-Trellis-Identity: {"tenant_id": ..., "user_id": ...}`` (its
@@ -96,12 +101,15 @@ from trellis.harness.result import Result
 from trellis.harness.runlog import event_log
 from trellis.harness.runtime import answers, run_of
 from trellis.harness.schedules import zone_of
+from trellis.harness.tools import shown
+from trellis.harness.views import BadPage, TablePage
 from trellis.memory.errors import AuthorizationError, NotFoundError
 from trellis.runs import ConflictError
 
 if TYPE_CHECKING:
     from trellis.harness.agent import Agent
     from trellis.harness.runs import RunStore
+    from trellis.harness.tools.query import Source
 
 log = logging.getLogger("trellis.agui")
 
@@ -462,6 +470,50 @@ class _Surface:
         }
         return StreamingResponse(store.chunks(folder, name), media_type=kind, headers=headers)
 
+    async def _own_run(self, request: Request, run_id: str) -> str:
+        """The tenant of the caller's own run ``run_id`` (one it acts for): 404 for anyone
+        else's."""
+        user, agent = await self.user(request), self.agent
+        tenant = await agent.harness._tenant()
+        record = await agent.harness.runs.get(run_id, tenant=tenant)
+        if record is None or record.agent_id != agent.id or run_user(record) != user:
+            raise HTTPException(404, f"no run {run_id}")
+        return tenant
+
+    async def stored(self, request: Request, run_id: str, ref: str) -> Source:
+        """The result the user's own run stored as ``ref`` (``shown.source``): 404 for anyone
+        else's run, or a ref it did not store."""
+        tenant = await self._own_run(request, run_id)
+        text = await shown.source(self.agent.harness, tenant, run_id, ref)
+        if text is None:
+            raise HTTPException(404, f"no result {ref}")
+        return text
+
+    async def page(self, request: Request, run_id: str, ref: str, table: str) -> TablePage:
+        """A page of ``table`` of the stored result, as the query string asks it: 404 for a
+        table it has not, 422 naming what else is wrong (:class:`~trellis.harness.views.
+        BadPage`)."""
+        text = await self.stored(request, run_id, ref)
+        if table not in {t["name"] for t in shown.outline(ref, text)["tables"]}:
+            raise HTTPException(404, f"no table {table} in {ref}")
+        asked = request.query_params
+        try:
+            return shown.page(
+                text,
+                table,
+                columns=_listed(asked.get("columns")) or None,
+                where=[_condition(w) for w in asked.getlist("where")],
+                search=asked.get("search"),
+                sort=[(c.removeprefix("-"), c.startswith("-")) for c in _listed(asked.get("sort"))],
+                group=_listed(asked.get("group")),
+                sums=_listed(asked.get("sum")),
+                limit=_limit(asked.get("limit")),
+                cursor=asked.get("cursor"),
+                rows=asked.get("rows", "arrays"),
+            )
+        except BadPage as exc:
+            raise HTTPException(422, str(exc)) from exc
+
     async def logged(self, run_id: str, user: str, after: int) -> AsyncIterator[str]:
         """A run this process did not serve, from agent-runs' event log: its events numbered
         past ``after`` as AG-UI events (``hub.number_of``), live until it ends. Only the
@@ -622,6 +674,28 @@ def _version() -> str:
         return "0"
 
 
+def _listed(value: str | None) -> list[str]:
+    """A comma-separated query parameter's entries."""
+    return [v for v in (value or "").split(",") if v]
+
+
+def _condition(value: str) -> tuple[str, str, str]:
+    """A ``where`` parameter, ``column:op:value``."""
+    parts = value.split(":", 2)
+    if len(parts) != 3:
+        raise BadPage(f"where={value}: say column:op:value")
+    return parts[0], parts[1], parts[2]
+
+
+def _limit(value: str | None) -> int:
+    """The ``limit`` parameter: a positive number of rows (50 when not given)."""
+    if value is None:
+        return shown.PAGE_ROWS
+    if not value.isdigit() or int(value) < 1:
+        raise BadPage(f"limit={value}: say a number of rows, 1 or more")
+    return int(value)
+
+
 def _router(surface: _Surface, path: str) -> APIRouter:
     router = APIRouter(prefix=path, tags=["agui"])
 
@@ -754,6 +828,36 @@ def _router(surface: _Surface, path: str) -> APIRouter:
         picture shown inline, any other file a download). Only the run's own user."""
         try:
             return await surface.file(request, run_id, name)
+        except HTTPException as exc:
+            return _problem(exc, request)
+
+    @router.get(
+        "/runs/{run_id}/results/{ref}/tables",
+        summary="The tables of a result the run stored by reference",
+        responses=_refusals(401, 404),
+    )
+    async def tables(request: Request, run_id: str, ref: str) -> Response:
+        """The tables of the result the run stored as `ref` (a `TOOL_CALL_RESULT`'s
+        `artifacts`, a view's binding): each its name, path, rows, columns and a sample. Only
+        the run's own user."""
+        try:
+            text = await surface.stored(request, run_id, ref)
+        except HTTPException as exc:
+            return _problem(exc, request)
+        return JSONResponse({"tables": shown.outline(ref, text)["tables"]})
+
+    @router.get(
+        "/runs/{run_id}/results/{ref}/tables/{table}",
+        summary="A page of a table of a result the run stored by reference",
+        responses=_refusals(401, 404, 422),
+    )
+    async def table(request: Request, run_id: str, ref: str, table: str) -> Response:
+        """A page of `table`: `columns=a,b`, `where=col:op:value` (repeated; op one of eq ne gt
+        ge lt le contains), `search`, `sort=col,-col2`, `group` and `sum`, `limit` (at most
+        200), `cursor` (the page before's `next`). `{columns, rows, total, next}`. Only the
+        run's own user."""
+        try:
+            return JSONResponse(await surface.page(request, run_id, ref, table))
         except HTTPException as exc:
             return _problem(exc, request)
 

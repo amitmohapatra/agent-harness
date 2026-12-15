@@ -120,6 +120,9 @@ OUTCOME_UNKNOWN: Final = "OutcomeUnknown"
 #: The ``ToolOutcome.metadata`` key of the sources a call's result came from (each a
 #: :class:`Citation`, as JSON).
 SOURCES: Final = "sources"
+#: The ``ToolOutcome.metadata`` key of what a result carries for a screen only (an MCP
+#: result's ``_meta``): on its ``TOOL_CALL_RESULT`` event, never in what the model reads.
+META: Final = "meta"
 
 
 class Citation(BaseModel):
@@ -150,10 +153,12 @@ def citations(artifact: Any) -> list[Citation]:
 @dataclass(frozen=True, slots=True)
 class Sourced:
     """What a tool's run returns when it knows where its result came from: the ``content`` the
-    model reads and the ``sources`` it came from (:func:`execute` keeps them apart)."""
+    model reads and the ``sources`` it came from, and ``meta`` for a screen only (:func:`execute`
+    keeps them apart)."""
 
     content: Any
     sources: list[Citation]
+    meta: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -412,11 +417,11 @@ async def execute(
         return late, timeout
     if isinstance(output, Sourced):
         cited = [c.model_dump(mode="json", exclude_none=True) for c in output.sources]
+        kept: dict[str, Any] = {SOURCES: cited} if cited else {}
+        if output.meta:
+            kept[META] = output.meta
         sourced = ToolOutcome(
-            tool=tool.name,
-            output=output.content,
-            attempts=attempts,
-            metadata={SOURCES: cited} if cited else {},
+            tool=tool.name, output=output.content, attempts=attempts, metadata=kept
         )
         return sourced, None
     return ToolOutcome(tool=tool.name, output=output, attempts=attempts), None

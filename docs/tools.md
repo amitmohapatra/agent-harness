@@ -530,6 +530,25 @@ update" —, and a prompt cache starts over from a changed tool).
 
 Claude Code and Kimi Code say the day of the machine they run on, not of the user's zone.
 
+## Showing a view: `show`
+
+In a run a chat front end started (`serve_chat`), with the user's UI service configured
+(`TRELLIS_UI_URL`) or a skill that carries a view template (a JSON file under its `views/`),
+the model is offered `show`: `{"results": [ref, ...], "intent"?: str, "template"?:
+"<skill>/views/<name>.json"}`. It does not pause the run. The view is the template, or what
+the UI service composes (`POST {ui}/compose` with `{"intent", "outlines"}`: each named
+result's tables, columns and a sample); the harness knows no component of its own: each name
+is checked against the service's catalog (`GET {ui}/catalog`: `[{name, description,
+props_schema, accepts}]`), its props against that `props_schema`, and every binding's result,
+table and columns against the stored results. One view may bind tables of several results; a binding names a prop, or a place in the
+service's own payload by JSON Pointer ([surfaces.md](surfaces.md)), and may ask for rows as
+objects (`rows: "objects"`).
+Each binding's first page goes in the view, which the front end gets as the `render` event
+([surfaces.md](surfaces.md)); the model reads which component was shown and how many rows
+each binding has, never the rows. A view that does not check, or a UI service that does not
+answer, is a tool error the model reads and can act on. Anywhere else `show` is not offered
+and the model's request is as it was.
+
 ## The run's tool set
 
 A run's tools are one set: the harness's (the toolbox above) and the framework's own — a graph's

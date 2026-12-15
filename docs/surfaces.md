@@ -31,6 +31,8 @@ this: `a2a(url)(message, tenant=, user=)` works from any code ([blocks/a2a.md](b
 | `POST {path}/runs/{run_id}/cancel` | Stop the run, whatever it is doing (`agent.cancel`): `200 {"runId", "status": "CANCELLED"}`, and its stream ends with `RUN_FINISHED` and a `cancelled` outcome. Only the run's own user, whom it acts for (a scheduled run's is the schedule's user, its `on_behalf_of`; `404` for anyone else's); `409` once the run ended. |
 | `GET {path}/runs/{run_id}/artifacts/{artifact_id}` | Data the interrupt the run waits on carries by reference (`payload_ref`: a large `ask` table or diff), read from agent-runs. Only the run's own user, whom it acts for. |
 | `GET {path}/runs/{run_id}/files/{name}` | A file the run kept for its user (`Runtime.save_file`; its `file` event gives this path as its `url`), from the file store (`TRELLIS_FILES_URL`): a `307` to a link signed for 5 minutes where the store signs (GCS, S3, Azure) and its credentials can (a token with no private key cannot), else the bytes streamed — a PNG, JPEG, GIF or WebP picture `inline` (a page shows it with `<img src=url>`), any other file (an SVG or HTML file runs scripts) an `attachment`, both `nosniff`. Only the run's own user: whom it acts for (a scheduled run's is the schedule's user, its `on_behalf_of`). |
+| `GET {path}/runs/{run_id}/results/{ref}/tables` | The tables of a result the run stored by reference (`ref`: a `TOOL_CALL_RESULT`'s `artifacts`, a view's binding): `{"tables": [...]}`, each its `name`, `path`, `rows`, `columns`, `sample`, `parent` and `key`. Only the run's own user; `404` for anyone else, or a `ref` the run did not store. |
+| `GET {path}/runs/{run_id}/results/{ref}/tables/{table}` | A page of one: `{columns, rows, total, next}`. Query: `columns=a,b`, `where=col:op:value` (repeated; `op` one of `eq ne gt ge lt le contains`), `search`, `sort=col,-col2`, `group`, `sum`, `limit` (50 by default, at most `query_result`'s 200), `cursor` (the page before's `next`), `rows` (`arrays`, the default: each row a list; `objects`: each keyed by its columns). No SQL from the client: column names are checked against the table. `404` for an unknown table, `422` naming a bad column, operator or condition. |
 
 What the agent is asked: the latest `user` message's text (its text parts, when its content is
 a list of AG-UI content parts), or the input's `state` when there is none. Its file parts are
@@ -163,6 +165,25 @@ is and offers any other file to save:
  "content_type": "image/png", "source": "execute",
  "url": "/agui/runs/run_8d62.../files/forecast.png"}}
 ```
+
+A tool result's `TOOL_CALL_RESULT` carries its preview as `content`: a result over 2,000
+characters of JSON is cut at its entries, still valid JSON (a long text is cut with "…"), and
+marked `truncated: true`; a shorter one is sent as it is, unmarked. Beside it are the
+outcome's `artifacts` (where the whole result is kept, when it is) and `meta` (an MCP result's
+`_meta`: data for the screen, never shown to the model). A2A carries the same in the event's
+data part.
+
+A view the model shows with `show` ([tools.md](tools.md#showing-a-view-show)) arrives as the
+`CUSTOM` event `render`: `value` is `{"view": {view_id, tool_call_id, component, props,
+children, bind, data}}`, the components the user's UI service's own, each `bind` entry a prop
+bound to a stored result's table (`{ref, table, columns?, where?, sort?, limit?, rows?}`) and
+`data` that prop's first page; the client pages the rest with the tables route above. Every
+other key the UI service put on a node comes back as it put it. A `bind` key that starts with
+`/` is a JSON Pointer into the node's own payload instead of a prop: its parent must be there
+(else the view is refused, naming it) and the page's rows are written at it, so a format of the
+service's own (a declarative UI's data model) is filled without the harness reading it; `data`
+keeps the whole page under the pointer, for its `total` and `next`. The same view has the same
+`view_id`: a later view that names it can replace it.
 
 Identity is read as A2A reads it: by default the trusted `x-trellis-identity` header — JSON
 `{"tenant_id": ..., "user_id": ...}`, set by the deployment's authenticating edge, at most 4096

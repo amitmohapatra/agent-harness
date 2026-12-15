@@ -16,6 +16,23 @@ tool: `tests/contract/test_native_claude.py`). On Kimi (ACP), a result past what
 whole (`Profile.results`) is kept in the run; ACP has no way to replace a result after the agent
 ran the call, so the model still reads Kimi's own. A shorter result is unchanged on both, and
 nothing of it is kept.
+### Added: views of a run's stored results on its front end (`show`, `render`, the tables route)
+
+In a run a chat front end started, with the user's UI service (`TRELLIS_UI_URL`) or a skill's
+view template, the model is offered `show`: a view of the user's own components bound to tables
+of the run's stored results, checked against the service's catalog and sent as the AG-UI
+`CUSTOM` event `render` with each binding's first page; the run does not pause. The client
+pages the rest with `GET {path}/runs/{run_id}/results/{ref}/tables[/{table}]`, for the run's own
+user. Without a front end, a UI service or a template, nothing changes
+([tools.md](docs/tools.md#showing-a-view-show)).
+
+### Fixed: a large structured tool result's preview is valid JSON
+
+A dict or list tool result over the preview's 2,000 characters reached the stream (and the run's
+trajectory) as its Python `repr` cut mid-token. It is now a copy cut at its entries, valid JSON,
+and `TOOL_CALL_RESULT` says `truncated: true`; it also carries the outcome's `artifacts` and an
+MCP result's `_meta` (as `meta`), which the MCP converter used to drop. The model still reads
+no `_meta`. A shorter result is sent as before.
 
 ### Fixed: a sandboxed Kimi reaches its model behind a proxy or a company CA
 
