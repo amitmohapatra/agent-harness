@@ -164,7 +164,10 @@ The run's user decides only the actions taken in their name; the rest is the dep
   folder, where Kimi saves its own tools' long outputs (a `Bash` call's over 50,000 characters)
   and tells its model to search them with `Grep`; a sandboxed Kimi gets a home and a working directory of the run's own, both empty but for the
   results the run keeps (`.results/<id>`, [tools.md](../tools.md#large-results)), and an
-  environment of `PATH`, `LANG`, `LC_ALL`, `TZ` and your `env` only — no secret of this machine's
+  environment of `PATH`, `LANG`, `LC_ALL`, `TZ`, this machine's proxy and certificate-authority
+  variables that are set (`HTTPS_PROXY`, `NO_PROXY`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and
+  the rest of `acp.NETWORK_ENV`: Kimi calls its model from this machine, and its `Bash` does not
+  pass them on to the sandbox's commands) and your `env` only — no secret of this machine's
   — and each sandboxed run says on its stream that reads are not isolated (`acp_sandbox`). To
   isolate reads, run the harness itself in a container.
 * **Skills:** given as `kimi(..., skills=src)` — the run's pinned skills ([skills.md](../skills.md)) are

@@ -2481,9 +2481,19 @@ class Attempt(_Records):
 # --------------------------------------------------------------------------- a sandboxed run
 #: Where a sandboxed run's agent keeps its state and works, on this machine (per run).
 SANDBOXED_ROOT: Final = "trellis-acp"
+#: How this machine reaches the network: its proxies and the certificate authorities it trusts
+#: (a company's, an egress gateway's). A sandboxed agent's process still runs here and calls its
+#: model from here, so it keeps those that are set: a route and a trust, no credential of the
+#: app's (a proxy's URL can carry a user and password of its own). Kimi's ``Bash`` does not
+#: pass its process's environment on to the commands it runs in the sandbox.
+NETWORK_ENV: Final = (
+    "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
+    "NO_PROXY", "no_proxy",
+    "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+)  # fmt: skip
 #: The variables a sandboxed agent's process gets from this one's environment (no other: no
 #: credential of the host's reaches it; the model's and the gateway's come from the profile).
-SANDBOXED_ENV: Final = ("PATH", "LANG", "LC_ALL", "TZ")
+SANDBOXED_ENV: Final = ("PATH", "LANG", "LC_ALL", "TZ", *NETWORK_ENV)
 #: What every sandboxed run of an agent is told, once per agent in the log and on each run's
 #: stream: its reads are not in the sandbox.
 READS_NOT_ISOLATED: Final = (
@@ -2532,7 +2542,8 @@ class RunHome:
       the usual home: the conversation's next turn resumes the session this run ends in
       (``sessions``), where a home removed with its run would have taken the session with it;
     * **a sandboxed run** (:class:`Sandboxed`) gets an environment of :data:`SANDBOXED_ENV`
-      and the agent's own ``env`` only, its ``HOME`` the run's too, nothing linked: no
+      (how this machine reaches the network among it: :data:`NETWORK_ENV`) and the agent's
+      own ``env`` only, its ``HOME`` the run's too, nothing linked: no
       credential of this machine's reaches it (its model comes through the gateway, or from
       ``env``), and its session ends with it (:meth:`closed`)."""
 

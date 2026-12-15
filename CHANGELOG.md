@@ -5,6 +5,20 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a sandboxed Kimi reaches its model behind a proxy or a company CA
+
+A Kimi (ACP) run given a sandbox started Kimi with `PATH`, `LANG`, `LC_ALL`, `TZ` and the agent's
+own `env` only (`acp.SANDBOXED_ENV`), so that no credential of this machine's reaches it. That
+also dropped how this machine reaches the network: on a machine whose HTTPS goes through a proxy
+or a TLS-inspecting gateway with a private CA, Kimi (a Node program) failed every model request's
+TLS handshake, and every turn of the r7 `kimi-remote` arm ended `provider.connection_error` with
+0 model calls. The sandboxed process now also keeps the proxy and certificate-authority variables
+that are set (`acp.NETWORK_ENV`: `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY`, each in
+both cases, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`,
+`CURL_CA_BUNDLE`) and no other variable. Kimi's process runs on this machine; its `Bash` does not
+pass its environment on to the commands it runs in the sandbox. A proxy URL can carry a user and
+password; such a proxy's credential now reaches the sandboxed Kimi process.
+
 ### Fixed: an OpenAI agent handed off to with no shell is told nothing of commands
 
 On the OpenAI Agents adapter, what a run is told of its working folder ("Commands start in your

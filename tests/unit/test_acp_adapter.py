@@ -280,6 +280,41 @@ def test_a_run_home_of_an_agent_with_no_profile_keeps_the_environment(
     shutil.rmtree(home.root)
 
 
+#: How this machine reaches the network, written out here (not the adapter's own names).
+NETWORK = (
+    "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
+    "NO_PROXY", "no_proxy",
+    "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+)  # fmt: skip
+
+
+@pytest.mark.parametrize("unset", [(), NETWORK[1::2]])
+def test_a_sandboxed_run_home_keeps_only_how_this_machine_reaches_the_network(
+    monkeypatch: pytest.MonkeyPatch, unset: tuple[str, ...]
+) -> None:
+    """The sandboxed agent's process calls its model from this machine: it keeps the proxy and
+    certificate-authority variables that are set (none that is not), and no other variable."""
+    import shutil
+
+    for name in NETWORK:
+        monkeypatch.delenv(name, raising=False)
+        if name not in unset:
+            monkeypatch.setenv(name, f"value-of-{name}")
+    monkeypatch.setenv("SECRET_TOKEN", "x")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "x")
+    target = acp.ACPAgent(command=("agent",), env={"OWN": "1"}, sandbox=SimpleNamespace())  # type: ignore[arg-type]
+    home = acp.RunHome(target, SimpleNamespace(run_id="run_home_network"))  # type: ignore[arg-type]
+    try:
+        env = home.env()
+    finally:
+        shutil.rmtree(home.root)
+    assert {k: v for k, v in env.items() if k in NETWORK} == {
+        name: f"value-of-{name}" for name in NETWORK if name not in unset
+    }
+    assert "SECRET_TOKEN" not in env and "AWS_SECRET_ACCESS_KEY" not in env
+    assert env["OWN"] == "1" and env["HOME"] == str(home.home)
+
+
 async def test_the_usage_log_is_read_until_it_stops_growing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
