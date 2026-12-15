@@ -90,6 +90,7 @@ from trellis.harness.adapters.langgraph import (
     hitl_said,
     holds,
     is_hitl,
+    own_thread_state,
 )
 from trellis.harness.asking import Question, RunCancelled
 from trellis.harness.bridges.helpers import held
@@ -837,8 +838,10 @@ async def _earlier_results(agent: Agent, runtime: Runtime, *, crashed: bool) -> 
     runtime.carried = agent.results.state(runtime.conversation)
     if carries(agent.target):
         runtime.carried = merged_state(runtime.carried, await _carried(agent, runtime))
-    # the results its graph saved itself in an earlier turn: read as earlier turns' are
-    carried = query.carried_results(runtime.carried)
+    # the results its graph saved itself in an earlier turn: read as earlier turns' are — from
+    # what the conversation carries, or the graph's own thread
+    held = {**await own_thread_state(agent.target, runtime), **runtime.carried}
+    carried = query.carried_results(held)
     runtime.earlier_results = {**carried, **runtime.earlier_results}
 
 

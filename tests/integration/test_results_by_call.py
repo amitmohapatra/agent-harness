@@ -479,3 +479,39 @@ async def test_a_view_made_again_by_an_action_finds_a_result_deep_agents_kept(
     (after,) = rendered(again) or [{"warned": warned}]
     assert after.get("view_id") == "board", after
     assert after["data"]["rows"]["total"] == len(ORDERS)
+
+
+async def test_a_view_made_again_finds_a_result_a_deep_agent_with_its_own_checkpointer_kept(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """H18b: ``create_deep_agent`` with a checkpointer of its own (its thread's state is its
+    own, nothing carried): the action's turn (a later run of the conversation) makes the view
+    again from the result the graph saved in the earlier run, as on ``ReAct``."""
+    from deepagents import create_deep_agent
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from tests.integration.test_show_skill import SHOW, rendered, skill_folder
+    from tests.support.adapters import bound_skills
+    from tests.support.arm import native_tools
+    from tests.support.planned import PlannedChatModel
+
+    view = {**TEMPLATE_VIEW, "actions": {"refresh": {"tool": "one_sku", "args": {}}}}
+    src = skill_folder(tmp_path, view)
+    model = PlannedChatModel(plan=[("list_orders", {}), SHOW])
+    built = await native_tools(harness, list_orders, one_sku, framework="deepagents")
+    graph = create_deep_agent(
+        model=model, tools=[*built, *bound_skills(src)], checkpointer=InMemorySaver()
+    )
+    agent = arm(harness.wrap(graph, id="again-own"), [list_orders, one_sku])
+    app = FastAPI()
+    agent.serve_chat(app, path="/c", identity=lambda request: "u1")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://a") as c:
+        body = {"threadId": "t-own", "messages": [{"id": "m1", "role": "user", "content": "go"}]}
+        first = [e for _, e in decode((await c.post("/c/run", json=body)).text)]
+        route = f"/c/runs/{first[-1]['runId']}/views/board/actions/refresh"
+        again = [e for _, e in decode((await c.post(route, json={"event": {}})).text)]
+    assert len(rendered(first)) == 1
+    warned = [e.get("value") for e in again if e.get("name") == "warning"]
+    (after,) = rendered(again) or [{"warned": warned}]
+    assert after.get("view_id") == "board", after
+    assert after["data"]["rows"]["total"] == len(ORDERS)
