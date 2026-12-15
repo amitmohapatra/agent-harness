@@ -5,12 +5,13 @@ developer is told once, naming the fix; bound, nothing is said."""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
-from typing import Any
+from typing import Any, Final
 
 import pytest
-from langchain_core.messages import SystemMessage
+from langchain_core.messages import SystemMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.graph import START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
@@ -18,7 +19,7 @@ from langgraph.prebuilt import ToolNode, tools_condition
 from tests.support.gateway import FakeGateway
 from tests.support.memory import FakeMemoryService
 from tests.support.planned import PlannedChatModel
-from trellis import Harness, Settings
+from trellis import Harness, Hooks, Settings
 from trellis.contracts import RunStatus
 
 
@@ -172,3 +173,86 @@ async def test_a_hand_built_graph_given_the_harness_tools_reads_a_kept_result() 
         agent = arm(h.wrap(graph.compile(name="reads"), id="reads"), [inventory])
         result = await agent.run("q", user="u")
     assert result.answer == f"Done. {answer.format_map({'True': 'true', 'False': 'false'})}"
+
+
+#: A result of 3,000 rows (~255,000 characters): past what a model reads whole.
+ROWS: Final = json.dumps(
+    [{"sku": f"S{n:06d}", "units": n % 97, "note": "y" * 40} for n in range(3000)]
+)
+
+
+@tool
+def rows() -> str:
+    """Every row."""
+    return ROWS
+
+
+rows.metadata = {"side_effects": "read"}
+
+
+@tool
+def one_row() -> str:
+    """One row."""
+    return "S000001: 4"
+
+
+one_row.metadata = {"side_effects": "read"}
+
+
+class Kept(Hooks):
+    """What the run kept (``Journal.results``), read as it ends."""
+
+    def __init__(self) -> None:
+        self.kept: dict[str, str] = {}
+
+    async def on_run_end(self, run: Any, result: Any) -> None:
+        self.kept = dict(run.replay.journal.results)
+
+
+async def test_a_hand_built_graph_given_the_harness_tools_has_its_own_tools_large_result_kept() -> (
+    None
+):
+    """A large result of the graph's own tool, through its ``ToolNode``, is kept in the run
+    and previewed where the graph bound ``h.harness_tools()`` (its model reads it back with
+    ``query_result`` and ``read_file``): as with ``create_agent`` and ``middleware()``."""
+    from trellis.harness.journal import content_key
+    from trellis.harness.tools import results
+
+    kept = f"{results.PREFIX}/{content_key('result', ROWS)}"
+    sql = "SELECT count(*) AS n FROM result"
+    seen = Kept()
+    async with Harness(config=Settings()) as h:
+        tools = [rows, *await h.harness_tools()]
+        model = PlannedChatModel(
+            plan=[("rows", {}), ("query_result", {"file_path": kept, "sql": sql})]
+        )
+        agent = h.wrap(_graph(tools, "kept", model=model), id="kept", hooks=[seen])
+        result = await agent.run("count", user="u")
+    assert result.status is RunStatus.SUCCESS, result.error
+    stub, counted = (str(m.content) for m in model.seen[-1] if isinstance(m, ToolMessage))
+    assert stub.startswith(results.EVICTED) and kept in stub
+    assert seen.kept == {kept: ROWS} and "3000" in counted
+
+
+async def test_a_hand_built_graph_without_the_harness_tools_reads_its_large_result_whole() -> None:
+    """A graph that bound no reader of a kept result reads its tool's large result whole, as
+    without the harness: nothing is cut that its model cannot read back."""
+    seen = Kept()
+    async with Harness(config=Settings()) as h:
+        model = PlannedChatModel(plan=[("rows", {})])
+        agent = h.wrap(_graph([rows], "whole", model=model), id="whole", hooks=[seen])
+        assert (await agent.run("count", user="u")).status is RunStatus.SUCCESS
+    [read] = (str(m.content) for m in model.seen[-1] if isinstance(m, ToolMessage))
+    assert read == ROWS and seen.kept == {}
+
+
+async def test_a_hand_built_graph_given_the_harness_tools_reads_a_small_result_as_it_is() -> None:
+    """A result under the limit, not a table, is what the tool returned: nothing kept."""
+    seen = Kept()
+    async with Harness(config=Settings()) as h:
+        tools = [one_row, *await h.harness_tools()]
+        model = PlannedChatModel(plan=[("one_row", {})])
+        agent = h.wrap(_graph(tools, "small", model=model), id="small", hooks=[seen])
+        assert (await agent.run("count", user="u")).status is RunStatus.SUCCESS
+    [read] = (str(m.content) for m in model.seen[-1] if isinstance(m, ToolMessage))
+    assert read == "S000001: 4" and seen.kept == {}
