@@ -128,3 +128,11 @@ async def test_a_bad_page_is_refused_naming_what_is_wrong(
 ) -> None:
     refused = await client.get(f"{PATH}/runs/{run_id}/results/r1/tables/orders", params=params)
     assert refused.status_code == 422 and said in refused.text
+
+
+async def test_rows_may_come_as_objects(client: httpx.AsyncClient, run_id: str) -> None:
+    route = f"{PATH}/runs/{run_id}/results/r1/tables/orders"
+    page = await client.get(route, params={"columns": "id,total", "limit": "2", "rows": "objects"})
+    assert page.json()["rows"] == [{"id": 0, "total": 0}, {"id": 1, "total": 10}]
+    refused = await client.get(route, params={"rows": "tuples"})
+    assert refused.status_code == 422 and "rows is arrays or objects" in refused.text

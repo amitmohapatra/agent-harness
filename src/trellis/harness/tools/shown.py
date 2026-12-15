@@ -7,9 +7,12 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Final
 
 from trellis.harness.tools import query
+from trellis.harness.views import BadPage
 
 #: The rows of a page when the asker names no ``limit``; at most ``query_result``'s.
 PAGE_ROWS: Final = 50
+#: How a page's rows may come: each a list, or each an object keyed by its columns.
+ROW_SHAPES: Final = ("arrays", "objects")
 
 if TYPE_CHECKING:
     from trellis.harness.harness import Harness
@@ -39,10 +42,14 @@ def page(
     sums: Sequence[str] = (),
     limit: int = PAGE_ROWS,
     cursor: str | None = None,
+    rows: str = "arrays",
 ) -> TablePage:
-    """One page of ``table``, of at most ``query_result``'s rows: :class:`~trellis.harness.
-    views.BadPage` naming an unknown table, column or operator."""
-    return query.page_of(
+    """One page of ``table``, of at most ``query_result``'s rows, each a list (``rows=
+    "arrays"``) or an object keyed by its columns (``"objects"``): :class:`~trellis.harness.
+    views.BadPage` naming an unknown table, column, operator or row shape."""
+    if rows not in ROW_SHAPES:
+        raise BadPage(f"rows={rows}: rows is arrays or objects")
+    page = query.page_of(
         text,
         table,
         columns=columns,
@@ -54,3 +61,6 @@ def page(
         limit=min(limit, query.ROWS),
         cursor=cursor,
     )
+    if rows == "objects":
+        page["rows"] = [dict(zip(page["columns"], row, strict=True)) for row in page["rows"]]
+    return page

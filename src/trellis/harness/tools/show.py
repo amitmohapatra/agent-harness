@@ -96,15 +96,7 @@ def checked(view: Any, catalog: list[dict[str, Any]] | None) -> views.View:
     what is not."""
     if not isinstance(view, dict) or not isinstance(view.get("component"), str):
         raise views.BadView("a view is an object naming its component")
-    known = {c["name"]: c for c in catalog or ()}
-    component = view["component"]
-    if catalog is not None and component not in known:
-        raise views.BadView(f"no component {component} in the UI service's catalog")
-    props = view.get("props") or {}
-    schema = known.get(component, {}).get("props_schema")
-    problem = arguments_problem(schema, props) if schema else None
-    if problem is not None:
-        raise views.BadView(f"{component} props: {problem}")
+    props = _props(view["component"], view.get("props") or {}, catalog)
     filled = {
         "tool_call_id": view.get("tool_call_id"),
         "props": props,
@@ -112,8 +104,50 @@ def checked(view: Any, catalog: list[dict[str, Any]] | None) -> views.View:
         "bind": _bindings(view.get("bind") or {}),
     }
     shown = cast("views.View", {**view, **filled, "data": {}})
+    for key in shown["bind"]:
+        if key.startswith("/"):
+            _place(shown, key)  # it names a place there, or the view is refused
     shown["view_id"] = str(view.get("view_id") or _view_id(shown))
     return shown
+
+
+def _props(component: str, props: Any, catalog: list[dict[str, Any]] | None) -> Any:
+    """``component``'s ``props``, when it is in ``catalog`` and they fit its
+    ``props_schema``."""
+    known = {c["name"]: c for c in catalog or ()}
+    if catalog is not None and component not in known:
+        raise views.BadView(f"no component {component} in the UI service's catalog")
+    schema = known.get(component, {}).get("props_schema")
+    problem = arguments_problem(schema, props) if schema else None
+    if problem is not None:
+        raise views.BadView(f"{component} props: {problem}")
+    return props
+
+
+def _place(view: Any, pointer: str) -> tuple[Any, Any]:
+    """The object or list a JSON Pointer's last step is in, in ``view``, and that step (a key
+    of the object, there or not yet; an index within the list):
+    :class:`~trellis.harness.views.BadView` when its parent is not there."""
+    steps = [s.replace("~1", "/").replace("~0", "~") for s in pointer[1:].split("/")]
+    place: Any = view
+    for step in steps[:-1]:
+        place = _step(place, step, pointer)
+    last = steps[-1]
+    if isinstance(place, list):
+        _step(place, last, pointer)  # an index within it
+        return place, int(last)
+    if not isinstance(place, dict):
+        raise views.BadView(f"binding {pointer}: no such place in the view")
+    return place, last
+
+
+def _step(place: Any, step: str, pointer: str) -> Any:
+    """What one step of ``pointer`` leads to from ``place``."""
+    if isinstance(place, dict) and step in place:
+        return place[step]
+    if isinstance(place, list) and step.isdigit() and int(step) < len(place):
+        return place[int(step)]
+    raise views.BadView(f"binding {pointer}: no such place in the view")
 
 
 def _bindings(bind: dict[str, Any]) -> dict[str, views.Binding]:
@@ -141,17 +175,7 @@ async def _show(args: dict[str, Any]) -> str:
     refs = [str(r) for r in args.get("results") or ()]
     sources = {ref: await _source(runtime, ref) for ref in refs}
     outlines = [shown.outline(ref, text) for ref, text in sources.items()]
-    ui = runtime.agent.harness.ui
-    template = args.get("template")
-    if template:
-        made, catalog = await _template(runtime, str(template)), None
-        if ui is not None:
-            catalog = await ui.catalog()
-    elif ui is None:
-        raise ToolError("no UI service is configured: name a skill's view template")
-    else:
-        catalog = await ui.catalog()
-        made = await ui.compose(str(args.get("intent") or ""), outlines)
+    made, catalog = await _made(runtime, args, outlines)
     try:
         view = checked(made, catalog)
     except views.BadView as exc:
@@ -160,6 +184,22 @@ async def _show(args: dict[str, Any]) -> str:
     runtime.events.custom(RENDER, view=view)
     lines = [line for part in said for line in part]
     return f"Shown {view['component']} ({view['view_id']})" + "".join(f"; {x}" for x in lines)
+
+
+async def _made(
+    runtime: Runtime, args: dict[str, Any], outlines: list[views.Outline]
+) -> tuple[Any, list[dict[str, Any]] | None]:
+    """The view as the skill's template or the UI service made it, and the catalog to check
+    it against (``None``: a template with no UI service)."""
+    ui = runtime.agent.harness.ui
+    template = args.get("template")
+    if template:
+        made = await _template(runtime, str(template))
+        return made, None if ui is None else await ui.catalog()
+    if ui is None:
+        raise ToolError("no UI service is configured: name a skill's view template")
+    catalog = await ui.catalog()
+    return await ui.compose(str(args.get("intent") or ""), outlines), catalog
 
 
 def _nodes(view: views.View) -> list[views.View]:
@@ -205,9 +245,13 @@ async def _filled(runtime: Runtime, view: views.View, sources: dict[str, Any]) -
                 where=[(str(c), str(op), str(v)) for c, op, v in binding.get("where") or ()],
                 sort=[(c.removeprefix("-"), c.startswith("-")) for c in binding.get("sort") or ()],
                 limit=int(binding.get("limit") or shown.PAGE_ROWS),
+                rows=binding.get("rows", "arrays"),
             )
         except views.BadPage as exc:
             raise ToolError(f"binding {prop}: {exc}") from exc
         view["data"][prop] = page
+        if prop.startswith("/"):  # a place in the view's own payload: its rows there
+            place, key = _place(view, prop)
+            place[key] = page["rows"]
         said.append(f"{prop}: {table} of {ref}, {page['total']} rows")
     return said

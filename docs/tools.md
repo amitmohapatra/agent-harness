@@ -540,7 +540,9 @@ the UI service composes (`POST {ui}/compose` with `{"intent", "outlines"}`: each
 result's tables, columns and a sample); the harness knows no component of its own: each name
 is checked against the service's catalog (`GET {ui}/catalog`: `[{name, description,
 props_schema, accepts}]`), its props against that `props_schema`, and every binding's result,
-table and columns against the stored results. One view may bind tables of several results.
+table and columns against the stored results. One view may bind tables of several results; a binding names a prop, or a place in the
+service's own payload by JSON Pointer ([surfaces.md](surfaces.md)), and may ask for rows as
+objects (`rows: "objects"`).
 Each binding's first page goes in the view, which the front end gets as the `render` event
 ([surfaces.md](surfaces.md)); the model reads which component was shown and how many rows
 each binding has, never the rows. A view that does not check, or a UI service that does not

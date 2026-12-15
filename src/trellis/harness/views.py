@@ -52,8 +52,11 @@ class BadPage(ValueError):
 
 
 class Binding(TypedDict):
-    """A prop bound to a table of a stored result: the harness resolves its first page into
-    the view's ``data``, a client pages the rest by it."""
+    """A place in a view bound to a table of a stored result: a prop by its name, or any place
+    in the view's own payload by a JSON Pointer (``/...``, its parent there already). The
+    harness puts the first page in the view's ``data`` under that key, and a pointer's place
+    gets the page's rows; a client pages the rest by it. ``rows``: ``arrays`` (each row a
+    list, the default) or ``objects`` (each keyed by its columns)."""
 
     ref: str
     table: str
@@ -61,6 +64,7 @@ class Binding(TypedDict):
     where: NotRequired[list[list[str]]]
     sort: NotRequired[list[str]]
     limit: NotRequired[int]
+    rows: NotRequired[str]
 
 
 class View(TypedDict):

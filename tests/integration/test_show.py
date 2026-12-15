@@ -313,3 +313,57 @@ async def test_a_views_own_keys_are_kept_and_a_bindings_unknown_key_refused(
     harness.ui = ui_service(LAYOUTS["dashboard"][0], loose, [])
     events = await chat(harness.wrap(ReAct("You report.", PlannedChat([SHOW])), id="loose"))
     assert not rendered(events) and "binding rows: unknown key colour" in result_of(events)
+
+
+#: a UI service that speaks a declarative UI format of its own (here shaped as A2UI v1.0: a
+#: surface, its components and its data model): the harness reads none of it, and fills the
+#: one place a binding names by JSON Pointer
+SURFACE = {
+    "component": "surface",
+    "messages": [
+        {"version": "v1.0", "createSurface": {"surfaceId": "regions-1", "catalogId": "acme"}},
+        {"version": "v1.0", "updateComponents": {"surfaceId": "regions-1", "components": [
+            {"id": "root", "component": "List",
+             "children": {"path": "/regions", "componentId": "row"}},
+            {"id": "row", "component": "Text", "text": {"path": "region"}},
+        ]}},
+        {"version": "v1.0", "updateDataModel": {"surfaceId": "regions-1", "path": "/",
+                                                "value": {"title": "Regions", "regions": []}}},
+    ],
+    "bind": {"/messages/2/updateDataModel/value/regions": {"ref": "r2", "table": "regions",
+                                                           "rows": "objects"}},
+}  # fmt: skip
+POINTER = "/messages/2/updateDataModel/value/regions"
+
+
+async def test_a_binding_by_pointer_fills_the_ui_services_own_payload_and_nothing_else(
+    harness: Harness,
+) -> None:
+    catalog = [{"name": "surface", "props_schema": {"type": "object"}}]
+    harness.ui = ui_service(catalog, SURFACE, [])
+    (shown,) = rendered(await chat(harness.wrap(ReAct("x", PlannedChat([SHOW])), id="surf")))
+    filled = shown["messages"][2]["updateDataModel"]["value"]["regions"]
+    assert filled == REGIONS  # each row an object keyed by its columns
+    assert shown["data"][POINTER]["total"] == 2 and shown["data"][POINTER]["next"] is None
+    shown["messages"][2]["updateDataModel"]["value"]["regions"] = []
+    assert json.dumps(shown["messages"]) == json.dumps(SURFACE["messages"])
+
+
+@pytest.mark.parametrize(
+    ("bind", "said"),
+    [
+        ({"/messages/9/x": {"ref": "r2", "table": "regions"}}, "binding /messages/9/x: no"),
+        ({"/messages/0/version/x": {"ref": "r2", "table": "regions"}}, "binding /messages/0/"),
+        (
+            {"rows": {"ref": "r2", "table": "regions", "rows": "tuples"}},
+            "rows is arrays or objects",
+        ),
+    ],
+)
+async def test_a_pointer_that_names_no_place_or_a_bad_row_shape_is_refused(
+    harness: Harness, bind: dict[str, Any], said: str
+) -> None:
+    catalog = [{"name": "surface", "props_schema": {"type": "object"}}]
+    harness.ui = ui_service(catalog, {**SURFACE, "bind": bind}, [])
+    events = await chat(harness.wrap(ReAct("x", PlannedChat([SHOW])), id="surf"))
+    assert not rendered(events) and said in result_of(events)

@@ -509,6 +509,7 @@ class _Surface:
                 sums=_listed(asked.get("sum")),
                 limit=_limit(asked.get("limit")),
                 cursor=asked.get("cursor"),
+                rows=asked.get("rows", "arrays"),
             )
         except BadPage as exc:
             raise HTTPException(422, str(exc)) from exc
