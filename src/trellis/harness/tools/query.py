@@ -110,6 +110,10 @@ QUERY_RESULT_SCHEMA: Final[dict[str, Any]] = {
             f"t<n>, with or without file_path; {TABLE} is file_path's table, else t1. This "
             "run's own results are tables already.",
         },
+        "keep": {
+            "type": "boolean",
+            "description": "Also keep every row as a stored result, by a ref to show or query.",
+        },
     },
     "required": ["sql"],
     "additionalProperties": False,
@@ -843,13 +847,10 @@ async def query(args: dict[str, Any], text: str | None = None) -> str:
     path = None if args.get("file_path") is None else kept_path(str(args["file_path"]), runtime)
     if path is not None and path.rsplit("/", 1)[-1] in refs and path not in saved(runtime):
         path = None  # a path guessed for a past result it also names: that result is the table
-    record: dict[str, Any] | None = None
-    given: Source | None = text
-    if text is None and path is not None and _stored(path):
-        found = await _kept_file(path)
-        if isinstance(found, str):
-            return found
-        given, record = found
+    read = await _given(runtime, args.get("file_path"), path, text)
+    if isinstance(read, str):
+        return read
+    given, record = read
     if args.get("save_as") is not None:
         return await _save(runtime, args, sql, given, record, past=past[0])
     from trellis.harness.tools import results  # noqa: PLC0415 - it imports this module
@@ -861,11 +862,124 @@ async def query(args: dict[str, Any], text: str | None = None) -> str:
         return answer
     if rows is not None and code is not None and (kept := results.keep(rows, tool=QUERY_RESULT)):
         answer += f"\n\n{results.CODE.format(path=kept, tool=code)}"
+    if args.get("keep"):
+        answer += await _kept_rows(runtime, answer, path, sql, given, past=past[0])
     if path is not None and _markup(runtime, path, given):
         answer = f"{MARKED.format(path=told_path(path, runtime))}\n{answer}"
     told = [_told(runtime, path, record, sql, given)] if record is not None and path else []
     told += past[1]
     return "; ".join(told) + f".\n{answer}" if told else answer
+
+
+async def _given(
+    runtime: Any, file_path: Any, path: str | None, text: Source | None
+) -> tuple[Source | None, dict[str, Any] | None] | str:
+    """The table a query names by its path, when it is not a result the run keeps: given
+    (``text``); a file kept for the user, with its record (``tools.stored``); a data file the
+    run's sandbox code wrote (:func:`_in_sandbox`); else none — or what is wrong."""
+    if text is None and path is not None and _stored(path):
+        return await _kept_file(path)
+    if text is None:
+        found = await _in_sandbox(runtime, file_path, path)
+        return found if isinstance(found, _NotData) else (found, None)
+    return text, None
+
+
+class _NotData(str):
+    """What a query is answered of a file in the run's sandbox that is no text data."""
+
+    __slots__ = ()
+
+
+async def _in_sandbox(runtime: Any, file_path: Any, path: str | None) -> str | None:
+    """The data file ``file_path`` names in the run's sandbox — one its code wrote (CSV or
+    JSON), read where code stays, at most the sandbox's read limit — the query's table
+    :data:`TABLE`, which ``keep`` keeps as any result; ``None`` with no sandbox, for a
+    result the run keeps, or for no such file there (then it is not found, as ever); one
+    that is no text, said naming it (:class:`_NotData`)."""
+    box = getattr(runtime, "sandbox", None)
+    if box is None or path is None or path in saved(runtime):
+        return None
+    try:
+        data = await box.read(str(file_path))
+    except ToolError:
+        return None
+    try:
+        return data.decode()
+    except UnicodeDecodeError as exc:
+        return _NotData(
+            f"Error: {file_path} in the sandbox is no text data (CSV or JSON): {exc.reason}"
+        )
+
+
+#: What a query that keeps its rows (``keep``) adds to its answer: where they are kept.
+KEPT_ROWS: Final = (
+    "Every row is kept as {path} (ref {ref}): show it by that ref, or query it as the table "
+    "{table}."
+)
+
+
+async def _kept_rows(
+    runtime: Any,
+    shown: str,
+    path: str | None,
+    sql: str,
+    given: Source | None,
+    *,
+    past: Mapping[str, str],
+) -> str:
+    """``query_result(keep=true)``: the query's every row (:func:`every_row`) kept as any
+    large result is (``results.keep``), and what the answer adds: where — or why not."""
+    from trellis.harness.tools import results  # noqa: PLC0415 - it imports this module
+
+    text = await every_row(shown, path, sql, (), given, past=past)
+    if text.startswith("Error"):
+        return f"\n\n{text}"
+    kept = results.keep(text, tool=QUERY_RESULT)
+    assert kept is not None  # in a run
+    told = told_path(kept, runtime)
+    return "\n\n" + KEPT_ROWS.format(
+        path=told, ref=results.ref_of(kept), table=tables(runtime)[kept]
+    )
+
+
+async def every_row(
+    shown: str,
+    file_path: str | None,
+    sql: str,
+    params: Sequence[Any] = (),
+    text: Source | None = None,
+    *,
+    past: Mapping[str, str] | None = None,
+) -> str:
+    """Every row of ``sql`` (whose answer, its first rows, is ``shown``) as a text the
+    stored-result readers read back as its table (:func:`outline_of`): a JSON array of
+    objects, each value of the type the engine made it, made by the engine in one value under
+    its time and memory limits; with no row, a markdown table of its columns alone (what no
+    CSV says: one with no row, or of one column of text, is read back as lines of text); or
+    what is wrong (``Error: ...``), past :data:`LOAD_CHARS` too."""
+    head, *rows = list(csv.reader(io.StringIO(shown)))
+    if not rows:
+        return _columns_only(head)
+    body = sql.rstrip().rstrip(";")
+    every = f"SELECT CAST(to_json(list(t)) AS VARCHAR) AS rows FROM ({body}\n) AS t"
+    found = await run(file_path, every, params, text, save="csv", past=past)
+    if isinstance(found, str):
+        return found
+    # the one cell under its header as CSV writes it, quoted (its objects' keys are quoted),
+    # its quotes doubled: read as it is, not by the csv module, whose field limit it passes
+    whole = found[0].decode().split("\n", 1)[1].removesuffix("\n")[1:-1].replace('""', '"')
+    if len(whole) > LOAD_CHARS:
+        return f"Error: its rows are more than {LOAD_CHARS} characters: aggregate them"
+    return str(whole)
+
+
+def _columns_only(head: list[str]) -> str:
+    """A table of ``head``'s columns and no row, as markdown (:func:`every_row`); a column
+    whose name holds the markdown's ``|`` is said."""
+    if any("|" in name for name in head):
+        return f"Error: a column named with | ({', '.join(head)}): name it in the SQL"
+    return f"| {' | '.join(head)} |\n|{'---|' * len(head)}"
 
 
 def _problem(runtime: Any, args: dict[str, Any]) -> str | None:
