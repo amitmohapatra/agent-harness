@@ -22,7 +22,7 @@ from trellis.harness import trail
 from trellis.harness.automatic import JournalBackend
 from trellis.harness.events import RESULT
 from trellis.harness.journal import content_key
-from trellis.harness.tools import results, shown
+from trellis.harness.tools import query, results, shown
 from trellis.harness.tools.bound import PLACED, ROWS_KEY
 
 #: 3,000 rows as a JSON array: about 190,000 characters, past every engine's keep limit.
@@ -274,3 +274,20 @@ async def test_an_approval_names_the_table_and_the_rows_a_reference_places(
     assert asked.interrupt is not None and asked.interrupt.tool_call is not None
     (placed,) = asked.interrupt.model_dump(mode="json")["tool_call"][PLACED]
     assert (placed["table"], placed["rows"], placed["total"]) == ("list_orders_lines", 50, 2000)
+
+
+async def test_an_engine_out_of_memory_filling_rows_is_the_calls_error_not_the_runs_end(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failed(*args: Any, **kwargs: Any) -> Any:
+        raise query.ENGINE.duckdb.OutOfMemoryException("Out of Memory Error: 512.0 MiB used")
+
+    monkeypatch.setattr(query, "page_of", failed)
+    script = Charting("list_orders")
+    agent = arm(
+        harness.wrap(ReAct("s", ScriptedChat(script=script)), id="oom"), [list_orders, chart]
+    )
+    done = await agent.run("chart the orders", user="u")
+    assert done.status is RunStatus.SUCCESS, done.error
+    said = str(script.requests[2]["messages"][-1].get("content"))
+    assert said.startswith("chart was not run") and "Out of Memory" in said, said

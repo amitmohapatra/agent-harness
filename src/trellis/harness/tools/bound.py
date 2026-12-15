@@ -193,7 +193,7 @@ async def filled(
         named = shown.table_of(runtime, str(ref), text, str(table))
         if named is None:
             raise views.BadView(f"binding {prop}: no table {table} in {ref}")
-        page = _page(prop, {**binding, "table": named}, text)
+        page = await _page(prop, {**binding, "table": named}, text)
         data[prop] = page
         if prop.startswith("/"):  # a place in the view's own payload: its rows there
             at, key = place(payload, prop)
@@ -202,19 +202,23 @@ async def filled(
     return said
 
 
-def _page(prop: str, binding: views.Binding, text: Any) -> views.TablePage:
-    """The first page binding ``prop`` names of a stored result's ``text``."""
+async def _page(prop: str, binding: views.Binding, text: Any) -> views.TablePage:
+    """The first page binding ``prop`` names of a stored result's ``text``, read off the event
+    loop as the routes read one (``shown.off_loop``): what the reader cannot do (its engine out
+    of memory, every slot busy) is the call's error, naming it, never the run's end."""
     try:
-        return shown.page(
-            text,
-            str(binding.get("table")),
-            columns=binding.get("columns"),
-            where=[(str(c), str(op), str(v)) for c, op, v in binding.get("where") or ()],
-            sort=[(c.removeprefix("-"), c.startswith("-")) for c in binding.get("sort") or ()],
-            limit=int(binding.get("limit") or shown.PAGE_ROWS),
-            rows=binding.get("rows", "arrays"),
+        return await shown.off_loop(
+            lambda: shown.page(
+                text,
+                str(binding.get("table")),
+                columns=binding.get("columns"),
+                where=[(str(c), str(op), str(v)) for c, op, v in binding.get("where") or ()],
+                sort=[(c.removeprefix("-"), c.startswith("-")) for c in binding.get("sort") or ()],
+                limit=int(binding.get("limit") or shown.PAGE_ROWS),
+                rows=binding.get("rows", "arrays"),
+            )
         )
-    except views.BadPage as exc:
+    except (views.BadPage, shown.Unreadable, shown.Busy) as exc:
         raise views.BadView(f"binding {prop}: {exc}") from exc
 
 
