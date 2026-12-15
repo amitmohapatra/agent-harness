@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from trellis.harness import trail
-from trellis.harness.journal import Journal, content_key
+from trellis.harness.journal import Journal, content_key, stored_text
 from trellis.harness.tools import query, results
 from trellis.harness.tools.convert import text_of
 from trellis.harness.views import BadPage
@@ -229,6 +229,10 @@ async def _unstored(
 ) -> str | None:
     """Call ``ident``'s whole result where it is not stored by reference: as the run holds it
     while it works here, else as its record kept it."""
+    if journal is not None and (cut := journal.cut_refs.get(ident)) is not None:
+        found = journal.cut_stored.get(f"{results.PREFIX}/{cut}")
+        if found is not None:  # stored for this route alone (``Journal.keep_cut``)
+            return await stored_text(harness.runs.artifacts, found, tenant=record.tenant_id)
     held = journal.seen_so_far.shown if journal is not None else {}
     calls = _calls(journal, ident)
     found = next((c for c in calls if c in held), None)

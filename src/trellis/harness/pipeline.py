@@ -1753,9 +1753,7 @@ def _started(
     warning when another version of the agent started it."""
     events = runtime.events
     events.decided = runtime.replay.journal.decisions  # kept past the end (``trail.py``)
-    events.cut = lambda call_id, whole: runtime.replay.cut(  # for the results route
-        call_id, whole, content_key("result", text_of(whole))
-    )
+    events.cut = lambda call_id, whole: _cut(runtime, call_id, whole)  # for the results route
     for watching in agent.watchers(runtime.run_id):
         events.listen(watching)
     events.emit(RunEventType.RUN_STARTED, data={"agent_id": runtime.agent_id})
@@ -1764,6 +1762,16 @@ def _started(
         events.custom(DECISION, **decision)
     _versioned(agent, runtime, record.agent_version)
     return decision
+
+
+def _cut(runtime: Runtime, call_id: str, whole: Any) -> None:
+    """The whole result a cut ``TOOL_CALL_RESULT`` of ``call_id`` stands for: named for the
+    results route by its call (``Replay.cut``), and kept for that route alone where the run
+    keeps it no other way (``Journal.keep_cut``: a framework kept it itself)."""
+    text = text_of(whole)
+    ref = content_key("result", text)
+    runtime.replay.cut(call_id, whole, ref)
+    runtime.replay.journal.keep_cut(f"{results.PREFIX}/{ref}", text)
 
 
 def _decision(resolution: InterruptResolution | None) -> dict[str, Any] | None:
@@ -2200,6 +2208,7 @@ async def _history_kept(
         return {}
     kept.trail = record
     kept.cut_refs = journal.cut_refs  # which stored result each cut preview stands for
+    kept.cut_stored = journal.cut_stored  # and those stored for the results route alone
     kept.named = journal.named  # the names its sub-agents told their tables by (``subagents``)
     checkpoint = await kept.checkpoint(
         agent.harness.runs.artifacts, identity.run_id, worker_id=worker_id, tenant=identity.tenant

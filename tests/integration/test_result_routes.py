@@ -358,3 +358,40 @@ async def test_a_second_result_of_one_tool_is_paged_by_the_numbered_name_it_was_
         assert (await http.get(route.format(refs[0], "ledger_page"))).status_code == 200
         assert (await http.get(route.format(refs[1], "ledger_page"))).status_code == 404
     await harness.aclose()
+
+
+@pytest.mark.parametrize("deep", [False, True])
+@pytest.mark.parametrize("elsewhere", [False, True])
+async def test_a_cut_result_is_served_by_its_call_after_the_run_paused_and_resumed(
+    deep: bool, elsewhere: bool
+) -> None:
+    """H22: a large result cut on the stream, then the run waits on a question and is resumed
+    (here, or by a second Harness sharing the run store): its whole text is served by the call
+    that returned it — on Deep Agents' files too, where the framework kept it, not the harness
+    (``Journal.keep_cut``). A cut result kept for this route alone is still no page of the
+    tables route (``test_a_kept_results_tables_and_pages_are_read_by_the_call_its_event_names``)."""
+    from trellis.harness.sandbox import default_files
+
+    def made(h: Harness) -> Any:
+        model = PlannedChat([("ledger", {}), ("ask_user", {"question": "Which pool?"})])
+        extra = {"backend": default_files()} if deep else {}
+        return h.wrap(ReAct("You read ledgers.", model, tools=[ledger], **extra), id="books")
+
+    first = Harness(config=Settings())
+    async with _served(first, made(first)) as http:
+        _, events = await _ran(http)
+    (asked,) = events[-1]["outcome"]["interrupts"]
+    second = Harness(config=Settings(), runs=first.runs) if elsewhere else first
+    async with _served(second, made(second) if elsewhere else first.agents["books"]) as http:
+        body = {"threadId": "t1", "messages": [],
+                "resume": [{"interruptId": asked["id"], "payload": "WA1"}]}  # fmt: skip
+        events += [e for _, e in decode((await http.post(f"{PATH}/run", json=body)).text)]
+        assert events[-1]["outcome"]["type"] == "success", events[-1]
+        run_id = events[-1]["runId"]
+        cut = next(e for e in events if e["type"] == "TOOL_CALL_RESULT")  # the ledger's
+        call = cut["metadata"]["trellis"]["result"]
+        whole = await http.get(f"{PATH}/runs/{run_id}/results/{call}")
+    assert whole.status_code == 200, whole.text
+    assert json.loads(whole.json()["text"]) == LEDGER
+    for h in {first, second}:
+        await h.aclose()
