@@ -202,7 +202,6 @@ async def test_a_users_rowid_column_pages_every_row_once_in_order(stored: dict[s
     assert seen == list(range(60))
 
 
-@pytest.mark.xfail(strict=True, reason="R-14: NaN in a number column is read as a missing value")
 async def test_a_nan_is_not_read_as_a_missing_value(stored: dict[str, Any]) -> None:
     stored["texts"]["r"] = '[{"a": NaN, "b": Infinity}, {"a": 1, "b": -Infinity}]'
     page = (await stored["http"].get(_route(stored, table="result"))).json()
@@ -365,16 +364,12 @@ async def test_a_data_value_that_looks_like_a_marker_is_served_as_the_data_it_is
 
 
 # --------------------------------------------------------------------------- findings (low)
-@pytest.mark.xfail(strict=True, reason="G-07: a sum without a group is silently ignored")
 async def test_a_sum_without_a_group_is_refused(stored: dict[str, Any]) -> None:
     stored["texts"]["r"] = json.dumps([{"n": 1}, {"n": 2}])
     refused = await stored["http"].get(_route(stored, table="result"), params={"sum": "n"})
     assert refused.status_code == 422, refused.json()
 
 
-@pytest.mark.xfail(
-    strict=True, reason="G-08: a non-number compared with a number column matches nothing, unsaid"
-)
 async def test_a_non_number_compared_with_a_number_column_is_refused(
     stored: dict[str, Any],
 ) -> None:
