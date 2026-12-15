@@ -291,3 +291,66 @@ async def test_an_engine_out_of_memory_filling_rows_is_the_calls_error_not_the_r
     assert done.status is RunStatus.SUCCESS, done.error
     said = str(script.requests[2]["messages"][-1].get("content"))
     assert said.startswith("chart was not run") and "Out of Memory" in said, said
+
+
+@tool(side_effects="read")
+def table_rows(rows: list[dict[str, Any]]) -> str:
+    """Show a table of the rows given."""
+    return f"charted {len(rows)} rows, first {json.dumps(rows[0], sort_keys=True)}"
+
+
+class Tabling(Charting):
+    """As :class:`Charting`, the reference standing where the tool's schema says ``array``."""
+
+    def next(self, body: dict[str, Any]) -> Any:
+        turn = super().next(body)
+        if isinstance(turn, tuple) and turn[0] == "chart":
+            return ("table_rows", {"rows": turn[1]["spec"]["rows"]})
+        return turn
+
+
+async def test_a_reference_where_the_schema_says_array_is_checked_as_the_tool_gets_it(
+    harness: Harness,
+) -> None:
+    """The arguments are checked against the tool's schema as the tool receives them, the rows
+    in the reference's place; the call is still decided on the reference as written."""
+    script = Tabling("list_orders")
+    watching = Watching()
+    agent = arm(
+        harness.wrap(ReAct("s", ScriptedChat(script=script)), id="typed", hooks=[watching]),
+        [list_orders, table_rows],
+    )
+    done = await agent.run("table the orders", user="u")
+    assert done.status is RunStatus.SUCCESS, done.error
+    said = str(script.requests[2]["messages"][-1].get("content"))
+    assert said.startswith("charted 50 rows, first "), said[:300]
+    assert ROWS_KEY in watching.seen[-1].args["rows"]  # decided on the reference
+
+
+async def test_rows_that_do_not_fit_the_tool_are_the_calls_error(
+    harness: Harness,
+) -> None:
+    @tool(side_effects="read")
+    def numbers(rows: list[int]) -> str:
+        """Sum the numbers given."""
+        return str(sum(rows))
+
+    class Summing(Tabling):
+        def next(self, body: dict[str, Any]) -> Any:
+            turn = super().next(body)
+            return (
+                ("numbers", turn[1])
+                if isinstance(turn, tuple) and turn[0] == "table_rows"
+                else turn
+            )
+
+    script = Summing("list_orders")
+    agent = arm(
+        harness.wrap(ReAct("s", ScriptedChat(script=script)), id="unfit"), [list_orders, numbers]
+    )
+    done = await agent.run("sum", user="u")
+    assert done.status is RunStatus.SUCCESS, done.error
+    said = str(script.requests[2]["messages"][-1].get("content"))
+    # as for rows the model wrote itself: the tool's own check refuses them (the schema check
+    # before it reads the top level only), the call's error, the run going on
+    assert said.startswith("numbers failed") and "valid integer" in said, said[:300]
