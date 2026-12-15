@@ -570,6 +570,19 @@ async def test_a_question_asked_in_a_reply_is_answered_by_the_next_message() -> 
     assert row["via"] == "text" and row["pauses"] == [] and len(row["answers"]) == 2
 
 
+async def test_every_request_of_a_case_is_kept_as_sent() -> None:
+    """As the complex suite keeps them: a judge reads what the model was sent."""
+    order = ("reorder", {"sku": "SKU-00012", "quantity": 200, "supplier": "SUP-04",
+                         "store": "S12"})  # fmt: skip
+    model = ScriptedChat(["Which supplier: SUP-07 or SUP-04?", order, "Ordered from SUP-04."])
+    sent: list[dict[str, Any]] = []
+    await b.run_case(case("answer-once"), model, "t", ask="none", sent=sent)
+    assert len(sent) == 3
+    assert "reorder" in {t["function"]["name"] for t in sent[0]["tools"]}
+    assert sent[0]["messages"][-1]["content"].endswith(case("answer-once").turns[0])
+    assert any(m["role"] == "tool" for m in sent[2]["messages"])
+
+
 @pytest.mark.parametrize(("ask", "problems"), [("none", []),
                                                ("auto", ["asked via text, not ask_user"])])  # fmt: skip
 async def test_an_open_question_in_the_reply_passes_only_where_ask_user_is_not_offered(

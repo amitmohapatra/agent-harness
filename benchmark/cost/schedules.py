@@ -66,7 +66,15 @@ from croniter import croniter
 from benchmark.cost import prices
 from benchmark.cost import retail as r
 from benchmark.cost import run as runner
-from benchmark.cost.complex import ADAPTERS, Captured, Spend, bound_of, checkout_sha, target_of
+from benchmark.cost.complex import (
+    ADAPTERS,
+    Captured,
+    Spend,
+    bound_of,
+    checkout_sha,
+    scripted_endpoint,
+    target_of,
+)
 from trellis import Hooks, current, tool
 from trellis.contracts import (
     Interrupt,
@@ -2266,8 +2274,8 @@ async def run_case(  # noqa: PLR0915 - the chat driven turn by turn, then its fi
     variant: str = "main",
     sent: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """``sent``: where the model requests of a LangChain adapter's case are kept, as the
-    complex suite keeps them (:class:`~benchmark.cost.complex.Captured`)."""
+    """``sent``: where the case's model requests are kept, as the complex suite keeps them (a
+    LangChain adapter's :class:`~benchmark.cost.complex.Captured`, the OpenAI arm's wire)."""
     h = runner.harness(memory=case.memory)
     if case.limits is not None:
         limits = case.limits
@@ -2276,13 +2284,16 @@ async def run_case(  # noqa: PLR0915 - the chat driven turn by turn, then its fi
             return limits
 
         h.schedule_limits = hook
+    wire: list[dict[str, Any]] = []
+    if adapter == "openai" and not isinstance(model, str):  # the scripted model, served
+        model = await scripted_endpoint(model, [])
     async with h:
         assert isinstance(h.runs, LocalRuns)
         bound = await bound_of(h, adapter)
         figures = list(case.weeks[:1])  # what weekly_figures returns: the week it is
         tools = [*r.TOOLS, *weekly_tools(figures)] if case.weeks else r.TOOLS
         target, options = target_of(model, "thread", None, max_steps, adapter=adapter, bound=bound,
-                                    variant=variant, tools=tools)  # fmt: skip
+                                    variant=variant, tools=tools, wire=wire)  # fmt: skip
         trace, outage = Calls(), Outage()
         agent = h.wrap(target, id=f"sched-{case.id}", hooks=[trace, outage], run_timeout=300,
                        **options)  # fmt: skip
@@ -2336,7 +2347,7 @@ async def run_case(  # noqa: PLR0915 - the chat driven turn by turn, then its fi
         chat.after = list(listed.items)
         problems = case.check(chat)
     if sent is not None:
-        sent += captured.requests
+        sent += captured.requests or wire
     price = prices.price_of(model) if isinstance(model, str) else None  # a scripted model: free
     usd = (
         prices.dollars(price, input_tokens=meter.input_tokens, output_tokens=meter.output_tokens,
@@ -2422,9 +2433,7 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
             spent += row["usd"]
             rows.append(row)
             _kept(f"{args.out}.jsonl", row, append=True)
-            for c, q in enumerate(sent):  # every model request as sent: the complex suite's
-                asked = {"case": case.id, "repeat": repeat, "call": c, **q, "model": args.model}
-                _kept(f"{args.out}.requests.jsonl", asked, append=True)
+            _sent(args, case.id, sent, repeat=repeat)
             mark = ("ok  " if row["passed"] else "FAIL") + (" (pending)" * (case.id in PENDING))
             mark = "N/A " if row.get("not_applicable") else mark
             why = row.get("not_applicable") or "; ".join(row["problems"])
@@ -2436,6 +2445,14 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
     }  # fmt: skip
     _kept(f"{args.out}.json", report)
     return report
+
+
+def _sent(args: argparse.Namespace, case: str, sent: Sequence[dict[str, Any]], **at: Any) -> None:
+    """Every model request of a case as sent, a line each in ``<out>.requests.jsonl``: the
+    complex suite's record (``at``: what else names the case's run, its ``repeat``)."""
+    for c, q in enumerate(sent):
+        asked = {"case": case, **at, "call": c, **q, "model": str(args.model)}
+        _kept(f"{args.out}.requests.jsonl", asked, append=True)
 
 
 def _kept(path: str, value: dict[str, Any], *, append: bool = False) -> None:

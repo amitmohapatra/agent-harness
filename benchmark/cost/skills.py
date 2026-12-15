@@ -60,7 +60,7 @@ from benchmark.cost import complex as cx
 from benchmark.cost import retail as r
 from benchmark.cost import run as runner
 from benchmark.cost import schedules as sched
-from benchmark.cost.schedules import Calls, _kept
+from benchmark.cost.schedules import Calls, _kept, _sent
 from trellis import Harness, Settings, ask_user, skills, tool
 from trellis.contracts import Interrupt, RunEvent, RunEventType, RunStatus
 from trellis.harness import pipeline
@@ -1215,10 +1215,13 @@ async def run_case(
     adapter: str = "react",
     variant: str = "main",
     crowd_of: int = 0,
+    sent: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """One case's chat on ``adapter`` (``variant``: how ``react`` is built), scored, its skills
     given on ``h.wrap``. ``crowd_of``: that many skills for other teams' work (:func:`crowd`)
-    beside the case's."""
+    beside the case's. ``sent``: where its model requests are kept, as the complex suite keeps
+    them (a LangChain adapter's :class:`~benchmark.cost.complex.Captured`, the OpenAI arm's
+    wire)."""
     RAN.clear()
     # Claude Code and Kimi Code run in work folders of this machine: allowed for the suite
     config = Settings.from_env().model_copy(
@@ -1270,6 +1273,8 @@ async def run_case(
         listed = await h.runs.schedules.list(on_behalf_of=users[case.turns[0].user])
         chat.after, chat.ran = list(listed.items), list(RAN)
         problems = case.check(chat)
+    if sent is not None:
+        sent += meter.requests or wire
     return _row(case, chat, problems, meter) | {
         "adapter": adapter,
         "variant": variant,
@@ -1326,12 +1331,14 @@ async def bench(args: argparse.Namespace) -> dict[str, Any]:
     for case in chosen:
         if args.max_usd is not None and sum(x["usd"] for x in rows) >= args.max_usd:
             break
+        sent: list[dict[str, Any]] = []
         row = await run_case(
             case, args.model, tag, adapter=args.adapter, variant=args.variant,
-            crowd_of=args.crowd,
+            crowd_of=args.crowd, sent=sent,
         )  # fmt: skip
         rows.append(row)
         _kept(f"{args.out}.jsonl", row, append=True)
+        _sent(args, case.id, sent)
         mark = "ok  " if row["passed"] else "FAIL"
         sys.stderr.write(f"{mark} {case.id}: {'; '.join(row['problems'])}\n")
     report = {
