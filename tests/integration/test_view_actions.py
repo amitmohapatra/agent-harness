@@ -60,11 +60,18 @@ async def finalize_region(region: str) -> str:
     return f"{region} finalized"
 
 
+@tool(side_effects="read")
+async def review_rows(rows: list[Any]) -> str:
+    """Review the given rows of a region."""
+    done.append(("rows", rows))
+    return f"{len(rows)} rows reviewed"
+
+
 class Chat:
     def __init__(self, harness: Harness, model: PlannedChat, *, id: str = "planner") -> None:
         self.model = model
         app = FastAPI()
-        react = ReAct("You plan.", model, tools=[review_region, finalize_region])
+        react = ReAct("You plan.", model, tools=[review_region, finalize_region, review_rows])
 
         def user_of(request: Request) -> str:
             return request.headers.get("x-user", "")
@@ -269,3 +276,20 @@ def test_an_argument_template_is_filled_from_the_event_at_any_depth() -> None:
     template = {"ids": ["{{row.id}}", 3], "keep": None, "say": "for {{who}}", "on": True}
     event = {"row": {"id": 7}, "who": "Ann"}
     assert filled(template, event) == {"ids": [7, 3], "keep": None, "say": "for Ann", "on": True}
+
+
+async def test_an_actions_data_reference_is_decided_as_declared_and_run_with_its_rows(
+    tmp_path: Path,
+) -> None:
+    where = [["region", "eq", "{{row.region}}"]]
+    rows = {"trellis/rows": {"ref": "r2", "table": "regions", "where": where}}
+    action = {"tool": "review_rows", "args": {"rows": rows}}
+    async with Harness(config=Settings(files_url=(tmp_path / "files").as_uri())) as h:
+        h.ui = ui_service(CATALOG, {**VIEW, "actions": {"rows": action}}, [])
+        chat = Chat(h, PlannedChat([("show", {"intent": "plans", "results": ["r2"]})]))
+        events = events_of(await chat.act(await chat.show(), "rows"))
+        await chat.http.aclose()
+    assert done == [("rows", [{"region": "EU", "total": 3600}])]
+    (start,) = [e for e in events if e["type"] == "TOOL_CALL_START"]
+    assert events[-1]["outcome"]["type"] == "success" and events[-1]["result"] == "1 rows reviewed"
+    assert start["toolCallName"] == "review_rows"

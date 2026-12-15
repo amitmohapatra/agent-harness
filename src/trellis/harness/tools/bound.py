@@ -17,7 +17,7 @@ from typing import Any, Final
 
 from trellis.harness import views
 from trellis.harness.runtime import Runtime
-from trellis.harness.tools import shown
+from trellis.harness.tools import base, shown
 
 #: The ``CUSTOM`` event name a view is sent to the front end as.
 RENDER: Final = "render"
@@ -29,7 +29,7 @@ OPAQUE_PARTS: Final = frozenset({"view", "bind"})
 #: An object of that key alone, a key no ordinary field is named (a ``/`` in it), so nothing
 #: else is taken for one; it is replaced by the table's first page of rows, each an object
 #: keyed by its columns unless it says ``rows: arrays`` (in place, no column names beside it).
-ROWS_KEY: Final = "trellis/rows"
+ROWS_KEY: Final = base.ROWS_KEY
 #: The ``CUSTOM`` event that tells the screen, for a call whose arguments held references,
 #: each one's place (a JSON Pointer into the arguments), binding and page (all but its rows,
 #: which the arguments hold): what it pages the rest by.

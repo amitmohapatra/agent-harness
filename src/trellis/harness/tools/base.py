@@ -96,6 +96,9 @@ JSON_TYPES: Final[dict[str, tuple[type, ...]]] = {
     "object": (dict,),
     "null": (type(None),),
 }
+#: The one key of an object that stands, in a tool call's arguments, for a stored table's rows
+#: (a data reference, ``tools.bound``): its type is the rows it is filled with, checked then.
+ROWS_KEY: Final = "trellis/rows"
 
 
 #: Retries of a call that only reads (or is idempotent) after an error that may pass (the
@@ -596,7 +599,8 @@ def arguments_problem(schema: dict[str, Any], args: dict[str, Any]) -> str | Non
     fields, the basic types of the declared ones, unknown fields where none are allowed; the
     tool itself validates the rest (a local tool through pydantic). What every call is checked
     with before it runs (``tools.bridge``), and a reviewer's edited arguments
-    (``Agent.resume``)."""
+    (``Agent.resume``). A data reference (an object of :data:`ROWS_KEY` alone) is no value of
+    a type yet: its type is checked on the rows it is filled with (``tools.bridge``)."""
     missing = [name for name in schema.get("required") or [] if name not in args]
     if missing:
         return f"missing required argument(s): {', '.join(missing)}"
@@ -608,7 +612,7 @@ def arguments_problem(schema: dict[str, Any], args: dict[str, Any]) -> str | Non
     for name, value in args.items():
         expected = (properties.get(name) or {}).get("type")
         allowed = JSON_TYPES.get(expected) if isinstance(expected, str) else None
-        if allowed is None:
+        if allowed is None or (isinstance(value, dict) and list(value) == [ROWS_KEY]):
             continue
         wrong_bool = isinstance(value, bool) and expected != "boolean"
         if wrong_bool or not isinstance(value, allowed):

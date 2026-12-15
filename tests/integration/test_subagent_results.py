@@ -48,7 +48,7 @@ async def _read_by(runtime: Runtime, ref: str) -> None:
     expanded = await bound.expanded(runtime, rows)
     seen["rows"] = None if expanded is None else expanded[0]["rows"]
     box = Box()
-    await SandboxSource(None, SandboxSpec(), 10).with_results(runtime, box)
+    await SandboxSource(None, SandboxSpec(), 10).with_results(runtime, box)  # type: ignore[arg-type]
     seen["files"] = box.files
 
 
