@@ -28,12 +28,13 @@ from agents.models.openai_chatcompletions import OpenAIChatCompletionsModel
 from agents.models.openai_provider import OpenAIProvider
 from pydantic import BaseModel
 
-from tests.support.arm import Watching, declaring
+from tests.support.arm import Watching, arm, declaring
 from tests.support.chat_model import own_words
 from tests.support.memory import FakeMemoryService
 from tests.support.openai_model import ScriptedModel
 from tests.support.planned import PlannedModel
-from trellis import Harness, Settings
+from trellis import Harness, Hooks, Settings
+from trellis import tool as harness_tool
 from trellis.contracts import ConfigurationError, RunEventType, RunOutcome, RunStatus
 from trellis.harness import adapters
 from trellis.harness.adapters.openai_agents import (
@@ -818,6 +819,126 @@ async def test_a_sandbox_agents_outputs_that_cannot_be_read_are_said_and_its_san
     warned = [e.data["message"] for e in events if e.data.get("code") == "sandbox"]
     assert warned == [said]
     assert len(deleted) == 1
+
+
+# --------------------------------------------------------------------------- sandbox kept results
+#: A command printing 3,000 rows of JSON (~250,000 characters): past what a model reads whole.
+PRINTS_ROWS: Final = (
+    "python3 -c \"import json; print(json.dumps([{'sku': 'S%06d' % n, 'note': 'y' * 60} "
+    'for n in range(3000)]))"'
+)
+
+
+@harness_tool(side_effects="read")
+def stock() -> str:
+    """The stock (a tool of the harness's: the run is offered its readers with it)."""
+    return "S000001: 4"
+
+
+class Journaled(Hooks):
+    """What the run kept (``Journal.results``), read as it ends."""
+
+    def __init__(self) -> None:
+        self.kept: dict[str, str] = {}
+
+    async def on_run_end(self, run: Any, result: Any) -> None:
+        self.kept = dict(run.replay.journal.results)
+
+
+async def test_a_sandbox_agents_large_command_output_is_kept_and_a_file_in_its_sandbox(
+    tmp_path: Path,
+) -> None:
+    """A ``SandboxAgent``'s own command printing more than a model reads whole is kept in the
+    run, as a converted tool's result is (``results.readable``): the model reads a stub, and
+    the kept result is a file in the SDK's sandbox, where its code reads it whole (the model
+    told where once something is kept)."""
+    from trellis.harness.tools import results
+
+    counts = "wc -c .results/*"
+    model = ScriptedModel(
+        [("exec_command", {"cmd": PRINTS_ROWS}), ("exec_command", {"cmd": counts}), "done"]
+    )
+    target, config = boxed(model)
+    seen = Journaled()
+    async with storing(tmp_path) as h:
+        agent = arm(
+            h.wrap(target, id="kept", hooks=[seen], framework_options={"run_config": config}),
+            [stock],
+        )
+        result = await agent.run("go", user="u")
+    assert result.status is RunStatus.SUCCESS, result.error
+    [(path, text)] = seen.kept.items()
+    stub, counted = (str(o) for o in model.outputs())
+    assert stub.startswith(results.EVICTED) and path in stub and len(stub) < len(text) // 4
+    assert f"{len(text.encode())} .results/{path.rsplit('/', 1)[1]}" in counted
+    told = "is a file in this sandbox too"
+    assert told not in str(model.system[0]) and told in str(model.system[-1])
+
+
+async def test_a_kept_result_the_sandbox_cannot_take_is_said_and_the_run_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A kept result the SDK's sandbox refuses to write is said in a warning; the command
+    runs, and the model still reads the stub (``read_file`` reads the result)."""
+    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxSession
+
+    async def refused(self: Any, path: Any, data: Any, **_: Any) -> None:
+        raise OSError("the disk is full")
+
+    monkeypatch.setattr(UnixLocalSandboxSession, "write", refused)
+    model = ScriptedModel(
+        [("exec_command", {"cmd": PRINTS_ROWS}), ("exec_command", {"cmd": "echo on"}), "done"]
+    )
+    target, config = boxed(model)
+    async with storing(tmp_path) as h:
+        agent = arm(h.wrap(target, id="full", framework_options={"run_config": config}), [stock])
+        events = [e async for e in agent.stream("go", user="u")]
+    assert events[-1].outcome is RunOutcome.SUCCESS
+    warned = [e.data["message"] for e in events if e.data.get("code") == "sandbox"]
+    assert len(warned) == 1 and warned[0].endswith(
+        "was not written in the sandbox: the disk is full"
+    )
+    assert "on" in str(model.outputs()[-1])
+
+
+async def test_a_sandbox_agents_command_output_under_the_limit_is_read_as_it_is(
+    tmp_path: Path,
+) -> None:
+    """A command output under the limit is what the model reads, as without the harness:
+    nothing kept, the sandbox's instructions as they were."""
+    model = ScriptedModel([("exec_command", {"cmd": "echo hi"}), "done"])
+    target, config = boxed(model)
+    seen = Journaled()
+    async with storing(tmp_path) as h:
+        agent = arm(
+            h.wrap(target, id="small", hooks=[seen], framework_options={"run_config": config}),
+            [stock],
+        )
+        assert (await agent.run("go", user="u")).status is RunStatus.SUCCESS
+    [output] = model.outputs()
+    assert "hi" in str(output) and not str(output).startswith("Tool result too large")
+    assert seen.kept == {} and model.system[0] == model.system[-1]
+
+
+async def test_a_sandbox_agents_large_command_output_is_whole_where_no_reader_is_offered(
+    tmp_path: Path,
+) -> None:
+    """A ``SandboxAgent`` the run gives no tool of the harness's — so not its readers — reads
+    its command's large output whole, as without the harness."""
+    model = ScriptedModel([("exec_command", {"cmd": PRINTS_ROWS}), "done"])
+    target, config = boxed(model)
+    seen = Journaled()
+    async with storing(tmp_path) as h:
+        agent = h.wrap(
+            target,
+            id="unread",
+            hooks=[seen],
+            framework_options={"run_config": config},
+            without={"runs"},
+        )
+        assert (await agent.run("go", user="u")).status is RunStatus.SUCCESS
+    [output] = model.outputs()
+    assert len(str(output)) > 200_000 and seen.kept == {}
 
 
 # --------------------------------------------------------------------------- pass-throughs

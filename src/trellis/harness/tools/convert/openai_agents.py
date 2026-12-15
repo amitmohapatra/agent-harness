@@ -22,8 +22,11 @@ from __future__ import annotations
 import asyncio
 import copy
 import inspect
+import io
 import json
+import weakref
 from collections.abc import Awaitable, Callable, Sequence
+from pathlib import Path
 from typing import Any, Final, cast
 
 from agents import FunctionTool
@@ -35,7 +38,7 @@ from trellis.harness import budget
 from trellis.harness.bridges.helpers import Helpers, Kind, text_of
 from trellis.harness.journal import content_key
 from trellis.harness.runtime import Paused, Runtime, current
-from trellis.harness.tools import bridge, results
+from trellis.harness.tools import bridge, query, results
 from trellis.harness.tools.base import (
     FIX_ARGUMENTS,
     UNDECLARED,
@@ -180,7 +183,11 @@ async def _invoked(
     if isinstance(args, str) or runtime is None:
         return await original(context, arguments)
 
+    session = getattr(tool, "session", None) if getattr(tool, CAPABILITY_TOOL, None) else None
+
     async def run(given: dict[str, Any]) -> Any:
+        if session is not None:  # a capability's tool, bound to the SDK's sandbox
+            await with_results(runtime, session)
         try:
             answer = await ran(context, json.dumps(given))
         except asyncio.CancelledError as cut:
@@ -200,7 +207,54 @@ async def _invoked(
         )
     except WaitsInside as waiting:
         return waiting.answer
-    return await _handed_on(carried, outcome, original, context, arguments)
+    answer = await _handed_on(carried, outcome, original, context, arguments)
+    return _readable(tool, context, answer)
+
+
+def _readable(tool: FunctionTool, context: ToolContext[Any], answer: Any) -> Any:
+    """What the model reads of a sandbox capability's call (:data:`CAPABILITY_TOOL`: a command's
+    output): as the tool returned it — unless it is text longer than a model reads whole
+    (``results.MAX_CHARS``) and the agent is offered the harness's reader (:func:`reads_kept`):
+    then kept in the run as a converted tool's result is (``results.readable``), the model
+    reading the stub. An agent's own function's result is its own, whatever its length."""
+    long = isinstance(answer, str) and not results.fits(answer, results.MAX_CHARS)
+    if not long or not getattr(tool, CAPABILITY_TOOL, None):
+        return answer
+    offered = getattr(getattr(context, "agent", None), "tools", ())
+    return results.readable(answer, tool.name) if any(map(reads_kept, offered)) else answer
+
+
+def reads_kept(tool: Any) -> bool:
+    """Whether ``tool`` is the harness's ``read_file`` (``tools.results.readers``, made with the
+    run's tools: :func:`convert`): an agent carrying it reads back a result the run keeps."""
+    invoke = getattr(tool, "on_invoke_tool", None)
+    return getattr(tool, "name", None) == results.READ_FILE and getattr(invoke, MADE, False)
+
+
+#: The results written into each SDK sandbox session (:func:`with_results`), by their path.
+_WRITTEN: weakref.WeakKeyDictionary[Any, set[str]] = weakref.WeakKeyDictionary()
+
+
+async def with_results(runtime: Runtime, session: Any) -> None:
+    """The results the run keeps (its conversation's earlier turns' too: ``tools.query.saved``)
+    written into ``session`` — the SDK's sandbox a ``SandboxAgent``'s capability is bound to —
+    in its workspace at ``.results/<name>`` (``tools.query.KEPT_FOLDER``; the SDK writes
+    nowhere outside its workspace) before a command runs there, as the harness's own sandbox
+    is given them (``SandboxSource.with_results``): its code reads one whole. Each once per
+    session; one that cannot be written is said in a warning."""
+    written = _WRITTEN.setdefault(session, set())
+    await query.load(runtime)  # those its conversation's earlier turns kept, by reference
+    kept = query.saved(runtime)
+    for path in [p for p in kept if p not in written]:
+        written.add(path)
+        where = f"{query.KEPT_FOLDER}/{path.removeprefix(query.KEPT_PREFIX)}"
+        try:
+            await session.write(Path(where), io.BytesIO(kept[path].encode()))
+        except Exception as exc:  # any failure of the SDK's sandbox is said
+            # imported here: the sandbox imports the tools
+            from trellis.harness.sandbox import EVENT
+
+            runtime.events.warning(EVENT, f"{path} was not written in the sandbox: {exc}")
 
 
 async def _handed_on(

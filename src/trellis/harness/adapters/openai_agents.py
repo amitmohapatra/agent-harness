@@ -104,11 +104,12 @@ from trellis.harness.history import MEMORY_THREAD, Called, Said, Speaker, answer
 from trellis.harness.journal import Pending, governance_held
 from trellis.harness.runtime import Runtime, current, reason_of
 from trellis.harness.skills import apart, carried, carried_by_tool
-from trellis.harness.tools import bridge
+from trellis.harness.tools import bridge, query
 from trellis.harness.tools.base import arguments_of
 from trellis.harness.tools.convert.openai_local import through
 from trellis.harness.tools.mcp import data_of_listed, side_effects_of
-from trellis.harness.tools.results import READ_FILE, coding_tool
+from trellis.harness.tools.query import KEPT_FOLDER, KEPT_PREFIX
+from trellis.harness.tools.results import coding_tool
 
 log = logging.getLogger("trellis.harness")
 
@@ -673,6 +674,7 @@ def governed_agents(
         AGENT_OF_TOOL,
         governed,
         held,
+        reads_kept,
         sdk_shell,
     )
 
@@ -707,7 +709,7 @@ def governed_agents(
             own.append(gate(governed(ran or tool, helpers)))
         carried = {getattr(t, "name", None) for t in agent.tools}
         copy.tools = [*own, *(gate(t) for t in extra if t.name not in carried)]
-        paged = any(map(_reads_kept, copy.tools))
+        paged = any(map(reads_kept, copy.tools))
         copy.mcp_servers = [GovernedServer.of(s, paged=paged) for s in agent.mcp_servers]
         capabilities = getattr(agent, "capabilities", None)
         if capabilities is not None:  # a SandboxAgent's
@@ -755,6 +757,13 @@ def governed_capability(capability: Any) -> Any:
     return made
 
 
+#: What a ``SandboxAgent``'s shell is told once its run keeps a result: the file its code
+#: reads (``tools.convert.openai_agents.with_results``).
+KEPT_FILES: Final = (
+    f"Each result this run keeps ({KEPT_PREFIX}<name>, which read_file and query_result read) "
+    f"is a file in this sandbox too, at {KEPT_FOLDER}/<name> in its workspace: code reads it "
+    "whole."
+)
 #: How many sandbox capability classes are kept in their governed form (:func:`_governing`):
 #: the SDK has under ten; one left out is made again.
 CAPABILITY_KINDS: Final = 64
@@ -821,7 +830,11 @@ def _governing(kind: type) -> type:
                 else getattr(given, "session", None)
             )
             said = boxes.WORKS_IN if kept is not None else boxes.DELIVERED
-            return "\n".join(part for part in (own, said) if part)
+            # where its code finds the results the run keeps, once it keeps one
+            # (``tools.convert.openai_agents.with_results``)
+            journal = runtime.replay.journal
+            files = KEPT_FILES if query.saved(runtime) or journal.result_refs else None
+            return "\n".join(part for part in (own, said, files) if part)
 
     from agents.sandbox.capabilities.shell import Shell
 
@@ -1088,19 +1101,11 @@ class GovernedServer:
     @staticmethod
     def of(server: Any, *, paged: bool = False) -> Any:
         """``server`` governed (a server already governed is kept as it is) — ``paged``: on an
-        agent offered the harness's reader of a kept result (:func:`_reads_kept`), where a
-        result too large to read whole is kept and the model reads a stub naming where."""
+        agent offered the harness's reader of a kept result (``tools.convert.openai_agents``
+        ``.reads_kept``), where a result too large to read whole is kept and the model reads a
+        stub naming where."""
         cls = _governed_server()
         return server if isinstance(server, cls) else cls(server, paged=paged)
-
-
-def _reads_kept(tool: Any) -> bool:
-    """Whether ``tool`` is the harness's ``read_file`` (``tools.results.readers``, made with the
-    run's tools): an agent carrying it reads back a result the run keeps."""
-    from trellis.harness.tools.convert.openai_agents import MADE
-
-    invoke = getattr(tool, "on_invoke_tool", None)
-    return getattr(tool, "name", None) == READ_FILE and getattr(invoke, MADE, False)
 
 
 #: The attribute of the error a failed MCP call raised holding what the run's ``after_tool``
