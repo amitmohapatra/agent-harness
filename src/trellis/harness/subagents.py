@@ -278,6 +278,7 @@ async def _attempt(
     """One attempt of the child inside the parent's call, its journal kept in the parent's
     meanwhile, its time what is left of the parent's; what it has spent on its ``branch``."""
     children = parent.replay.journal.children
+    journal.table_prefix = journal.table_prefix or _prefix(parent.replay.journal, agent, record)
     children[record.run_id] = journal
     try:
         return await pipeline.attempt(
@@ -295,6 +296,17 @@ async def _attempt(
         _kept_up(parent.replay.journal, journal)
 
 
+def _prefix(parent: Journal, agent: Agent, record: RunRecord) -> str:
+    """What a sub-agent run's tables' names begin with: its parent's own prefix (a sub-agent's
+    sub-agent), its agent, and which of the parent's runs of that agent it is — kept in the
+    parent's journal by the child's run id, the same on a resume."""
+    if record.run_id not in parent.prefixes:
+        base = "_".join(p for p in (parent.table_prefix, agent.id) if p)
+        runs = sum(1 for p in parent.prefixes.values() if p.rsplit("_", 1)[0] == base)
+        parent.prefixes[record.run_id] = f"{base}_{runs + 1}"
+    return parent.prefixes[record.run_id]
+
+
 def _kept_up(parent: Journal, child: Journal) -> None:
     """The large results the child kept (its journal's, whole or stored by reference), its
     parent's own from now on: the child keeps no checkpoint of its own (``pipeline``'s
@@ -305,6 +317,8 @@ def _kept_up(parent: Journal, child: Journal) -> None:
         parent.results.setdefault(path, text)
     for path, ref in child.stored.items():
         parent.stored.setdefault(path, ref)
+    for path, name in child.named.items():  # the names the child was told them by
+        parent.named.setdefault(path, name)
 
 
 def _left(parent: Runtime, record: RunRecord) -> float | None:

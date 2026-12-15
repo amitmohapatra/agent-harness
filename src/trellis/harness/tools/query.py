@@ -667,19 +667,27 @@ def tables(runtime: Any) -> dict[str, str]:
     tools = {**tools, **(getattr(runtime, "kept_from", None) or {})}
     earlier = getattr(runtime, "earlier_results", None) or {}
     journal = runtime.replay.journal
-    used = {TABLE}
+    named: dict[str, str] = getattr(journal, "named", {})  # a sub-agent's, handed up: kept
+    prefix = getattr(journal, "table_prefix", "")
+    used = {TABLE, *named.values()}
     found: dict[str, str] = {}
     order = dict.fromkeys(
         [*journal.result_refs, *earlier, *getattr(journal, "stored", {}), *journal.results, *graph]
     )
     for n, path in enumerate(order, start=1):
-        base = column_names([tools.get(path) or f"{TABLE}_{n}"])[0]
+        if path in named:
+            found[path] = named[path]
+            continue
+        tool = tools.get(path) or f"{TABLE}_{n}"
+        base = column_names([f"{prefix}_{tool}" if prefix else tool])[0]
         name, more = base, 1
         while name in used:
             more += 1
             name = f"{base}_{more}"
         used.add(name)
         found[path] = name
+        if prefix:  # a sub-agent's: the name its parent reads it by (``subagents._kept_up``)
+            named[path] = name
     return found
 
 
