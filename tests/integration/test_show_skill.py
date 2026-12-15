@@ -11,14 +11,17 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import httpx
 import pytest
 from fastapi import FastAPI
 
+from tests.support.adapters import BUILDERS
+from tests.support.arm import arm
 from tests.support.planned import PlannedChat
-from trellis import Harness, ReAct, Settings, skills, tool
+from trellis import Harness, Hooks, ReAct, Settings, skills, tool
+from trellis.contracts import RunStatus
 from trellis.harness.agui.sse import decode
 from trellis.harness.journal import content_key
 
@@ -92,6 +95,11 @@ def skill_folder(tmp_path: Path, view: Any = None, **queries: str) -> Any:
     return skills.directory(tmp_path)
 
 
+def compact(rows: Any) -> str:
+    """A derived result's text: its rows as the engine writes them, a JSON array of objects."""
+    return json.dumps(rows, separators=(",", ":"))
+
+
 SHOW = ("show", {"template": "risk-review/views/review.json", "results": []})
 
 
@@ -144,8 +152,11 @@ async def test_a_template_names_its_sources_derives_results_and_fills_its_text(
     assert table["bind"]["rows"]["ref"] == content_key("result", orders("EU"))
     # the skill's SQL over every call as one table: a derived result a binding names
     assert kpis["data"]["rows"]["rows"] == [["EU", 6, 210], ["US", 7, 245]]
-    derived = "region,orders,total\nEU,6,210\nUS,7,245"
-    assert kpis["bind"]["rows"]["ref"] == content_key("result", derived)
+    derived = [
+        {"region": "EU", "orders": 6, "total": 210},
+        {"region": "US", "orders": 7, "total": 245},
+    ]
+    assert kpis["bind"]["rows"]["ref"] == content_key("result", compact(derived))
     assert "when" not in seen
     assert [c["props"]["label"] for c in cards] == ["EU: 210", "US: 245"]
     assert [c["props"]["orders"] for c in cards] == ["6", "7"]
@@ -193,6 +204,11 @@ async def test_a_root_whose_check_fails_is_not_shown(harness: Harness, tmp_path:
          "source result: a source's name is a SQL name"),
         ({"sources": [], "component": "p"}, "sources: an object of sources by name"),
         ([1], "a view is an object naming its component"),
+        ({"component": "p", "bind": {"rows": "eu"}},
+         "binding rows: an object naming its ref and table"),
+        ({"sources": {"s": {"sql": 'SELECT 1 AS "a|b" WHERE false'}}, "component": "p"},
+         "source s: a column named with | (a|b): name it in the SQL"),
+
         ({"component": "p", "children": [1]}, "a view is an object naming its component"),
         ({"sources": {"s": {"sql": "DELETE FROM plans"}}, "component": "p"},
          "source s: the query failed: not authorized: only one SELECT runs"),
@@ -248,7 +264,7 @@ async def test_a_source_may_name_a_stored_result_by_its_ref_and_a_derived_row(
     }
     (shown,) = rendered(await shown_by(harness, skill_folder(tmp_path, view)))
     assert shown["props"]["best"] == "60" and shown["data"]["rows"]["rows"] == [[60]]
-    assert shown["bind"]["rows"]["ref"] == content_key("result", "best\n60")
+    assert shown["bind"]["rows"]["ref"] == content_key("result", compact([{"best": 60}]))
 
 
 async def test_a_later_turn_names_an_earlier_turns_call_by_its_arguments(
@@ -271,3 +287,109 @@ async def test_a_later_turn_names_an_earlier_turns_call_by_its_arguments(
     (view,) = rendered(events)
     assert view["bind"]["rows"]["ref"] == content_key("result", orders("US"))
     assert view["data"]["rows"]["total"] == 7
+
+
+#: a region's orders past what a model reads whole (``results.MAX_CHARS``): kept on every adapter
+BIG_TOTALS: Final = list(range(9_000))
+
+
+@tool(side_effects="read")
+def big_sales(region: str) -> str:
+    """Every order of a region, as JSON."""
+    return json.dumps({"orders": [{"id": n, "region": region, "total": n} for n in BIG_TOTALS]})
+
+
+class Called(Hooks):
+    """The call each result the run kept is the result of, read as it ends."""
+
+    def __init__(self) -> None:
+        self.calls: dict[str, Any] = {}
+
+    async def on_run_end(self, run: Any, result: Any) -> None:
+        self.calls = dict(run.kept_calls)
+
+
+@pytest.mark.parametrize(
+    "framework",
+    ["react", "middleware", "openai_agents", "claude_agent_sdk",
+     pytest.param("kimi", marks=pytest.mark.host_execution)],
+)  # fmt: skip
+async def test_every_adapter_keeps_the_call_a_large_result_is_of(
+    harness: Harness, tmp_path: Path, framework: str
+) -> None:
+    """What a view's source names a call by — its tool and its arguments — is kept with its
+    large result whatever runs the agent: the harness's converted tools on each adapter."""
+    plan = [("big_sales", {"region": "EU"}), ("big_sales", {"region": "US"})]
+    target, own = await BUILDERS[framework](harness, [big_sales], tmp_path, plan)
+    seen = Called()
+    agent = arm(harness.wrap(target, id=f"calls-{framework}", hooks=[seen]), own)
+    assert (await agent.run("sales", user="u1")).status is RunStatus.SUCCESS
+    assert sorted(seen.calls.values(), key=str) == [
+        ("big_sales", {"region": r}) for r in ("EU", "US")
+    ]
+
+
+@tool(side_effects="read")
+def stock(region: str) -> str:
+    """Every store's stock in a region, as JSON: each row names its own region too."""
+    rows = [{"store": f"{region}-{n}", "region": region.lower(), "units": n} for n in range(6)]
+    return json.dumps({"stores": rows})
+
+
+async def test_every_call_as_one_table_keeps_an_argument_a_result_column_also_names(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Under ``all`` an argument named as a column of the result is its own column
+    (``arg_<name>``), the result's column as it was: neither is lost."""
+    view = {"sources": {"every": {"tool": "stock", "all": True}}, "component": "p",
+            "props": {"t": "{{ sql: SELECT string_agg(DISTINCT region || '/' || arg_region, ',' "
+                            "ORDER BY region || '/' || arg_region) FROM every }}"},
+            "bind": {"rows": {"ref": "every", "table": "result", "limit": 1}}}  # fmt: skip
+    model = PlannedChat([("stock", {"region": "EU"}), ("stock", {"region": "US"}), SHOW])
+    src = skill_folder(tmp_path, view)
+    agent = harness.wrap(ReAct("x", model, tools=[stock], skills=src), id="clash")
+    events = await chat(agent)
+    assert said(events).startswith("Shown p"), said(events)
+    (shown,) = rendered(events)
+    assert shown["props"]["t"] == "eu/EU,us/US"
+    assert shown["data"]["rows"]["columns"] == ["store", "region", "units", "arg_region"]
+    assert shown["data"]["rows"]["total"] == 12
+
+
+async def test_a_derived_result_with_no_rows_or_one_column_of_text_is_read_as_its_table(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """A derived result is read back as the table its SQL made: with no row, its columns and
+    no row (not a line of text); of one column of text, that column (not lines)."""
+    view = {"sources": {"none": {"sql": "SELECT region, total FROM (SELECT 'EU' AS region, "
+                                         "1 AS total) WHERE false"},
+                        "names": {"sql": "SELECT * FROM (VALUES ('US'), ('EU')) AS v(region)"}},
+            "component": "p",
+            "props": {"n": "{{ sql: SELECT count(*) FROM none }}",
+                      "names": "{{ sql: SELECT string_agg(region, ',' ORDER BY region) "
+                               "FROM names }}"},
+            "bind": {"rows": {"ref": "none", "table": "result"}}}  # fmt: skip
+    (shown,) = rendered(await shown_by(harness, skill_folder(tmp_path, view), calls=[]))
+    assert shown["props"]["n"] == "0" and shown["props"]["names"] == "EU,US"
+    assert shown["data"]["rows"] == {"columns": ["region", "total"], "rows": [], "total": 0,
+                                     "next": None}  # fmt: skip
+
+
+async def test_a_derived_results_rows_that_cannot_be_read_whole_are_said(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine failing while it reads every row (its time out, say) after their first
+    page was read is said as the source's error, as any failed query is."""
+    from trellis.harness.tools import query
+
+    ran = query.run
+
+    async def run(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("save"):
+            return "Error: the query failed: took too long"
+        return await ran(*args, **kwargs)
+
+    monkeypatch.setattr(query, "run", run)
+    view = {"sources": {"s": {"sql": "SELECT * FROM range(3)"}}, "component": "p"}
+    events = await shown_by(harness, skill_folder(tmp_path, view), calls=[])
+    assert "source s: the query failed: took too long" in said(events)

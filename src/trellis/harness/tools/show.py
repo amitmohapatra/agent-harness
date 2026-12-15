@@ -183,7 +183,7 @@ async def _show(args: dict[str, Any]) -> str:
     try:
         made = await _skill_filled(runtime, args, made, sources)
         if made is None:
-            return NOT_SHOWN
+            return ROOT_NOT_SHOWN
         view = checked(made, catalog)
     except views.BadView as exc:
         raise ToolError(str(exc)) from exc
@@ -202,7 +202,9 @@ def send(runtime: Runtime, view: views.View) -> None:
 
 
 #: What ``show`` says when a template's root is not shown (``when``): nothing was sent.
-NOT_SHOWN: Final = "Not shown: the template's when check of its root did not hold; nothing was sent"
+ROOT_NOT_SHOWN: Final = (
+    "Not shown: the template's when check of its root did not hold; nothing was sent"
+)
 
 
 async def _skill_filled(
