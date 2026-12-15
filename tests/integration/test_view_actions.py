@@ -33,7 +33,13 @@ VIEW = {
     "view_id": "board",
     "component": "Board",
     "bind": {"rows": {"ref": "r2", "table": "regions", "limit": 1}},
-    "children": [{"component": "Card", "actions": {"review": REVIEW, "finalize": FINALIZE}}],
+    "children": [
+        {
+            "component": "Card",
+            "actions": {"review": REVIEW, "finalize": FINALIZE},
+            "bind": {"region": {"ref": "r2", "table": "regions", "columns": ["region"]}},
+        }
+    ],
 }
 ROW = {"row": {"region": "EU", "total": 3600}}
 
@@ -78,9 +84,9 @@ class Chat:
         route = f"{PATH}/runs/{run_id}/views/board/actions/{name}"
         return await self.http.post(route, json={"event": event}, **kw)
 
-    async def resume(self, interrupt: str, payload: Any) -> list[dict[str, Any]]:
+    async def resume(self, interrupt: str, payload: Any, **more: Any) -> list[dict[str, Any]]:
         body = {"threadId": "t1", "messages": [],
-                "resume": [{"interruptId": interrupt, "payload": payload}]}  # fmt: skip
+                "resume": [{"interruptId": interrupt, "payload": payload}], **more}  # fmt: skip
         return [e for _, e in decode((await self.http.post(f"{PATH}/run", json=body)).text)]
 
 
@@ -143,7 +149,9 @@ async def test_a_write_asks_first_and_a_rejected_one_changes_nothing(chat: Chat)
     assert rejected[-1]["outcome"]["type"] == "success" and done == [] and not views(rejected)
     paused = events_of(await chat.act(shown_by, "finalize"))
     (approval,) = paused[-1]["outcome"]["interrupts"]
-    approved = await chat.resume(approval["id"], True)
+    asked = len(chat.model.requests)
+    approved = await chat.resume(approval["id"], True, state={"plan": "base"})  # the app's state
+    assert len(chat.model.requests) == asked  # still the action's turn: no model step
     assert done == [("finalize", "EU")] and approved[-1]["result"] == "EU finalized"
     assert [v["messageId"] for v in views(approved)] == ["board"]  # its target, shown again
 
@@ -253,3 +261,11 @@ async def test_a_tool_the_agent_has_no_more_ends_the_turn_with_an_error_naming_i
     assert events[-1]["type"] == "RUN_ERROR"
     assert "action review: no tool review_region in this run" in events[-1]["message"]
     assert done == []
+
+
+def test_an_argument_template_is_filled_from_the_event_at_any_depth() -> None:
+    from trellis.harness.tools.actions import filled
+
+    template = {"ids": ["{{row.id}}", 3], "keep": None, "say": "for {{who}}", "on": True}
+    event = {"row": {"id": 7}, "who": "Ann"}
+    assert filled(template, event) == {"ids": [7, 3], "keep": None, "say": "for Ann", "on": True}
