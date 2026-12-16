@@ -116,8 +116,8 @@ QUERY_RESULT_SCHEMA: Final[dict[str, Any]] = {
         },
         "keep": {
             "type": "boolean",
-            "description": "Also keep every row as a stored result, by a ref a data reference "
-            "or a query names.",
+            "description": "Also keep every row as a stored result, with a ref that a data "
+            "reference or a query can name.",
         },
     },
     "required": ["sql"],
@@ -325,7 +325,7 @@ def also(parts: Sequence[tuple[str | None, list[str]]], table: str) -> str:
         for name, columns in parts
         if name is not None
     ]
-    return f" Its other rows are tables too: {'; '.join(said)}." if said else ""
+    return f" Its other parts are tables too: {'; '.join(said)}." if said else ""
 
 
 def _size(text: str | Table | Sheets) -> int:

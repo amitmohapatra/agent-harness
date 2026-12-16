@@ -64,10 +64,20 @@ def test_each_array_an_object_holds_is_a_table() -> None:
     path = stub.split("at this path: ")[1].split("\n")[0]
     name = query.tables(runtime_module._current.get())[path]
     assert (
-        f'Its other rows are tables too: "refunds" is the table {name}_refunds (columns: id, amt).'
+        f'Its other parts are tables too: "refunds" is the table {name}_refunds (columns: id, amt).'
         in stub
     ), stub
     assert ask(big, f"SELECT count(*) n FROM {name}_refunds") == "n\n1"
+
+
+def test_keep_says_what_names_the_kept_rows() -> None:
+    """``keep``'s description parses: the kept rows get a ref, which a data reference or a
+    query can name."""
+    said = query.QUERY_RESULT_SCHEMA["properties"]["keep"]["description"]
+    assert said == (
+        "Also keep every row as a stored result, with a ref that a data reference or a query "
+        "can name."
+    ), said
 
 
 def test_a_part_whose_name_is_taken_takes_another() -> None:
