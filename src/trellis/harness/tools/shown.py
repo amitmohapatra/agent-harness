@@ -232,9 +232,13 @@ async def _unstored(
 ) -> str | None:
     """Call ``ident``'s whole result where it is not stored by reference: as the run holds it
     while it works here, else as its record kept it."""
-    found = None if journal is None else cut_whole(journal, ident)
-    if found is not None:  # stored for the routes (``Journal.keep_cut``)
-        return await stored_text(harness.runs.artifacts, found, tenant=record.tenant_id)
+    if journal is not None:
+        found = cut_whole(journal, ident)
+        if found is not None:  # stored for the routes (``Journal.keep_cut``)
+            return await stored_text(harness.runs.artifacts, found, tenant=record.tenant_id)
+        held = journal.cut_held(f"{results.PREFIX}/{journal.cut_refs.get(ident)}")
+        if held is not None:  # kept for the routes, not stored yet: the run works here
+            return held
     held = journal.seen_so_far.shown if journal is not None else {}
     calls = _calls(journal, ident)
     found = next((c for c in calls if c in held), None)

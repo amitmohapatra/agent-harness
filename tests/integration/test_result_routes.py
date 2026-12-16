@@ -408,3 +408,63 @@ async def test_a_cut_whole_not_stored_yet_is_served_as_the_run_holds_it() -> Non
     assert (
         await shown._unstored(cast(Any, None), cast(Any, record), journal, "call_1") == "the whole"
     )
+
+
+#: A presigned link (S3's shape): its access key id is a credential the record masks.
+SIGNED = (
+    "https://bucket.s3.amazonaws.com/report.csv?X-Amz-Algorithm=AWS4-HMAC-SHA256"
+    "&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261216%2Fus-east-1%2Fs3%2Faws4_request"
+    "&X-Amz-Expires=300&X-Amz-Signature=" + "a1" * 32
+)
+#: A small result, no table (read whole by the model, kept nowhere, cut on the stream): its
+#: link, then a note long enough for the stream's preview to cut it.
+LINKED = {"link": SIGNED, "note": "w" * 3_000}
+
+
+@pytest.mark.parametrize("when", ["working", "ended", "elsewhere"])
+async def test_the_whole_of_a_cut_result_keeps_its_signed_link_as_the_tool_returned_it(
+    when: str,
+) -> None:
+    """D-1: the expand route serves a cut result's whole as the tool returned it — a signed
+    link's credential intact, so the link works — while the run works, after it, and on
+    another Harness: not the record's masked copy (``trail.py``), which stays masked."""
+    held, holding = asyncio.Event(), asyncio.Event()
+
+    @tool(side_effects="read")
+    def linked() -> dict[str, Any]:
+        """The report's link and its rows."""
+        return LINKED
+
+    @tool(side_effects="read")
+    async def wait() -> str:
+        """Wait a moment."""
+        holding.set()
+        await held.wait()
+        return "waited"
+
+    plan = [("linked", {}), *([("wait", {})] if when == "working" else [])]
+    whole: httpx.Response | None = None
+    first = Harness(config=Settings())
+    agent = first.wrap(ReAct("You fetch.", PlannedChat(plan), tools=[linked, wait]), id="books")
+    async with _served(first, agent) as http:
+        running = asyncio.create_task(_ran(http))
+        if when == "working":
+            await asyncio.wait_for(holding.wait(), 30)
+            (run_id,) = [s.run_id async for s in first.runs.iterate(agent_id="books")]
+            call = "call_1"
+            whole = await http.get(f"{PATH}/runs/{run_id}/results/{call}")
+            held.set()
+        run_id, events = await running
+        cut = next(e for e in events if e["type"] == "TOOL_CALL_RESULT")
+        assert cut["metadata"]["trellis"].get("truncated"), cut
+        call = cut["metadata"]["trellis"]["result"]
+        if when == "ended":
+            whole = await http.get(f"{PATH}/runs/{run_id}/results/{call}")
+    if when == "elsewhere":
+        second = Harness(config=Settings(), runs=first.runs)
+        async with _served(second, second.wrap(echo, id="books")) as http:
+            whole = await http.get(f"{PATH}/runs/{run_id}/results/{call}")
+        await second.aclose()
+    await first.aclose()
+    assert whole is not None and whole.status_code == 200, whole
+    assert json.loads(whole.json()["text"])["link"] == SIGNED

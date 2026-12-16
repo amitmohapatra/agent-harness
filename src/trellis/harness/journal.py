@@ -737,6 +737,11 @@ class Journal(BaseModel):
         if path not in self.results and path not in self.cut_stored:
             self._cut_wholes[path] = text
 
+    def cut_held(self, path: str) -> str | None:
+        """The whole kept at ``path`` by :meth:`keep_cut` and not stored yet (the run works on):
+        as the tool returned it; ``None``: none."""
+        return self._cut_wholes.get(path)
+
     async def _store_cuts(
         self, artifacts: RunArtifacts, run_id: str, *, worker_id: str | None, tenant: str
     ) -> None:
