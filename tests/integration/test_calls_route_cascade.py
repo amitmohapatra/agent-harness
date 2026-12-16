@@ -11,6 +11,7 @@ results by its data references, and a run resumed on another Harness renders the
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -111,7 +112,29 @@ def save_choice(region: str) -> str:
     return f"{region} saved"
 
 
-TOOLS: Final = [list_regions, list_stores, list_styles, render_ui, review_regions]
+#: Released by a test while the run waits inside :func:`hold` (the run still working); set as a
+#: run enters it — made anew by each test, in its own event loop.
+HELD: list[asyncio.Event] = []
+HOLDING: list[asyncio.Event] = []
+
+
+@tool(side_effects="read")
+async def hold() -> str:
+    """Wait a moment: the run is still working meanwhile."""
+    HOLDING[-1].set()
+    await HELD[-1].wait()
+    return "held"
+
+
+TOOLS: Final = [
+    list_regions,
+    list_stores,
+    list_styles,
+    render_ui,
+    review_regions,
+    hold,
+    save_choice,
+]
 
 
 class Decided(Hooks):
@@ -366,7 +389,7 @@ async def test_a_pick_reads_a_waiting_deep_agents_result_its_own_thread_keeps(
     def own() -> dict[str, Any]:  # a checkpointer of its own, each server's
         return {"checkpointer": InMemorySaver()}
 
-    target, tools = await BUILDERS["deepagents"](harness, [*TOOLS, save_choice], tmp_path, plan,
+    target, tools = await BUILDERS["deepagents"](harness, list(TOOLS), tmp_path, plan,
                                                  **own())  # fmt: skip
     agent = arm(harness.wrap(target, id="calls-deep-own"), tools)
     first = await Front(served(agent)).run("Pick a store")
@@ -380,7 +403,7 @@ async def test_a_pick_reads_a_waiting_deep_agents_result_its_own_thread_keeps(
         if elsewhere:
             again, more = await BUILDERS["deepagents"](
                 other,
-                [*TOOLS, save_choice],
+                list(TOOLS),
                 tmp_path / "replica",
                 plan,
                 **own(),
@@ -562,29 +585,57 @@ def by_sql_name(framework: str) -> Any:
     return {"payload": {"region": regions_ref(fixed, table="list_regions")}}
 
 
-@pytest.mark.parametrize("elsewhere", [False, True])
+#: Why the tables route on another server cannot page a result while the run that keeps it
+#: still works (strict: a fix shows).
+WORKING_ELSEWHERE: Final = (
+    "missing capability: a run's kept results reach the run store as it saves (a pause, its "
+    "end), not as it keeps them, so another server finds none while it works: 'no result … of "
+    "run …'"
+)
+WHEN: Final = [
+    "ended-here", "ended-elsewhere", "waiting-here", "waiting-elsewhere", "working-here",
+    pytest.param("working-elsewhere", marks=pytest.mark.xfail(strict=True, reason=WORKING_ELSEWHERE)),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("case", WHEN)
 @pytest.mark.parametrize("framework", [f for f in FRAMEWORKS if f != "function"] + ["react-deep"])
 async def test_the_name_a_binding_takes_is_the_one_the_tables_route_pages(
-    harness: Harness, tmp_path: Path, framework: Any, elsewhere: bool
+    harness: Harness, tmp_path: Path, framework: Any, case: str
 ) -> None:
     """H21/H37: a binding takes a table by the SQL name the model was told (``list_regions``),
     and the tables route pages it by that name too — for a result the harness kept and one its
     framework kept under a name of its own (Deep Agents' ``call_…``, ``ReAct`` on Deep Agents'
-    files), after the run ended, here and on another Harness sharing the stores."""
-    plan = [("list_regions", {}), ("render_ui", by_sql_name(framework))]
+    files) — after the run ended, while it waits on a person (an approval), and while it is
+    still working (inside a call), here and on another Harness sharing the stores."""
+    when, _, where = case.partition("-")
+    elsewhere = where == "elsewhere"
+    then = {"waiting": [("save_choice", {"region": "R07"})], "working": [("hold", {})]}
+    plan = [("list_regions", {}), ("render_ui", by_sql_name(framework)), *then.get(when, [])]
+    HELD.append(asyncio.Event())
+    HOLDING.append(asyncio.Event())
     agent = await built(harness, framework, tmp_path, plan)
-    first = await Front(served(agent)).run("Pick a store")
+    front = Front(served(agent))
+    running = asyncio.create_task(front.run("Pick a store"))
+    if when == "working":
+        await asyncio.wait_for(HOLDING[-1].wait(), 30)
+        (run_id,) = [s.run_id async for s in harness.runs.iterate(agent_id=f"calls-{framework}")]
+    else:
+        first = await running
+        assert first[-1]["outcome"]["type"] == ("interrupt" if when == "waiting" else "success")
+        run_id = first[-1]["runId"]
     assert shown_regions() == REGIONS
-    (bound,) = [e["value"] for e in first if e.get("name") == BOUND_ROWS]
-    (reference,) = bound["bind"].values()
+    ref = FIXED.get(framework, REGIONS_KEY)  # the ref render_ui's reference named
     files = (tmp_path / "files").as_uri()
     async with Harness(config=Settings(files_url=files), runs=harness.runs) as other:
-        front = Front(served(agent if not elsewhere else
+        pager = Front(served(agent if not elsewhere else
                              await built(other, framework, tmp_path / "replica", plan)))  # fmt: skip
-        page = await front.http.get(
-            f"{PATH}/runs/{first[-1]['runId']}/results/{reference['ref']}/tables/list_regions",
+        page = await pager.http.get(
+            f"{PATH}/runs/{run_id}/results/{ref}/tables/list_regions",
             params={"rows": "objects", "columns": "region", "limit": 200},
         )
+    HELD[-1].set()
+    await running
     assert page.status_code == 200, page.text
     assert [r["region"] for r in page.json()["rows"]] == REGIONS
 
@@ -604,7 +655,7 @@ async def graph_of(h: Harness, tmp: Path, plan: list[Any], hooks: list[Any]) -> 
         return f"{region} noted"
 
     shape: dict[str, Any] = {"harness_tools": True, "native": [native_note]}
-    target, _ = await BUILDERS["graph"](h, [*TOOLS, save_choice], tmp, plan, **shape)
+    target, _ = await BUILDERS["graph"](h, list(TOOLS), tmp, plan, **shape)
     return arm(h.wrap(target, id="calls-graph-own", hooks=hooks), [])
 
 

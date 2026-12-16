@@ -280,13 +280,13 @@ def named(runtime: Any, ref: str, text: Source) -> None:
     """``ref``, a name a view or a data reference read a result by, kept with the content it
     named (``Journal.cut_refs``) where that is no name of the run's own (``results.keep``'s):
     Deep Agents' name for a result it saved, which its run's screen pages it by later
-    (:func:`kept`), after the graph that held it is gone — and the name the run told its table
-    by (``Journal.named``), which the tables route takes as the binding did (:func:`base_of`)."""
+    (:func:`kept`), after the graph that held it is gone — and, for any ref, the name the run
+    told its table by (``Journal.named``), which the tables route takes as the binding did
+    (:func:`base_of`), after a pause or the run's end too."""
     key = content_key("result", text_of(text)) if isinstance(text, str) else None
-    if key is None or ref == key:
-        return
     journal = runtime.replay.journal
-    journal.cut_refs.setdefault(ref, key)
+    if key is not None and ref != key:
+        journal.cut_refs.setdefault(ref, key)
     told = base_of(runtime, ref)  # its table's name as the run told it, kept with it
     if told is not None:
         journal.named.setdefault(f"{results.PREFIX}/{ref}", told)
