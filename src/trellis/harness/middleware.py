@@ -1168,15 +1168,20 @@ def _stale_marked(runtime: Runtime, request: ModelRequest[Any]) -> ModelRequest[
     """The request with each earlier turn's live result marked as one (:func:`_earlier`) and
     its latest question saying which tools (:func:`_stale_noted`)."""
     messages, stale = _earlier(runtime, request.messages, request.tools)
-    return request.override(messages=_stale_noted(messages, stale)) if stale else request
+    if not stale:
+        return request
+    return request.override(messages=_stale_noted(messages, stale, runtime.kept_from.values()))
 
 
-def _stale_noted(messages: list[AnyMessage], stale: Collection[str]) -> list[AnyMessage]:
+def _stale_noted(
+    messages: list[AnyMessage], stale: Collection[str], kept: Collection[str] = ()
+) -> list[AnyMessage]:
     """``messages`` with the latest user message saying which tools' earlier values can have
-    changed (``snapshots.note``, as a memory window's replay says it in the run's context), after
-    its text: the request's copy, the earlier messages untouched (one cached prefix)."""
+    changed (``snapshots.note``, as a memory window's replay says it in the run's context; the
+    tools of the results the run keeps ``kept``), after its text: the request's copy, the
+    earlier messages untouched (one cached prefix)."""
     asked = _asked_at(messages)
-    note = snapshots.note(sorted(stale))
+    note = snapshots.note(sorted(stale), kept=kept)
     if asked < 0 or note is None:
         return messages
     said = messages[asked]
@@ -1194,12 +1199,22 @@ def after(content: str | list[Any], text: str) -> str | list[Any]:
     return "\n\n".join(part for part in (content, text) if part)
 
 
+#: How the freshness note starts (``snapshots.NOTE``), whatever tools it names.
+_NOTE_START: Final = snapshots.NOTE.split("{", 1)[0]
+
+
 def noted_after(content: str | list[Any], note: str) -> str | list[Any]:
     """A question's ``content`` with the freshness ``note`` after its text: a part of its own
-    after its parts, or after its text."""
-    if isinstance(content, list):
-        return [*content, {"type": "text", "text": note}]
-    return f"{content}\n\n{note}"
+    after its parts, or after its text — one note, where it carries one already: that one
+    naming the tools of both (``snapshots.with_note``)."""
+    if not isinstance(content, list):
+        return snapshots.with_note(content, note)
+    for n, part in enumerate(content):
+        text = part.get("text") if isinstance(part, dict) else None
+        if isinstance(text, str) and text.startswith(_NOTE_START):
+            merged = {**part, "text": snapshots.with_note(text, note)}
+            return [*content[:n], merged, *content[n + 1 :]]
+    return [*content, {"type": "text", "text": note}]
 
 
 def _no_own_reader(request: ToolCallRequest) -> bool:

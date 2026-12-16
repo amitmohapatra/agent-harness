@@ -48,7 +48,7 @@ KINDS: Final = ["react", "react_deepagents", "deepagents", "openai_agents"]
 #: the kinds a LangChain chat model of the tests drives (``ScriptedChatModel``): a Deep Agents
 #: graph, a ``create_agent`` graph, and one with the harness's middleware and a checkpointer
 #: (the framework keeps the conversation itself)
-GRAPHS: Final = ("deepagents", "create_agent", "kept")
+GRAPHS: Final = ("deepagents", "create_agent", "kept", "kept_deep")
 THREAD: Final = "steps"
 #: the step of an audit that never returns (the run is cancelled, or runs out of time, in it)
 STUCK: Final = 3
@@ -141,6 +141,11 @@ async def _agent(h: Harness, kind: str, model: Any, tools: list[Any]) -> Any:
             model, tools=[], middleware=middleware(), checkpointer=InMemorySaver()
         )
         setattr(target, TOOLS_ATTRIBUTE, list(tools))
+    elif kind == "kept_deep":  # a Deep Agents graph keeping the conversation itself
+        built = await native_tools(h, *tools, framework="deepagents")
+        target = create_deep_agent(
+            model=model, tools=built, system_prompt="You work.", checkpointer=InMemorySaver()
+        )
     elif kind == "react_deepagents":
         target = ReAct(system_prompt="You work.", model=model, backend=JournalBackend())
     elif kind == "react_window":  # a known window: the turns this process kept replayed whole
@@ -404,6 +409,69 @@ async def test_an_earlier_live_result_shown_to_a_later_turn_comes_with_the_note_
     assert all(r.count(NOTE_START) <= 1 for r in _requests(kind, model)), _requests(kind, model)
     if shows != "list":  # the replayed (or kept) result is marked as one, as before
         assert snapshots.STALE.format(tool="freight_quote") in sent, sent
+
+
+@tool(side_effects="read")
+def fuel_index(region: str) -> str:
+    """Today's fuel index of a region (region: such as EU)."""
+    return "fuel index 1.42"
+
+
+@pytest.mark.parametrize("kind", ["kept", "kept_deep"])
+async def test_a_thread_kept_turn_and_a_listed_one_come_with_one_note_naming_both(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T2b: a graph whose checkpointer keeps the thread, and a turn of the conversation its
+    thread does not hold (served before its checkpointer was new: a restart) — the thread's
+    earlier result is noted by the middleware, the listed one in the run's context. The request
+    is sent one note naming both tools, never two (the paid middleware run was sent two)."""
+    fetched = datetime.now(UTC)
+    monkeypatch.setattr(snapshots, "now", lambda: fetched)
+    store = LoggedRuns()
+    async with Harness(config=Settings(), runs=store) as one:
+        model = _model(kind, turns=[[("fuel_index", {"region": "EU"})], "1.42."])
+        agent = await _agent(one, kind, model, [fuel_index, freight_quote])
+        await _ran(agent, "Fuel index for EU?")
+    async with Harness(config=Settings(), runs=store) as two:
+        first = [("freight_quote", {"lane": "LN-1"})]
+        model = _model(kind, turns=[first, "Quoted 331.45.", "Both as said."])
+        agent = await _agent(two, kind, model, [fuel_index, freight_quote])
+        await _ran(agent, "Quote freight for lane LN-1.")
+        monkeypatch.setattr(snapshots, "now", lambda: fetched + timedelta(hours=1))
+        await _ran(agent, "Are those still right?")
+    last = _requests(kind, model)[-1]
+    assert last.count(NOTE_START) == 1, last
+    assert "freight_quote" in _noted(last) and "fuel_index" in _noted(last), last
+
+
+@tool(side_effects="read")
+def stock_rows(region: str) -> str:
+    """Every SKU's stock in a region, as CSV (region: such as EU)."""
+    return "sku,units\n" + "\n".join(f"SKU-{n:05d},{n % 97}" for n in range(1, 4001))
+
+
+@pytest.mark.parametrize("kind", [*KINDS, "kept"])
+async def test_the_note_says_a_kept_earlier_result_is_shown_again_with_no_new_call(
+    harness: Harness, kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T2b: an earlier turn's live result the conversation keeps (too large to send whole):
+    the later turn's note says that showing, narrowing or redrawing it needs no new call —
+    once; a tool none of whose results is kept is noted as before (the tests above)."""
+    fetched = datetime.now(UTC)
+    monkeypatch.setattr(snapshots, "now", lambda: fetched)
+    model = _model(kind, turns=[[("stock_rows", {"region": "EU"})], "Kept.", "Drawn."])
+    agent = await _agent(harness, kind, model, [stock_rows])
+    await _ran(agent, "Stock for EU?")
+    monkeypatch.setattr(snapshots, "now", lambda: fetched + timedelta(hours=1))
+    await _ran(agent, "Draw only the SKUs under 5 units.")
+    last = _requests(kind, model)[-1]
+    assert last.count(NOTE_START) == 1 and last.count(snapshots.KEPT_SAID) == 1, last
+    assert "stock_rows" in _noted(last), last
+
+
+def _noted(text: str) -> str:
+    """The tools the freshness note in ``text`` names."""
+    return text.split(NOTE_START, 1)[1].split(" returned in earlier turns", 1)[0]
 
 
 @pytest.mark.parametrize("kind", ["deepagents", "create_agent", "react", "openai_agents"])

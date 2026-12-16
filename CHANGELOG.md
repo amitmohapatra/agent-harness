@@ -5,6 +5,16 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: one freshness note per request; a kept earlier result is redrawn with no new call
+
+A graph whose checkpointer keeps the thread was sent two freshness notes after its question when
+the steps list said a turn its thread does not hold (a calls-route click's turn, the turns before
+a restart): the middleware's for the thread's earlier results and the run's context's for the
+listed ones, a tool named in both. The request is now sent one note naming the tools of both, in
+the order met, each once (`snapshots.with_note`). Where an earlier result of a tool the note
+names is kept, the note also says "To show, narrow or redraw what was already fetched, no new
+call is needed: name its kept result in a data reference or a query."; elsewhere it is as before.
+
 ### Fixed: a large result of a team's own MCP server is kept on Claude and Kimi
 
 Claude Code and Kimi Code call a team's own MCP servers themselves; the harness saw their results

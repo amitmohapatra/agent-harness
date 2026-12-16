@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from datetime import UTC, datetime
 from typing import Any, Final
 from zoneinfo import ZoneInfo
@@ -56,6 +56,13 @@ EARLIER: Final = STALE
 NOTE: Final = (
     "The values {tools} returned in earlier turns were current when fetched and may have "
     "changed since: for a current value, call the tool again."
+)
+#: What the note says too where an earlier result of a tool it names is kept, which the run can
+#: name (:func:`note`): told only "call the tool again", a model fetched the same rows again to
+#: redraw them.
+KEPT_SAID: Final = (
+    "To show, narrow or redraw what was already fetched, no new call is needed: name its kept "
+    "result in a data reference or a query."
 )
 #: A result marked as from an earlier turn (:data:`STALE`), its tool the group.
 _MARKED: Final = re.compile(re.escape(STALE).replace(re.escape("{tool}"), "(.+?)"))
@@ -177,15 +184,34 @@ def _first(said: float | None, recorded: object) -> float | None:
     return float(recorded) if isinstance(recorded, int | float) else None
 
 
-def note(tools: Iterable[str]) -> str | None:
+def note(tools: Iterable[str], *, kept: Collection[str] = ()) -> str | None:
     """The context's line for the tools whose earlier results are past their age (``None``:
-    none)."""
-    named = ", ".join(tools)
-    return NOTE.format(tools=named) if named else None
+    none); :data:`KEPT_SAID` after it where a result of one of them is kept (``kept``: the
+    tools of the results the run keeps)."""
+    named = list(dict.fromkeys(tools))
+    if not named:
+        return None
+    said = NOTE.format(tools=", ".join(named))
+    return f"{said} {KEPT_SAID}" if any(t in kept for t in named) else said
 
 
-#: The note as a context holds it, whatever tools it names.
-_NOTED: Final = re.compile(re.escape(NOTE).replace(re.escape("{tools}"), ".+?"))
+#: The note as a context holds it, whatever tools it names (the group), :data:`KEPT_SAID` or not.
+_NOTED: Final = re.compile(
+    re.escape(NOTE).replace(re.escape("{tools}"), "(.+?)") + f"(?: {re.escape(KEPT_SAID)})?"
+)
+
+
+def with_note(text: str, said: str) -> str:
+    """``text`` with the note ``said`` after it, set apart by a blank line — or, where it holds
+    a note already, that note naming the tools of both, in the order met, each once: a request
+    is sent one note (the middleware's of a thread its framework keeps, the run's context's)."""
+    found = _NOTED.search(text)
+    new = _NOTED.fullmatch(said)
+    if found is None or new is None:
+        return f"{text}\n\n{said}"
+    tools = [*found.group(1).split(", "), *new.group(1).split(", ")]
+    kept = tools if KEPT_SAID in found.group(0) or KEPT_SAID in said else ()
+    return f"{text[: found.start()]}{note(tools, kept=kept)}{text[found.end() :]}"
 
 
 def parted(context: str) -> tuple[str, str | None]:
@@ -213,6 +239,7 @@ def _parsed(text: object) -> datetime | None:
 __all__ = [
     "EARLIER",
     "FETCHED",
+    "KEPT_SAID",
     "MAX_AGE",
     "NOTE",
     "STALE",
@@ -226,5 +253,6 @@ __all__ = [
     "parted",
     "said",
     "today",
+    "with_note",
     "zone",
 ]

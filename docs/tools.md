@@ -561,7 +561,12 @@ tool's age (0 unless declared) is marked in the replay as what it is, "[bin_coun
 an earlier turn: current when fetched; it may have changed since]", and one line after the
 question names its tool in what the harness knows, and how a current value is got — not that
 the value is out of date: "The values bin_count returned in earlier turns were current when
-fetched and may have changed since: for a current value, call the tool again." (as a thread the
+fetched and may have changed since: for a current value, call the tool again." — and, where an
+earlier result of a tool it names is kept (one the run can name), "To show, narrow or redraw what
+was already fetched, no new call is needed: name its kept result in a data reference or a query."
+A request is sent one such line: where a thread the framework keeps holds earlier results and the
+steps list says turns it does not hold, it names the tools of both, each once
+(`snapshots.with_note`) (as a thread the
 framework keeps is told it, its earlier results marked the same way: in the context before the
 question, a model answered follow-ups from earlier values five times as often; told the values
 were out of date, a model asked only which tools it had called said its right answer of the turn

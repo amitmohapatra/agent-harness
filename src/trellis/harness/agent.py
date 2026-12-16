@@ -1514,9 +1514,12 @@ class Agent:
         changed (``snapshots.note``): when an earlier turn's live result past its age reaches
         the model from any source (``stale``: the replay's marked results, the framework's own
         replay, the steps list), naming each tool once — and never a second time where memory's
-        context says it already. A thread its framework keeps is told in its request by the
-        middleware (``middleware._stale_noted``), which finds none of these there."""
-        note = snapshots.note(dict.fromkeys(stale))
+        context says it already. A thread its framework keeps is noted in its request by the
+        middleware (``middleware._stale_noted``) too, for the results its thread holds; the
+        steps list can say turns that thread does not hold (a calls-route click's turn, those
+        before a restart), so both can name tools: the request is sent one note naming them all
+        (``snapshots.with_note``, where the note is said after the question)."""
+        note = snapshots.note(dict.fromkeys(stale), kept=runtime.kept_from.values())
         if note is not None and _NOTE_START not in str(runtime.pushed_context):
             runtime.context = "\n\n".join(p for p in (runtime.pushed_context, note) if p)
 
@@ -1752,7 +1755,7 @@ class Agent:
             partial_line(missing, search=SEARCH_TOOL in runtime.toolbox),
             self.unwritten_said(runtime, pushed.rendered, on_its_way),
             note,
-            snapshots.note(stale),
+            snapshots.note(stale, kept=runtime.kept_from.values()),
             *reading_notes(pushed.rendered, recall=recall, note=note),
             asking_notes(pushed.rendered, asks_user=self.asks_user(runtime)),
         )

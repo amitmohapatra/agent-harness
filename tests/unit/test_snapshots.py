@@ -146,6 +146,34 @@ def test_the_note_says_what_is_known_and_to_call_the_tool_for_a_current_value() 
     assert said.endswith("for a current value, call the tool again.")
 
 
+def test_the_note_says_a_kept_result_is_shown_again_with_no_new_call() -> None:
+    """T2b: where an earlier result of a tool the note names is kept (the run can name it), the
+    note says too that showing, narrowing or redrawing it needs no new call — a model told only
+    "call the tool again" fetched the same rows again to redraw them. Where none is kept, the
+    note is as before: the sentence would point at nothing."""
+    said = str(snapshots.note(["get_stock", "find_sku"], kept=["find_sku"]))
+    assert said == (
+        "The values get_stock, find_sku returned in earlier turns were current when fetched "
+        "and may have changed since: for a current value, call the tool again. To show, narrow "
+        "or redraw what was already fetched, no new call is needed: name its kept result in a "
+        "data reference or a query."
+    )
+    assert snapshots.note(["get_stock"], kept=["find_sku"]) == snapshots.note(["get_stock"])
+
+
+def test_notes_said_together_are_one_naming_each_tool_once() -> None:
+    """T2b: a request is sent one note — the tools of each note said in it, in the order met,
+    each once (a thread its framework keeps noted by the middleware, the steps list's noted in
+    the run's context: both after the question)."""
+    first = str(snapshots.note(["get_stock", "set_compare"]))
+    kept = str(snapshots.note(["set_compare", "review_rows"], kept=["review_rows"]))
+    one = snapshots.with_note(f"Which has more?\n\n{first}", kept)
+    assert one == "Which has more?\n\n" + str(
+        snapshots.note(["get_stock", "set_compare", "review_rows"], kept=["review_rows"])
+    )
+    assert snapshots.with_note("Which has more?", first) == f"Which has more?\n\n{first}"
+
+
 def test_the_note_is_parted_from_the_context_it_is_said_in() -> None:
     """``parted``: the context without its freshness note, and the note, whatever tools it
     names; a context with none is as it was."""
