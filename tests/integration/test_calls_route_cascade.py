@@ -587,3 +587,77 @@ async def test_the_name_a_binding_takes_is_the_one_the_tables_route_pages(
         )
     assert page.status_code == 200, page.text
     assert [r["region"] for r in page.json()["rows"]] == REGIONS
+
+
+# --------------------------------------------------------------------------- a hand-built graph
+async def graph_of(h: Harness, tmp: Path, plan: list[Any], hooks: list[Any]) -> Any:
+    """The benchmark's hand-built graph (``benchmark/cost/complex.py``, kind ``graph``): the
+    run's tools converted by the harness and bound only in its ``ToolNode`` beside
+    ``h.harness_tools()``, none given to the harness as its own — and one LangChain tool of
+    the graph's own (``native_note``), which the harness never made."""
+    from langchain_core.tools import tool as lc_tool
+
+    @lc_tool
+    def native_note(region: str) -> str:
+        """A note on a region, the graph's own."""
+        RAN.append(("native_note", region))
+        return f"{region} noted"
+
+    shape: dict[str, Any] = {"harness_tools": True, "native": [native_note]}
+    target, _ = await BUILDERS["graph"](h, [*TOOLS, save_choice], tmp, plan, **shape)
+    return arm(h.wrap(target, id="calls-graph-own", hooks=hooks), [])
+
+
+class DeniedSave(Decided):
+    """:class:`Decided`, denying ``save_choice`` of region ``R13``."""
+
+    async def before_tool(self, call: Any) -> Any:
+        from trellis import Deny
+
+        await super().before_tool(call)
+        args = dict(call.args)
+        return (
+            Deny("closed") if call.tool == "save_choice" and args.get("region") == "R13" else None
+        )
+
+
+@pytest.mark.parametrize("elsewhere", [False, True])
+async def test_a_click_runs_a_tool_the_harness_made_for_a_hand_built_graphs_toolnode(
+    harness: Harness, tmp_path: Path, elsewhere: bool
+) -> None:
+    """H23: a hand-built graph binds the run's tools, converted by the harness, in its
+    ``ToolNode`` alone. A click names one: the harness tool inside the converted one runs
+    through the bridge as any call — decided once, a write asks first and runs once approved,
+    a denied one runs nothing, a data reference in its arguments filled — after the run
+    ended, here and on another Harness sharing the stores; another user's click is 404."""
+    decided = DeniedSave()
+    plan = [("list_regions", {}), ("render_ui", rendered("graph"))]
+    agent = await graph_of(harness, tmp_path, plan, [decided])
+    first = await Front(served(agent)).run("Pick a store")
+    assert shown_regions() == REGIONS, first[-1]
+    run_id, call = first[-1]["runId"], ui_call(first)
+    (bound,) = [e["value"] for e in first if e.get("name") == BOUND_ROWS]
+    (reference,) = bound["bind"].values()
+    files = (tmp_path / "files").as_uri()
+    async with Harness(config=Settings(files_url=files), runs=harness.runs) as other:
+        picker = (
+            await graph_of(other, tmp_path / "replica", plan, [decided]) if elsewhere else agent
+        )
+        front = Front(served(picker))
+        before = len(decided.seen)
+        events = ok(await front.pick(run_id, call, "list_stores", {"region": "R07"}))
+        assert calls_in(events) == [("list_stores", {"region": "R07"})]
+        assert decided.seen[before:] == [("list_stores", {"region": "R07"})]  # decided once
+        rows = {ROWS_KEY: {**reference, "where": [["region", "eq", "R07"]]}}
+        events = ok(await front.pick(run_id, call, "review_regions", {"regions": rows}))
+        assert RAN[-1] == ("review_regions", [{"region": "R07"}])
+        paused = ok(await front.pick(run_id, call, "save_choice", {"region": "R07"}))
+        (asked,) = paused[-1]["outcome"]["interrupts"]
+        assert asked["reason"] == "approval" and ("save_choice", "R07") not in RAN
+        await front.resume(asked["id"], True)
+        assert [r for r in RAN if r[0] == "save_choice"] == [("save_choice", "R07")]
+        denied = ok(await front.pick(run_id, call, "save_choice", {"region": "R13"}))
+        assert denied[-1]["outcome"]["type"] == "success"
+        assert ("save_choice", "R13") not in RAN
+        other_user = await front.pick(run_id, call, "list_stores", {"region": "R01"}, user="u2")
+        assert other_user.status_code == 404

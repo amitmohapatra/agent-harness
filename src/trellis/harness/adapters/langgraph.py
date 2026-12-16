@@ -253,6 +253,10 @@ class LangGraphAdapter(Keeps):
     def kept_children(self, run_id: str) -> list[str]:
         return self.tasks.kept_for(run_id)
 
+    def framework_tool(self, target: Any, name: str) -> Any | None:
+        """The tool ``target``'s tool nodes run under ``name`` (:func:`bound_tools`)."""
+        return next((t for t in bound_tools(target) if getattr(t, "name", None) == name), None)
+
     def own_tools(self, target: Any, sources: Sequence[Any]) -> bool:
         """A graph's own tools; a ``ReAct``'s are only the harness's own read tools."""
         from trellis.harness.middleware import STATE_TOOLS

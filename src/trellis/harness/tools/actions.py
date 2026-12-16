@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from trellis.harness.harness import Harness
     from trellis.harness.identity import Identity
     from trellis.harness.runtime import Runtime
+    from trellis.harness.tools.base import Tool
 
 #: Where the file store keeps the calls that put stored rows on a run's screen, below its root:
 #: a folder that is no tenant's (as ``pipeline.CARRIED_FOLDER``), then the run's scope.
@@ -71,6 +72,19 @@ async def kept_call(harness: Harness, identity: Identity, call_id: str) -> dict[
     return None if data is None else json.loads(data)
 
 
+def made_in(runtime: Runtime, name: str) -> Tool | None:
+    """The harness tool inside the framework's own tool ``name`` (a hand-built graph's
+    ``ToolNode`` binding the run's tools as the harness converted them), where it is one the
+    harness made (``convert.langchain.harness_tool``); ``None`` for none, or the framework's
+    own."""
+    own = runtime.agent.adapter.framework_tool(runtime.agent.target, name)
+    if own is None:
+        return None
+    from trellis.harness.tools.convert.langchain import harness_tool  # noqa: PLC0415 - LangChain's
+
+    return harness_tool(own)
+
+
 def said(name: str, view_id: str, tool: str, args: Mapping[str, Any]) -> str:
     """The action turn's input: what was done, as the conversation keeps it."""
     return SAID.format(name=name, view_id=view_id, tool=tool, args=json.dumps(args, default=str))
@@ -84,7 +98,7 @@ async def turn(runtime: Runtime) -> Any:
 
     assert runtime.frontend is not None and runtime.frontend.action is not None  # asked()
     action = runtime.frontend.action
-    tool = runtime.toolbox.get(action["tool"])
+    tool = runtime.toolbox.get(action["tool"]) or made_in(runtime, action["tool"])
     if tool is None:  # the agent has it no more
         raise ConfigurationError(f"action {action['name']}: no tool {action['tool']} in this run")
     args = dict(action["args"])

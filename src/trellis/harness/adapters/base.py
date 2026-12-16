@@ -224,6 +224,9 @@ class Keeps:
     def own_tools(self, target: Any, sources: Sequence[Any]) -> bool:
         return True  # Claude's built-in tools, an ACP agent's own: the safe answer
 
+    def framework_tool(self, target: Any, name: str) -> Any | None:
+        return None  # no tool of the framework's own the harness can hold
+
     async def held_runs(self, target: Any, runtime: Any) -> frozenset[str] | None:
         return None  # it does not say whose turns its thread store holds
 
@@ -342,6 +345,10 @@ class Adapter(Protocol):
         not know (``sources``: the harness tools it declares): wrapped as a tool, the agent
         then writes whatever its declared tools say (``subagents``)."""
         ...
+
+    # the tool of the framework's own ``target`` runs under ``name`` (a hand-built graph's
+    # ``ToolNode``'s), as the framework holds it; ``None``: none so named
+    def framework_tool(self, target: Any, name: str) -> Any | None: ...
 
     def steers(self, target: Any) -> bool:
         """Whether ``target`` takes a message between two of its steps (``mode="steer"``,

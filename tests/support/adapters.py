@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Sequence
 from pathlib import Path
 from typing import Any, Final, Protocol
 
@@ -156,10 +156,13 @@ async def _graph(
     stall: float = 0.0,
     skills: Any = None,
     harness_tools: bool = False,
+    native: Sequence[Any] = (),
 ) -> Built:
     """A graph built by hand: a model node binding its tools, a ``ToolNode``, the loop
     between them (``tools_condition``) — no ``create_agent``, no middleware; with
-    ``harness_tools``, ``await h.harness_tools()`` bound beside them (its large results kept)."""
+    ``harness_tools``, ``await h.harness_tools()`` bound beside them (its large results kept);
+    ``native``: LangChain tools of the graph's own, bound beside them, which the harness never
+    made."""
     from langchain_core.messages import SystemMessage
     from langgraph.graph import START, MessagesState, StateGraph
     from langgraph.prebuilt import ToolNode, tools_condition
@@ -170,6 +173,7 @@ async def _graph(
     if harness_tools:
         names = {t.name for t in built}
         built += [t for t in await h.harness_tools() if t.name not in names]
+    built += native
     bound = model.bind_tools(built)
 
     async def think(state: MessagesState) -> dict[str, Any]:

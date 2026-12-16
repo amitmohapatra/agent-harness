@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import weakref
 from collections.abc import Sequence
 from typing import Any, Final
 
@@ -32,9 +33,21 @@ def convert(tools: Sequence[Tool]) -> list[BaseTool]:
     return [_one(t) for t in tools]
 
 
+#: The harness tool each LangChain tool the harness made (:func:`_one`) runs, by the made
+#: tool's id while it lives (:func:`harness_tool`).
+_MADE_FROM: dict[int, Tool] = {}
+
+
 def made(tool: Any) -> bool:
     """Whether ``tool`` is one the harness made (:data:`MADE`)."""
     return bool((getattr(tool, "metadata", None) or {}).get(MADE))
+
+
+def harness_tool(tool: Any) -> Tool | None:
+    """The harness tool inside ``tool``, a LangChain tool the harness made (:func:`convert`:
+    ``h.harness_tools()``, the run's tools bound in a graph built by hand) — known by the
+    wrapper itself, never by its name; ``None`` for any other."""
+    return _MADE_FROM.get(id(tool)) if made(tool) else None
 
 
 def _one(tool: Tool) -> BaseTool:
@@ -61,7 +74,7 @@ def _one(tool: Tool) -> BaseTool:
             raise node.error
         return text_of(outcome.output)
 
-    return StructuredTool.from_function(
+    wrapper = StructuredTool.from_function(
         coroutine=run,
         name=tool.name,
         description=tool.spec.description or tool.name,
@@ -70,6 +83,9 @@ def _one(tool: Tool) -> BaseTool:
         | ({} if tool.feature is None else {FEATURE: tool.feature})
         | _declared(tool),
     )
+    _MADE_FROM[id(wrapper)] = tool
+    weakref.finalize(wrapper, _MADE_FROM.pop, id(wrapper), None)
+    return wrapper
 
 
 def _declared(tool: Tool) -> dict[str, Any]:
