@@ -684,3 +684,48 @@ async def test_a_stream_or_a_queued_run_inside_a_run_names_its_parent(harness: H
     kids = await children(harness, result.run_id)
     assert len(kids) == 2 and handles[0].id in {k.run_id for k in kids}
     assert all(k.parent_run_id == result.run_id and k.thread_id == "t-9" for k in kids)
+
+
+@pytest.mark.parametrize("framework", sorted(set(BUILDERS) - {"function"}))
+async def test_a_file_a_sub_agent_keeps_reaches_the_user_and_its_path_the_parent(
+    harness: Harness, tmp_path: Path, framework: str
+) -> None:
+    """A file a sub-agent's run keeps for the user (``Runtime.save_file``) is the parent run's
+    own: one ``file`` event on the parent's stream, served by the parent run's files route to
+    its user alone — and the sub-agent's answer the parent reads names it by the path its
+    readers take (``/files/<run>/<name>``), so it can say where it is or read it."""
+    import httpx
+    from fastapi import FastAPI, Request
+
+    from trellis.harness.agui.sse import decode
+
+    async def writer(input: str, agent: Runtime) -> str:
+        await agent.save_file("sub.csv", b"a,b\n1,2\n", source="writer", content_type="text/csv")
+        return "wrote it"
+
+    sub = harness.wrap(writer, id="writer")
+    target, tools = await BUILDERS[framework](
+        harness, [sub], tmp_path, [("writer", {"message": "write it"})]
+    )
+    agent = arm(harness.wrap(target, id=f"boss-{framework}", framework_options=options_of(target)),
+                tools)  # fmt: skip
+    app = FastAPI()
+
+    def user_of(request: Request) -> str:
+        return request.headers.get("x-user", "")
+
+    agent.serve_chat(app, path="/c", identity=user_of)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://a", headers={"x-user": "u1"}
+    ) as http:
+        body = {"threadId": "t", "messages": [{"id": "m", "role": "user", "content": "go"}]}
+        events = [e for _, e in decode((await http.post("/c/run", json=body)).text)]
+        run_id = events[-1]["runId"]
+        files = [e["value"] for e in events if e.get("name") == "file"]
+        mine = await http.get(f"/c/runs/{run_id}/files/sub.csv")
+        theirs = await http.get(f"/c/runs/{run_id}/files/sub.csv", headers={"x-user": "u2"})
+    assert [f["url"] for f in files] == [f"/c/runs/{run_id}/files/sub.csv"], files
+    assert mine.status_code == 200 and mine.content == b"a,b\n1,2\n"
+    assert theirs.status_code == 404
+    told = [str(e["content"]) for e in events if e["type"] == "TOOL_CALL_RESULT"]
+    assert any(f"/files/{run_id}/sub.csv" in t for t in told), told

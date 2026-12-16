@@ -60,7 +60,9 @@ from trellis.harness.journal import Journal, content_key
 from trellis.harness.result import Result
 from trellis.harness.runtime import Runtime, current
 from trellis.harness.tools.base import SideEffects, Tool
+from trellis.harness.tools.convert import text_of
 from trellis.harness.tools.mcp import side_effects_of
+from trellis.harness.tools.stored import PREFIX as FILES
 from trellis.harness.tools.toolbox import listed
 
 if TYPE_CHECKING:
@@ -134,6 +136,8 @@ class SubAgent:
         child = self.agent
         run_id = stable_id(parent.idempotency_key, prefix="run_")
         parent.children_made[str(parent.idempotency_key)] = run_id  # its step names it
+        watched = _watched(parent)
+        before = {id(f) for f in watched.replay.journal.files}
         result = await child_run(child, parent, args["message"], user=parent.user, run_id=run_id)
         if result.status is not RunStatus.SUCCESS:
             why = f": {result.error.message}" if result.error is not None else ""
@@ -142,7 +146,25 @@ class SubAgent:
                 source="tools",
                 retryable=False,
             )
-        return pipeline.jsonable(result.answer)
+        answer = pipeline.jsonable(result.answer)
+        kept = [f for f in watched.replay.journal.files if id(f) not in before]
+        if not kept:
+            return answer
+        run = watched.files_folder().rsplit("/", 1)[-1]
+        named = ", ".join(f"{FILES}/{run}/{f['name']}" for f in kept)
+        return f"{text_of(answer)}\n\n{KEPT_FILES.format(files=named)}"
+
+
+#: What a sub-agent's answer adds when its run kept files for the user (``Runtime.save_file``:
+#: the run the user watches keeps them): the paths its parent's readers take them by.
+KEPT_FILES: Final = "Files it kept for the user: {files}."
+
+
+def _watched(runtime: Runtime) -> Runtime:
+    """The run the user watches, where a sub-agent's files are kept (``Runtime.save_file``)."""
+    while runtime.parent is not None:
+        runtime = runtime.parent
+    return runtime
 
 
 async def child_run(
