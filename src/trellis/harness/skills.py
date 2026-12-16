@@ -125,8 +125,10 @@ SKILL_TOOLS: Final = (LIST_SKILLS, LOAD_SKILL)
 #: lines a run is told; and what is said of the rest.
 NOTE: Final = (
     "## Skills\n"
-    "Instructions kept for kinds of task, by name. Before you work on a task one of them "
-    f"covers, read it with {LOAD_SKILL}(name) and follow it."
+    "Each skill below is this team's written procedure for one kind of task. Its steps and "
+    "output rules differ from what you would do without it, even for a quick question. When "
+    f"the user's request is about a listed skill's subject, in any words, call {LOAD_SKILL}(name) "
+    "before your other tools and follow it."
 )
 NOTE_CHARS: Final = 8_000
 #: The most characters of those lines a run is told with its context: as much as Claude Code's

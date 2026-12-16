@@ -127,7 +127,7 @@ The listing reads:
 
 ```text
 ## Skills
-Instructions kept for kinds of task, by name. Before you work on a task one of them covers, read it with load_skill(name) and follow it.
+Each skill below is this team's written procedure for one kind of task. Its steps and output rules differ from what you would do without it, even for a quick question. When the user's request is about a listed skill's subject, in any words, call load_skill(name) before your other tools and follow it.
 - sql-review: Reviews SQL.
 - tone: How we write.
 ```
