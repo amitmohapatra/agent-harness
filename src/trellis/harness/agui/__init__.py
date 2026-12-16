@@ -536,6 +536,8 @@ class _Surface:
         found = await actions.kept_call(self.agent.harness, RunIdentity.of(record), call_id)
         if found is None:
             raise HTTPException(404, f"no call {call_id} of run {run_id} put rows on the screen")
+        if actions.unmade(self.agent, tool):  # its framework runs it in its graph, never here
+            raise HTTPException(422, actions.UNMADE.format(tool=tool))
         asked = {"name": tool, "tool": tool, "args": body.args}
         payload = actions.said(tool, call_id, tool, body.args)
         if body.run_id:  # the click's own id, as ``/run`` takes one

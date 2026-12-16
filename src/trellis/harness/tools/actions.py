@@ -26,6 +26,7 @@ from trellis.contracts import ConfigurationError, ToolStatus
 from trellis.harness.files import scope
 
 if TYPE_CHECKING:
+    from trellis.harness.agent import Agent
     from trellis.harness.harness import Harness
     from trellis.harness.identity import Identity
     from trellis.harness.runtime import Runtime
@@ -36,6 +37,13 @@ if TYPE_CHECKING:
 FOLDER: Final = ".views"
 #: What the call's turn's input says, as the conversation keeps it.
 SAID: Final = "Action {name} on view {view_id}: {tool} {args}"
+#: Why the calls route refuses a tool of the framework's own the harness did not make
+#: (:func:`unmade`), and what makes it clickable.
+UNMADE: Final = (
+    "{tool} is a tool of the agent's own framework (a hand-built graph's ToolNode holds it), "
+    "which the harness cannot call: bind it as a tool the harness made — the run's tools as "
+    "the harness converts them, or await h.harness_tools() — to make it clickable"
+)
 #: What a call that put stored rows on the screen is kept as (:func:`keep_call`): what the
 #: calls route finds it by.
 CALL: Final = "call:"
@@ -78,8 +86,18 @@ def made_in(runtime: Runtime, name: str) -> Tool | None:
     harness made (``convert.langchain.harness_tool``); ``None`` for none, or the framework's
     own."""
     own = runtime.agent.adapter.framework_tool(runtime.agent.target, name)
-    if own is None:
-        return None
+    return None if own is None else _made(own)
+
+
+def unmade(agent: Agent, name: str) -> bool:
+    """Whether ``name`` is a tool of ``agent``'s framework's own the harness did not make (a
+    LangChain tool a hand-built graph's ``ToolNode`` holds itself): the calls route cannot
+    make it — the framework runs it, inside its own graph, never the harness."""
+    own = agent.adapter.framework_tool(agent.target, name)
+    return own is not None and _made(own) is None
+
+
+def _made(own: Any) -> Tool | None:
     from trellis.harness.tools.convert.langchain import harness_tool  # noqa: PLC0415 - LangChain's
 
     return harness_tool(own)

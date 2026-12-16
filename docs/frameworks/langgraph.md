@@ -118,6 +118,14 @@ refused before the source, and one the server no longer lists (the server still 
 an error the model reads (`ToolNotFoundError`). Its description and name are what the model
 was given at build time: build the graph again to offer the new ones.
 
+A tool a front end calls by the calls route (an event on what a UI tool's call put on the
+screen: [surfaces.md](../surfaces.md)) is run by the harness, outside the graph. In a graph
+built by hand that is a tool the harness made: one of `await h.harness_tools()`, or a tool of
+yours defined with `trellis.tool` and bound converted, `convert("langchain", [tool(fn)])`
+(`from trellis.harness.adapters import convert`) — its click is governed as any call. A plain
+LangChain tool of the graph's own runs only inside the graph: a click on it is refused at once,
+`422`, naming it.
+
 Each is the harness's own tool, called as the run that makes the call: governed, journaled and
 recorded as its `ToolNode`'s calls are; `schedule_task` makes the run's user a schedule in their
 zone; `ask_user` pauses the run (LangGraph's `interrupt` with a checkpointer, a re-run from the

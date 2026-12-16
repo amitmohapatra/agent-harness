@@ -661,3 +661,22 @@ async def test_a_click_runs_a_tool_the_harness_made_for_a_hand_built_graphs_tool
         assert ("save_choice", "R13") not in RAN
         other_user = await front.pick(run_id, call, "list_stores", {"region": "R01"}, user="u2")
         assert other_user.status_code == 404
+
+
+async def test_a_tool_only_a_hand_built_toolnode_has_is_refused_at_once(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """A click naming a tool of the graph's own, which the harness never made, cannot be made
+    by the harness: ``422`` at once, naming the tool and how to make it clickable; no run is
+    opened."""
+    plan = [("list_regions", {}), ("render_ui", rendered("graph"))]
+    agent = await graph_of(harness, tmp_path, plan, [])
+    front = Front(served(agent))
+    first = await front.run("Pick a store")
+    runs = [s async for s in harness.runs.iterate(agent_id="calls-graph-own")]
+    refused = await front.pick(first[-1]["runId"], ui_call(first), "native_note", {"region": "R07"})
+    assert refused.status_code == 422, refused.text
+    assert "native_note" in refused.json()["detail"]
+    assert "harness_tools" in refused.json()["detail"]
+    assert [s async for s in harness.runs.iterate(agent_id="calls-graph-own")] == runs
+    assert ("native_note", "R07") not in RAN
