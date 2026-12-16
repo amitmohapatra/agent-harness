@@ -2333,7 +2333,12 @@ def _reported(runtime: Runtime, extracted: Extracted | None) -> list[Said]:
     own (a function), the calls its journal ran and then its answer."""
     said: list[Said] = list(extracted.transcript) if extracted is not None else []
     if not said and extracted is not None and isinstance(extracted.answer, str):
-        answer = [Said(Speaker.ASSISTANT, extracted.answer)] if extracted.answer else []
+        # a click's turn answers with its call's output (``actions.turn``): its call's result
+        # says it, never an answer repeating it
+        repeats = actions.asked(runtime)
+        answer = (
+            [Said(Speaker.ASSISTANT, extracted.answer)] if extracted.answer and not repeats else []
+        )
         said = [*_journaled(runtime), *answer]
     return said
 

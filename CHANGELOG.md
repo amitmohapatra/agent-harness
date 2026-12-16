@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a click's result is replayed once, not again as its turn's answer
+
+A click's turn (the calls route) answers with its call's output, which the front end shows. A
+later turn's replay said that output twice: in the call's result (or the steps list) and again
+as the turn's answer, whole (63,159 characters beside a tool message cut to 2,000; 5 clicks
+were 49% of a later request on ReAct). The replay now says the result in the call's steps
+alone, on every adapter the harness replays for (`conversation.ended_here`, `pipeline._reported`);
+what the front end receives is unchanged.
+
 ### Fixed: an OpenAI `SandboxAgent`'s `load_skill` answers the path its commands find
 
 A `SandboxAgent` whose commands run in the harness's sandbox (`sandbox_exec`, local or remote)

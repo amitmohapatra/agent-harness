@@ -9,6 +9,7 @@ stored-result readers are stood in for (``tests/support/shown.py``)."""
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -57,11 +58,18 @@ def render_ui(payload: dict[str, Any]) -> str:
 class Front:
     """A chat front end of user ``u1``: the run that rendered, and its calls route."""
 
-    def __init__(self, harness: Harness, model: PlannedChat, more: list[Any] | None = None) -> None:
+    def __init__(
+        self,
+        harness: Harness,
+        model: PlannedChat,
+        more: list[Any] | None = None,
+        window: int | None = None,
+    ) -> None:
         self.model = model
         app = FastAPI()
         tools = [render_ui, review_region, finalize_region, review_rows, *(more or [])]
-        agent = harness.wrap(ReAct("You plan.", model, tools=tools), id="planner")
+        react = ReAct("You plan.", model, tools=tools, context_window=window)
+        agent = harness.wrap(react, id="planner")
 
         def user_of(request: Request) -> str:
             return request.headers.get("x-user", "")
@@ -331,3 +339,29 @@ async def test_a_run_id_of_a_run_another_surface_served_is_refused(front: Front)
         route = f"{PATH}/runs/{run}/calls/{ui}/actions/review_region"
         refused = await c.post(route, json={"args": REVIEW, "runId": run})
     assert refused.status_code == 422 and done == []
+
+
+@pytest.mark.parametrize("window", [None, 128_000])
+async def test_a_clicks_result_is_said_once_in_a_later_turns_replay(
+    tmp_path: Path, window: int | None
+) -> None:
+    """HARNESS-1: a click's turn answers with its call's output (what the front end shows), and
+    its steps hold that call and its result: a later turn's replay says the result once — in
+    the steps list (no window known: questions and answers replayed), or in the call's result
+    (a window known: the turns this process kept replayed whole) — never again as an answer
+    that repeats it (a 63,159-character answer beside a tool message replayed cut to 2,000).
+    The front end's answer is unchanged."""
+    async with Harness(config=Settings(files_url=(tmp_path / "files").as_uri())) as h:
+        front = Front(h, PlannedChat(PLAN), window=window)
+        await _said_once(front)
+        await front.http.aclose()
+
+
+async def _said_once(front: Front) -> None:
+    run, ui, _ = await front.run()
+    events = events_of(await front.call(run, ui, "review_region", REVIEW))
+    assert events[-1]["result"] == "EU reviewed"
+    body = {"threadId": "t1", "messages": [{"id": "m2", "role": "user", "content": "and now?"}]}
+    await front.http.post(f"{PATH}/run", json=body)
+    sent = json.dumps(front.model.requests[-1]["messages"])
+    assert sent.count("EU reviewed") == 1, sent

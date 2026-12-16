@@ -48,6 +48,7 @@ from typing import TYPE_CHECKING, Any, Final
 from trellis.contracts import Interrupt, InterruptDecision, InterruptResolution, RunStatus
 from trellis.harness import snapshots
 from trellis.harness.bounded import LRU, SAID_ONCE
+from trellis.harness.frontend import Frontend
 from trellis.harness.governance.decision import CONVERSATION, reach
 from trellis.harness.history import Said, Speaker, notification_in
 from trellis.harness.identity import Identity, turn_user
@@ -643,12 +644,23 @@ def ended_here(agent: Agent, record: RunRecord) -> Turn:
         user=turn_user(record),  # a schedule's fire: its owner's turn
         child=not a_turn(record),
         input=record.input,
-        output=record.output,
+        # a click's turn (the calls route's: ``tools.actions.turn``) answers with its call's
+        # output, which the front end shows: its steps say it (the steps list, its transcript),
+        # so a replay says no answer repeating it — said again, a 63,159-character result sat
+        # beside its call's result replayed cut to 2,000
+        output=None if _clicked(record) else record.output,
         steered_into=record.metadata.get(STEERED_INTO),
         answered=record.last_resolution is not None,
         checkpoint=record.checkpoint,
     )
     return turn
+
+
+def _clicked(record: RunRecord) -> bool:
+    """Whether ``record`` is a click's turn: the call the calls route asked of it
+    (``Frontend.action``, kept with the run)."""
+    found = Frontend.of(record.metadata)
+    return found is not None and found.action is not None
 
 
 #: The newest ended turns of a conversation :func:`handed_on` reads for what they hand on: every
