@@ -603,11 +603,13 @@ WHEN: Final = [
 async def test_the_name_a_binding_takes_is_the_one_the_tables_route_pages(
     harness: Harness, tmp_path: Path, framework: Any, case: str
 ) -> None:
-    """H21/H37: a binding takes a table by the SQL name the model was told (``list_regions``),
-    and the tables route pages it by that name too — for a result the harness kept and one its
-    framework kept under a name of its own (Deep Agents' ``call_…``, ``ReAct`` on Deep Agents'
-    files) — after the run ended, while it waits on a person (an approval), and while it is
-    still working (inside a call), here and on another Harness sharing the stores."""
+    """H21/H37/H38: one name for a table, whatever reads it. A binding takes a table by the SQL
+    name the model was told (``list_regions``); the tables route pages it by that name, and a
+    click's data reference (the calls route) takes it too — for a result the harness kept and
+    one its framework kept under a name of its own (Deep Agents' ``call_…``, ``ReAct`` on Deep
+    Agents' files) — after the run ended, while it waits on a person (an approval), and while
+    it is still working (inside a call; a click then waits its turn: paged only), here and on
+    another Harness sharing the stores."""
     when, _, where = case.partition("-")
     elsewhere = where == "elsewhere"
     then = {"waiting": [("save_choice", {"region": "R07"})], "working": [("hold", {})]}
@@ -617,6 +619,7 @@ async def test_the_name_a_binding_takes_is_the_one_the_tables_route_pages(
     agent = await built(harness, framework, tmp_path, plan)
     front = Front(served(agent))
     running = asyncio.create_task(front.run("Pick a store"))
+    first: list[dict[str, Any]] = []
     if when == "working":
         await asyncio.wait_for(HOLDING[-1].wait(), 30)
         (run_id,) = [s.run_id async for s in harness.runs.iterate(agent_id=f"calls-{framework}")]
@@ -634,6 +637,14 @@ async def test_the_name_a_binding_takes_is_the_one_the_tables_route_pages(
             f"{PATH}/runs/{run_id}/results/{ref}/tables/list_regions",
             params={"rows": "objects", "columns": "region", "limit": 200},
         )
+        if when != "working":  # a click: the same ref, the same table name
+            rows = {
+                ROWS_KEY: {"ref": ref, "table": "list_regions", "where": [["region", "eq", "R07"]]}
+            }
+            clicked = await pager.pick(run_id, ui_call(first), "review_regions", {"regions": rows})
+            told = [e.get("content") for e in ok(clicked) if e["type"] == "TOOL_CALL_RESULT"]
+            assert RAN[-1][0] == "review_regions", told
+            assert [r["region"] for r in RAN[-1][1]] == ["R07"], told
     HELD[-1].set()
     await running
     assert page.status_code == 200, page.text

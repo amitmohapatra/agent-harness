@@ -866,11 +866,13 @@ async def _handed_on(agent: Agent, runtime: Runtime) -> dict[str, ResultRef]:
         if checkpoint is None:
             return {}
         piece = _piece(checkpoint)
-        refs = agent.results.handed.get(piece)
-        if refs is None:
+        handed = agent.results.handed.get(piece)
+        if handed is None:
             runs = agent.harness.runs
             kept = await Journal.read(checkpoint, runs.artifacts, tenant=runtime.tenant)
-            refs = agent.results.handed[piece] = kept.result_refs
+            handed = agent.results.handed[piece] = (kept.result_refs, kept.named)
+        refs, named = handed
+        _told_too(runtime, named)
         return dict(refs)
     except Exception as exc:
         log.warning(
@@ -901,10 +903,20 @@ async def _waited_on(agent: Agent, runtime: Runtime) -> None:
         )
         return
     journal = runtime.replay.journal
+    _told_too(runtime, held.named)
     refs = {**shown.named_wholes(held), **held.result_refs, **held.stored}
     journal.result_refs = {**refs, **journal.result_refs}
     whole = {p: t for p, t in held.results.items() if p not in held.stored}
     runtime.earlier_results = {**whole, **runtime.earlier_results}
+
+
+def _told_too(runtime: Runtime, named: Mapping[str, str]) -> None:
+    """The names an earlier or waiting turn told its results' tables by (``Journal.named``),
+    this turn's as well where it names none: the one name a data reference, a click and the
+    routes take a table by (``shown.base_of``)."""
+    told = runtime.replay.journal.named
+    for path, name in named.items():
+        told.setdefault(path, name)
 
 
 def _piece(checkpoint: Mapping[str, Any]) -> str:
@@ -2190,7 +2202,7 @@ async def _history_kept(
     checkpoint = await kept.checkpoint(
         agent.harness.runs.artifacts, identity.run_id, worker_id=worker_id, tenant=identity.tenant
     )
-    agent.results.handed[_piece(checkpoint)] = kept.result_refs
+    agent.results.handed[_piece(checkpoint)] = (kept.result_refs, kept.named)
     return {"keep_checkpoint": True, "checkpoint": checkpoint}
 
 

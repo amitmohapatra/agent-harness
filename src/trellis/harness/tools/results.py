@@ -436,7 +436,8 @@ class Conversations:
         #: the large results each checkpoint a turn kept past its end hands on, by reference,
         #: by that checkpoint (``pipeline._piece``: it names its content, so it is one journal
         #: wherever it is read): of a turn that ended here, else as it was read here once
-        self.handed: LRU[str, dict[str, ResultRef]] = LRU()
+        #: with the names its tables were told by (``Journal.named``)
+        self.handed: LRU[str, tuple[dict[str, ResultRef], dict[str, str]]] = LRU()
 
     def of(self, conversation: str) -> tuple[dict[str, str], dict[str, str]]:
         """The results ``conversation``'s earlier turns saved, by path, and the tool each came
