@@ -72,3 +72,25 @@ schedule request; whether a correct question asked in reply text counts; about 4
 reject right answers and at least one that passes wrong ones; the remote test double shares the host
 disk (hides file-delivery faults for CLI arms); paid regression slice and UI grids on the new main
 (not run since the fixes); Langfuse end-to-end check (parked by the owner); MCP Apps scope.
+
+## Update 21:30 UTC — main and the owner's decisions
+main = f356c792, GitHub CI 22 of 22 green. It adds the Claude tool-loading fix (b364f367: the team's
+tools are left to Claude Code's tool search, the harness's own stay loaded) on top of the 15 commits.
+Two timing checks failed on first attempt and passed on the single re-run (performance test on Python
+3.12; test_result_routes::test_the_loop_goes_on_while_an_outline_and_a_page_are_read on 3.13) — open,
+unexplained. N1 (Claude, 52 data questions): tools up front 147/147, deferred 129/131, about one more
+model call per turn (3.05 vs 4.04), +12% cost per turn; runs short of the planned 156 a side.
+
+Owner's decisions (16 Dec, in his words summarised; confirm item 2 before building):
+1. A correct clarifying question asked in reply text is correct. The asking checks should accept it,
+   reported separately from "asked through the question tool".
+2. Claude's own Write outside its folder: the owner leans to the strict side for an enterprise product —
+   keep the approval on Write, and the user should also see what Bash writes. NOT yet confirmed as a
+   rule; note that a Bash write cannot be recognised reliably from the command text, so the strict rule
+   needs the sandbox boundary (or an approval on shell commands that write outside the folder), not a
+   text check.
+3. A vague schedule request: the model should ask (offer choices). The asking note's "act and say the
+   assumption" must not apply to schedule requests; make the two texts say one thing.
+4. The skill-note wording that gained 6.7 points (E2: 164/180 -> 176/180, control held): take it, but
+   test that it causes no regression before it goes to main (goldens will change: list them; rerun the
+   skills suite and the pick-none control on the arms that use the harness note).
