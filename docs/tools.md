@@ -304,7 +304,7 @@ the next turn reads the newest such list as it starts, and a result's text only 
 `read_file` or `query_result` reads it (the session design's rule that files sit outside the
 conversation). A result is read only from a run of the same tenant, user and thread, and lasts
 as long as the run store keeps that run's artifacts (`LocalRuns`: its kept finished runs;
-agent-runs: a run's artifacts for their retention, 7 days by default); a chat hands on its
+agent-runs: a run's artifacts for the run service's retention, 30 days by default); a chat hands on its
 newest results as far as 64 million characters, what one query loads. The process that saved
 them also keeps them per conversation, up to 64 million characters for the agent, the least
 recently used conversation forgotten first, so a later turn there reads them without the run

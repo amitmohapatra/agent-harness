@@ -66,7 +66,7 @@ ends the run `TIMEOUT` when nobody is named. Runs kept in process (no `RUNS_URL`
 The same question asked again in one run (same text, kind and options) is the same entry in
 the journal: a re-run gets the answer it was given, in order. A payload up to 16 KiB of JSON
 travels in the interrupt; a larger one is stored as a run artifact in agent-runs (`POST
-/v1/runs/{id}/artifacts`, up to 50 MiB, kept 7 days after the run ends) and travels as
+/v1/runs/{id}/artifacts`, up to 50 MiB, kept after the run ends as long as the run service's retention says, 30 days by default) and travels as
 `payload_ref`; `serve_chat` serves it at `{path}/runs/{run_id}/artifacts/{artifact_id}` from
 whichever process is asked, while the run waits on it. The run's checkpoint stays small.
 

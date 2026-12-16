@@ -43,7 +43,7 @@ ends. What answers "what happened on that date, and why" later is what these kee
 | What | Where | Kept by default | To change it |
 |---|---|---|---|
 | Run records, their events, approvals | agent-runs (`RUNS_URL`) | forever | `RUNS__LIMITS__RETENTION_DAYS` (an ended run, its resolutions and events, deleted after that many days, after its artifacts) |
-| A run's artifacts: its large results, its record of what it did (steps, decisions, spend, how it stopped) | agent-runs' blob store (GCS, else a folder) | 7 days after the run ends | `RUNS__BLOB__RETENTION_DAYS` |
+| A run's artifacts: its large results, its record of what it did (steps, decisions, spend, how it stopped) | agent-runs' blob store (GCS, else a folder) | as long as the run service's retention keeps them after the run ends (30 days by default) | `RUNS__BLOB__RETENTION_DAYS` |
 | Without `RUNS_URL`: all of the above | this process (`LocalRuns`) | the last 1,000 ended runs, an hour each; **lost on restart** | for development and tests only: it cannot answer for a run after a restart |
 | The user's files (`outputs/`, named files, their records, `.carried/`) | the file store (`TRELLIS_FILES_URL`) | forever: the harness never deletes them | a lifecycle rule on the bucket (GCS: `"lifecycle": {"rule": [{"action": {"type": "Delete"}, "condition": {"age": 90}}]}` with `gsutil lifecycle set`); on disk, your own clean-up |
 | Claude Code's transcripts on a worker | `$XDG_DATA_HOME/trellis/claude/` | 7 days after their last write (the CLI removes older ones as it starts) | the team's `cleanupPeriodDays` setting |
