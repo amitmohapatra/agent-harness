@@ -40,6 +40,7 @@ from trellis.harness.schedules import (
     BOTH,
     CONFIRM,
     FAILURES,
+    INFERRED,
     MADE_IN,
     MAX_FAILURES,
     NEITHER,
@@ -990,6 +991,42 @@ async def test_an_alike_schedule_updated_is_the_schedule_asked_for_every_field(
         k: v for k, v in made.metadata.items() if k not in moment
     }
     assert updated.metadata.get(REPORT, "until_clears") == more.get("report", "until_clears")
+
+
+#: Cron shapes a model sends: a plain hour, every hour, every N hours, a list, a range.
+SHAPES: Final = ["30 9 * * *", "0 * * * *", "0 */2 * * *", "0 9,17 * * *", "0 9-17 * * 1-5"]
+
+
+@pytest.mark.parametrize("assumed", list(INFERRED))
+@pytest.mark.parametrize("when", SHAPES)
+async def test_what_the_model_marks_assumed_is_confirmed_whatever_the_crons_shape(
+    when: str, assumed: str
+) -> None:
+    """The tool's promise, by construction: whatever the model marks assumed (``inferred``)
+    and the user's message did not say is put to them in the schedule's one question — every
+    hour, every two hours, a list, a range, a plain hour — the schedule said as it runs; made
+    once they confirm. (Paid: "0 * * * *" with inferred time and zone was made unasked.)"""
+    async with Harness(config=Settings()) as h:
+        args = {"task": "check stock of SKU-1", "when": when, "timezone": "Europe/London",
+                "inferred": [assumed]}  # fmt: skip
+        agent = await planned(h, ("schedule_task", args))
+        interrupt = await asked(agent)
+        assert interrupt.question.startswith("Set up this schedule? check stock of SKU-1, ")
+        assert "(Europe/London)" in interrupt.question and "*" not in interrupt.question
+        assert not local(h)._schedules  # nothing made before the user says
+        await picked_value(agent, interrupt, CONFIRM)
+        assert [s.cadence for s in local(h)._schedules.values()] == [when]
+
+
+@pytest.mark.parametrize("when", SHAPES)
+async def test_a_schedule_nothing_is_assumed_of_is_made_with_no_question(when: str) -> None:
+    """Nothing marked assumed (nor alike, nor a write): made at once, as before."""
+    async with Harness(config=Settings()) as h:
+        args = {"task": "check stock of SKU-1", "when": when, "timezone": "Europe/London"}
+        agent = await planned(h, ("schedule_task", args))
+        done = await agent.run("schedule it", user="ada")
+        assert done.status is RunStatus.SUCCESS and "Scheduled" in str(done.answer), done.answer
+        assert [s.cadence for s in local(h)._schedules.values()] == [when]
 
 
 async def test_a_task_the_model_judges_alike_at_another_time_is_asked_about() -> None:

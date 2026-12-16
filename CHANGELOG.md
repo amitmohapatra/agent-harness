@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: what the model marks assumed in a schedule is confirmed, whatever its cron
+
+`schedule_task` promises that what the model assumed (`inferred`) is confirmed by the user in
+one question. It was asked only for an assumed exact time ("30 9 * * *") or zone: an hourly
+schedule ("0 * * * *") with an assumed time, or assumed days, condition or end, was made
+unasked. Anything marked assumed that the user did not say is now put to them, whatever the
+cron's shape; nothing marked assumed is made at once, as before.
+
 ### Fixed: an OpenAI `SandboxAgent` with very many skills is told the `load_skill` it has
 
 Past the skills listing's limit, an OpenAI `SandboxAgent` was told "load_skill(name) reads

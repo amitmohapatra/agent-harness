@@ -1025,10 +1025,11 @@ async def _settled(
         "twin": next((m for m in mine if m.schedule_id == str(args.get("alike") or "")), None),
         "writes": await _asking(runtime, args.get("tools") or []),
     }
-    if not any(open_.values()) and "zone" not in assumed:
-        # made with no question: said in full, or assumed only where the harness cannot tell
-        # (days, a condition, an end: a model marks these on requests that state them, in
-        # any language, and the schedule's own reply says what was made)
+    if not any(open_.values()) and not assumed:
+        # made with no question: nothing assumed, nothing alike, no write. Whatever the model
+        # marks assumed (``inferred``, less what the user said: :func:`_assumed`) is put to
+        # the user, as the tool says — whatever the cron's shape; an exact time is offered to
+        # change only where it is one (``open_["time"]``), the rest is the schedule said
         return when, None
     confirmed = await _confirmed(runtime, _said(about, when, zone), open_)
     if isinstance(confirmed, str):
