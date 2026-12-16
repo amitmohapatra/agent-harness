@@ -20,7 +20,7 @@ import httpx
 import pytest
 from fastapi import FastAPI, Request
 
-from tests.support.adapters import BUILDERS, options_of
+from tests.support.adapters import ARMS, BUILDERS, options_of
 from tests.support.arm import arm
 from tests.support.planned import Reworded
 from trellis import Harness, Hooks, Settings, tool
@@ -132,8 +132,8 @@ REGIONS_KEY: Final = content_key(
 )
 
 
-def regions_ref(ref: str) -> dict[str, Any]:
-    return {ROWS_KEY: {"ref": ref, "table": "regions", "columns": ["region"], "limit": 200}}
+def regions_ref(ref: str, table: str = "regions") -> dict[str, Any]:
+    return {ROWS_KEY: {"ref": ref, "table": table, "columns": ["region"], "limit": 200}}
 
 
 class KeptRegions(Reworded):
@@ -155,7 +155,12 @@ class KeptRegions(Reworded):
 #: the ref the model is told where it is fixed: Deep Agents keeps the result under its call's id
 #: (the stub's /large_tool_results/call_1_0); a CLI's script is fixed when it is built (the
 #: content name)
-FIXED: Final = {"deepagents": "call_1_0", "claude_agent_sdk": REGIONS_KEY, "function": REGIONS_KEY}
+FIXED: Final = {
+    "deepagents": "call_1_0",
+    "react-deep": "call_1",  # ReAct on Deep Agents' files: its saved file, by the call's id
+    "claude_agent_sdk": REGIONS_KEY,
+    "function": REGIONS_KEY,
+}
 
 
 def rendered(framework: str) -> Any:
@@ -215,7 +220,7 @@ async def built(
 ) -> Any:
     # a graph built by hand keeps results only with the harness's readers bound
     bound: dict[str, Any] = {"harness_tools": True} if framework == "graph" else {}
-    target, tools = await BUILDERS[framework](h, list(TOOLS), tmp, list(plan), **bound)
+    target, tools = await ARMS[framework](h, list(TOOLS), tmp, list(plan), **bound)
     wrapped = h.wrap(target, id=f"calls-{framework}", hooks=hooks or [],
                      framework_options=options_of(target))  # fmt: skip
     return arm(wrapped, tools)
@@ -538,3 +543,47 @@ async def test_only_the_users_own_turn_that_waits_is_read_by_their_click(
     await runs.pause(asked, checkpoint={"journal": "theirs"})
     found = await conversation.waiting(cast(Any, _Asking(runs)))
     assert found == ({"journal": "theirs"} if read else None)
+
+
+class KeptBySqlName(KeptRegions):
+    """:class:`KeptRegions`, the table named by the SQL name the model was told (its tool's:
+    ``list_regions``), not its outline's (``regions``)."""
+
+    def worded(self) -> dict[str, Any]:
+        ref = super().worded()["payload"]["region"][ROWS_KEY]["ref"]
+        return {"payload": {"region": regions_ref(ref, table="list_regions")}}
+
+
+def by_sql_name(framework: str) -> Any:
+    """``render_ui``'s arguments by the SQL name (:class:`KeptBySqlName`)."""
+    fixed = FIXED.get(framework)
+    if fixed is None:
+        return KeptBySqlName({}, again={})
+    return {"payload": {"region": regions_ref(fixed, table="list_regions")}}
+
+
+@pytest.mark.parametrize("elsewhere", [False, True])
+@pytest.mark.parametrize("framework", [f for f in FRAMEWORKS if f != "function"] + ["react-deep"])
+async def test_the_name_a_binding_takes_is_the_one_the_tables_route_pages(
+    harness: Harness, tmp_path: Path, framework: Any, elsewhere: bool
+) -> None:
+    """H21/H37: a binding takes a table by the SQL name the model was told (``list_regions``),
+    and the tables route pages it by that name too — for a result the harness kept and one its
+    framework kept under a name of its own (Deep Agents' ``call_…``, ``ReAct`` on Deep Agents'
+    files), after the run ended, here and on another Harness sharing the stores."""
+    plan = [("list_regions", {}), ("render_ui", by_sql_name(framework))]
+    agent = await built(harness, framework, tmp_path, plan)
+    first = await Front(served(agent)).run("Pick a store")
+    assert shown_regions() == REGIONS
+    (bound,) = [e["value"] for e in first if e.get("name") == BOUND_ROWS]
+    (reference,) = bound["bind"].values()
+    files = (tmp_path / "files").as_uri()
+    async with Harness(config=Settings(files_url=files), runs=harness.runs) as other:
+        front = Front(served(agent if not elsewhere else
+                             await built(other, framework, tmp_path / "replica", plan)))  # fmt: skip
+        page = await front.http.get(
+            f"{PATH}/runs/{first[-1]['runId']}/results/{reference['ref']}/tables/list_regions",
+            params={"rows": "objects", "columns": "region", "limit": 200},
+        )
+    assert page.status_code == 200, page.text
+    assert [r["region"] for r in page.json()["rows"]] == REGIONS

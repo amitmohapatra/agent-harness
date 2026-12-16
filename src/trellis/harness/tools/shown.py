@@ -56,8 +56,11 @@ def outline(ref: str, text: Source, base: str | None = None) -> Outline:
 
 
 def base_of(runtime: Any, ref: str) -> str | None:
-    """The name the run told the model the result ``ref``'s own table by (``query.tables``)."""
-    return query.tables(runtime).get(f"{results.PREFIX}/{ref}")
+    """The name the run told the model the result ``ref``'s own table by: kept as a data
+    reference read it (``Journal.named``: :func:`named`), else as the run names it now
+    (``query.tables``). The one name a binding and the tables route take it by."""
+    path = f"{results.PREFIX}/{ref}"
+    return runtime.replay.journal.named.get(path) or query.tables(runtime).get(path)
 
 
 async def told_base(harness: Harness, record: RunRecord, ident: str) -> str | None:
@@ -70,16 +73,16 @@ async def told_base(harness: Harness, record: RunRecord, ident: str) -> str | No
     )
     journal = await _journal(harness, record)
     ref = ident if journal is None else journal.cut_refs.get(ident, ident)
-    if runtime is not None:
-        return base_of(runtime, ref)
-    if journal is None:
-        return None
-    held = {**journal.stored, **journal.result_refs}
-    ended = SimpleNamespace(
-        replay=SimpleNamespace(journal=journal),
-        kept_from={path: r.tool for path, r in held.items() if r.tool},
-    )
-    return base_of(ended, ref)
+    if runtime is None:
+        if journal is None:
+            return None
+        held = {**journal.stored, **journal.result_refs}
+        runtime = SimpleNamespace(
+            replay=SimpleNamespace(journal=journal),
+            kept_from={path: r.tool for path, r in held.items() if r.tool},
+        )
+    # by the name a data reference read it by (a framework's own), else by its content's
+    return base_of(runtime, ident) or base_of(runtime, ref)
 
 
 def names(text: Source) -> list[str]:
@@ -277,11 +280,16 @@ def named(runtime: Any, ref: str, text: Source) -> None:
     """``ref``, a name a view or a data reference read a result by, kept with the content it
     named (``Journal.cut_refs``) where that is no name of the run's own (``results.keep``'s):
     Deep Agents' name for a result it saved, which its run's screen pages it by later
-    (:func:`kept`), after the graph that held it is gone."""
+    (:func:`kept`), after the graph that held it is gone — and the name the run told its table
+    by (``Journal.named``), which the tables route takes as the binding did (:func:`base_of`)."""
     key = content_key("result", text_of(text)) if isinstance(text, str) else None
-    refs = runtime.replay.journal.cut_refs
-    if key is not None and ref != key and ref not in refs:
-        refs[ref] = key
+    if key is None or ref == key:
+        return
+    journal = runtime.replay.journal
+    journal.cut_refs.setdefault(ref, key)
+    told = base_of(runtime, ref)  # its table's name as the run told it, kept with it
+    if told is not None:
+        journal.named.setdefault(f"{results.PREFIX}/{ref}", told)
 
 
 async def _journal(harness: Harness, record: RunRecord) -> Journal | None:
