@@ -497,6 +497,23 @@ async def test_a_later_turn_whose_conversation_keeps_a_result_is_offered_its_rea
     assert all(r == later[0] for r in later), later
 
 
+@pytest.mark.parametrize("kind", [*KINDS, "create_agent", "kept"])
+async def test_a_request_names_query_result_only_where_it_offers_it(
+    harness: Harness, kind: str
+) -> None:
+    """Never told of a tool its request does not offer: a request offering no reader (nothing
+    kept yet) names no ``query_result``; one offering it (a large result kept) may."""
+    model = _model(kind, turns=[[("stock_rows", {"region": "EU"})], "Kept."])
+    agent = await _agent(harness, kind, model, [stock_rows])
+    await _ran(agent, "Stock for EU?")
+    offered, sent = _offered(kind, model), _requests(kind, model)
+    assert len(offered) == len(sent) >= 2, (offered, sent)
+    for tools, text in zip(offered, sent, strict=True):
+        if "query_result" not in tools:
+            assert "query_result" not in text, text
+    assert "query_result" in offered[-1], offered
+
+
 def _noted(text: str) -> str:
     """The tools the freshness note in ``text`` names."""
     return text.split(NOTE_START, 1)[1].split(" returned in earlier turns", 1)[0]

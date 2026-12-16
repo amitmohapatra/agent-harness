@@ -1525,8 +1525,15 @@ _PAGED: Final[weakref.WeakSet[Runtime]] = weakref.WeakSet()
 #: (``results.kept``), and a model told nothing of them declined a question over more rows
 #: than it thought it could read, never calling the tool that returns them. A fact, as each of
 #: Claude Code's tools states its own limits: worded as an order ("never decline"), it also
-#: fetched every match of an ambiguous request instead of asking which one.
+#: fetched every match of an ambiguous request instead of asking which one. It names no tool:
+#: a model is never told of one its request does not offer (a sub-agent told ``query_result``
+#: by name before it had it answered "it was not in my toolset" and summed in Python).
 KEPT_SAID: Final = (
+    "A tool result too large to read is kept whole, and a tool that ranks, sums or counts all "
+    "its rows exactly is offered once one is."
+)
+#: What a request that offers ``query_result`` is told in :data:`KEPT_SAID`'s place.
+READ_SAID: Final = (
     "A tool result too large to read is kept whole: query_result ranks, sums or counts all "
     "its rows exactly."
 )
@@ -1534,12 +1541,17 @@ KEPT_SAID: Final = (
 
 def _kept_said(request: ModelRequest[Any]) -> ModelRequest[Any]:
     """The request with :data:`KEPT_SAID` after its instructions, said once, where it offers
-    a tool: the same line for every call, so the instructions stay one cached prefix."""
+    a tool — :data:`READ_SAID` where one of them is ``query_result``: the line follows the
+    tools the request offers (``_readers``), so it changes at the request whose tools change
+    and is the same for every call in between (one cached prefix)."""
     system = request.system_message
-    if not request.tools or (system is not None and KEPT_SAID in system.text):
+    if not request.tools:
+        return request
+    said = READ_SAID if query.QUERY_RESULT in {_named(t) for t in request.tools} else KEPT_SAID
+    if system is not None and said in system.text:
         return request
     given = system.content if system is not None else ""
-    return request.override(system_message=SystemMessage(content=after(given, KEPT_SAID)))
+    return request.override(system_message=SystemMessage(content=after(given, said)))
 
 
 async def _helped(

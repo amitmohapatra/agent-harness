@@ -332,6 +332,27 @@ async def test_react_offers_the_variant_per_model_call(run: tuple[Run, bool]) ->
     assert found is (ours.SAVING if saving else ours.READERS)["query_result"]
 
 
+def test_the_line_on_kept_results_names_query_result_only_where_the_request_offers_it() -> None:
+    """The model is never told of a tool its request does not offer: before a result is kept
+    (no reader offered) the line says a large result is kept whole and a tool to query it is
+    then offered, naming none; a request offering ``query_result`` is told it by its name."""
+    look = {"type": "function", "function": {"name": "look", "parameters": {}}}
+    query_tool = {"type": "function", "function": {"name": "query_result", "parameters": {}}}
+
+    def made(tools: list[Any], system: Any = None) -> Any:
+        given = {"tools": tools, "system_message": system or SystemMessage("You help.")}
+        return SimpleNamespace(**given, override=lambda **c: made(tools, c["system_message"]))
+
+    def said(tools: list[Any]) -> str:
+        system = ours._kept_said(made(tools)).system_message
+        assert system is not None
+        return system.text
+
+    before, after = said([look]), said([look, query_tool])
+    assert "query_result" not in before and "kept whole" in before, before
+    assert after == f"You help.\n\n{ours.READ_SAID}" and "query_result" in after, after
+
+
 def test_a_run_is_told_before_any_result_that_a_large_one_is_kept_whole() -> None:
     """``read_file`` and ``query_result`` are offered only once a result is kept, so a model
     told nothing of them declined a question over many rows (all of a year's sales lines)

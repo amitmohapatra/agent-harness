@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: the model is never told of `query_result` before its request offers it
+
+A run whose results the harness keeps was told, after its instructions on every call, that
+"query_result ranks, sums or counts all its rows exactly", also before any result was kept,
+when `query_result` is not offered (a sub-agent answered that it was not in its toolset, and
+summed in Python). Before a reader is offered the line now says that a large result is kept
+whole and a tool to rank, sum or count its rows is then offered, naming none; a request that
+offers `query_result` is told it by name, as before.
+
 ### Fixed: a reader that raises fails its call, not the run
 
 `query_result` and `read_file` were answered outside the path every other tool call runs
