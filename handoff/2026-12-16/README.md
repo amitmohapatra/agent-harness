@@ -33,7 +33,13 @@ Restore with: git fetch handoff/2026-12-16/bundles/<name>.bundle <name>:<name>
   and outputs note from the tools a graph binds; "history above" reworded; a graph run that takes no
   answer is told not to call ask_user and the refusal no longer says "nobody is here". Untouched: picker
   tools wording, closing answer at the step limit, freshness marks on graph.
-- fix-conflicts-guard — nothing committed; any working changes are in fix-conflicts-guard.wip.patch.
+- fix-conflicts-guard (head ebeaa513) — PARTIAL, do not merge without running the suites: fixed C27
+  (telemetry.SHELLS lists exec_command, PowerShell, REPL so save_as is not offered beside a framework
+  shell; one expectation changed in test_query_export.py) and C47 (click-turn text no longer says "on
+  view"); new tests/integration/test_request_texts.py runs six guards on 10 arms x 4 scenarios with
+  strict xfails tagged by conflict id. The guard file was NOT rerun after its last edit; tests/unit,
+  tests/contract, goldens, ruff, typecheck, budgets NOT run. Triage of all open conflicts:
+  verdicts/conflicts-triage.md.
 
 ## What the paid experiments showed (real Haiku)
 - E1, Claude, 20 reworded skill cases x3 per variant, "right skill opened before the first data tool and
