@@ -190,7 +190,8 @@ async def test_with_a_sandbox_a_querys_rows_are_a_file_there_where_code_starts(
     found = "sku,units\ns1000,6\ns10002,6\ns10009,6"
     path = re.search(rf"{results.PREFIX}/\w+", answered)
     assert answered.startswith(found) and path is not None, answered
-    assert results.CODE.format(path=path.group(), tool="execute") in answered
+    # this answer's 3 rows, not the table it read (a model drew the 3 rows as the table)
+    assert query.ANSWER_CODE.format(rows=3, path=path.group(), tool="execute") in answered
     assert read.startswith(found), read  # the file the note names, read in the sandbox
     said = model.described[-1]
     # the shell names no tool the run may not be offered yet: the kept result's note does

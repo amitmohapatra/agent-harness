@@ -201,8 +201,8 @@ def test_no_memory_a_ref_is_said_with_the_runs_own_tables(run: Run) -> None:
     assert results.keep(TODAY) is not None
     said = ask(sql="SELECT 1", results=["t1"])
     assert said == (
-        "Error: t1 is no past result. This run's own results are tables already: result_1; "
-        "name them in the SQL. Nothing was run."
+        "Error: t1 is no past result (results takes the ids and addresses of past results, not a table's name). This run's own results are tables already: result_1; "
+        "name them in the SQL, with no results entry. Nothing was run."
     ), said
 
 
@@ -225,6 +225,9 @@ def test_a_path_this_run_keeps_given_as_a_result_is_that_table(
     said = ask(sql=sql, results=[ref, path])
     assert said.endswith("gap\n97"), said
     assert f"t2 is this run's result {path}" in said
+    # t2 is this query's name alone: a data reference takes the ref, never t2
+    ref_of = path.rsplit("/", 1)[-1]
+    assert f"(t2 names it in this query alone: a data reference takes its ref {ref_of}" in said
 
 
 def test_a_table_this_run_keeps_given_by_its_name_as_a_result_is_that_table(
@@ -250,8 +253,8 @@ def test_a_table_this_run_keeps_given_by_its_name_as_a_result_is_that_table(
     # a name memory does not know either: the run's own tables said, not "call the tool again"
     said = ask(file_path=first, sql=sql, results=["sku_catalog_2"])
     assert said == (
-        "Error: sku_catalog_2 is no past result. This run's own results are tables already: "
-        "sales_summary, sales_summary_2; name them in the SQL. Nothing was run."
+        "Error: sku_catalog_2 is no past result (results takes the ids and addresses of past results, not a table's name). This run's own results are tables already: "
+        "sales_summary, sales_summary_2; name them in the SQL, with no results entry. Nothing was run."
     )
 
 
@@ -305,6 +308,6 @@ def test_a_kept_result_named_by_the_path_the_model_was_told_is_that_table(
         assert f"t1 is this run's result {second}" in said, said
     said = ask(sql="SELECT 1", results=[f"{folder}/nothing"])
     assert said == (
-        f"Error: {folder}/nothing is no past result. This run's own results are tables already: "
-        "result_1, result_2; name them in the SQL. Nothing was run."
+        f"Error: {folder}/nothing is no past result (results takes the ids and addresses of past results, not a table's name). This run's own results are tables already: "
+        "result_1, result_2; name them in the SQL, with no results entry. Nothing was run."
     ), said

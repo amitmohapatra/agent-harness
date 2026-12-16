@@ -109,9 +109,10 @@ QUERY_RESULT_SCHEMA: Final[dict[str, Any]] = {
             "type": "array",
             "items": {"type": "string"},
             "description": "Past tool results to load, by an id or address shown to you, never "
-            "made up (result msg_<id>, /runs/<run>/results/<n>, /files/...). The n-th is table "
-            f"t<n>, with or without file_path; {TABLE} is file_path's table, else t1. This "
-            "run's own results are tables already.",
+            "made up (result msg_<id>, /runs/<run>/results/<n>, /files/...), never a table's "
+            "name. The n-th is table t<n>, with or without file_path, in this query alone; "
+            f"{TABLE} is file_path's table, else t1. This run's own results are tables already: "
+            "name them in the SQL, not here.",
         },
         "keep": {
             "type": "boolean",
@@ -809,8 +810,10 @@ async def _remembered(memory: Any, ref: str, own: Mapping[str, str]) -> tuple[st
     from trellis.memory import AuthorizationError, NotFoundError  # noqa: PLC0415
 
     ours = (
-        f"Error: {ref} is no past result. This run's own results are tables "
-        f"already: {', '.join(own.values())}; name them in the SQL. Nothing was run."
+        f"Error: {ref} is no past result (results takes the ids and addresses of past results, "
+        f"not a table's name). This run's own results are tables already: "
+        f"{', '.join(own.values())}; name them in the SQL, with no results entry. Nothing was "
+        "run."
     )
     if memory is None:  # what it can name instead: the run's own tables, if it keeps any
         return (
@@ -896,7 +899,8 @@ async def query(args: dict[str, Any], text: str | None = None) -> str:
     if answer.startswith("Error"):
         return answer
     if rows is not None and code is not None and (kept := results.keep(rows, tool=QUERY_RESULT)):
-        answer += f"\n\n{results.CODE.format(path=kept, tool=code)}"
+        counted = sum(1 for _ in csv.reader(io.StringIO(rows))) - 1  # its header
+        answer += f"\n\n{ANSWER_CODE.format(rows=counted, path=kept, tool=code)}"
     if args.get("keep"):
         answer += await _kept_rows(runtime, answer, path, sql, given, past=past[0])
     if path is not None and _markup(runtime, path, given):
@@ -947,6 +951,13 @@ async def _in_sandbox(runtime: Any, file_path: Any, path: str | None) -> str | N
         )
 
 
+#: What a query's answer adds in a run with a sandbox (:func:`query_result`): the file its rows
+#: are in there — this answer's rows, not the table it read (a 3-row answer drawn as the table).
+ANSWER_CODE: Final = (
+    "This answer's {rows} rows (not the table it read) are also the file {path} in your sandbox, "
+    "for what a query cannot make: a chart, a formatted workbook, a script of your own. Read that "
+    "file in code with {tool}; never type its values into a command."
+)
 #: What a query that keeps its rows (``keep``) adds to its answer: where they are kept.
 KEPT_ROWS: Final = (
     "Every row is kept as {path} (ref {ref}): name it by that ref in a data reference, or query "
@@ -1088,11 +1099,16 @@ def _result_said(runtime: Any, table: str, path: str) -> str:
     from trellis.harness.tools import stored  # noqa: PLC0415
 
     found = _earlier(runtime, path)
+    ref = path.rsplit("/", 1)[-1]
+    alone = (
+        f" ({table} names it in this query alone: a data reference takes its ref {ref} and one "
+        f"of its own tables as its note names them, never {table})"
+    )
     if found is None:
-        return f"{table} is this run's result {path}"
+        return f"{table} is this run's result {path}{alone}"
     run = f" (run {found['run_id']})" if found["run_id"] else ""
     fetched = stored.when(found["fetched_at"])
-    return f"{table} is an earlier turn's result {path}{run}, fetched {fetched}"
+    return f"{table} is an earlier turn's result {path}{run}, fetched {fetched}{alone}"
 
 
 def _source_said(source: Mapping[str, Any]) -> str:
