@@ -40,6 +40,7 @@ from trellis.harness.schedules import (
     BOTH,
     CONFIRM,
     FAILURES,
+    MADE_IN,
     MAX_FAILURES,
     NEITHER,
     NO_REPORT,
@@ -946,6 +947,49 @@ async def test_a_schedule_the_model_judges_alike_is_asked_about_update_first(
         await seeded(h, "again", WATCH)
         result = await again.run("schedule it", user="ada")
         assert "Already set, nothing changed" in str(result.answer)
+
+
+async def _alike(value: Any, asked: dict[str, Any], seeded_about: dict[str, Any]) -> Any:
+    """The schedule a confirmed ``asked`` (judged alike to one seeded as ``seeded_about``)
+    leaves: the alike one updated (``UPDATE``), or the one made beside it (``BOTH``)."""
+    async with Harness(config=Settings()) as h:
+        [had] = await seeded(h, "desk", seeded_about)
+        agent = await planned(h, ("schedule_task", {**asked, "alike": had}))
+        await picked_value(agent, await asked_of(agent), {"alike": value})
+        found = list(local(h)._schedules.values())
+    return next(s for s in found if s.schedule_id == had) if value == UPDATE else found[-1]
+
+
+asked_of = asked  # the helper above, by a name the parameter below does not hide
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        {"report": "every_time"},
+        {"end_at": "2099-12-31"},
+        {"report": "every_time", "end_at": "2099-12-31"},
+    ],
+    ids=["report", "an-end", "both"],
+)
+async def test_an_alike_schedule_updated_is_the_schedule_asked_for_every_field(
+    more: dict[str, Any],
+) -> None:
+    """An alike schedule the user confirms updating becomes the very schedule the model asked
+    for — each field as a schedule made of the same request has it (made beside it, ``BOTH``):
+    its report mode and its end too, never dropped (r10: report every_time lost, the user told
+    until_clears)."""
+    asked = {**WATCH, "condition": "SKU-1 is 3 or less", **more}
+    updated = await _alike(UPDATE, asked, WATCH)
+    made = await _alike(BOTH, asked, WATCH)
+    mine = ("name", "cadence", "timezone", "input", "end_at", "timeout_seconds", "agent_version")
+    assert {k: getattr(updated, k) for k in mine} == {k: getattr(made, k) for k in mine}
+    # when it was made or changed, and its failures cleared (none on a new one)
+    moment = {TOUCHED, MADE_IN, FAILURES}
+    assert {k: v for k, v in updated.metadata.items() if k not in moment} == {
+        k: v for k, v in made.metadata.items() if k not in moment
+    }
+    assert updated.metadata.get(REPORT, "until_clears") == more.get("report", "until_clears")
 
 
 async def test_a_task_the_model_judges_alike_at_another_time_is_asked_about() -> None:

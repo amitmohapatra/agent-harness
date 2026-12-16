@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: an alike schedule updated is the schedule asked for, every field of it
+
+Confirming an update of a schedule the model judged alike changed its time, zone, task and
+condition only: the report mode, the end and the run time limit asked for were dropped (a
+report "every_time" stored as "until_clears", and the user told so). The update now carries
+every field of the schedule asked for, from the same fields a new one is made of; a schedule
+made in chat records its report mode even as the default.
+
 ### Fixed: the model is never told of `query_result` before its request offers it
 
 A run whose results the harness keeps was told, after its instructions on every call, that

@@ -973,24 +973,32 @@ async def _schedule_task(args: dict[str, Any]) -> Any:
         return said
     metadata = _made_metadata(runtime, held, about, zone, args.get("report"))
     when, answer = await _settled(runtime, args, mine, about, (when, place), metadata=metadata)
-    if answer is not None:
+    if isinstance(answer, str):
         return answer
     agent = runtime.agent
+    # the schedule asked for, every field of it: made, or the alike one updated to it
+    asked = {
+        "agent_id": agent.id,
+        "name": task[:200],
+        "cadence": when,
+        "timezone": place,
+        "input": _input(task, condition),
+        "timeout_seconds": min(t for t in (agent.timeout, held.run_timeout) if t is not None),
+        "agent_version": agent.version,
+        "metadata": metadata,
+        "end_at": ends if isinstance(ends, datetime) else None,
+    }
+    if answer is not None:  # the alike one, which the user confirmed updating
+        return await _changed(runtime, answer, asked)
+    return await _made(runtime, asked, held, counted)
+
+
+async def _made(runtime: Runtime, asked: dict[str, Any], held: ScheduleLimits, counted: str) -> str:
+    """The schedule ``asked`` (every field of it, :func:`_schedule_task`) made, as the user
+    is told it — or why it was refused."""
     try:
-        spec = ScheduleSpec(
-            tenant_id=runtime.tenant,
-            agent_id=agent.id,
-            name=task[:200],
-            cadence=when,
-            timezone=place,
-            on_behalf_of=runtime.user,
-            input=_input(task, condition),
-            timeout_seconds=min(t for t in (agent.timeout, held.run_timeout) if t is not None),
-            agent_version=agent.version,
-            metadata=metadata,
-            end_at=ends if isinstance(ends, datetime) else None,
-        )
-        made = await agent.harness.runs.schedules.create(spec)
+        spec = ScheduleSpec(tenant_id=runtime.tenant, on_behalf_of=runtime.user, **asked)
+        made = await runtime.agent.harness.runs.schedules.create(spec)
     except (ValueError, ValidationError, ConflictError) as exc:
         return _refusal(exc, "That schedule was refused")
     return f"Scheduled {made.schedule_id}: {_described(made)}{counted}{_again_said(made, held)}"
@@ -1007,8 +1015,9 @@ async def _settled(
 ) -> tuple[str, Any]:
     """The schedule's ``when`` once every open detail is settled, in its one question when
     anything is (:func:`_confirmed`): what the model assumed (``inferred``), the schedule it
-    judged alike, the writes its runs make. ``metadata`` takes what the user allowed. With an
-    answer beside it, that is the tool's: nothing made, or the alike schedule updated."""
+    judged alike, the writes its runs make. ``metadata`` takes what the user allowed. Beside
+    it, the tool's answer (nothing made), or the alike schedule the user chose to update to
+    the one asked for — every field of it (``schedule_task``), as one made of it."""
     when, zone = at
     assumed = _assumed(runtime, args, when)
     open_ = {
@@ -1031,10 +1040,7 @@ async def _settled(
         metadata[ALLOWED_SHAPES] = open_["writes"]
     if open_["twin"] is None or confirmed.alike != UPDATE:
         return when, None
-    update = {"cadence": when, "timezone": zone, **_about(about)}
-    kept = {k: metadata[k] for k in (ALLOWED, ALLOWED_SHAPES, UNAPPROVED) if k in metadata}
-    update["metadata"] = {**update["metadata"], **kept}
-    return when, await _changed(runtime, open_["twin"], update)
+    return when, open_["twin"]
 
 
 def _again_said(made: Schedule, held: ScheduleLimits) -> str:
@@ -1093,7 +1099,7 @@ def _made_metadata(
     runtime: Runtime, held: ScheduleLimits, about: dict[str, Any], zone: str, report: Any
 ) -> dict[str, Any]:
     """What a schedule made in chat keeps: its runs' budget, its task, when the user made it,
-    its zone, how its condition reports (when not the default), and the chat it was set in."""
+    its zone, how its condition reports, and the chat it was set in."""
     agent = runtime.agent
     budget = _run_budget(agent.budget, int(held.run_max_tool_calls or 0))
     metadata = {
@@ -1104,8 +1110,10 @@ def _made_metadata(
         ZONE: zone,
         UNAPPROVED: UNATTENDED[0],  # never waiting for nobody, unless the user says so
     }
-    if (report := str(report or REPORTS[0])) in REPORTS[1:]:
-        metadata[REPORT] = report
+    # how it reports, said even as the default, and not reported yet: an alike schedule
+    # updated to it takes both (merged into its own)
+    metadata[REPORT] = report if report in REPORTS else REPORTS[0]
+    metadata[REPORTED] = False
     if runtime.conversation != runtime.run_id:  # the chat it was set in
         metadata[THREAD] = runtime.identity.thread
     return metadata
