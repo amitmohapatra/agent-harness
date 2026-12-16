@@ -53,8 +53,9 @@ async def _said(h: Harness, agent: Any, seen: list[Any], text: str, thread: str)
 
 def unreadable(framework: str) -> str:
     """What a run with memory off is told of the user's other chats: read only through
-    ``list_runs`` where it is offered — not to a graph built with its tools bound (``graph``)."""
-    return chats.UNREADABLE if framework == "graph" else chats.UNREADABLE_LISTED
+    ``list_runs``, which every arm here has — a graph built by hand (``graph``) binds it with
+    the harness's tools."""
+    return chats.UNREADABLE_LISTED
 
 
 @pytest.mark.host_execution

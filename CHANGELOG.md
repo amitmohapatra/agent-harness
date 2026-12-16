@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a graph built by hand that binds `list_runs` is told to read other chats with it
+
+A graph built by hand that binds the harness's tools (`list_runs` among them) was told the
+user's other conversations "cannot be read here", as only the tools the run offered by name
+were looked at; a model then answered it could not see a chat it could have read. What the run
+is told of reading other chats now follows the same test as how it reads this chat's older
+turns: `list_runs` among the run's tools, or bound in the graph.
+
 ### Fixed: an alike schedule updated is the schedule asked for, every field of it
 
 Confirming an update of a schedule the model judged alike changed its time, zone, task and

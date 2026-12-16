@@ -46,8 +46,9 @@ def stock(sku: str) -> str:
 
 def unreadable(framework: str) -> str:
     """What a run with memory off is told of the user's other chats: read only through
-    ``list_runs`` where it is offered — not to a graph built with its tools bound (``graph``)."""
-    return chats.UNREADABLE if framework == "graph" else chats.UNREADABLE_LISTED
+    ``list_runs``, which every arm here has — a graph built by hand (``graph``) binds it with
+    the harness's tools."""
+    return chats.UNREADABLE_LISTED
 
 
 async def _context_reader(h: Harness, tools: list[Any], tmp: Path, plan: Any, **_: Any) -> Any:
@@ -97,12 +98,14 @@ class Chats:
         self.made.append(made)
         return made
 
-    async def agent(self, h: Harness, framework: str, plan: list[Any]) -> Any:
+    async def agent(self, h: Harness, framework: str, plan: list[Any], **bound: Any) -> Any:
         if framework == "function":
             target, tools = await _context_reader(h, [stock], self.tmp, plan)
             self.seen.append(_Read(target))
         else:
-            target, tools = await BUILDERS[framework](h, [stock], self.tmp, plan, seen=self.seen)
+            target, tools = await BUILDERS[framework](
+                h, [stock], self.tmp, plan, seen=self.seen, **bound
+            )
         without = set() if self.setup == "memory" else {"memory"}
         return arm(h.wrap(target, id=f"chats-{framework}", without=without), tools)
 
@@ -174,6 +177,23 @@ async def test_a_new_conversations_first_message_is_told_it_is_first_and_the_las
     forget(world.seen)
     await _asked(agent, "and before that?", user="ada", thread="b")
     assert chats.FIRST not in told(world.seen).rpartition("what was my previous question?")[2]
+
+
+@pytest.mark.parametrize("binds", [False, True])
+async def test_a_graph_built_by_hand_is_told_list_runs_reads_other_chats_where_it_binds_it(
+    setting: Any, binds: bool
+) -> None:
+    """H2: a graph built by hand binds its tools as it is built: one that binds ``list_runs``
+    (the harness's tools, as ``h.harness_tools()`` has them) is told the user's other
+    conversations are read through it — as it is told how to read this chat's turns past the
+    list —; one that does not bind it is told they cannot be read here."""
+    world = setting("off")
+    h = world.harness()
+    agent = await world.agent(h, "graph", [], **({} if binds else {"unbound": ["runs"]}))
+    await _asked(agent, "what was my previous question?", user="ada", thread="b")
+    sent = told(world.seen)
+    said = chats.UNREADABLE_LISTED if binds else chats.UNREADABLE
+    assert _said_in(said, sent), sent[-1500:]
 
 
 @pytest.mark.host_execution

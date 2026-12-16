@@ -268,8 +268,7 @@ async def facts(runtime: Runtime, early: asyncio.Task[Read] | None = None) -> Fa
             reread=_reread(runtime),
         )
     readable, previous = await early if early is not None else await _previous_read(runtime)
-    listed = RUNS_TOOL in runtime.toolbox
-    return Facts(first=True, readable=readable, previous=previous, listed=listed)
+    return Facts(first=True, readable=readable, previous=previous, listed=_lists(runtime))
 
 
 async def _read(
@@ -321,13 +320,20 @@ def stale(runtime: Runtime, found: Facts) -> list[str]:
     return snapshots.aged(found.results, functools.partial(snapshots.declared_max_age, runtime))
 
 
-def _reread(runtime: Runtime) -> str | None:
-    """How the run reads its chat's turns past the list (:attr:`Facts.reread`): offered
-    :data:`RUNS_TOOL` — a target whose tools are fixed when it is built (a graph built by hand)
-    only where it binds it (``Adapter.binds``: ``h.harness_tools()``)."""
+def _lists(runtime: Runtime) -> bool:
+    """Whether the run's model has :data:`RUNS_TOOL`: among the run's tools — a target whose
+    tools are fixed when it is built (a graph built by hand) only where it binds it
+    (``Adapter.binds``: ``h.harness_tools()``). What the run is told of reading the user's
+    other chats (:attr:`Facts.listed`) and this one's turns past the list (:func:`_reread`)."""
     adapter, target = runtime.agent.adapter, runtime.agent.target
     fixed = adapter.fixed_tools and adapter.binds(target, {RUNS_TOOL})
-    if RUNS_TOOL not in runtime.toolbox and not fixed:
+    return RUNS_TOOL in runtime.toolbox or fixed
+
+
+def _reread(runtime: Runtime) -> str | None:
+    """How the run reads its chat's turns past the list (:attr:`Facts.reread`): through
+    :data:`RUNS_TOOL`, where its model has it (:func:`_lists`)."""
+    if not _lists(runtime):
         return None
     return QUESTION_READ if past_runs.readable(runtime) else ""
 
