@@ -1100,7 +1100,6 @@ NOT COVERED (tools):
 | `agent:recorded_outcome` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
 | `agent:recorded_run` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
 | `agent:remembered` | memory | memory's: off here |
-| `agent:remote` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
 | `agent:replays_itself` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
 | `agent:resent_records` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
 | `agent:resume` | case | hitl-approve, hitl-reject, hitl-edit, hitl-ask |
@@ -1114,6 +1113,7 @@ NOT COVERED (tools):
 | `agent:still_unwritten` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
 | `agent:stop` | case | hitl-cancel (cancel while waiting); matrix F05 |
 | `agent:stream` | case | every case |
+| `agent:teams` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
 | `agent:tools_for` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
 | `agent:unreached` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
 | `agent:unused_context` | memory | memory's: off here |
