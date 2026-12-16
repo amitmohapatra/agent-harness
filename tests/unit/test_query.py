@@ -986,3 +986,13 @@ def test_a_query_naming_another_results_part_is_told_its_table(journal: Journal)
     nowhere = ask("a,b\n1,2", "SELECT * FROM nowhere")
     assert nowhere.startswith("Error: the query failed: there is no table nowhere. "), nowhere
     assert "Did you mean" not in said + nowhere, said
+
+
+async def test_every_row_of_no_row_is_its_columns_and_a_column_named_with_a_bar_is_said() -> None:
+    """A query with no row is kept as its columns alone, a markdown table (no CSV says one); a
+    column whose name holds the table's ``|`` is said, to be named in the SQL."""
+    from trellis.harness.tools import query as q
+
+    assert await q.every_row("a,b\n", None, "SELECT 1") == "| a | b |\n|---|---|"
+    said = await q.every_row('"a|b",c\n', None, "SELECT 1")
+    assert said == "Error: a column named with | (a|b, c): name it in the SQL"

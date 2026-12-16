@@ -10,7 +10,7 @@ import json
 import time
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -395,3 +395,16 @@ async def test_a_cut_result_is_served_by_its_call_after_the_run_paused_and_resum
     assert json.loads(whole.json()["text"]) == LEDGER
     for h in {first, second}:
         await h.aclose()
+
+
+async def test_a_cut_whole_not_stored_yet_is_served_as_the_run_holds_it() -> None:
+    """While the run works here, a cut result's whole kept for the results route is not stored
+    yet (``Journal.keep_cut``: as the run saves): the route serves it as the run holds it."""
+    journal = Journal()
+    journal.cut_refs["call_1"] = "abc"
+    journal.keep_cut(f"{results.PREFIX}/abc", "the whole")
+    journal.seen.shown["call_1"] = "the whole"
+    record = SimpleNamespace(tenant_id="t", run_id="r")
+    assert (
+        await shown._unstored(cast(Any, None), cast(Any, record), journal, "call_1") == "the whole"
+    )

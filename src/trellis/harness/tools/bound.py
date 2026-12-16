@@ -63,11 +63,10 @@ _FIELDS: Final[dict[str, tuple[Any, str]]] = {
 }
 
 
-def bindings(bind: Any) -> dict[str, views.Binding]:
-    """A view's bindings, each an object of :data:`BINDING_KEYS` only, each of the right
-    type: :class:`~trellis.harness.views.BadView` naming the first that is not."""
-    if not isinstance(bind, dict):
-        raise views.BadView("bind is an object of bindings")
+def bindings(bind: dict[str, Any]) -> dict[str, views.Binding]:
+    """A call's data references (:func:`references`), each an object of :data:`BINDING_KEYS`
+    only, each of the right type: :class:`~trellis.harness.views.BadView` naming the first that
+    is not."""
     for prop, binding in bind.items():
         _binding(prop, binding)
     return dict(bind)
@@ -90,28 +89,18 @@ def _binding(prop: str, binding: Any) -> None:
 
 def place(view: Any, pointer: str) -> tuple[Any, Any]:
     """The object or list a JSON Pointer's last step is in, in ``view``, and that step (a key
-    of the object, there or not yet; an index within the list):
-    :class:`~trellis.harness.views.BadView` when its parent is not there."""
+    of the object; an index within the list): a place :func:`references` found in ``view``."""
     steps = [s.replace("~1", "/").replace("~0", "~") for s in pointer[1:].split("/")]
     at: Any = view
     for step in steps[:-1]:
-        at = _step(at, step, pointer)
+        at = _step(at, step)
     last = steps[-1]
-    if isinstance(at, list):
-        _step(at, last, pointer)  # an index within it
-        return at, int(last)
-    if not isinstance(at, dict):
-        raise views.BadView(f"binding {pointer}: no such place in the view")
-    return at, last
+    return (at, int(last)) if isinstance(at, list) else (at, last)
 
 
-def _step(at: Any, step: str, pointer: str) -> Any:
-    """What one step of ``pointer`` leads to from ``at``."""
-    if isinstance(at, dict) and step in at:
-        return at[step]
-    if isinstance(at, list) and step.isdigit() and int(step) < len(at):
-        return at[int(step)]
-    raise views.BadView(f"binding {pointer}: no such place in the view")
+def _step(at: Any, step: str) -> Any:
+    """What one step of a JSON Pointer leads to from ``at`` (an object, or a list)."""
+    return at[int(step)] if isinstance(at, list) else at[step]
 
 
 async def source(runtime: Runtime, ref: str) -> Any:

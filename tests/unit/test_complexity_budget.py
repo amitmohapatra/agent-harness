@@ -37,9 +37,9 @@ MAX_OVER_15 = 62
 #: or end that never runs, a deleted pick, an unanswered run counted, picks matched in any
 #: case, an empty question, a last run's own error — each a bug a user would meet, 2026-11-20)
 #: must not drift upwards (4.1104 once show, view templates and tool views were removed,
-#: 2026-12-15; 4.1116 with the calls route's double-click check, the waiting turn's results
-#: and the earlier turns' results note, still below the 4.125 before the removal)
-MAX_MEAN_COMPLEXITY = 4.112
+#: 2026-12-15; 4.1097 with the calls route's double-click check, the waiting turn's results
+#: and the earlier turns' results note, once the checks no reference can fail were removed)
+MAX_MEAN_COMPLEXITY = 4.110
 
 _BRANCHING = (
     ast.If,

@@ -395,3 +395,45 @@ async def test_a_graph_built_by_hand_without_the_harness_tools_is_told_to_bind_t
     assert f"no stored result {REGIONS_KEY} in this run" in told[-1], told
     assert "bind `await h.harness_tools()`" in told[-1], told
     assert not [n for n, _ in RAN if n == "render_ui"]
+
+
+async def test_a_reference_in_a_list_is_filled_and_one_the_run_never_kept_is_refused(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """A data reference may stand as an element of a list (rows in its place there); one
+    naming no result of a run that keeps others is refused naming it, with no word on binding
+    the harness's tools."""
+    plan = [("list_regions", {}), ("render_ui", {"payload": {"region": [regions_ref(REGIONS_KEY)]}}),
+            ("render_ui", {"payload": {"region": regions_ref("nope")}})]  # fmt: skip
+    agent = await built(harness, "react", tmp_path, plan)
+    first = await Front(served(agent)).run("Pick a store")
+    (shown,) = [p for n, p in RAN if n == "render_ui"]
+    assert [r["region"] for r in shown["region"][0]] == REGIONS
+    told = [e["content"] for e in first if e["type"] == "TOOL_CALL_RESULT"]
+    assert "no stored result nope in this run." in told[-1] and "harness_tools" not in told[-1]
+
+
+async def test_a_pick_while_the_waiting_turn_cannot_be_read_is_refused_and_said(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: Any
+) -> None:
+    """The run store cannot say which turn waits: the pick's reference names no result it
+    reads, and the log says why (``pipeline._waited_on``)."""
+    from trellis.harness import conversation
+
+    plan = [("list_regions", {}), ("render_ui", rendered("react")),
+            ("ask_user", {"question": "Which one?"})]  # fmt: skip
+    agent = await built(harness, "react", tmp_path, plan)
+    front = Front(served(agent))
+    first = await front.run("Pick a store")
+    (bound,) = [e["value"] for e in first if e.get("name") == BOUND_ROWS]
+    (reference,) = bound["bind"].values()
+
+    async def down(runtime: Any) -> Any:
+        raise OSError("the run store is down")
+
+    monkeypatch.setattr(conversation, "waiting", down)
+    events = ok(await front.pick(first[-1]["runId"], ui_call(first), "review_regions",
+                                 {"regions": {ROWS_KEY: reference}}))  # fmt: skip
+    told = [e["content"] for e in events if e["type"] == "TOOL_CALL_RESULT"]
+    assert f"no stored result {reference['ref']} in this run" in told[-1]
+    assert "the results of the turn that waits were not read: OSError" in caplog.text

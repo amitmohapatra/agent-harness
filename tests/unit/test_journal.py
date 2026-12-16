@@ -1180,3 +1180,25 @@ def test_a_listed_tools_shape_is_hashed_once_however_many_of_its_calls_read_it(
     assert len(set(first)) == 1 and hashed.count("spec") == 1, hashed
     again = listed.model_copy(update={"description": "Pay an amount."})
     assert journal_module.spec_digest(again) == first[0] and hashed.count("spec") == 2
+
+
+async def test_a_cut_whole_the_store_does_not_take_stays_here_and_is_said(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``Journal.keep_cut``: a cut result's whole the store refuses is not stored for the
+    results route (``cut_stored``), kept in this process to try again at the next save, and
+    the log says so; one it takes is stored by reference."""
+    runs = LocalRuns(payload_root=tmp_path)
+    run_id = await _run(runs)
+    journal = Journal()
+    journal.keep_cut("/large_tool_results/abc", "x" * 10)
+
+    async def refused(*args: Any, **kwargs: Any) -> Any:
+        raise OSError("the store is down")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(journal_module, "stored_result", refused)
+        await journal.store_results(runs.artifacts, run_id, worker_id=None, tenant="acme")
+    assert journal.cut_stored == {} and "a cut result was not stored" in caplog.text
+    await journal.store_results(runs.artifacts, run_id, worker_id=None, tenant="acme")
+    assert list(journal.cut_stored) == ["/large_tool_results/abc"]
