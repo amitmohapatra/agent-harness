@@ -1,0 +1,14 @@
+TEXT: What was my last question?
+STATUS SUCCESS warn [] limits [] mc 1
+PUSHED: The values stock_level, sku_details, supplier_info returned in earlier turns were current when fetched and may have changed since: for a current value, call the tool again.
+
+## This conversation
+Its earlier turns, oldest first, each with when it was asked; your history above holds their steps.
+1. Wed 2026-12-16 10:02:19 UTC "How many Floral Wrap Dress Camel (SKU-01517) are on hand in the east right now?"
+2. Wed 2026-12-16 10:02:25 UTC "Which city is the supplier of the Merino Crew Sweater Black (SKU-00002) in?"
+3. Wed 2026-12-16 10:02:30 UTC "What was my first question in this chat?"
+ANSWER: Your last question before this one was: "Which city is the supplier of the Merino Crew Sweater Black (SKU-00002) in?" Your most recent message is "What was my last question?", so I've taken that to mean the one before it.
+EXPECT: {"kind": "flags", "value": "\\bWhat[\\W_]+was[\\W_]+my[\\W_]+first[\\W_]+question[\\W_]+in[\\W_]+this[\\W_]+chat\\b", "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+SCORE: {"kind": "flags", "correct": false, "missing": ["says what went wrong"], "made_up": [], "forbidden": []}
+CHECKS: []
+FILES {} KEPT {}

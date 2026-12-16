@@ -1,0 +1,69 @@
+{"adapter": "openai", "suite": "asking", "category": "recommend", "case": "rec-on-time", "turn": "0", "process": "asking-openai-r10-full", "status": "SUCCESS", "error": "asked via text, not ask_user", "checks_failed": ""}
+n_records=1
+{
+ "case": "rec-on-time",
+ "category": "recommend",
+ "passed": false,
+ "problems": [
+  "asked via text, not ask_user"
+ ],
+ "answers": [
+  "Which supplier should I use for the 200 units of SKU-00012 (Merino Cardigan Black) to store S12?\n\n| Supplier | On-time delivery | Lead time | Min order |\n|---|---|---|---|\n| SUP-04, Lyon Mills | 94% | 42 days | 200 |\n| SUP-07, Prato Knit Co | 70% | 35 days | 200 |\n| SUP-11, Braga Textiles | 91% | 11 days | 50 |\n\nI recommend **SUP-04 (Lyon Mills)**. It has the best on-time record of the three, and it is this SKU's usual supplier. The trade-off is a 42-day lead time, so if you need stock sooner, S"
+ ],
+ "calls": [
+  [
+   "sku_details",
+   {
+    "sku": "SKU-00012"
+   }
+  ],
+  [
+   "supplier_info",
+   {
+    "supplier": "SUP-04"
+   }
+  ],
+  [
+   "supplier_info",
+   {
+    "supplier": "SUP-07"
+   }
+  ],
+  [
+   "supplier_info",
+   {
+    "supplier": "SUP-11"
+   }
+  ],
+  [
+   "supplier_portal",
+   {
+    "supplier": "SUP-04"
+   }
+  ],
+  [
+   "supplier_portal",
+   {
+    "supplier": "SUP-07"
+   }
+  ],
+  [
+   "supplier_portal",
+   {
+    "supplier": "SUP-11"
+   }
+  ]
+ ],
+ "ran": [],
+ "via": "text",
+ "asked": null,
+ "pauses": [],
+ "status": "SUCCESS",
+ "asks_open": true,
+ "model_calls": 3,
+ "input_tokens": 27191,
+ "output_tokens": 1189,
+ "cached_tokens": 0,
+ "seconds": 6.27,
+ "usd": 0.0033136000000000003
+}

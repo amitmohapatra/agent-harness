@@ -1,0 +1,5 @@
+I'm not sure what you mean by "can't." I don't see a request I've declined, and the chart was made. Which of these do you mean?
+
+- **Something else you asked for**, such as a different chart, a breakdown by store or month, or a scheduled report. Tell me what it was and I'll say what I can do.
+- **The chart itself**, for example if the file won't open or you want it in a different format. I can regenerate it as a PNG, SVG, or CSV of the figures.
+- **Refreshing the numbers.** The Q3 figures came from a single lookup. If you want them re-checked against the latest data, I can fetch them again.

@@ -1,0 +1,28 @@
+TEXT: What if the five new SKUs sell at a 10% lower price (£36 instead of £40)?
+STATUS SUCCESS warn [] limits [] mc 2
+PUSHED: ## This conversation
+Its earlier turns, oldest first: when each was asked, and the steps you took, each a call with the arguments you gave it, how it ended and the start of what it returned; a result cut short says so.
+A turn your history above holds says only the steps a person decided.
+1. Wed 2026-12-16 03:21:11 UTC "Compare 3 assortment scenarios for next quarter, on Q3 2026 data — keep the range; cut the bottom 10% of SKUs by Q3 revenue; add 5 new SKUs (each 300 units a quarter at £40, costing £18, stocked with 400 units, 30-day lead time) — on gross margin (Q3 revenue less units x unit cost), sell-through (u…"
+2. Wed 2026-12-16 03:21:12 UTC "Also consider a 5% price cut on the cut range: units rise by 1.8 x 5% (9%), stock stays as it is.": steps not recorded here
+3. Wed 2026-12-16 03:21:41 UTC "So, what do you recommend?"
+4. Wed 2026-12-16 03:21:58 UTC "Why that one?"
+5. Wed 2026-12-16 03:22:01 UTC "How confident are you?"
+6. Wed 2026-12-16 03:22:07 UTC "What would change your recommendation?"
+7. Wed 2026-12-16 03:22:14 UTC "What are the risks or trade-offs?"
+CALL sandbox_exec {"command": "python3 -c \"\nB_gm=3710138.86; B_cash=4080376.41\nnew_cash=5*400*18\ngm_new=5*300*(36-18)\nD_gm=B_gm+gm_new; D_cash=B_cash+new_cash\nprint('add5 GM', gm_new, 'D_gm', round(D_gm,2), 'D_cash', round(D_cash,2))\nprint('ratio D', round(D_gm/D_cash,5), 'ratio B', round(B_gm/B_cash,5))\nprint('breakeven units per SKU per qtr', round(B_gm/B_cash*new_cash/18/5,1))\nprint('breakeven at 40', round(B_gm/B_cash*new_cash/22/5,1))\n\""} ok
+ANSWER: At £36 the five new SKUs earn £27,000 of gross margin instead of £33,000, so the add-5 step no longer beats cutting alone.
+
+- **Cut plus add 5 (D) at £36:** gross margin £3,737,139 and cash tied up £4,116,376, giving £0.9079 per £1.
+- **Cut alone (B):** £0.9093 per £1, so B is now the better choice.
+- **Break-even:** D only beats B if each new SKU sells about 364 units a quarter at £36. At £40 the break-even was about 298.
+
+The cash figure is unchanged, since the stock is still 400 units each at £18. The cut's effect on the existing range is also unchanged.
+
+Correction: in an earlier reply I gave B's ratio as 0.90928. The more precise figure is 0.90926. The difference doesn't change any conclusion.
+
+I have not applied any scenario.
+EXPECT: {"kind": "record", "value": {"add_per_cash": {"value": 0.865, "tol": 0.0006}, "add_margin": {"value": 3748041.72, "tol": 18740.2086}, "recommend": {"value": ["cut", "bottom 10%"]}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+SCORE: {"kind": "record", "correct": false, "missing": ["add_per_cash"], "made_up": [], "forbidden": []}
+CHECKS: [{"check": "exact 3748041.72", "ok": false, "why": "the what-if is recomputed exactly by a query, not guessed", "found": []}]
+FILES {} KEPT {}

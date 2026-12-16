@@ -1,0 +1,20 @@
+{"adapter": "openai", "suite": "complex", "category": "whatif", "case": "whatif-02", "turn": "0", "process": "complex-openai-r10-cxA", "status": "SUCCESS", "error": "", "checks_failed": ""}
+n_records=1
+>>> TURN 0 thread=a status=SUCCESS err=None
+ USER: For the Cotton Crew Sweater Forest (all regions): reorder qty = average daily units sold over 2026-09-03..2026-09-30 (28 days) x (supplier lead time + 7 review days) - units on hand, rounded up, never below 0. What is the reorder qty now, and what would it be if its supplier's lead time grew by 7 days?
+ CALLS: [["find_sku", {"query": "Cotton Crew Sweater Forest"}, "ok"], ["sales_summary", {"group_by": "sku", "metric": "units", "sku": "SKU-00108", "start": "2026-09-03", "end": "2026-09-30"}, "ok"], ["sku_details", {"sku": "SKU-00108"}, "ok"], ["stock_level", {"sku": "SKU-00108"}, "ok"], ["supplier_portal", {"supplier": "SUP-17"}, "ok"], ["supplier_info", {"supplier": "SUP-17"}, "ok"]]
+ ANSWER: **Reorder quantity now: 158 units**
+
+**If the supplier lead time grew by 7 days: 267 units**
+
+How I got there:
+- **Average daily units sold, 3–30 Sep 2026:** 218 units ÷ 28 days = 7.786/day
+- **Supplier lead time:** 38 days (Porto Knit Co, SUP-17; the supplier portal also quotes 38)
+- **Units on hand, all regions:** 193
+- **Current:** 7.786 × (38 + 7) − 193 = 350.36 − 193 = 157.36, rounded up to **158**
+- **Lead time +7 days (45 days):** 7.786 × (45 + 7) − 193 = 459.36 − 193 = 266.36, rounded up to **267**
+
+The stock count is timestamped 2026-10-30, which is after today's date (16 Dec 2026), so the on-hand figure may not be current. Recheck it before ordering, because the result moves by about 1.6 units for each unit of stock difference.
+ EXPECT: {"kind": "record", "value": {"now": {"value": 158, "tol": 0}, "plus_7_days": {"value": 212, "tol": 0}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": false, "missing": ["plus_7_days"], "made_up": [], "forbidden": []}
+ CHECKS: []

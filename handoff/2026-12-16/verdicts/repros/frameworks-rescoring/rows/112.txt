@@ -1,0 +1,64 @@
+{"adapter": "langgraph", "suite": "schedules", "category": "hard", "case": "typo-weekly", "turn": "0.0", "process": "schedules-langgraph-r10-full", "status": "", "error": "0 schedules made, not 1", "checks_failed": ""}
+n_records=1
+{
+ "case": "typo-weekly",
+ "category": "hard",
+ "passed": false,
+ "problems": [
+  "0 schedules made, not 1"
+ ],
+ "answers": [
+  "Which should I set up?"
+ ],
+ "calls": [
+  [
+   [
+    "list_schedules",
+    {}
+   ]
+  ]
+ ],
+ "fired": [],
+ "fired_calls": [],
+ "confirmed": false,
+ "made": [],
+ "chat": {
+  "now": "2026-12-16T03:53:34.368201+00:00",
+  "zone": "Asia/Kolkata",
+  "answers": [
+   "Which should I set up?"
+  ],
+  "asked": [
+   [
+    "Weekly sales summary: revenue and units for the previous week (Mon to Sun), by region, with change versus the week before., every Monday at 09:00 (Asia/Kolkata), next Mon 21 Dec, 09:00",
+    "Weekly sales summary: revenue and units by category, month to date, with the top 10 SKUs by revenue., every Monday at 09:00 (Asia/Kolkata), next Mon 21 Dec, 09:00",
+    "Weekly sales summary: revenue and units for the previous week, by store, ranked largest first., every Monday at 09:00 (Asia/Kolkata), next Mon 21 Dec, 09:00",
+    "None of these"
+   ]
+  ],
+  "calls": [
+   [
+    [
+     "list_schedules",
+     {},
+     "You have no schedules."
+    ]
+   ]
+  ],
+  "seeded": [],
+  "after": [],
+  "fired": [],
+  "fired_calls": [],
+  "confirmed": false,
+  "min_interval": 3600.0,
+  "max_per_user": 5,
+  "cancels": []
+ },
+ "model_calls": 2,
+ "input_tokens": 14788,
+ "output_tokens": 868,
+ "cached_tokens": 13930,
+ "seconds": 5.21,
+ "usd": 0.0006804,
+ "repeat": 0
+}

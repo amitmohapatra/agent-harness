@@ -1,0 +1,15 @@
+I can't finish this yet because I don't have your review period. Your request refers to "my review period," but I can't find one in the catalogue, supplier records, stock data, or your schedules. What is it, in days?
+
+Here is what I have so far for Wool-Blend Vest Charcoal (SKU-00189), north region:
+
+- **Average daily units, 2026-09-03 to 2026-09-30:** 39 units sold over 28 days = 1.3929/day
+- **Supplier lead time:** 38 days (Porto Knit Co, SUP-17). The supplier master and the supplier portal agree.
+- **Units on hand, north:** 15
+
+With review period R, the formula gives:
+
+Reorder qty = ceiling(1.3929 × (38 + R) − 15), floored at 0
+
+ Once you confirm R, I'll calculate the final figure.
+
+One thing to check: the north stock count is timestamped 2026-10-30, about six weeks before today (2026-12-16). If that count is out of date, the on-hand figure may be wrong. I can re-read it or run a warehouse scan for the north region if you want a current count.

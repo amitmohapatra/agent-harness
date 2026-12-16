@@ -1,0 +1,61 @@
+{"adapter": "graph", "suite": "asking", "category": "frontend", "case": "front-store", "turn": "0", "process": "asking-graph-r10-full", "status": "PAUSED", "error": "asked via ask_user, not pick_store", "checks_failed": ""}
+n_records=1
+{
+ "case": "front-store",
+ "category": "frontend",
+ "passed": false,
+ "problems": [
+  "asked via ask_user, not pick_store"
+ ],
+ "answers": [
+  "Which store should the 200 units of SKU-00012 from SUP-04 be ordered for? There are 40 stores; give the store ID (e.g. S01 Leeds) or city name."
+ ],
+ "calls": [
+  [
+   "store_list",
+   {}
+  ]
+ ],
+ "ran": [],
+ "via": "ask_user",
+ "asked": {
+  "question": "Which store should the 200 units of SKU-00012 from SUP-04 be ordered for? There are 40 stores; give the store ID (e.g. S01 Leeds) or city name.",
+  "options": [],
+  "multiple": false,
+  "component": "ask_user",
+  "props": {
+   "kind": "text",
+   "options": []
+  },
+  "payload": {
+   "source": {
+    "agent": "ask-front-store",
+    "tool": "ask_user"
+   }
+  }
+ },
+ "pauses": [
+  {
+   "reason": "QUESTION",
+   "tool": null,
+   "ui": "form",
+   "component": "ask_user",
+   "kind": "text",
+   "options": [],
+   "multiple": false,
+   "expects": {
+    "type": "string"
+   },
+   "ui_schema": null,
+   "question": "Which store should the 200 units of SKU-00012 from SUP-04 be ordered for? There are 40 stores; give the store ID (e.g. S01 Leeds) or city name."
+  }
+ ],
+ "status": "PAUSED",
+ "asks_open": true,
+ "model_calls": 2,
+ "input_tokens": 17776,
+ "output_tokens": 300,
+ "cached_tokens": 0,
+ "seconds": 2.48,
+ "usd": 0.0019276000000000002
+}

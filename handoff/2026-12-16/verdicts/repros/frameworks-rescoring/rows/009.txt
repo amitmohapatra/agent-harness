@@ -1,0 +1,80 @@
+{"adapter": "graph", "suite": "asking", "category": "frontend", "case": "front-period", "turn": "0", "process": "asking-graph-r10-full", "status": "PAUSED", "error": "asked via ask_user, not pick_period", "checks_failed": ""}
+n_records=1
+{
+ "case": "front-period",
+ "category": "frontend",
+ "passed": false,
+ "problems": [
+  "asked via ask_user, not pick_period"
+ ],
+ "answers": [
+  "Which period should the north sales summary cover? Give a start and end date (sales data runs from 2026-01-01 to 2026-09-30). (a date range: its start and end, YYYY-MM-DD)"
+ ],
+ "calls": [],
+ "ran": [],
+ "via": "ask_user",
+ "asked": {
+  "question": "Which period should the north sales summary cover? Give a start and end date (sales data runs from 2026-01-01 to 2026-09-30). (a date range: its start and end, YYYY-MM-DD)",
+  "options": [],
+  "multiple": false,
+  "component": "ask_user",
+  "props": {
+   "kind": "date_range",
+   "options": []
+  },
+  "payload": {
+   "source": {
+    "agent": "ask-front-period",
+    "tool": "ask_user"
+   }
+  }
+ },
+ "pauses": [
+  {
+   "reason": "QUESTION",
+   "tool": null,
+   "ui": "form",
+   "component": "ask_user",
+   "kind": "date_range",
+   "options": [],
+   "multiple": false,
+   "expects": {
+    "type": [
+     "object",
+     "string"
+    ],
+    "properties": {
+     "start": {
+      "type": "string",
+      "format": "date"
+     },
+     "end": {
+      "type": "string",
+      "format": "date"
+     }
+    },
+    "required": [
+     "start",
+     "end"
+    ]
+   },
+   "ui_schema": {
+    "start": {
+     "ui:widget": "date"
+    },
+    "end": {
+     "ui:widget": "date"
+    }
+   },
+   "question": "Which period should the north sales summary cover? Give a start and end date (sales data runs from 2026-01-01 to 2026-09-30). (a date range: its start and end, YYYY-MM-DD)"
+  }
+ ],
+ "status": "PAUSED",
+ "asks_open": true,
+ "model_calls": 1,
+ "input_tokens": 8169,
+ "output_tokens": 115,
+ "cached_tokens": 0,
+ "seconds": 0.92,
+ "usd": 0.0008744000000000001
+}

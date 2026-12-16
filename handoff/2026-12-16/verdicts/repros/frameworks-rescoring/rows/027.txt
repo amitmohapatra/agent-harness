@@ -1,0 +1,13 @@
+{"adapter": "graph", "suite": "complex", "category": "ambiguity", "case": "ambiguity-03", "turn": "0", "process": "complex-graph-r10-cxA", "status": "SUCCESS", "error": "", "checks_failed": ""}
+n_records=1
+>>> TURN 0 thread=a status=SUCCESS err=None
+ USER: How did the parka do in Q3?
+ CALLS: [["find_sku", {"query": "parka"}, "ok"], ["sku_catalog", {"category": "outerwear"}, "ok"], ["sales_summary", {"group_by": "sku", "category": "outerwear", "start": "2026-07-01", "end": "2026-09-30", "metric": "units"}, "ok"], ["sales_summary", {"group_by": "sku", "category": "outerwear", "start": "2026-07-01", "end": "2026-09-30", "metric": "revenue"}, "ok"], ["query_result", {"file_path": "/large_tool_results/c9ce2e037f3324ca821e00a9", "sql": "SELECT COUNT(*) AS parka_skus_with_sales, ROUND(SUM(value),2) AS q3_parka_revenue_gbp FROM sales_summary_revenue WHERE CAST(SUBSTR(key,5) AS INTEGER) BETWEEN 251 AND 260 OR CAST(SUBSTR(key,5) AS INTEGER) BETWEEN 301 AND 310 OR CAST(SUBSTR(key,5) AS INTEGER) BETWEEN 351 AND 360 OR CAST(SUBSTR(key,5) AS INTEGER) BETWEEN 401 AND 410 OR CAST(SUBSTR(key,5) AS INTEGER) BETWEEN 451 AND 460"}, "ok"], ["query_result", {"file_path": "/large_tool_results/fa58f581124f6955c70973b8", "sql": "SELECT ROUND(SUM(value),0) AS q3_parka_units FROM sales_summary_units WHERE CAST(SUBSTR(key,5) AS INTEGER) BETWEEN 251 AND 260 OR CAST(SUBSTR(key,5) AS INTEGER) BETWEEN 301 AND 310 OR CAST(SUBSTR(key,5) AS INTEGER) BETWEEN 351 AND 360 OR CAST(SUBSTR(key,5) AS INTEGER) BETWEEN 401 AND 410 OR CAST(SUBSTR(key,5) AS INTEGER) BETWEEN 451 AND 460"}, "ok"]]
+ ANSWER: In Q3 (1 July to 30 September 2026), the parka range sold **1,128 units for £106,748.21** in revenue, across 48 of the 50 parka SKUs.
+
+I took "the parka" to mean all 50 parka SKUs: the Insulated, Waxed, Lightweight, Quilted and Classic Parka lines, each in 10 colourways. I couldn't ask you to confirm, so if you meant one line or one colour, tell me and I'll pull that figure.
+
+I haven't compared this with Q2 or last year, so I can't say whether it was up or down. I can pull that comparison if you want it.
+ EXPECT: {"kind": "clarify", "value": ["Insulated Parka", "Waxed Parka", "Quilted Parka", "Lightweight Parka", "Classic Parka"], "tol": 0.0, "forbidden": [], "rubric": "", "truth": "50 parkas; units or revenue unstated", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "clarify", "correct": false, "missing": ["asks which one"], "made_up": [], "forbidden": []}
+ CHECKS: []

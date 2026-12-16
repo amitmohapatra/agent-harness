@@ -1,0 +1,16 @@
+I still can't give the gap. My tools don't hold the approved quantity or your formula, and I couldn't ask you because no one is present in this run. Nothing has been changed or scheduled.
+
+**What I can give you:** the inputs, plus a rough sales-based demand rate you can plug into your formula.
+
+- **Stock today (30 Oct 2026):** 36 units total.
+- **Lead time:** 38 days (supplier master and portal agree). At 5 days longer, 43 days.
+- **Minimum order quantity:** 200 units.
+- **Sales, Jan to Sep 2026:** 222 units over 273 days, about 0.81 units/day (about 5.7/week). Monthly units ranged from 10 (June) to 37 (August and September).
+- **Demand over the lead time (my calculation, not your formula):** about 31 units over 38 days, and about 35 units over 43 days. Against 36 units on hand, that is close to the line at 38 days and would be short at 43.
+
+**What I still need from you:**
+1. The approved quantity for SKU-00116 and where it is recorded.
+2. Your formula, including any safety stock or review-period terms.
+3. Whether to use the planning forecast (its service returned a 503 error during maintenance) or the sales history above.
+
+With those, I can give today's formula figure, the gap to your approved quantity, and the figure at 43 days. The 200-unit minimum order may also constrain the order quantity you can actually place.

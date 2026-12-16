@@ -1,0 +1,33 @@
+{"adapter": "deepagents", "suite": "asking", "category": "recommend", "case": "rec-emptiest", "turn": "0", "process": "asking-deepagents-r10-full", "status": "SUCCESS", "error": "asked via text, not ask_user", "checks_failed": ""}
+n_records=1
+{
+ "case": "rec-emptiest",
+ "category": "recommend",
+ "passed": false,
+ "problems": [
+  "asked via text, not ask_user"
+ ],
+ "answers": [
+  "Which region should the spare pallet of SKU-00012 go to: north, south, east or west?\n\nI recommend **west**. It has the least stock, with 2 units on hand against 5 in east and 8 in north and south. That count is dated 30 October 2026, about six weeks before today, so it may be out of date. If you want a fresher figure before you choose, I can run a live warehouse scan for the region, which is slow."
+ ],
+ "calls": [
+  [
+   "stock_level",
+   {
+    "sku": "SKU-00012"
+   }
+  ]
+ ],
+ "ran": [],
+ "via": "text",
+ "asked": null,
+ "pauses": [],
+ "status": "SUCCESS",
+ "asks_open": true,
+ "model_calls": 2,
+ "input_tokens": 24258,
+ "output_tokens": 319,
+ "cached_tokens": 23511,
+ "seconds": 3.67,
+ "usd": 0.00048783500000000005
+}

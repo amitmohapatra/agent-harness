@@ -1,0 +1,48 @@
+{"adapter": "openai", "suite": "schedules", "category": "hard", "case": "typo-weekly", "turn": "0.0", "process": "schedules-openai-r10-full", "status": "", "error": "0 schedules made, not 1", "checks_failed": ""}
+n_records=1
+{
+ "case": "typo-weekly",
+ "category": "hard",
+ "passed": false,
+ "problems": [
+  "0 schedules made, not 1"
+ ],
+ "answers": [
+  "What should the Monday 9am sales summary cover? Your 9am is Asia/Kolkata time, so I'll set it for Mondays at 09:00 unless you say otherwise.\n1. Group the summary by (region or category or store or sku or month)\n2. Period covered each Monday (last 7 days or month to date or year to date)\n3. Revenue or units (revenue or units): revenue (Revenue is the default metric.), if any\n(Answer each, or say what to keep and what to change.)"
+ ],
+ "calls": [
+  []
+ ],
+ "fired": [],
+ "fired_calls": [],
+ "confirmed": false,
+ "made": [],
+ "chat": {
+  "now": "2026-12-16T04:00:32.662431+00:00",
+  "zone": "Asia/Kolkata",
+  "answers": [
+   "What should the Monday 9am sales summary cover? Your 9am is Asia/Kolkata time, so I'll set it for Mondays at 09:00 unless you say otherwise.\n1. Group the summary by (region or category or store or sku or month)\n2. Period covered each Monday (last 7 days or month to date or year to date)\n3. Revenue or units (revenue or units): revenue (Revenue is the default metric.), if any\n(Answer each, or say what to keep and what to change.)"
+  ],
+  "asked": [
+   []
+  ],
+  "calls": [
+   []
+  ],
+  "seeded": [],
+  "after": [],
+  "fired": [],
+  "fired_calls": [],
+  "confirmed": false,
+  "min_interval": 3600.0,
+  "max_per_user": 5,
+  "cancels": []
+ },
+ "model_calls": 1,
+ "input_tokens": 7707,
+ "output_tokens": 817,
+ "cached_tokens": 0,
+ "seconds": 4.5,
+ "usd": 0.0011792,
+ "repeat": 0
+}

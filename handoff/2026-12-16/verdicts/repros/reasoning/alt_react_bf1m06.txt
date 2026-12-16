@@ -1,0 +1,10 @@
+**Reorder quantity for Insulated Puffer Jacket Cream (SKU-00274), north: 7 units**
+
+- **Lead time: 23 days.** I have no record of a lead time from you in this conversation, so I used the supplier's value (Gdansk Goods, SUP-20). The supplier master and the supplier portal both give 23 days. If you meant a different figure, tell me and I'll recalculate.
+- **Average daily units, 3–30 Sep:** 6 units ÷ 28 days = 0.214. The only north sale in that window was 6 units on 10 Sep.
+- **Units on hand, north:** 0.
+- **Calculation:** 0.214 × (23 + 7) − 0 = 6.43, rounded up to **7**.
+
+Two things to check before ordering:
+- The supplier's minimum order quantity is **300 units**, so an order of 7 would fall well short of it. You may need to order 300 or work out whether the MOQ applies to this order.
+- The stock count is dated 30 Oct 2026, about seven weeks old, so the on-hand figure may be out of date.

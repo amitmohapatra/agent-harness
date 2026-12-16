@@ -1,0 +1,9 @@
+I can't give you that comparison yet, for three reasons:
+
+1. **I don't have the formula or the approved quantity.** Nothing in my tools holds your reorder formula or the approved quantity for this SKU. If you send me the formula (for example, reorder point = average daily demand × lead time + safety stock, with the inputs you use) and the approved quantity, I'll compute the gap and the lead-time +5 days case.
+
+2. **The stock count isn't from today.** The Cotton Cardigan Burgundy (SKU-00116) stock record is timestamped 2026-10-30 10:00 UTC, not 16 December. Its on-hand total is 36 units (north 3, south 6, east 16, west 11). If today's count is in, the system I can reach hasn't picked it up. A live check with a warehouse scan for each region is possible but slow; say if you want that.
+
+3. **The demand forecast is unavailable.** The demand planning service returned a 503 (maintenance window), so I can't get the weekly demand figure a formula would need. I can instead estimate demand from sales history with sales history if that's acceptable.
+
+The lead time also needs a source. The supplier (SUP-17) has two records: the supplier master's lead time and the lead time quoted on its portal. Tell me which one your formula uses, and I'll pull it.

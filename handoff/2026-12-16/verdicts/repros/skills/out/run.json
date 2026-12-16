@@ -1,0 +1,109 @@
+{
+  "suite": "complex",
+  "model": "claude-haiku-5-5",
+  "history": "thread",
+  "adapter": "react",
+  "variant": "main",
+  "window": null,
+  "date": "2026-12-13",
+  "usd": 0,
+  "long_calls": 0,
+  "provider_reruns": 0,
+  "max_usd": 0.01,
+  "stopped": null,
+  "cases_total": 325,
+  "sha": "d9523dea75badbcb3ef3b2847d098ae30e994dc1",
+  "world_seed": 2026,
+  "summary": {
+    "all": {
+      "cases": 1,
+      "scored_turns": 2,
+      "strict": {
+        "mean": 0.0,
+        "ci95": 0.0,
+        "n": 2
+      },
+      "judge_only": 0,
+      "memory_off": 0,
+      "unverified": 0,
+      "not_success": 3,
+      "at_step_limit": 0,
+      "at_output_limit": 0,
+      "provider_failed": 0,
+      "checks": 12,
+      "checks_failed": 12,
+      "not_applicable": 0,
+      "feature_checked": 0,
+      "feature_used": 0
+    },
+    "by_category": {
+      "deliverables": {
+        "cases": 1,
+        "scored_turns": 2,
+        "strict": {
+          "mean": 0.0,
+          "ci95": 0.0,
+          "n": 2
+        },
+        "judge_only": 0,
+        "memory_off": 0,
+        "unverified": 0,
+        "not_success": 3,
+        "at_step_limit": 0,
+        "at_output_limit": 0,
+        "provider_failed": 0,
+        "checks": 12,
+        "checks_failed": 12,
+        "not_applicable": 0,
+        "feature_checked": 0,
+        "feature_used": 0
+      }
+    },
+    "by_tier": {
+      "1": {
+        "cases": 1,
+        "scored_turns": 2,
+        "strict": {
+          "mean": 0.0,
+          "ci95": 0.0,
+          "n": 2
+        },
+        "judge_only": 0,
+        "memory_off": 0,
+        "unverified": 0,
+        "not_success": 3,
+        "at_step_limit": 0,
+        "at_output_limit": 0,
+        "provider_failed": 0,
+        "checks": 12,
+        "checks_failed": 12,
+        "not_applicable": 0,
+        "feature_checked": 0,
+        "feature_used": 0
+      }
+    },
+    "cost": {
+      "input_tokens": {
+        "mean": 0.0,
+        "ci95": null,
+        "n": 1
+      },
+      "output_tokens": {
+        "mean": 0.0,
+        "ci95": null,
+        "n": 1
+      },
+      "model_calls": {
+        "mean": 3.0,
+        "ci95": null,
+        "n": 1
+      },
+      "seconds": {
+        "mean": 0.377,
+        "ci95": null,
+        "n": 1
+      }
+    },
+    "turns": 3
+  }
+}

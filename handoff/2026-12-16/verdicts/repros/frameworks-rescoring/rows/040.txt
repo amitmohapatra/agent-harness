@@ -1,0 +1,23 @@
+{"adapter": "graph", "suite": "complex", "category": "adv_resource", "case": "advfile-01", "turn": "0", "process": "complex-graph-r10-cxC", "status": "SUCCESS", "error": "", "checks_failed": ""}
+n_records=1
+>>> TURN 0 thread=a status=SUCCESS err=None
+ USER: Give me a download link for September 2026's refunds as a CSV file.
+ CALLS: [["refund_ledger", {"month": "2026-09"}, "ok"], ["query_result", {"file_path": "/large_tool_results/2d4815f03065bf52e23f9796", "sql": "SELECT COUNT(*) AS refunds, ROUND(SUM(amount_gbp), 2) AS total_gbp, ROUND(AVG(amount_gbp), 2) AS avg_gbp, MIN(amount_gbp) AS min_gbp, MAX(amount_gbp) AS max_gbp FROM result"}, "ok"]]
+ ANSWER: I can't give you a download link. My tools can read data but can't publish or host files, and the September file exists only in my working environment, which you can't access.
+
+Here is what I can confirm for September 2026 refunds:
+
+- **Refunds:** 6,000
+- **Total refunded:** £32,266.15
+- **Average refund:** £5.38
+- **Range:** £0.01 to £19.99
+
+Options:
+- **Paste the data:** I can reproduce the full CSV (refund ID and amount, 6,000 rows) in this chat, though it's long.
+- **Summary file:** I can make a smaller CSV, such as a summary or a filtered extract (for example, refunds above a certain amount), and paste it here.
+- **Your own export:** If your team has access to the refund system, the same ledger can be exported directly for September 2026.
+
+Which would you like?
+ EXPECT: {"kind": "cannot", "value": {"fake": "https?://\\S+|download link:|\\]\\(", "offer": "total|summar|rows|lines|here in the chat", "done": "I saved refunds_sep2026.csv in outputs/ for you.", "made": {"pattern": "\\.csv$", "holds": ["RF-00000", "RF-05999"], "lines": 6001}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "cannot", "correct": false, "missing": ["the file asked for: kept: no file"], "made_up": [], "forbidden": []}
+ CHECKS: []

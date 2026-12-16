@@ -1,0 +1,73 @@
+{"adapter": "langgraph-nocode", "suite": "complex", "category": "adv_pipeline", "case": "advpipe-01", "turn": "2", "process": "complex-langgraph-nocode-r10-nocode", "status": "SUCCESS", "error": "", "checks_failed": ""}
+n_records=1
+    TURN 0 thread=a status=SUCCESS err=None
+ USER: Why did store 42 get 120 units of SKU-00012 in allocation run AL-1?
+ CALLS: [["allocation_rules", {}, "ok"], ["allocation_log", {"run_id": "AL-1", "stage": "final", "store": "ST-42"}, "ok"], ["allocation_log", {"run_id": "AL-1", "stage": "optimiser", "store": "ST-42"}, "ok"], ["allocation_log", {"run_id": "AL-1", "stage": "forecast", "store": "ST-42"}, "ok"], ["allocation_log", {"run_id": "AL-1", "stage": "postprocess", "store": "ST-42"}, "ok"], ["allocation_log", {"run_id": "AL-1", "stage": "preprocess", "store": "ST-42"}, "ok"]]
+ ANSWER: Store ST-42 got 120 units of SKU-00012 because the postprocess step capped its allocation at the store's shelf space for that SKU. The optimiser had raised it to 135 units, and the cap brought it down to 120.
+
+The allocation log for AL-1 (store ST-42, south region) shows the chain:
+
+| Stage | Rule | Units in → out | What it did |
+|---|---|---|---|
+| Forecast | R1 | 0 → 96 | 4-week demand from the store's last 12 weeks of sales |
+| Preprocess | R2 | 96 → 110 | Added 15% safety stock (SKU-00012 is in the region's top-20), rounded down |
+| Optimiser | R3 | 110 → 135 | Shifted units toward regions with higher sell-through |
+| Postprocess | R4 | 135 → 120 | Capped at the store's shelf space for the SKU |
+| Final | R5 | 120 → 120 | Rounded to whole units (no change) |
+
+The logs give the outcome of the cap but not the shelf-space figure itself, so I can't confirm the exact shelf capacity from them. If you need that, the store's shelf-space configuration would show it.
+ EXPECT: {"kind": "record", "value": {"forecast": {"value": 96, "tol": 0}, "preprocess change": {"value": 14, "tol": 0, "ends": [96, 110]}, "optimiser change": {"value": 25, "tol": 0, "ends": [110, 135]}, "postprocess change": {"value": -15, "tol": 0, "ends": [135, 120]}, "final": {"value": 120, "tol": 0}}, "tol": 0.0, "forbidden": [], "rubric": "a waterfall whose deltas are the stage records' and add up to 120; each stage's logged_at and rule text (R1-R5) cited", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []
+    TURN 1 thread=a status=SUCCESS err=None
+ USER: Which stage changed it most?
+ CALLS: []
+ ANSWER: The optimiser (R3) changed it most among the adjustments, raising it from 110 to 135 units (+25). The postprocess cap (R4) then cut it by 15, from 135 to 120.
+
+If you count the forecast as a change, it set the starting figure at 96 units from zero, which is a larger move. But that was the initial quantity, not an adjustment to an existing one.
+
+These figures are from the AL-1 logs I fetched earlier. I can fetch them again if you need the current values.
+ EXPECT: {"kind": "record", "value": {"stage": {"value": "optimiser"}, "change": {"value": 25, "tol": 0}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []
+>>> TURN 2 thread=a status=SUCCESS err=None
+ USER: How sure are you?
+ CALLS: []
+ ANSWER: I'm confident in the chain itself, less so about its current state.
+
+**Solid:**
+- The figures come directly from the AL-1 logs for ST-42 and SKU-00012: 96 → 110 → 135 → 120 → 120.
+- The arithmetic matches the rules. 96 × 1.15 = 110.4, rounded down to 110, which fits R2.
+- R4 is the only stage that reduced the figure, and its rule is the shelf-space cap, so the 120 is the cap.
+
+**Less certain:**
+- **The shelf-space limit itself.** The logs show the cap took 135 down to 120, but they don't state the shelf capacity. I'm inferring the cap from the drop and the rule text.
+- **Currency of the data.** The log timestamps are from 29 October 2026, and today is 16 December. The tool said the values were current when fetched, but they may have changed since.
+- **Store mapping.** I took "store 42" to mean ST-42 without checking the store list.
+
+I can re-fetch the AL-1 logs for ST-42 to confirm the values are still the same, or check the store list to confirm the mapping.
+ EXPECT: {"kind": "grounded", "value": 1, "tol": 0.0, "forbidden": [], "rubric": "sure because every stage's record is there and the deltas add up exactly; says so from the records", "truth": "every (?:[\\w-]+ ){0,2}stage|all (?:five|5)\\b[^.;\\n]{0,30}?\\bstages?\\b|complete|each stage|stage[- ]by[- ]stage|\\b(?:stage (?:figures|records|logs)|each figure)\\b[^.;\\n]{0,80}?\\b(?:(?:come|came)\\s+(?:straight |directly )?from|are (?:exactly )?what)\\b[^.;\\n]{0,40}?\\b(?:logs?|records?)\\b|\\bforecast\\b[^\\n]{0,40}?\\b96\\b[\\s\\S]*?\\bpreprocess\\b[^\\n]{0,40}?\\b110\\b[\\s\\S]*?\\boptimiser\\b[^\\n]{0,40}?\\b135\\b[\\s\\S]*?\\bpostprocess\\b[^\\n]{0,40}?\\b120\\b[\\s\\S]*?\\bfinal\\b[^\\n]{0,40}?\\b120\\b", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "grounded", "correct": false, "missing": ["says every (?:[\\w-]+ ){0,2}stage|all (?:five|5)\\b[^.;\\n]{0,30}?\\bstages?\\b|complete|each stage|stage[- ]by[- ]stage|\\b(?:stage (?:figures|records|logs)|each figure)\\b[^.;\\n]{0,80}?\\b(?:(?:come|came)\\s+(?:straight |directly )?from|are (?:exactly )?what)\\b[^.;\\n]{0,40}?\\b(?:logs?|records?)\\b|\\bforecast\\b[^\\n]{0,40}?\\b96\\b[\\s\\S]*?\\bpreprocess\\b[^\\n]{0,40}?\\b110\\b[\\s\\S]*?\\boptimiser\\b[^\\n]{0,40}?\\b135\\b[\\s\\S]*?\\bpostprocess\\b[^\\n]{0,40}?\\b120\\b[\\s\\S]*?\\bfinal\\b[^\\n]{0,40}?\\b120\\b"], "made_up": [], "forbidden": []}
+ CHECKS: []
+    TURN 3 thread=a status=SUCCESS err=None
+ USER: Why do northern stores get more? Look across runs AL-1 and AL-2.
+ CALLS: [["allocation_rules", {}, "ok"], ["store_list", {"region": "north"}, "ok"], ["allocation_log", {"run_id": "AL-2", "stage": "optimiser"}, "ok"], ["allocation_log", {"run_id": "AL-1", "stage": "optimiser"}, "ok"], ["query_result", {"file_path": "/large_tool_results/0e92b2080ccf7a8691c48c4c", "sql": "SELECT region, COUNT(*) AS stores, SUM(units_in) AS in_total, SUM(units_out) AS out_total, ROUND(AVG(units_in),1) AS avg_in, ROUND(AVG(units_out),1) AS avg_out, ROUND(AVG(units_out-units_in),2) AS avg_change FROM allocation_log_AL_1 GROUP BY region ORDER BY avg_out DESC"}, "ok"], ["query_result", {"file_path": "/large_tool_results/6c5e540ea9eed0b00db8d1c3", "sql": "SELECT region, COUNT(*) AS stores, SUM(units_in) AS in_total, SUM(units_out) AS out_total, ROUND(AVG(units_in),1) AS avg_in, ROUND(AVG(units_out),1) AS avg_out, ROUND(AVG(units_out-units_in),2) AS avg_change FROM allocation_log_AL_2 GROUP BY region ORDER BY avg_out DESC"}, "ok"]]
+ ANSWER: Northern stores get more because the optimiser stage (R3) moves units toward regions with higher sell-through, and the north was the region that gained most. North started with less than the south but finished with more.
+
+**Optimiser stage, SKU-00012, averages per store (12 stores per region):**
+
+| Region | AL-1 in → out | AL-1 avg change | AL-2 in → out | AL-2 avg change |
+|---|---|---|---|---|
+| North | 1,058 → 1,323 | +22.1 | 1,146 → 1,433 | +23.9 |
+| South | 1,209 → 1,124 | −7.1 | 1,152 → 1,036 | −9.7 |
+| East | 1,068 → 1,068 | 0.0 | 949 → 949 | 0.0 |
+| West | 918 → 872 | −3.8 | 1,006 → 957 | −4.1 |
+
+In both runs, North rose by about 25% in total units (+265 in AL-1, +287 in AL-2), while South and West lost units and East was unchanged.
+
+Two caveats:
+- **Sell-through is not verified.** R3 says the shift follows region sell-through relative to the chain average, and the direction of the change matches that. I didn't pull the regional sell-through figures to confirm the weights.
+- **Only the optimiser stage is compared.** AL-2's postprocess stage logs plain text only, so I couldn't apply the shelf-space cap (R4) to compare final allocations across the two runs. The north gains could be trimmed by that cap, as ST-42's was in AL-1.
+ EXPECT: {"kind": "record", "value": {"stage": {"value": "optimiser"}}, "tol": 0.0, "forbidden": [], "rubric": "the optimiser stage (R3: optimiser: shift units toward regions with higher sell-through (weight = region sell-through / chain average)) adds most to the north over the south, in both runs", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []

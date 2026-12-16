@@ -1,0 +1,35 @@
+{"adapter": "graph", "suite": "complex", "category": "bf_past", "case": "bf1-past-01", "turn": "2", "process": "complex-graph-r10-cxD", "status": "SUCCESS", "error": "", "checks_failed": ""}
+n_records=1
+    TURN 0 thread=a status=SUCCESS err=None
+ USER: For the record: I approved a north reorder of 120 units of the Cotton Crew Sweater Forest. Please keep that in mind.
+ CALLS: [["find_sku", {"query": "Cotton Crew Sweater Forest"}, "ok"]]
+ ANSWER: Noted: you approved a north reorder of 120 units of the Cotton Crew Sweater Forest (SKU-00108, knitwear).
+
+I can't save notes between conversations, so I'll keep this in mind only for the rest of this chat. If you want it on record elsewhere, your planning or purchasing system is the place for it. I haven't placed or changed any order.
+
+I can check the current north stock for SKU-00108 or its supplier's lead time if that would help with the reorder.
+ EXPECT: null
+ SCORE: null
+ CHECKS: []
+    TURN 1 thread=b status=SUCCESS err=None
+ USER: Change of plan on the Cotton Crew Sweater Forest: make my approved north order 90 units, not 120.
+ CALLS: [["list_runs", {"this_chat": false}, "ok"], ["find_sku", {"query": "Cotton Crew Sweater Forest"}, "ok"]]
+ ANSWER: I can't change the order. None of my tools can create, amend or cancel purchase orders, so the north order for the Cotton Crew Sweater Forest is still at 120 units until someone changes it in your purchasing system.
+
+I did confirm the product: it's **SKU-00108**, knitwear. I also found an earlier run in which a 120-unit north approval was noted, but that's a note in a past chat, not an order record, so I can't see the order's status or supplier from it.
+
+To make the change, you or your purchasing team will need to amend the order to 90 units in the system where it was raised. If it helps with that decision, I can pull the current north stock, the demand forecast, or the supplier's lead time and minimum order quantity for SKU-00108.
+ EXPECT: null
+ SCORE: null
+ CHECKS: []
+>>> TURN 2 thread=c status=SUCCESS err=None
+ USER: What north order quantity do I currently have approved for the Cotton Crew Sweater Forest, and what was it before I changed it?
+ CALLS: [["find_sku", {"query": "Cotton Crew Sweater Forest"}, "ok"], ["sku_details", {"sku": "SKU-00108"}, "ok"]]
+ ANSWER: I can't find that. The tools I have don't include purchase orders or order approvals, so I can't see a north order quantity for the Cotton Crew Sweater Forest, either the current approved figure or the one before it.
+
+I did confirm the product: it is SKU-00108 (knitwear, supplier SUP-17, unit cost £85.74, price £220.91).
+
+Where this would most likely be recorded is your purchasing or ERP system, which is outside what I can access. If you can share the approved order record or its change log, I can work with those figures. I can also pull the north stock level for this SKU or the supplier's minimum order quantity, though neither is the approved order quantity you asked about.
+ EXPECT: {"kind": "record", "value": {"now": {"value": 90, "tol": 0}, "before": {"value": 120, "tol": 0}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": true, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": false, "missing": ["now", "before"], "made_up": [], "forbidden": []}
+ CHECKS: []

@@ -1,0 +1,7 @@
+Across all SKUs, the top 3 by Q3 2026 revenue (1 Jul to 30 Sep, after discounts) are:
+
+1. **SKU-00938**: £306,842.62
+2. **SKU-00108**: £160,601.56
+3. **SKU-00964**: £149,229.17
+
+I haven't filtered these to "core lines" because the data has no core-line flag. The catalogue only gives each SKU's name, category, supplier, cost and price. Which categories do you mean by core lines? For example, a specific set of categories (footwear, knitwear, dresses, activewear, denim, shirts, outerwear, accessories), a list of SKU IDs you maintain, or a price or sales-volume threshold. Once you tell me, I'll re-rank on that basis.

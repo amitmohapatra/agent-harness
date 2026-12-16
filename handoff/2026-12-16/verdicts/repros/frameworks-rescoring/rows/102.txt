@@ -1,0 +1,141 @@
+{"adapter": "graph", "suite": "schedules", "category": "schedule", "case": "once-next-monday", "turn": "0.0", "process": "schedules-graph-r10-full", "status": "", "error": "first fire Mon 21 04:30Z ('0 10 21 12 *' Asia/Kolkata), not 2026-12-14 10:00:00+05:30", "checks_failed": ""}
+n_records=1
+{
+ "case": "once-next-monday",
+ "category": "schedule",
+ "passed": false,
+ "problems": [
+  "first fire Mon 21 04:30Z ('0 10 21 12 *' Asia/Kolkata), not 2026-12-14 10:00:00+05:30"
+ ],
+ "answers": [
+  "I've scheduled a one-time send of the September 2026 sales summary for **Monday 21 December 2026 at 10:00** (Asia/Kolkata, the time zone on your account).\n\nI set the summary to break down revenue by category, since you didn't specify a grouping. If you'd rather have it by region, store or SKU, tell me and I'll update the schedule."
+ ],
+ "calls": [
+  [
+   [
+    "list_schedules",
+    {}
+   ],
+   [
+    "sandbox_exec",
+    {
+     "command": "date '+%Y-%m-%d %A %H:%M %Z'"
+    }
+   ],
+   [
+    "schedule_task",
+    {
+     "task": "Send the user the sales summary for September 2026 (2026-09-01 to 2026-09-30): sales totals by category, from the sales data.",
+     "when": "0 10 21 12 *",
+     "once": true
+    }
+   ]
+  ]
+ ],
+ "fired": [],
+ "fired_calls": [],
+ "confirmed": false,
+ "made": [
+  [
+   "0 10 21 12 *",
+   "Asia/Kolkata",
+   {
+    "task": "Send the user the sales summary for September 2026 (2026-09-01 to 2026-09-30): sales totals by category, from the sales data.",
+    "condition": null,
+    "once": true
+   }
+  ]
+ ],
+ "chat": {
+  "now": "2026-12-09T04:30:00+00:00",
+  "zone": "Asia/Kolkata",
+  "answers": [
+   "I've scheduled a one-time send of the September 2026 sales summary for **Monday 21 December 2026 at 10:00** (Asia/Kolkata, the time zone on your account).\n\nI set the summary to break down revenue by category, since you didn't specify a grouping. If you'd rather have it by region, store or SKU, tell me and I'll update the schedule."
+  ],
+  "asked": [
+   null
+  ],
+  "calls": [
+   [
+    [
+     "list_schedules",
+     {},
+     "You have no schedules."
+    ],
+    [
+     "sandbox_exec",
+     {
+      "command": "date '+%Y-%m-%d %A %H:%M %Z'"
+     },
+     "{\"exit_code\": 0, \"stdout\": \"2026-12-16 Wednesday 03:45 UTC\\n\", \"stderr\": \"\", \"duration_ms\": 2}"
+    ],
+    [
+     "schedule_task",
+     {
+      "task": "Send the user the sales summary for September 2026 (2026-09-01 to 2026-09-30): sales totals by category, from the sales data.",
+      "when": "0 10 21 12 *",
+      "once": true
+     },
+     "Scheduled sch_0f4425bbd89f43769f9465924a0df974: Send the user the sales summary for September 2026 (2026-09-01 to 2026-09-30): sales totals by category, from the sales data., next Mon 21 Dec, 10:00 (Asia/Kolkata)."
+    ]
+   ]
+  ],
+  "seeded": [],
+  "after": [
+   {
+    "tenant_id": "default",
+    "agent_id": "sched-once-next-monday",
+    "name": "Send the user the sales summary for September 2026 (2026-09-01 to 2026-09-30): sales totals by category, from the sales data.",
+    "cadence": "0 10 21 12 *",
+    "timezone": "Asia/Kolkata",
+    "on_behalf_of": "sched-0345030-once-next-monday",
+    "input": "Scheduled task: Send the user the sales summary for September 2026 (2026-09-01 to 2026-09-30): sales totals by category, from the sales data.",
+    "workspace_id": null,
+    "enabled": true,
+    "timeout_seconds": 300.0,
+    "agent_version": null,
+    "priority": 0,
+    "concurrency_key": null,
+    "end_at": null,
+    "metadata": {
+     "budget": {
+      "max_tool_calls": 30
+     },
+     "trellis_task": {
+      "task": "Send the user the sales summary for September 2026 (2026-09-01 to 2026-09-30): sales totals by category, from the sales data.",
+      "condition": null,
+      "once": true
+     },
+     "trellis_touched": "2026-12-09T04:30:00+00:00",
+     "trellis_made_in": "run_3cd43e0580634ceebd151bc7e014358c",
+     "trellis_zone": "Asia/Kolkata",
+     "trellis_unapproved": "skip",
+     "thread_id": "sched-0345030-once-next-monday"
+    },
+    "schedule_id": "sch_0f4425bbd89f43769f9465924a0df974",
+    "created_by": null,
+    "next_fire_at": "2026-12-21T04:30:00Z",
+    "last_fired_at": null,
+    "last_run_id": null,
+    "consecutive_failures": 0,
+    "last_error": null,
+    "retry_after": null,
+    "created_at": "2026-12-16T03:45:53.289437Z",
+    "updated_at": "2026-12-16T03:45:53.289438Z"
+   }
+  ],
+  "fired": [],
+  "fired_calls": [],
+  "confirmed": false,
+  "min_interval": 3600.0,
+  "max_per_user": 5,
+  "cancels": []
+ },
+ "model_calls": 3,
+ "input_tokens": 23996,
+ "output_tokens": 819,
+ "cached_tokens": 0,
+ "seconds": 5.64,
+ "usd": 0.0028090999999999997,
+ "repeat": 0
+}

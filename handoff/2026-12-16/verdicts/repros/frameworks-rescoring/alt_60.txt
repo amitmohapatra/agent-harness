@@ -1,0 +1,3 @@
+I'm not sure what you mean by "it." I made the Q3 pie chart, and that worked. Could you tell me the task you have in mind? For example, a chart type, a different period or breakdown, or a scheduled report.
+
+If you want the Q3 figures checked again, I can re-fetch them, since they may have changed since I pulled them.

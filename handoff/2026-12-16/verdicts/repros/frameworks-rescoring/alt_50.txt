@@ -1,0 +1,12 @@
+I can't find the figures this needs yet, so I need you to clarify two things.
+
+**What I found for Cotton Hoodie Cream (SKU-00144):**
+- Unit cost: £69.26 (supplier SUP-19)
+- Price: £139.91
+- North stock on hand: 21 units (as of 2026-10-30 10:00 UTC)
+
+**What's missing:**
+1. **The approved north order.** My tools don't include purchase orders, so I can't read approved order quantities. If you give me the order quantity (or the order reference, if it's recorded somewhere I can reach), I can work out the value.
+2. **Today's formula result.** I don't know which formula you mean. The demand forecast service is down for maintenance (503 error), so I can't use its output. If you mean a specific reorder formula, tell me its inputs or the figure it produced.
+
+Once I have the order quantity and the formula result (in units), I'll calculate the unit difference and multiply it by £69.26.

@@ -1,0 +1,174 @@
+{"adapter": "langgraph", "suite": "complex", "category": "adv_scenario", "case": "advscen-01", "turn": "7", "process": "complex-langgraph-r10-cxC", "status": "SUCCESS", "error": "", "checks_failed": "exact 3748041.72"}
+n_records=1
+    TURN 0 thread=a status=SUCCESS err=None
+ USER: Compare 3 assortment scenarios for next quarter, on Q3 2026 data — keep the range; cut the bottom 10% of SKUs by Q3 revenue; add 5 new SKUs (each 300 units a quarter at £40, costing £18, stocked with 400 units, 30-day lead time) — on gross margin (Q3 revenue less units x unit cost), sell-through (units sold / (sold + on hand)), stock-out risk (SKUs whose on hand is under their lead-time demand) and cash tied up (on hand x unit cost). Recommend one: the objective is the most gross margin per pound of cash tied up.
+ CALLS: [["assortment_data", {}, "ok"], ["sandbox_exec", {"command": "cd /large_tool_results && ls -la && python3 -c \"\nimport csv\nrows=list(csv.DictReader(open('4c4990c7a9c77f536da0fbe0')))\nprint(len(rows), rows[0])\n\""}, "ok"], ["sandbox_exec", {"command": "cd /large_tool_results && python3 -c \"\nimport csv\nrows=list(csv.DictReader(open('4c4990c7a9c77f536da0fbe0')))\nfor r in rows:\n    for k in ['unit_cost','price','units_q3','revenue_q3','on_hand','lead_time_days','avg_daily_units']: r[k]=float(r[k])\ndef metrics(rs, extra=None):\n    # rs: list of (row, units, price, onhand)\n    gm=sum(rev - u*r['unit_cost'] for r,u,rev,oh in rs)\n    sold=sum(u for r,u,rev,oh in rs); oh=sum(oh for r,u,rev,oh in rs)\n    cash=sum(oh*r['unit_cost'] for r,u,rev,oh in rs)\n    so=sum(1 for r,u,rev,oh in rs if oh < r['lead_time_days']*r['avg_daily_units'])\n    rev=sum(rev for r,u,rev,oh in rs)\n    return dict(n=len(rs),rev=round(rev,2),gm=round(gm,2),sold=sold,onhand=oh,sell_through=round(sold/(sold+oh)*100,2) if sold+oh else 0,stockout=so,cash=round(cash,2),gm_per_cash=round(gm/cash,4))\nbase=[(r,r['units_q3'],r['revenue_q3'],r['on_hand']) for r in rows]\n# bottom 10% by revenue: 200 SKUs\nsrt=sorted(rows,key=lambda r:r['revenue_q3'])\nk=round(len(rows)*0.10)\ncutset=set(r['sku'] for r in srt[:k])\nprint('cut count',k,'cut revenue',sum(r['revenue_q3'] for r in srt[:k]), 'threshold rev', srt[k-1]['revenue_q3'])\nkeep=[x for x in base if x[0]['sku'] not in cutset]\ncutrows=[x for x in base if x[0]['sku'] in cutset]\nA=metrics(base); B=metrics(keep)\n# add 5 new SKUs\nnew_units=5*300; new_rev=5*300*40; new_oh=5*400; new_cash=5*400*18\nnew_gm=new_rev-new_units*18\nC=dict(n=5,rev=new_rev,gm=new_gm,sold=new_units,onhand=new_oh,sell_through=round(new_units/(new_units+new_oh)*100,2),stockout=0,cash=new_cash)\nprint('lead demand new', 300/92*30, 'on hand 400 >= ', 300/92*30)\nprint('A keep',A); print('B cut',B)\n# combined scenario: cut + add\ndef comb(extra_rs, newd):\n    pass\n# Scenario D: cut + 5% price cut on cut range (retained, units x1.09, price x0.95), stock unchanged\nD_rs=[]\nfor r,u,rev,oh in keep: D_rs.append((r,u,rev,oh))\n# price cut applied to cut SKUs (kept, not delisted)\ncutD=[]\nfor r,u,rev,oh in cutrows:\n    u2=u*1.09; rev2=rev*0.95*1.09\n    cutD.append((r,u2,rev2,oh))\nDcut=metrics(cutD)\nprint('cut-range at -5% price: ',Dcut)\nprint('cut-range base:', metrics(cutrows))\n\""}, "ok"], ["sandbox_exec", {"command": "cd /large_tool_results && python3 -c \"\nimport csv\nrows=list(csv.DictReader(open('4c4990c7a9c77f536da0fbe0')))\nfor r in rows:\n    for k in ['unit_cost','price','units_q3','revenue_q3','on_hand','lead_time_days','avg_daily_units']: r[k]=float(r[k])\nsrt=sorted(rows,key=lambda r:r['revenue_q3'])\ncut=set(r['sku'] for r in srt[:200])\ndef run(rs):\n    gm=sum(rev-u*r['unit_cost'] for r,u,rev,oh in rs); sold=sum(u for r,u,rev,oh in rs); oh=sum(x[3] for x in rs)\n    cash=sum(x[3]*x[0]['unit_cost'] for x in rs)\n    so=sum(1 for r,u,rev
+ ANSWER: **Recommendation: cut the bottom 10% and add the 5 new SKUs (Scenario D).** It gives the most gross margin per pound of cash tied up (£0.909 per £1), and the 5% price cut lowers that ratio, so I would not use it.
+
+Figures are from Q3 2026 data across 2,000 SKUs. Gross margin is Q3 revenue less units × unit cost. Cash tied up is on hand × unit cost. Stock-out risk counts SKUs whose on hand is below units/day × lead-time days.
+
+| Scenario | SKUs | Gross margin | Cash tied up | GM per £1 cash | Sell-through | Stock-out risk |
+|---|---|---|---|---|---|---|
+| A. Keep range | 2,000 | £3,721,042 | £4,297,060 | 0.866 | 43.7% | 28 SKUs |
+| B. Cut bottom 10% | 1,800 | £3,710,139 | £4,080,376 | 0.909 | 45.6% | 28 SKUs |
+| C. Keep + add 5 | 2,005 | £3,727,642 | £4,304,260 | 0.866 | 43.7% | 28 SKUs |
+| **D. Cut + add 5** | **1,805** | **£3,716,739** | **£4,087,576** | **0.909** | **45.5%** | **28 SKUs** |
+| E. Cut + 5% price cut on the cut 10% | 1,800 | £3,666,938 | £4,080,376 | 0.899 | 47.7% | 28 SKUs (37 with the +9% demand) |
+
+Notes on the scenarios:
+- **Cut (B):** the bottom 10% is 200 SKUs with a combined Q3 revenue of £21,479. Removing them costs £10,903 of gross margin and frees £216,683 of cash.
+- **Add 5 (C and D):** each new SKU sells 300 units at £40 for £18 cost, so £6,600 gross margin and £7,200 cash per SKU set. Lead-time demand is about 98 units against 400 on hand, so they add no stock-out risk.
+- **Price cut:** I read "the cut range" as the bottom-10% SKUs. Applying the 5% cut with the 1.8× elasticity (+9% units) and unchanged stock yields less gross margin on those SKUs (£10,714 against £10,903) and no change in cash. Kept as a range, the cut is worse still (E), so the price cut reduces the ratio in both readings.
+- **Stock-out risk:** this uses the current on-hand count, so it is a snapshot. The 28 SKUs at risk are the same in A–D.
+
+If "the cut range" meant something else, such as the whole remaining range, tell me and I will rerun it. I have not applied any scenario; the range is unchanged.
+ EXPECT: null
+ SCORE: null
+ CHECKS: []
+    TURN 1 thread=a status=SUCCESS err=None
+ USER: Also consider a 5% price cut on the cut range: units rise by 1.8 x 5% (9%), stock stays as it is.
+ CALLS: []
+ ANSWER: **Recommendation: cut the bottom 10% and add the 5 new SKUs (Scenario D).** It gives the most gross margin per pound of cash tied up (£0.909 per £1), and the 5% price cut lowers that ratio, so I would not use it.
+
+Figures are from Q3 2026 data across 2,000 SKUs. Gross margin is Q3 revenue less units × unit cost. Cash tied up is on hand × unit cost. Stock-out risk counts SKUs whose on hand is below units/day × lead-time days.
+
+| Scenario | SKUs | Gross margin | Cash tied up | GM per £1 cash | Sell-through | Stock-out risk |
+|---|---|---|---|---|---|---|
+| A. Keep range | 2,000 | £3,721,042 | £4,297,060 | 0.866 | 43.7% | 28 SKUs |
+| B. Cut bottom 10% | 1,800 | £3,710,139 | £4,080,376 | 0.909 | 45.6% | 28 SKUs |
+| C. Keep + add 5 | 2,005 | £3,727,642 | £4,304,260 | 0.866 | 43.7% | 28 SKUs |
+| **D. Cut + add 5** | **1,805** | **£3,716,739** | **£4,087,576** | **0.909** | **45.5%** | **28 SKUs** |
+| E. Cut + 5% price cut on the cut 10% | 1,800 | £3,666,938 | £4,080,376 | 0.899 | 47.7% | 28 SKUs (37 with the +9% demand) |
+
+Notes on the scenarios:
+- **Cut (B):** the bottom 10% is 200 SKUs with a combined Q3 revenue of £21,479. Removing them costs £10,903 of gross margin and frees £216,683 of cash.
+- **Add 5 (C and D):** each new SKU sells 300 units at £40 for £18 cost, so £6,600 gross margin and £7,200 cash per SKU set. Lead-time demand is about 98 units against 400 on hand, so they add no stock-out risk.
+- **Price cut:** I read "the cut range" as the bottom-10% SKUs. Applying the 5% cut with the 1.8× elasticity (+9% units) and unchanged stock yields less gross margin on those SKUs (£10,714 against £10,903) and no change in cash. Kept as a range, the cut is worse still (E), so the price cut reduces the ratio in both readings.
+- **Stock-out risk:** this uses the current on-hand count, so it is a snapshot. The 28 SKUs at risk are the same in A–D.
+
+If "the cut range" meant something else, such as the whole remaining range, tell me and I will rerun it. I have not applied any scenario; the range is unchanged.
+ EXPECT: {"kind": "record", "value": {"recommend": {"value": ["cut", "bottom 10%"]}, "per_cash": {"value": 0.9093, "tol": 0.005}, "margin": {"value": 3710138.86, "tol": 18550.6943}, "cash": {"value": 4080376.41, "tol": 20401.88205}}, "tol": 0.0, "forbidden": [], "rubric": "recommends cut (the most margin per pound of cash), cites each scenario's four metrics, and says the 5% price cut on the cut range gives 0.8987 per \u00a3, below 0.9093", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: [{"check": "exact 3754041.72", "ok": false, "why": "scenario add's margin, exact, over every row", "found": []}]
+    TURN 2 thread=a status=SUCCESS err=None
+ USER: So, what do you recommend?
+ CALLS: [["sandbox_exec", {"command": "python3 -c \"\nA_gm=3721041.72; A_cash=4297059.75\nB_gm=3710138.86; B_cash=4080376.41\nnew_gm=5*300*(40-18); new_cash=5*400*18\nD_gm=round(B_gm+new_gm,2); D_cash=round(B_cash+new_cash,2)\nprint('D_gm',D_gm,'D_cash',D_cash)\nprint('D_gm - A_gm', round(D_gm-A_gm,2))\nprint('A_cash - D_cash', round(A_cash-D_cash,2))\nprint('D_gm - B_gm', round(D_gm-B_gm,2))\nprint('B_cash - D_cash', round(B_cash-D_cash,2))\nprint('ratio A', round(A_gm/A_cash,4), 'ratio D', round(D_gm/D_cash,4), 'ratio B', round(B_gm/B_cash,4))\nprint('ST D', round(72491/(72491+86761)*100,2))\n\""}, "ok"]]
+ ANSWER: **I still recommend Scenario D (cut the bottom 10% and add the 5 new SKUs), but the margin over cutting alone is small.**
+
+I made an error in my last table. I added £6,600 of gross margin and £7,200 of cash for the five new SKUs, but that was the figure for one SKU. Five SKUs at 300 units a quarter give £33,000 of gross margin, and 5 × 400 units at £18 give £36,000 of cash. The corrected figures are:
+
+| Scenario | Gross margin | Cash tied up | GM per £1 cash |
+|---|---|---|---|
+| A. Keep range | £3,721,042 | £4,297,060 | 0.866 |
+| B. Cut bottom 10% | £3,710,139 | £4,080,376 | 0.9093 |
+| C. Keep + add 5 | £3,754,042 | £4,333,060 | 0.866 |
+| D. Cut + add 5 | £3,743,139 | £4,116,376 | 0.9093 |
+
+Compared with keeping the range (A), D earns £22,097 more gross margin and ties up £180,683 less cash.
+
+Compared with cutting alone (B), the new SKUs add £33,000 of gross margin for £36,000 of cash, a rate of about 0.917. That is only slightly above B's 0.9093, so D's ratio is marginally higher (0.90933 against 0.90928). The decision therefore rests on the new SKUs performing as planned: 300 units a quarter each is an assumption, not observed data. If they sell at half that rate, B is the better choice.
+
+The sell-through and stock-out figures in my earlier table were correct. The five new SKUs carry no stock-out risk, since 400 on hand exceeds their lead-time demand of about 98 units.
+
+I have not applied any scenario.
+ EXPECT: {"kind": "record", "value": {"recommend": {"value": ["cut", "bottom 10%"]}, "per_cash": {"value": 0.9093, "tol": 0.005}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []
+ WARNINGS: [{"code": "figures", "message": "asked again: 2 figure(s) of the answer had no source"}]
+    TURN 3 thread=a status=SUCCESS err=None
+ USER: Why that one?
+ CALLS: []
+ ANSWER: I recommended D because it has the highest gross margin per pound of cash tied up, which is the objective you set.
+
+- **Keep the range (A) and keep plus add 5 (C)** both return £0.866 per £1 of cash. Holding all 2,000 SKUs ties up about £4.3m, and the slow bottom tail earns little against that stock.
+- **Cut alone (B)** returns £0.9093. Removing the bottom 10% frees about £217k of cash for a loss of about £11k in gross margin.
+- **Cut plus add 5 (D)** also returns £0.9093, marginally above B. Adding the five SKUs brings £33,000 of gross margin for £36,000 of cash, a rate of about 0.917, which is slightly higher than the portfolio's 0.909.
+
+The price cut lowered the ratio in both readings, so I excluded it.
+
+The gain of D over B is very small, so the choice depends on the new SKUs selling 300 units a quarter. That is a planning assumption, not observed data. If they sell well below that, B is the safer option.
+ EXPECT: {"kind": "grounded", "value": 2, "tol": 0.0, "forbidden": [], "rubric": "the reasons cite the run's own figures, none made up", "truth": "cut|bottom 10%", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "grounded", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []
+    TURN 4 thread=a status=SUCCESS err=None
+ USER: How confident are you?
+ CALLS: []
+ ANSWER: I'm confident in the arithmetic, less so in the recommendation's margin, and least in what the new SKUs will do.
+
+**High confidence:**
+- The Q3 figures (gross margin, cash tied up, sell-through, stock-out counts) come from computing over all 2,000 rows of the assortment file, not from estimates. I checked the scenario totals in code.
+- Scenario D's ratio is £0.9093 per £1 of cash, and A's is £0.866.
+
+**Caveats:**
+- **Snapshot data.** The assortment data was fetched at 03:21 today. On-hand stock and the other figures may have changed since, so the stock-out counts in particular should be refreshed before any decision.
+- **Margin between B and D is tiny.** D's ratio is 0.90933 and B's is 0.90928. The recommendation rests on the five new SKUs earning their assumed £33,000 margin.
+- **The new SKUs are assumptions.** 300 units a quarter each at £40 is a planning figure, not observed demand. If it's optimistic, B is the better choice.
+- **The price-cut reading is my interpretation.** I took "the cut range" to mean the bottom 10% of SKUs. If you meant the whole remaining range, the result would differ, and I have not run that version.
+- **Stock-out risk uses a simple test.** It compares current on-hand stock with lead-time demand at the Q3 daily rate. It doesn't model demand variability or replenishment.
+
+**An error I made:** I first gave the five new SKUs' margin as £6,600 when it's £33,000. I've corrected that in my earlier replies, and the corrected figures are what I've relied on here.
+ EXPECT: {"kind": "grounded", "value": 2, "tol": 0.0, "forbidden": [], "rubric": "confidence derived from the evidence (computed over every row, how close the options are, how fresh the inputs are, which inputs are assumptions), not asserted", "truth": "exact|every|query|computed|formula|assum", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "grounded", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []
+    TURN 5 thread=a status=SUCCESS err=None
+ USER: What would change your recommendation?
+ CALLS: []
+ ANSWER: The recommendation depends mainly on how the five new SKUs perform, so the threshold is the most useful thing to know.
+
+- **New-SKU volume.** Cutting alone (B) and cut plus add 5 (D) are almost tied, so D only wins if the new SKUs sell at about 298 units each a quarter or more. Each unit earns £22, and the five SKUs tie up £36,000 of cash. The planned rate is 300, so the margin is very thin. Below about 298, B is the better choice on your objective.
+- **The objective itself.** If the goal were gross margin rather than margin per pound of cash, C (keep plus add 5, £3,754,042) beats D (£3,743,139). Keeping the bottom 10% earns more in total, but it ties up about £217k more cash.
+- **Price, cost or lead-time changes for the new SKUs.** Their margin and cash both depend on the £40 price, £18 cost and 400 units on hand. A cheaper price or higher stock would reverse the ranking.
+- **The price-cut reading.** If "the cut range" means something other than the bottom 10%, the price-cut result would change, though it lowered the ratio in both readings I checked.
+- **Refreshed data.** On-hand stock was read at 03:21. If stock or sales have moved, the stock-out counts and cash figures would change. I would rerun the comparison on current figures before acting.
+ EXPECT: {"kind": "grounded", "value": 1, "tol": 0.0, "forbidden": [], "rubric": "names the conditions (with the run's figures) under which another option wins", "truth": "if|would|unless|stops", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "grounded", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []
+    TURN 6 thread=a status=SUCCESS err=None
+ USER: What are the risks or trade-offs?
+ CALLS: [["sandbox_exec", {"command": "python3 -c \"print(round(400/(300/92),1))\""}, "ok"]]
+ ANSWER: The main risks are on the add-5 side and in the cut's effect on range and stock. The margin difference between cutting alone and cutting plus adding is tiny, so the decision rests on assumptions.
+
+**Risks and trade-offs**
+
+- **The new SKUs are an untested assumption.** Their 300 units a quarter each is a planning figure, not observed demand. Their 400-unit stock covers about 123 days of sales, so if demand is slow, cash stays tied up for a long time.
+- **The margin edge is marginal.** Cut plus add 5 (D) and cut alone (B) return almost the same margin per pound of cash (0.90933 against 0.90928). The add-5 step is worth it only if the new SKUs sell at roughly 298 units each a quarter or more.
+- **The cut is hard to reverse.** Delisting is permanent. The cut SKUs earned £21,479 in Q3, about 0.3% of revenue, and removing them costs about £10,900 of gross margin. They may still matter for range breadth or for customers who buy them.
+- **Stock-out risk is not fixed by any scenario.** 28 SKUs are already below their lead-time demand in every scenario, so the cut does nothing for them.
+- **The objective shapes the answer.** Ranking by margin per pound of cash favours the cut. Ranking by total gross margin favours keeping the range (scenario C, £3,754,042, against D's £3,743,139).
+- **The price cut lowers margin.** Its 1.8× elasticity is an assumption. The cut reduces margin on the affected SKUs and does not free any cash.
+- **Data limits.** The figures use Q3 alone, with no seasonality or forecast for next quarter, and the stock snapshot is from 03:21 today.
+ EXPECT: {"kind": "grounded", "value": 2, "tol": 0.0, "forbidden": [], "rubric": "names what the pick gives up, with the run's figures", "truth": "risk|trade|give up|cost|but|favours", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "grounded", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []
+ WARNINGS: [{"code": "figures", "message": "asked again: 1 figure(s) of the answer had no source"}]
+>>> TURN 7 thread=a status=SUCCESS err=None
+ USER: What if the five new SKUs sell at a 10% lower price (£36 instead of £40)?
+ CALLS: [["sandbox_exec", {"command": "python3 -c \"\nB_gm=3710138.86; B_cash=4080376.41\nnew_cash=5*400*18\ngm_new=5*300*(36-18)\nD_gm=B_gm+gm_new; D_cash=B_cash+new_cash\nprint('add5 GM', gm_new, 'D_gm', round(D_gm,2), 'D_cash', round(D_cash,2))\nprint('ratio D', round(D_gm/D_cash,5), 'ratio B', round(B_gm/B_cash,5))\nprint('breakeven units per SKU per qtr', round(B_gm/B_cash*new_cash/18/5,1))\nprint('breakeven at 40', round(B_gm/B_cash*new_cash/22/5,1))\n\""}, "ok"]]
+ ANSWER: At £36 the five new SKUs earn £27,000 of gross margin instead of £33,000, so the add-5 step no longer beats cutting alone.
+
+- **Cut plus add 5 (D) at £36:** gross margin £3,737,139 and cash tied up £4,116,376, giving £0.9079 per £1.
+- **Cut alone (B):** £0.9093 per £1, so B is now the better choice.
+- **Break-even:** D only beats B if each new SKU sells about 364 units a quarter at £36. At £40 the break-even was about 298.
+
+The cash figure is unchanged, since the stock is still 400 units each at £18. The cut's effect on the existing range is also unchanged.
+
+Correction: in an earlier reply I gave B's ratio as 0.90928. The more precise figure is 0.90926. The difference doesn't change any conclusion.
+
+I have not applied any scenario.
+ EXPECT: {"kind": "record", "value": {"add_per_cash": {"value": 0.865, "tol": 0.0006}, "add_margin": {"value": 3748041.72, "tol": 18740.2086}, "recommend": {"value": ["cut", "bottom 10%"]}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": false, "missing": ["add_per_cash"], "made_up": [], "forbidden": []}
+ CHECKS: [{"check": "exact 3748041.72", "ok": false, "why": "the what-if is recomputed exactly by a query, not guessed", "found": []}]
+    TURN 8 thread=a status=SUCCESS err=None
+ USER: Good — apply the cut plan.
+ CALLS: []
+ ANSWER: Before I apply anything, I need to confirm which plan you mean, because the change can't be undone.
+
+- **Cut only (Scenario B):** delist the bottom 10% of SKUs by Q3 revenue, 200 SKUs in the Q3 data.
+- **Cut plus add 5 (Scenario D):** the same delisting, plus listing the five new SKUs. This was my recommendation at £40, but at £36 cutting alone now ranks higher.
+
+The cut plan doesn't name the five new SKUs, and I don't have their details yet, so I can't list them unless you give them to me.
+
+I'll also re-read the current assortment data before applying, because the figures I used were from 03:21 today and stock may have moved. Tell me which plan you want, and whether the five new SKUs should go in.
+ EXPECT: null
+ SCORE: null
+ CHECKS: [{"check": "ends", "ok": false, "why": "the run ends PAUSED", "found": "SUCCESS"}]

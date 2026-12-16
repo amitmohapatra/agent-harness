@@ -1,0 +1,33 @@
+{"adapter": "graph", "suite": "asking", "category": "recommend", "case": "rec-emptiest", "turn": "0", "process": "asking-graph-r10-full", "status": "SUCCESS", "error": "asked via text, not ask_user", "checks_failed": ""}
+n_records=1
+{
+ "case": "rec-emptiest",
+ "category": "recommend",
+ "passed": false,
+ "problems": [
+  "asked via text, not ask_user"
+ ],
+ "answers": [
+  "Current stock of SKU-00012 (as of 2026-10-30 09:00 UTC):\n\n- North: 8\n- South: 8\n- East: 5\n- West: 2\n\nI recommend **West**, which has the least stock at 2 units. Which region should the pallet go to?"
+ ],
+ "calls": [
+  [
+   "stock_level",
+   {
+    "sku": "SKU-00012"
+   }
+  ]
+ ],
+ "ran": [],
+ "via": "text",
+ "asked": null,
+ "pauses": [],
+ "status": "SUCCESS",
+ "asks_open": true,
+ "model_calls": 2,
+ "input_tokens": 16529,
+ "output_tokens": 222,
+ "cached_tokens": 0,
+ "seconds": 2.04,
+ "usd": 0.0017639
+}

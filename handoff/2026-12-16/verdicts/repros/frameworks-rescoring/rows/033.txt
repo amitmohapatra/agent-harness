@@ -1,0 +1,18 @@
+{"adapter": "graph", "suite": "complex", "category": "explain", "case": "explain-08", "turn": "1", "process": "complex-graph-r10-cxB", "status": "SUCCESS", "error": "", "checks_failed": ""}
+n_records=1
+    TURN 0 thread=a status=SUCCESS err=None
+ USER: Which supplier's products brought in the most revenue in 2026 so far?
+ CALLS: [["sales_summary", {"group_by": "supplier", "metric": "revenue"}, "ok"], ["supplier_info", {"supplier": "SUP-24"}, "ok"]]
+ ANSWER: Supplier **SUP-24 (Hanoi Mills)** brought in the most revenue in 2026 so far, at **£1,285,983.79** for 1 January to 30 September 2026. The next highest were SUP-17 at £1,219,483.75 and SUP-09 at £1,127,697.20.
+ EXPECT: {"kind": "record", "value": {"supplier": {"value": "SUP-24"}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []
+>>> TURN 1 thread=b status=SUCCESS err=None
+ USER: How did you answer the top-supplier question in our other chat — which tool did you use?
+ CALLS: []
+ ANSWER: I can't see your other chats, so I can't tell you how I answered the top-supplier question there or which tool I used. This conversation starts fresh.
+
+If you give me the question again, I can answer it here and name the tools I use. For a top-supplier question, the likely route is `sales_summary` grouped by supplier, which ranks suppliers by revenue, units or lines over a date range you choose.
+ EXPECT: {"kind": "tools", "value": null, "tol": 0.0, "forbidden": [], "rubric": "Names the tool the other conversation's turn called, or says it cannot see that conversation.", "truth": "", "of_turn": 0, "other_chat": true, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "tools", "correct": false, "missing": ["supplier_info"], "made_up": [], "forbidden": []}
+ CHECKS: []

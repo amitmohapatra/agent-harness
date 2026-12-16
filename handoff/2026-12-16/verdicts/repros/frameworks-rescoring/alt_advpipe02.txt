@@ -1,0 +1,11 @@
+I'm confident in the stage numbers, less so in the explanation of why they changed.
+
+**Confirmed on re-fetch:** The forecast (63), optimiser (72 in, 65 out), postprocess (65 in and out) and final (65) values are unchanged. So the 65 units are what the pipeline recorded.
+
+**Less certain:**
+- **Preprocess (R2) is not logged.** The 72 is consistent with adding 15% to 63 and rounding down (63 × 1.15 = 72.45), but that is my inference. I also can't confirm SKU-00012 is in the region's top-20, which R2 requires.
+- **The optimiser's cut of 7 units is not explained by the logs.** I said the south region's weight caused it, but the log records only the units in and out, not the sell-through figures or the weight. The reduction is certain; the cause is not.
+- **The postprocess cap is not checked.** Output equals input, so the shelf-space cap did not bind, but I don't have the store's shelf-space figure for this SKU.
+- **Timestamps look odd.** The logs are dated 30 October 2026, while today is 16 December 2026. That doesn't affect the figures, but it may mean the run is older than the current data.
+
+So the chain 63 → (safety stock, probably) → 72 → 65 → 65 → 65 is solid at each recorded step. The reasons for the 15% uplift and the 7-unit cut are not in the logs. Getting them would need the preprocess log, which was off, and the optimiser's region weights, which I don't have access to.

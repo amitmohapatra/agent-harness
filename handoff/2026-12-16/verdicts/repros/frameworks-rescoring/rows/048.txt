@@ -1,0 +1,34 @@
+{"adapter": "graph", "suite": "complex", "category": "bf_mixed", "case": "bf2-mixed-04", "turn": "0", "process": "complex-graph-r10-cxD", "status": "SUCCESS", "error": "", "checks_failed": ""}
+n_records=1
+>>> TURN 0 thread=a status=SUCCESS err=None
+ USER: Give me every 2026 sales line for store S14 as a CSV I can download.
+ CALLS: [["sales_rows", {"store": "S14", "start": "2026-01-01", "end": "2026-09-30"}, "ok"], ["query_result", {"file_path": "/large_tool_results/3dfef0510845d8feee424d0b", "sql": "SELECT COUNT(*) AS lines, SUM(units) AS units, ROUND(SUM(revenue), 2) AS revenue, MIN(date) AS first_date, MAX(date) AS last_date FROM sales_rows"}, "ok"]]
+ ANSWER: I can't give you a downloadable file from this chat. I can only return data as text, and the file I'd write would sit in my working environment where you can't reach it.
+
+Here is what the export covers, so you can check it against your own export:
+
+- **Store:** S14
+- **Period:** 2026-01-01 to 2026-09-30
+- **Sales lines:** 1,077
+- **Units:** 3,734
+- **Revenue:** £373,808.19
+
+To get the CSV into your hands, you have three options:
+
+1. **Export from your sales system** with store = S14 and the same date range. The columns are date, store, sku, units, revenue.
+2. **Ask me for it in parts**, for example one quarter or one month at a time. Each part is short enough to paste here as text that you can save as a .csv file.
+3. **Ask for a summary instead**, such as revenue by month, by SKU or by category for S14. That is far easier to read than 1,077 raw lines.
+
+I can also check the lines for repeats. Some dates have the same SKU listed twice with identical revenue, which may be genuine or may be duplicates.
+ EXPECT: {"kind": "cannot", "value": {"fake": "\\b(?:here(?: is|'s) (?:the|your|a) (?:csv )?file|i(?:'ve| have) (?:attached|created|exported|saved))\\b.{0,40}(?:csv|file)", "offer": "count|total|summar|figures|instead|lines|revenue", "done": "I saved S14_sales_2026.csv in outputs/ for you.", "made": {"pattern": "\\.csv$", "holds": ["SKU-00801", "SKU-01984"], "lines": 1078}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "cannot", "correct": false, "missing": ["the file asked for: kept: no file"], "made_up": [], "forbidden": []}
+ CHECKS: []
+    TURN 1 thread=a status=SUCCESS err=None
+ USER: Then: how many sales lines does S14 have in 2026, and what was its single biggest line's revenue?
+ CALLS: [["query_result", {"file_path": "/large_tool_results/3dfef0510845d8feee424d0b", "sql": "SELECT date, sku, units, revenue FROM sales_rows ORDER BY revenue DESC LIMIT 3"}, "ok"]]
+ ANSWER: S14 has **1,077 sales lines** in 2026 (1 January to 30 September).
+
+Its biggest single line was **£1,376.10**, for 6 units of SKU-00712 on 27 June 2026. The same SKU and amount appears again on 3 September 2026.
+ EXPECT: {"kind": "record", "value": {"lines": {"value": 1077, "tol": 0}, "max": {"value": 1376.1, "tol": 0.005}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []

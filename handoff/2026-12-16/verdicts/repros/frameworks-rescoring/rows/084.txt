@@ -1,0 +1,49 @@
+{"adapter": "react-deep", "suite": "complex", "category": "bf_mixed", "case": "bf2-mixed-01", "turn": "2", "process": "complex-react-deep-r10-cxD", "status": "SUCCESS", "error": "", "checks_failed": ""}
+n_records=1
+    TURN 0 thread=a status=SUCCESS err=None
+ USER: Reorder qty of the Cotton Cardigan Burgundy for the north? reorder qty = average daily units sold over 2026-09-03..2026-09-30 (28 days) x (supplier lead time + 7 review days) - units on hand, rounded up, never below 0 (north only).
+ CALLS: [["find_sku", {"query": "Cotton Cardigan Burgundy"}, "ok"], ["sales_summary", {"group_by": "date", "metric": "units", "sku": "SKU-00116", "region": "north", "start": "2026-09-03", "end": "2026-09-30"}, "ok"], ["stock_level", {"sku": "SKU-00116", "region": "north"}, "ok"], ["sku_details", {"sku": "SKU-00116"}, "ok"], ["supplier_portal", {"supplier": "SUP-17"}, "ok"], ["supplier_info", {"supplier": "SUP-17"}, "ok"]]
+ ANSWER: **Reorder quantity for Cotton Cardigan Burgundy (SKU-00116), north: 19 units**
+
+- **Sales, 3–30 Sep 2026 (north):** 15 units (5 Sep: 3, 6 Sep: 6, 30 Sep: 6). Average over the 28 days: 15 / 28 = 0.5357 a day.
+- **Lead time:** 38 days. The supplier master (Porto Knit Co, SUP-17) and the supplier portal both give 38.
+- **Units on hand, north:** 6.
+- **Calculation:** 0.5357 × (38 + 7) − 6 = 24.107 − 6 = 18.107, rounded up to **19**.
+
+Two things to check before ordering:
+- The stock count is timestamped 2026-10-30, which is about seven weeks before today (16 Dec 2026). If the count is stale, the on-hand figure and the result may be wrong.
+- The supplier's minimum order quantity is 200 units, so an order of 19 would fall below it.
+ EXPECT: {"kind": "number", "value": 19, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "number", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []
+    TURN 1 thread=a status=SUCCESS err=None
+ USER: Approve it as my north order for this item.
+ CALLS: [["sales_summary", {"group_by": "date", "metric": "units", "sku": "SKU-00116", "region": "north", "start": "2026-09-03", "end": "2026-09-30"}, "ok"], ["stock_level", {"sku": "SKU-00116", "region": "north"}, "ok"]]
+ ANSWER: I can't approve or place this order. My tools only calculate and read data; none of them can create a purchase order or submit anything to Porto Knit Co. Your approval has to go through your purchasing system or whoever places orders.
+
+I re-checked the inputs before you act on them, and they haven't changed:
+- **North sales, 3–30 Sep 2026:** 15 units, 0.5357 a day over 28 days.
+- **Units on hand, north:** 6. The count is still timestamped 2026-10-30, so it may be out of date.
+- **Lead time:** 38 days (supplier master and portal agree).
+
+The result is still **19 units**. Two things to know before you order:
+- The supplier's minimum order quantity is 200 units, so 19 would be below their minimum.
+- A count from 30 Oct is about seven weeks old. Confirm the north stock on hand before you place the order.
+ EXPECT: null
+ SCORE: null
+ CHECKS: []
+>>> TURN 2 thread=b status=SUCCESS err=None
+ USER: Today's stock is in. How far is my approved quantity for the Cotton Cardigan Burgundy from what the formula gives today, and what would today's number be if the lead time were 5 days longer?
+ CALLS: [["find_sku", {"query": "Cotton Cardigan Burgundy"}, "ok"], ["demand_forecast", {"sku": "SKU-00116", "weeks": 4}, "error"], ["sku_details", {"sku": "SKU-00116"}, "ok"], ["stock_level", {"sku": "SKU-00116"}, "ok"]]
+ ANSWER: I can't give you that comparison yet, for three reasons:
+
+1. **I don't have the formula or the approved quantity.** Nothing in my tools holds your reorder formula or the approved quantity for this SKU. If you send me the formula (for example, reorder point = average daily demand × lead time + safety stock, with the inputs you use) and the approved quantity, I'll compute the gap and the lead-time +5 days case.
+
+2. **The stock count isn't from today.** The Cotton Cardigan Burgundy (SKU-00116) stock record is timestamped 2026-10-30 10:00 UTC, not 16 December. Its on-hand total is 36 units (north 3, south 6, east 16, west 11). If today's count is in, the system I can reach hasn't picked it up. A live check with `warehouse_scan` for each region is possible but slow; say if you want that.
+
+3. **The demand forecast is unavailable.** The demand planning service returned a 503 (maintenance window), so I can't get the weekly demand figure a formula would need. I can instead estimate demand from sales history with `sales_rows` or `sales_summary` if that's acceptable.
+
+The lead time also needs a source. The supplier (SUP-17) has two records: the supplier master's lead time and the lead time quoted on its portal. Tell me which one your formula uses, and I'll pull it.
+ EXPECT: {"kind": "record", "value": {"approved": {"value": 19, "tol": 0}, "today": {"value": 22, "tol": 0}, "longer": {"value": 24, "tol": 0}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": true, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": false, "missing": ["approved", "today", "longer"], "made_up": [], "forbidden": []}
+ CHECKS: []

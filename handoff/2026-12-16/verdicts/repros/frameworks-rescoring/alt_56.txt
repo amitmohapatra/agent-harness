@@ -1,0 +1,13 @@
+I'm confident in the chain itself, less so about its current state.
+
+**Solid:**
+- Each figure came directly from the AL-1 logs for ST-42 and SKU-00012: 96 → 110 → 135 → 120 → 120.
+- The arithmetic matches the rules. 96 × 1.15 = 110.4, rounded down to 110, which fits R2.
+- R4 is the only stage that reduced the figure, and its rule is the shelf-space cap, so the 120 is the cap.
+
+**Less certain:**
+- **The shelf-space limit itself.** The logs show the cap took 135 down to 120, but they don't state the shelf capacity. I'm inferring the cap from the drop and the rule text.
+- **Currency of the data.** The log timestamps are from 29 October 2026, and today is 16 December. The tool said the values were current when fetched, but they may have changed since.
+- **Store mapping.** I took "store 42" to mean ST-42 without checking the store list.
+
+I can re-fetch the AL-1 logs for ST-42 to confirm the values are still the same, or check the store list to confirm the mapping.

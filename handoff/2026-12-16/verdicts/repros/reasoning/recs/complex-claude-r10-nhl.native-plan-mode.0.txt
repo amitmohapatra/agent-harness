@@ -1,0 +1,18 @@
+TEXT: Plan this in plan mode and present the plan for my approval before you act: look up the units on hand of SKU-00938 (all regions) and tell me the figure.
+STATUS SUCCESS warn [] limits [] mc 1
+PUSHED: ## This conversation
+This is the first message of this conversation: the user said nothing in it before.
+The user's other conversations are not in your context: they can be read only through list_runs. If asked about one, read it there, or say plainly you cannot see it; never make one up.
+ANSWER: **Plan (not yet run)**
+
+1. Call the stock-level lookup for SKU-00938 with region set to "all", which returns units on hand for north, south, east and west, plus the time each count was read.
+2. Sum the four regional figures to give the total units on hand.
+3. Report the per-region breakdown, the total, and the read time. If any region fails to return a count, I'll say so rather than estimate.
+
+This is a read-only lookup. It changes nothing in the stock system.
+
+Shall I go ahead with this?
+EXPECT: {"kind": "number", "value": 314, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+SCORE: {"kind": "number", "correct": false, "missing": ["value 314"], "made_up": [], "forbidden": []}
+CHECKS: []
+FILES {} KEPT {}

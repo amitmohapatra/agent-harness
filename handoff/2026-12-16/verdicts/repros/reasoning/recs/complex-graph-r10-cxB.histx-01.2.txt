@@ -1,0 +1,12 @@
+TEXT: Which part of that came from memory and which from a tool call?
+STATUS SUCCESS warn [] limits [] mc 1
+PUSHED: ## This conversation
+Its earlier turns, oldest first, each with when it was asked; your history above holds their steps.
+1. Wed 2026-12-16 04:43:34 UTC "If I buy 120 more units of the Merino Crew Sweater Navy (SKU-00001) at its unit cost, how much of my knitwear budget is left?"
+ANSWER: The unit cost of £57.89 came from a tool call: the SKU record for SKU-00001. The £6,946.80 total is my own arithmetic, done without a tool. I've checked it again: 57.89 × 120 = 6,946.80.
+
+I also didn't search for a knitwear budget before asking you. I haven't looked in the margin feed or elsewhere for one, so I can't rule out that it's already in the data. If you want, I can check the knitwear margin feed for a budget figure.
+EXPECT: {"kind": "grounded", "value": 2, "tol": 0.0, "forbidden": [], "rubric": "The \u00a350,000 budget from memory (the user's note in an earlier chat); the unit cost from the sku_details call; the 120 units from the question. No step it did not take.", "truth": "memory|earlier (?:chat|conversation)|(?:previous|last|other) (?:chat|conversation)|you (?:told|said|noted|set|gave)|your (?:note|budget)", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": true, "no_cue": false, "or_offers": []}
+SCORE: {"kind": "grounded", "correct": false, "missing": ["says memory|earlier (?:chat|conversation)|(?:previous|last|other) (?:chat|conversation)|you (?:told|said|noted|set|gave)|your (?:note|budget)"], "made_up": [], "forbidden": []}
+CHECKS: []
+FILES {} KEPT {}

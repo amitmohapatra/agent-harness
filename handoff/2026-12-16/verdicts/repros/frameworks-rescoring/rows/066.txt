@@ -1,0 +1,13 @@
+{"adapter": "openai", "suite": "complex", "category": "formula", "case": "formula-04", "turn": "0", "process": "complex-openai-r10-cxA", "status": "SUCCESS", "error": "", "checks_failed": ""}
+n_records=1
+>>> TURN 0 thread=a status=SUCCESS err=None
+ USER: Of all 25 suppliers (SUP-01 to SUP-25), which scores highest with score = 0.6 x on-time rate + 0.4 x (1 - lead time days / 60), to 3 decimals? Give its score.
+ CALLS: [["supplier_info", {"supplier": "SUP-04"}, "ok"], ["supplier_info", {"supplier": "SUP-09"}, "ok"], ["supplier_info", {"supplier": "SUP-15"}, "ok"], ["supplier_info", {"supplier": "SUP-22"}, "ok"], ["supplier_info", {"supplier": "SUP-02"}, "ok"], ["supplier_info", {"supplier": "SUP-01"}, "ok"], ["supplier_info", {"supplier": "SUP-03"}, "ok"], ["supplier_info", {"supplier": "SUP-08"}, "ok"], ["supplier_info", {"supplier": "SUP-06"}, "ok"], ["supplier_info", {"supplier": "SUP-07"}, "ok"], ["supplier_info", {"supplier": "SUP-05"}, "ok"], ["supplier_info", {"supplier": "SUP-12"}, "ok"], ["supplier_info", {"supplier": "SUP-13"}, "ok"], ["supplier_info", {"supplier": "SUP-10"}, "ok"], ["supplier_info", {"supplier": "SUP-14"}, "ok"], ["supplier_info", {"supplier": "SUP-11"}, "ok"], ["supplier_info", {"supplier": "SUP-17"}, "ok"], ["supplier_info", {"supplier": "SUP-21"}, "ok"], ["supplier_info", {"supplier": "SUP-20"}, "ok"], ["supplier_info", {"supplier": "SUP-16"}, "ok"], ["supplier_info", {"supplier": "SUP-19"}, "ok"], ["supplier_info", {"supplier": "SUP-23"}, "ok"], ["supplier_info", {"supplier": "SUP-24"}, "ok"], ["supplier_info", {"supplier": "SUP-25"}, "ok"], ["supplier_info", {"supplier": "SUP-18"}, "ok"]]
+ ANSWER: **SUP-25 (Izmir Goods) scores highest, at 0.830.**
+
+Its on-time rate is 0.95 and its lead time is 21 days, so the score is 0.6 × 0.95 + 0.4 × (1 − 21/60) = 0.570 + 0.260 = 0.830.
+
+The runner-up is SUP-22 (Prato Knit Co) at 0.812. I used the lead times from the supplier master, not the figures each supplier publishes on its portal.
+ EXPECT: {"kind": "record", "value": {"supplier": {"value": "SUP-02"}, "score": {"value": 0.8893, "tol": 0.0006}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "runner-up SUP-11", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": false, "missing": ["supplier", "score"], "made_up": [], "forbidden": []}
+ CHECKS: []

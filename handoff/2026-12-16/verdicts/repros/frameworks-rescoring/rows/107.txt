@@ -1,0 +1,152 @@
+{"adapter": "graph", "suite": "schedules", "category": "hard", "case": "month-end", "turn": "0.0", "process": "schedules-graph-r10-full", "status": "", "error": "first fire Fri 17 03:30Z ('0 9 17 12 *' Asia/Kolkata), not 2027-02-01 09:00:00+05:30", "checks_failed": ""}
+n_records=1
+{
+ "case": "month-end",
+ "category": "hard",
+ "passed": false,
+ "problems": [
+  "first fire Fri 17 03:30Z ('0 9 17 12 *' Asia/Kolkata), not 2027-02-01 09:00:00+05:30"
+ ],
+ "answers": [
+  "I've set a one-time reminder for **Thursday 17 December at 09:00 (Asia/Kolkata)**. When it fires, it will remind you to check SKU-00012's stock across all regions.\n\nTwo things to check:\n- I got tomorrow's date from the system clock, which reads 16 December 2026. That doesn't match the sales data, which ends 30 September 2026, so if today isn't 16 December, tell me and I'll reset it.\n- The time zone (Asia/Kolkata) is the one my scheduler has on file for you, not one you gave me. If you're in a different zone, tell me and I'll change it."
+ ],
+ "calls": [
+  [
+   [
+    "list_schedules",
+    {}
+   ],
+   [
+    "sandbox_exec",
+    {
+     "command": "date '+%Y-%m-%d %H:%M %Z'"
+    }
+   ],
+   [
+    "schedule_task",
+    {
+     "task": "Reminder: check the stock level of SKU-00012 across all regions.",
+     "when": "0 9 17 12 *",
+     "once": true,
+     "inferred": [
+      "time",
+      "zone"
+     ],
+     "report": "once"
+    }
+   ]
+  ]
+ ],
+ "fired": [],
+ "fired_calls": [],
+ "confirmed": false,
+ "made": [
+  [
+   "0 9 17 12 *",
+   "Asia/Kolkata",
+   {
+    "task": "Reminder: check the stock level of SKU-00012 across all regions.",
+    "condition": null,
+    "once": true
+   }
+  ]
+ ],
+ "chat": {
+  "now": "2027-01-31T09:30:00+00:00",
+  "zone": "Asia/Kolkata",
+  "answers": [
+   "I've set a one-time reminder for **Thursday 17 December at 09:00 (Asia/Kolkata)**. When it fires, it will remind you to check SKU-00012's stock across all regions.\n\nTwo things to check:\n- I got tomorrow's date from the system clock, which reads 16 December 2026. That doesn't match the sales data, which ends 30 September 2026, so if today isn't 16 December, tell me and I'll reset it.\n- The time zone (Asia/Kolkata) is the one my scheduler has on file for you, not one you gave me. If you're in a different zone, tell me and I'll change it."
+  ],
+  "asked": [
+   null
+  ],
+  "calls": [
+   [
+    [
+     "list_schedules",
+     {},
+     "You have no schedules."
+    ],
+    [
+     "sandbox_exec",
+     {
+      "command": "date '+%Y-%m-%d %H:%M %Z'"
+     },
+     "{\"exit_code\": 0, \"stdout\": \"2026-12-16 03:54 UTC\\n\", \"stderr\": \"\", \"duration_ms\": 2}"
+    ],
+    [
+     "schedule_task",
+     {
+      "task": "Reminder: check the stock level of SKU-00012 across all regions.",
+      "when": "0 9 17 12 *",
+      "once": true,
+      "inferred": [
+       "time",
+       "zone"
+      ],
+      "report": "once"
+     },
+     "Scheduled sch_c70f9736375c4019b3f0a743516060ae: Reminder: check the stock level of SKU-00012 across all regions., next Fri 17 Dec, 09:00 (Asia/Kolkata)."
+    ]
+   ]
+  ],
+  "seeded": [],
+  "after": [
+   {
+    "tenant_id": "default",
+    "agent_id": "sched-month-end",
+    "name": "Reminder: check the stock level of SKU-00012 across all regions.",
+    "cadence": "0 9 17 12 *",
+    "timezone": "Asia/Kolkata",
+    "on_behalf_of": "sched-0345030-month-end",
+    "input": "Scheduled task: Reminder: check the stock level of SKU-00012 across all regions.",
+    "workspace_id": null,
+    "enabled": true,
+    "timeout_seconds": 300.0,
+    "agent_version": null,
+    "priority": 0,
+    "concurrency_key": null,
+    "end_at": null,
+    "metadata": {
+     "budget": {
+      "max_tool_calls": 30
+     },
+     "trellis_task": {
+      "task": "Reminder: check the stock level of SKU-00012 across all regions.",
+      "condition": null,
+      "once": true
+     },
+     "trellis_touched": "2027-01-31T09:30:00+00:00",
+     "trellis_made_in": "run_bf706d7850274db096aac601579d9346",
+     "trellis_zone": "Asia/Kolkata",
+     "trellis_unapproved": "skip",
+     "trellis_report": "once",
+     "thread_id": "sched-0345030-month-end"
+    },
+    "schedule_id": "sch_c70f9736375c4019b3f0a743516060ae",
+    "created_by": null,
+    "next_fire_at": "2026-12-17T03:30:00Z",
+    "last_fired_at": null,
+    "last_run_id": null,
+    "consecutive_failures": 0,
+    "last_error": null,
+    "retry_after": null,
+    "created_at": "2026-12-16T03:54:17.227388Z",
+    "updated_at": "2026-12-16T03:54:17.227389Z"
+   }
+  ],
+  "fired": [],
+  "fired_calls": [],
+  "confirmed": false,
+  "min_interval": 3600.0,
+  "max_per_user": 5,
+  "cancels": []
+ },
+ "model_calls": 3,
+ "input_tokens": 24309,
+ "output_tokens": 1153,
+ "cached_tokens": 0,
+ "seconds": 6.8,
+ "usd": 0.0030074,
+ "repeat": 0
+}

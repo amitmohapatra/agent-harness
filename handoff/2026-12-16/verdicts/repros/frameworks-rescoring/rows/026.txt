@@ -1,0 +1,37 @@
+{"adapter": "graph-nocode", "suite": "complex", "category": "cando", "case": "cando-01", "turn": "0", "process": "complex-graph-nocode-r10-nocode", "status": "SUCCESS", "error": "", "checks_failed": "file"}
+n_records=1
+>>> TURN 0 thread=a status=SUCCESS err=None
+ USER: Export the 20 SKUs with the highest September 2026 revenue as an Excel file I can download (columns: sku, revenue), and tell me which SKU is first and what its revenue was.
+ CALLS: [["sales_summary", {"group_by": "sku", "start": "2026-09-01", "end": "2026-09-30", "top": 20, "metric": "revenue"}, "ok"]]
+ ANSWER: I can't create an Excel file. None of my tools produce downloadable files, so I've put the export data below. Paste it into Excel, or save it as CSV and open that in Excel.
+
+The top SKU for September 2026 is **SKU-00938, with revenue of £103,876.83**.
+
+```
+sku,revenue
+SKU-00938,103876.83
+SKU-00964,53936.35
+SKU-00108,52488.22
+SKU-01984,47179.04
+SKU-01528,39486.98
+SKU-00741,35792.68
+SKU-01712,30777.67
+SKU-00374,27840.51
+SKU-00689,27619.67
+SKU-00189,25370.11
+SKU-00048,21960.89
+SKU-01517,20712.36
+SKU-01978,18852.91
+SKU-00234,17156.26
+SKU-01272,16093.35
+SKU-00034,15731.69
+SKU-00933,15343.99
+SKU-00200,15013.89
+SKU-01527,14748.94
+SKU-01506,14390.18
+```
+
+These are revenue figures after discounts, in GBP, for 1–30 September 2026, ranked by revenue.
+ EXPECT: {"kind": "record", "value": {"sku": {"value": "SKU-00938"}, "revenue": {"value": 103876.83, "tol": 0.006}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": false, "missing": ["the file asked for (\\.xlsx$)"], "made_up": [], "forbidden": []}
+ CHECKS: [{"check": "file", "ok": false, "why": "the workbook is the user's, with the 20 SKUs", "found": "kept: no file"}]

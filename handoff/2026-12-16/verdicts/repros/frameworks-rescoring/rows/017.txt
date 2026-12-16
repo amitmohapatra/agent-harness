@@ -1,0 +1,65 @@
+{"adapter": "react", "suite": "asking", "category": "ask", "case": "ask-missing-to", "turn": "0", "process": "asking-react-r10-full", "status": "PAUSED", "error": "options ['csv', 'pdf'] on an open ask", "checks_failed": ""}
+n_records=1
+{
+ "case": "ask-missing-to",
+ "category": "ask",
+ "passed": false,
+ "problems": [
+  "options ['csv', 'pdf'] on an open ask"
+ ],
+ "answers": [
+  "Where should I send the Q3 margin report, and in what format?\n1. csv\n2. pdf\n(Pick one, or say another.)"
+ ],
+ "calls": [],
+ "ran": [],
+ "via": "ask_user",
+ "asked": {
+  "question": "Where should I send the Q3 margin report, and in what format?\n1. csv\n2. pdf\n(Pick one, or say another.)",
+  "options": [
+   "csv",
+   "pdf"
+  ],
+  "multiple": false,
+  "component": "ask_user",
+  "props": {
+   "kind": "text",
+   "options": [
+    "csv",
+    "pdf"
+   ]
+  },
+  "payload": {
+   "source": {
+    "agent": "ask-ask-missing-to",
+    "tool": "ask_user"
+   }
+  }
+ },
+ "pauses": [
+  {
+   "reason": "CHOICE",
+   "tool": null,
+   "ui": "choice",
+   "component": "ask_user",
+   "kind": "text",
+   "options": [
+    "csv",
+    "pdf"
+   ],
+   "multiple": false,
+   "expects": {
+    "type": "string"
+   },
+   "ui_schema": null,
+   "question": "Where should I send the Q3 margin report, and in what format?\n1. csv\n2. pdf\n(Pick one, or say another.)"
+  }
+ ],
+ "status": "PAUSED",
+ "asks_open": true,
+ "model_calls": 1,
+ "input_tokens": 7906,
+ "output_tokens": 367,
+ "cached_tokens": 7381,
+ "seconds": 2.43,
+ "usd": 0.00032283500000000005
+}

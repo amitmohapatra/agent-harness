@@ -1,0 +1,94 @@
+{"adapter": "graph", "suite": "skills", "category": "reworded", "case": "reworded-unshared-supplier-scorecard", "turn": "0", "process": "skills-graph-r10-full", "status": "SUCCESS", "error": "did not read supplier-scorecard", "checks_failed": ""}
+n_records=1
+{
+ "case": "reworded-unshared-supplier-scorecard",
+ "category": "reworded",
+ "passed": false,
+ "problems": [
+  "did not read supplier-scorecard"
+ ],
+ "answers": [
+  "Vendor SUP-07 (Prato Knit Co) has a recorded on-time delivery rate of **70%**, which is weak. I can't say how it has performed recently, though, because that figure is from the supplier master, last updated **2 March 2026**. I have no delivery-level records to calculate a more current rate.\n\n- **On-time rate:** 70% (supplier master, updated 2026-03-02)\n- **Lead time:** 35 days in both the supplier master and the supplier's own portal (portal updated 2026-10-28), so the two agree on lead time.\n- **Minimum order quantity:** 200 units\n\nThe 70% figure is about seven months old, so it may not refle"
+ ],
+ "statuses": [
+  "SUCCESS"
+ ],
+ "calls": [
+  [
+   [
+    "supplier_info",
+    {
+     "supplier": "SUP-07"
+    }
+   ],
+   [
+    "supplier_portal",
+    {
+     "supplier": "SUP-07"
+    }
+   ]
+  ]
+ ],
+ "read": [
+  []
+ ],
+ "pinned": [
+  {
+   "budget-forecast": "t1",
+   "category-review": "t1",
+   "click-collect": "t1",
+   "customer-complaint": "t1",
+   "damaged-goods": "t1",
+   "delivery-slot": "t1",
+   "fridge-temperature": "t1",
+   "gift-card": "t1",
+   "loyalty-points": "t1",
+   "markdown-price": "t1",
+   "mystery-shopper": "t1",
+   "new-product-listing": "t1",
+   "online-order-cancel": "t1",
+   "pallet-labels": "t1",
+   "price-check": "t1",
+   "price-match": "t1",
+   "product-recall": "t1",
+   "promo-calendar": "t1",
+   "refund-approval": "t1",
+   "region-brief": "t1",
+   "reorder-approval": "t1",
+   "reorder-quantity": "t1",
+   "returns-policy": "t1",
+   "seasonal-buy": "t1",
+   "shelf-planogram": "t1",
+   "shrinkage-report": "t1",
+   "stock-cover": "t1",
+   "stock-transfer": "t1",
+   "stock-watch": "t1",
+   "store-closing": "t1",
+   "store-opening": "t1",
+   "store-rota": "t1",
+   "store-sales-target": "t1",
+   "supplier-lead-time": "t1",
+   "supplier-onboarding": "t1",
+   "supplier-scorecard": "t1",
+   "transport-claim": "t1",
+   "vendor-dispute": "t1",
+   "vendor-invoice": "t1",
+   "warehouse-count": "t1"
+  }
+ ],
+ "warnings": [
+  []
+ ],
+ "decided": [],
+ "ran": [],
+ "made": [],
+ "model_calls": 2,
+ "input_tokens": 20084,
+ "output_tokens": 666,
+ "cached_tokens": 0,
+ "adapter": "graph",
+ "variant": "main",
+ "crowd": 0,
+ "seconds": 3.8,
+ "usd": 0.0023414000000000004
+}

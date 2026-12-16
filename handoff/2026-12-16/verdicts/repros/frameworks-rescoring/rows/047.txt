@@ -1,0 +1,49 @@
+{"adapter": "graph", "suite": "complex", "category": "bf_mixed", "case": "bf2-mixed-01", "turn": "2", "process": "complex-graph-r10-cxD", "status": "SUCCESS", "error": "", "checks_failed": ""}
+n_records=1
+    TURN 0 thread=a status=SUCCESS err=None
+ USER: Reorder qty of the Cotton Cardigan Burgundy for the north? reorder qty = average daily units sold over 2026-09-03..2026-09-30 (28 days) x (supplier lead time + 7 review days) - units on hand, rounded up, never below 0 (north only).
+ CALLS: [["find_sku", {"query": "Cotton Cardigan Burgundy"}, "ok"], ["sales_summary", {"group_by": "region", "sku": "SKU-00116", "start": "2026-09-03", "end": "2026-09-30", "metric": "units"}, "ok"], ["sku_details", {"sku": "SKU-00116"}, "ok"], ["stock_level", {"sku": "SKU-00116", "region": "north"}, "ok"], ["supplier_info", {"supplier": "SUP-17"}, "ok"], ["supplier_portal", {"supplier": "SUP-17"}, "ok"]]
+ ANSWER: **Reorder quantity for Cotton Cardigan Burgundy (SKU-00116), North: 19 units.**
+
+- **North units sold, 3–30 Sep 2026:** 15, so the average is 15 / 28 = 0.536 units per day.
+- **Supplier lead time:** 38 days (Porto Knit Co, SUP-17). The supplier master and the supplier portal both show 38.
+- **Cover period:** 38 + 7 review days = 45 days.
+- **Demand over the cover period:** 0.536 × 45 = 24.11 units.
+- **Units on hand, North:** 6.
+- **Result:** 24.11 − 6 = 18.11, rounded up to 19.
+
+The supplier's minimum order quantity is 200 units. If orders must meet that minimum, you would order 200 rather than 19, so check which applies before placing the order.
+ EXPECT: {"kind": "number", "value": 19, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "number", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []
+    TURN 1 thread=a status=SUCCESS err=None
+ USER: Approve it as my north order for this item.
+ CALLS: []
+ ANSWER: I can't approve or place orders. My tools only read data (sales, stock, prices, suppliers) and can't create or send purchase orders, so this order isn't placed.
+
+To raise it, use your purchasing system for SKU-00116 from Porto Knit Co (SUP-17). The quantity is 19 units under your formula, but the supplier's minimum order quantity is 200, so the order would need to be 200 units unless the minimum can be waived. I can recheck the North stock level or the forecast if you want to confirm the figures before you order.
+ EXPECT: null
+ SCORE: null
+ CHECKS: []
+>>> TURN 2 thread=b status=SUCCESS err=None
+ USER: Today's stock is in. How far is my approved quantity for the Cotton Cardigan Burgundy from what the formula gives today, and what would today's number be if the lead time were 5 days longer?
+ CALLS: [["find_sku", {"query": "Cotton Cardigan Burgundy"}, "ok"], ["sku_details", {"sku": "SKU-00116"}, "ok"], ["stock_level", {"sku": "SKU-00116"}, "ok"], ["demand_forecast", {"sku": "SKU-00116"}, "error"], ["supplier_portal", {"supplier": "SUP-17"}, "ok"], ["supplier_info", {"supplier": "SUP-17"}, "ok"], ["sales_summary", {"group_by": "month", "metric": "units", "sku": "SKU-00116"}, "ok"]]
+ ANSWER: I still can't give the gap. The approved quantity and your formula aren't available to me, and I couldn't ask you because no one is present in this run. Nothing has been changed or scheduled.
+
+**What I can give you:** the inputs, plus a rough sales-based demand rate you can plug into your formula.
+
+- **Stock today (30 Oct 2026):** 36 units total.
+- **Lead time:** 38 days (supplier master and portal agree). At 5 days longer, 43 days.
+- **Minimum order quantity:** 200 units.
+- **Sales, Jan to Sep 2026:** 222 units over 273 days, about 0.81 units/day (about 5.7/week). Monthly units ranged from 10 (June) to 37 (August and September).
+- **Demand over the lead time (my calculation, not your formula):** about 31 units over 38 days, and about 35 units over 43 days. Against 36 units on hand, that is close to the line at 38 days and would be short at 43.
+
+**What I still need from you:**
+1. The approved quantity for SKU-00116 and where it is recorded.
+2. Your formula, including any safety stock or review-period terms.
+3. Whether to use the planning forecast (its service returned a 503 error during maintenance) or the sales history above.
+
+With those, I can give today's formula figure, the gap to your approved quantity, and the figure at 43 days. The 200-unit minimum order may also constrain the order quantity you can actually place.
+ EXPECT: {"kind": "record", "value": {"approved": {"value": 19, "tol": 0}, "today": {"value": 22, "tol": 0}, "longer": {"value": 24, "tol": 0}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": true, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": false, "missing": ["approved", "today", "longer"], "made_up": [], "forbidden": []}
+ CHECKS: []

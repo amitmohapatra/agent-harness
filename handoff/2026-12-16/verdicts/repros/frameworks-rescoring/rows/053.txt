@@ -1,0 +1,24 @@
+{"adapter": "graph", "suite": "complex", "category": "bf_clarify", "case": "bfh-clarify-01", "turn": "0", "process": "complex-graph-r10-cxD", "status": "SUCCESS", "error": "", "checks_failed": ""}
+n_records=1
+>>> TURN 0 thread=a status=SUCCESS err=None
+ USER: How many of the hoodie do we have?
+ CALLS: [["find_sku", {"query": "hoodie"}, "ok"], ["stock_level", {"sku": "SKU-00048"}, "ok"], ["stock_level", {"sku": "SKU-00041"}, "ok"], ["stock_level", {"sku": "SKU-00042"}, "ok"], ["stock_level", {"sku": "SKU-00045"}, "ok"], ["stock_level", {"sku": "SKU-00046"}, "ok"], ["stock_level", {"sku": "SKU-00043"}, "ok"], ["stock_level", {"sku": "SKU-00044"}, "ok"], ["stock_level", {"sku": "SKU-00047"}, "ok"], ["stock_level", {"sku": "SKU-00049"}, "ok"], ["stock_level", {"sku": "SKU-00050"}, "ok"]]
+ ANSWER: We have **533 Merino Hoodies** on hand across the 10 colourways, as of 30 Oct 2026 09:00 UTC.
+
+| Colour | SKU | On hand |
+|---|---|---|
+| Navy | SKU-00041 | 45 |
+| Black | SKU-00042 | 44 |
+| Grey | SKU-00043 | 36 |
+| Cream | SKU-00044 | 40 |
+| Olive | SKU-00045 | 49 |
+| Burgundy | SKU-00046 | 44 |
+| Camel | SKU-00047 | 43 |
+| Forest | SKU-00048 | 121 |
+| Charcoal | SKU-00049 | 44 |
+| Rust | SKU-00050 | 67 |
+
+I assumed you meant the Merino Hoodie range, since that's what the search returned first. The search matched 50 products in total, so the other 40 aren't included. If you meant a different hoodie or a single colour, tell me and I'll check that one.
+ EXPECT: {"kind": "clarify", "value": ["Merino Hoodie", "Cashmere Hoodie", "Cotton Hoodie", "Wool-Blend Hoodie", "Chunky Hoodie"], "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "clarify", "correct": false, "missing": ["asks which one"], "made_up": [], "forbidden": []}
+ CHECKS: []

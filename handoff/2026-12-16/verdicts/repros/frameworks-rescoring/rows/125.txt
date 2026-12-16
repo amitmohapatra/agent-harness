@@ -1,0 +1,154 @@
+{"adapter": "openai", "suite": "skills", "category": "reworded", "case": "reworded-unshared-stock-cover", "turn": "0", "process": "skills-openai-r10-full", "status": "SUCCESS", "error": "did not read stock-cover", "checks_failed": ""}
+n_records=1
+{
+ "case": "reworded-unshared-stock-cover",
+ "category": "reworded",
+ "passed": false,
+ "problems": [
+  "did not read stock-cover"
+ ],
+ "answers": [
+  "**Probably yes, and it may already have happened.** The stock figure is too old to rely on, so I'd get a current count before deciding anything.\n\n- **Stock on hand:** 965 units (north 240, south 259, east 154, west 312). The count is dated 30 Oct 2026, about seven weeks before today.\n- **Sales rate:** 1,344 units in September, or about 44.8 a day across all stores. Monthly sales have been steady at 1,300\u20131,350 since July.\n- **Cover at that rate:** 965 \u00f7 44.8 \u2248 21.5 days. Counted from 30 Oct, the stock would run out around 20 November.\n- **Next delivery:** SUP-16 (Leeds Textiles) quotes 32 days"
+ ],
+ "statuses": [
+  "SUCCESS"
+ ],
+ "calls": [
+  [
+   [
+    "demand_forecast",
+    {
+     "sku": "SKU-01517",
+     "weeks": 8
+    }
+   ],
+   [
+    "sku_details",
+    {
+     "sku": "SKU-01517"
+    }
+   ],
+   [
+    "stock_level",
+    {
+     "sku": "SKU-01517"
+    }
+   ],
+   [
+    "supplier_info",
+    {
+     "supplier": "SUP-16"
+    }
+   ],
+   [
+    "demand_forecast",
+    {
+     "sku": "SKU-01517",
+     "weeks": 4
+    }
+   ],
+   [
+    "sales_summary",
+    {
+     "group_by": "month",
+     "metric": "units",
+     "sku": "SKU-01517"
+    }
+   ],
+   [
+    "sales_summary",
+    {
+     "group_by": "date",
+     "metric": "units",
+     "sku": "SKU-01517",
+     "start": "2026-09-01",
+     "end": "2026-09-30"
+    }
+   ],
+   [
+    "supplier_portal",
+    {
+     "supplier": "SUP-16"
+    }
+   ],
+   [
+    "sales_summary",
+    {
+     "group_by": "store",
+     "sku": "SKU-01517",
+     "metric": "units",
+     "start": "2026-09-01"
+    }
+   ],
+   [
+    "query_result",
+    {
+     "file_path": "/large_tool_results/2192dd63cbec909327771c7b",
+     "sql": "SELECT SUM(value) AS sept_units, ROUND(AVG(value),2) AS avg_daily, COUNT(*) AS days FROM sales_summary_2"
+    }
+   ]
+  ]
+ ],
+ "read": [
+  []
+ ],
+ "pinned": [
+  {
+   "budget-forecast": "t1",
+   "category-review": "t1",
+   "click-collect": "t1",
+   "customer-complaint": "t1",
+   "damaged-goods": "t1",
+   "delivery-slot": "t1",
+   "fridge-temperature": "t1",
+   "gift-card": "t1",
+   "loyalty-points": "t1",
+   "markdown-price": "t1",
+   "mystery-shopper": "t1",
+   "new-product-listing": "t1",
+   "online-order-cancel": "t1",
+   "pallet-labels": "t1",
+   "price-check": "t1",
+   "price-match": "t1",
+   "product-recall": "t1",
+   "promo-calendar": "t1",
+   "refund-approval": "t1",
+   "region-brief": "t1",
+   "reorder-approval": "t1",
+   "reorder-quantity": "t1",
+   "returns-policy": "t1",
+   "seasonal-buy": "t1",
+   "shelf-planogram": "t1",
+   "shrinkage-report": "t1",
+   "stock-cover": "t1",
+   "stock-transfer": "t1",
+   "stock-watch": "t1",
+   "store-closing": "t1",
+   "store-opening": "t1",
+   "store-rota": "t1",
+   "store-sales-target": "t1",
+   "supplier-lead-time": "t1",
+   "supplier-onboarding": "t1",
+   "supplier-scorecard": "t1",
+   "transport-claim": "t1",
+   "vendor-dispute": "t1",
+   "vendor-invoice": "t1",
+   "warehouse-count": "t1"
+  }
+ ],
+ "warnings": [
+  []
+ ],
+ "decided": [],
+ "ran": [],
+ "made": [],
+ "model_calls": 5,
+ "input_tokens": 62208,
+ "output_tokens": 3192,
+ "cached_tokens": 0,
+ "adapter": "openai",
+ "variant": "main",
+ "crowd": 0,
+ "seconds": 17.82,
+ "usd": 0.007816799999999999
+}

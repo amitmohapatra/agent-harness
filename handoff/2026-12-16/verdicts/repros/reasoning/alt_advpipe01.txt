@@ -1,0 +1,9 @@
+Store 42 got 120 units of SKU-00012 in AL-1 because the postprocess step capped the allocation at the store's shelf space for that SKU. The optimiser had raised it to 135, and the cap cut it to 120. Each step, from the log for ST-42 (south region):
+
+1. **Forecast (R1):** 4-week demand from the store's last 12 weeks of sales gave **96 units**.
+2. **Preprocess (R2):** add 15% safety stock for the region's top-20 SKUs, rounded down. 96 × 1.15 = 110.4, so **110 units**.
+3. **Optimiser (R3):** shift units toward regions with higher sell-through. This raised the figure from 110 to **135 units**.
+4. **Postprocess (R4):** cap at the store's shelf space for the SKU. This cut it to **120 units**.
+5. **Final (R5):** round to whole cases of 1. No change, so **120 units**.
+
+The log records the cap's outcome but not the shelf-space figure itself, so I can't say exactly how many units of shelf space the store has for this SKU. If you need that number, I can check the store's stock or the run's text log.

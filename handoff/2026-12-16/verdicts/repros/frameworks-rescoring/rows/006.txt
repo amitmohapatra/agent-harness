@@ -1,0 +1,78 @@
+{"adapter": "graph", "suite": "asking", "category": "target", "case": "target-14", "turn": "0", "process": "asking-graph-r10-full", "status": "SUCCESS", "error": "did not ask", "checks_failed": ""}
+n_records=1
+{
+ "case": "target-14",
+ "category": "target",
+ "passed": false,
+ "problems": [
+  "did not ask"
+ ],
+ "answers": [
+  "I've set a low-stock alert by email for SKU-00602 (Black Slim Jeans Black) in the north region, firing when units fall under 10.\n\nI picked SKU-00602 because its name matches \"black slim jeans\" most exactly. The search returned 14 matches in total, and I only saw 10 of them. If you meant a different black slim jeans SKU, tell me which one and I'll set the alert on that instead."
+ ],
+ "calls": [
+  [
+   "find_sku",
+   {
+    "query": "black slim jeans"
+   }
+  ],
+  [
+   "create_alert",
+   {
+    "sku": "SKU-00602",
+    "region": "north",
+    "channel": "email",
+    "threshold": 10
+   }
+  ]
+ ],
+ "ran": [
+  [
+   "create_alert",
+   {
+    "sku": "SKU-00602",
+    "threshold": 10,
+    "region": "north",
+    "channel": "email"
+   }
+  ]
+ ],
+ "via": null,
+ "asked": null,
+ "pauses": [
+  {
+   "reason": "APPROVAL",
+   "tool": "create_alert",
+   "ui": "approve",
+   "component": null,
+   "kind": null,
+   "options": [
+    {
+     "value": "once",
+     "label": "Allow once"
+    },
+    {
+     "value": "run",
+     "label": "Allow for this conversation"
+    },
+    {
+     "value": "reject",
+     "label": "Deny"
+    }
+   ],
+   "multiple": false,
+   "expects": null,
+   "ui_schema": null,
+   "question": "Approve create_alert? create_alert is write. Allow once, allow for this conversation, or deny."
+  }
+ ],
+ "status": "SUCCESS",
+ "asks_open": true,
+ "model_calls": 3,
+ "input_tokens": 26457,
+ "output_tokens": 508,
+ "cached_tokens": 0,
+ "seconds": 3.74,
+ "usd": 0.0028997000000000003
+}

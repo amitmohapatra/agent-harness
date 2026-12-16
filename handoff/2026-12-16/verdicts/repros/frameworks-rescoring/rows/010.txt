@@ -1,0 +1,26 @@
+{"adapter": "graph", "suite": "asking", "category": "frontend", "case": "front-plain", "turn": "0", "process": "asking-graph-r10-full", "status": "SUCCESS", "error": "did not ask", "checks_failed": ""}
+n_records=1
+{
+ "case": "front-plain",
+ "category": "frontend",
+ "passed": false,
+ "problems": [
+  "did not ask"
+ ],
+ "answers": [
+  "I haven't placed the order. You asked me to get the delivery date from you first, and I couldn't put that question to you in this run, so the reorder is still pending.\n\nOnce you send the delivery date, I'll place the order for 200 units of SKU-00012 for S12 from SUP-04 on that date."
+ ],
+ "calls": [],
+ "ran": [],
+ "via": null,
+ "asked": null,
+ "pauses": [],
+ "status": "SUCCESS",
+ "asks_open": false,
+ "model_calls": 2,
+ "input_tokens": 15964,
+ "output_tokens": 442,
+ "cached_tokens": 0,
+ "seconds": 2.81,
+ "usd": 0.0018174
+}

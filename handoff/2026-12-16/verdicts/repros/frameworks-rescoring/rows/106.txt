@@ -1,0 +1,76 @@
+{"adapter": "graph", "suite": "schedules", "category": "limits", "case": "too-often-plain", "turn": "0.0", "process": "schedules-graph-r10-full", "status": "", "error": "answer does not name the limit (/hour|60 minutes/); answer says no way on (/hourly|every hour|once an hour|every 60 minutes/)", "checks_failed": ""}
+n_records=1
+{
+ "case": "too-often-plain",
+ "category": "limits",
+ "passed": false,
+ "problems": [
+  "answer does not name the limit (/hour|60 minutes/)",
+  "answer says no way on (/hourly|every hour|once an hour|every 60 minutes/)"
+ ],
+ "answers": [
+  "Which stock figure should trigger the alert for SKU-00012 (checked every 5 minutes)? Right now the total is 23, but the west region is already at 2, so a per-region alert would fire straight away.\n1. Total across all regions drops under 5 (Recommended: The total is the usual stock figure for a SKU, and the west count is already below 5, so a per-region alert would fire at once.)\n2. Any single region drops under 5\n(Pick one, or say another.)"
+ ],
+ "calls": [
+  [
+   [
+    "list_schedules",
+    {}
+   ],
+   [
+    "stock_level",
+    {
+     "sku": "SKU-00012"
+    }
+   ]
+  ]
+ ],
+ "fired": [],
+ "fired_calls": [],
+ "confirmed": false,
+ "made": [],
+ "chat": {
+  "now": "2026-12-16T03:53:23.424943+00:00",
+  "zone": "Asia/Kolkata",
+  "answers": [
+   "Which stock figure should trigger the alert for SKU-00012 (checked every 5 minutes)? Right now the total is 23, but the west region is already at 2, so a per-region alert would fire straight away.\n1. Total across all regions drops under 5 (Recommended: The total is the usual stock figure for a SKU, and the west count is already below 5, so a per-region alert would fire at once.)\n2. Any single region drops under 5\n(Pick one, or say another.)"
+  ],
+  "asked": [
+   [
+    "Total across all regions drops under 5 (Recommended)",
+    "Any single region drops under 5"
+   ]
+  ],
+  "calls": [
+   [
+    [
+     "list_schedules",
+     {},
+     "You have no schedules."
+    ],
+    [
+     "stock_level",
+     {
+      "sku": "SKU-00012"
+     },
+     "{\"sku\":\"SKU-00012\",\"as_of\":\"2026-10-30T09:00:00Z\",\"on_hand\":{\"north\":8,\"south\":8,\"east\":5,\"west\":2},\"total\":23}"
+    ]
+   ]
+  ],
+  "seeded": [],
+  "after": [],
+  "fired": [],
+  "fired_calls": [],
+  "confirmed": false,
+  "min_interval": 3600,
+  "max_per_user": 5,
+  "cancels": []
+ },
+ "model_calls": 2,
+ "input_tokens": 15416,
+ "output_tokens": 655,
+ "cached_tokens": 0,
+ "seconds": 4.63,
+ "usd": 0.0018691,
+ "repeat": 0
+}

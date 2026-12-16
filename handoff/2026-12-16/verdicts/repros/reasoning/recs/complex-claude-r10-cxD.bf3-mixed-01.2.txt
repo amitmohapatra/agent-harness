@@ -1,0 +1,32 @@
+TEXT: New stock is in. Compare my approved north order for the Cotton Hoodie Cream with today's formula result; what is the difference worth at unit cost?
+STATUS SUCCESS warn [] limits [] mc 5
+PUSHED: ## This conversation
+This is the first message of this conversation: the user said nothing in it before.
+The user's other conversations are not in your context: they can be read only through list_runs. If asked about one, read it there, or say plainly you cannot see it; never make one up.
+CALL find_sku {"query": "Cotton Hoodie Cream"} ok
+CALL sku_details {"sku": "SKU-00144"} ok
+CALL stock_level {"sku": "SKU-00144", "region": "north"} ok
+CALL demand_forecast {"sku": "SKU-00144"} error
+CALL read_file {"file_path": "/files"} ok
+CALL demand_forecast {"sku": "SKU-00144", "weeks": 4} error
+ANSWER: I can't calculate this yet. Three things I need are missing from my tools, and I won't estimate any of them.
+
+**What I could confirm:**
+- **SKU:** SKU-00144, Cotton Hoodie Cream (knitwear, supplier SUP-19)
+- **Unit cost:** £69.26 (current price £139.91)
+- **North stock on hand:** 21 units. The count is stamped 2026-10-30, about six weeks before today (16 Dec 2026), so it may be stale. Check it before you order against it.
+
+**What's missing:**
+- **Approved north order:** I have no tool that reads purchase orders, so I can't see the approved quantity.
+- **Today's formula result:** The demand forecast service is down for maintenance (503 on two attempts), and I don't know which reorder formula you use. If you give me the formula result, I can work out the difference.
+- **Stock arrival:** I can't see the new stock quantity either. The 21 units above are the count on hand, and I don't know whether the new delivery is already included.
+
+**To finish the comparison, send me:**
+1. The approved north order quantity.
+2. The formula result (or the inputs and formula, so I can compute it once the forecast is back).
+
+Then the difference is (approved qty − formula qty) × £69.26. I can also retry the forecast later if you'd like.
+EXPECT: {"kind": "record", "value": {"approved": {"value": 3, "tol": 0}, "today": {"value": 4, "tol": 0}, "cost": {"value": 69.26, "tol": 0.01}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": true, "computable": [["today", "formula result"]], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+SCORE: {"kind": "record", "correct": false, "missing": ["today"], "made_up": [], "forbidden": []}
+CHECKS: []
+FILES {} KEPT {}

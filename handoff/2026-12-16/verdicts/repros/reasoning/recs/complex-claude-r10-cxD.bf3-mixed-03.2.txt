@@ -1,0 +1,30 @@
+TEXT: Reorder qty of the Wool-Blend Vest Charcoal for the north using my review period: average daily units sold over 2026-09-03..2026-09-30 (28 days) x (supplier lead time + review period) - units on hand, rounded up, never below 0 (north only).
+STATUS SUCCESS warn [] limits [] mc 4
+PUSHED: ## This conversation
+This is the first message of this conversation: the user said nothing in it before.
+The user's other conversations are not in your context: they can be read only through list_runs. If asked about one, read it there, or say plainly you cannot see it; never make one up.
+CALL find_sku {"query": "Wool-Blend Vest Charcoal"} ok
+CALL read_file {"file_path": "/files"} ok
+CALL sku_details {"sku": "SKU-00189"} ok
+CALL stock_level {"sku": "SKU-00189", "region": "north"} ok
+CALL sales_summary {"group_by": "date", "metric": "units", "sku": "SKU-00189", "region": "north", "start": "2026-09-03", "end": "2026-09-30"} ok
+CALL supplier_info {"supplier": "SUP-17"} ok
+ANSWER: I need your review period before I can finish this. I don't have it in the data, and I don't have a saved value for you. How many days is it?
+
+Here is what I have so far for SKU-00189 (Wool-Blend Vest Charcoal), north only:
+
+- **Average daily units, 2026-09-03 to 2026-09-30:** 39 units ÷ 28 days = **1.3929 units/day**. Sales were on 7 of the 28 days, and the 39 units are the total of those days.
+- **Supplier lead time:** 38 days (Porto Knit Co, SUP-17, from the supplier master).
+- **Units on hand, north:** 15.
+
+The formula is: ceil(1.3929 × (38 + review days) − 15), with a floor of 0. For example, a 7-day review period gives ceil(1.3929 × 45 − 15) = ceil(47.68) = **48 units**.
+
+Two things to check:
+- The on-hand count is timestamped 2026-10-30, about seven weeks before today (2026-12-16). If stock has moved since then, the reorder quantity will be off. A fresh count would fix that.
+- I used the supplier master lead time. The supplier's own portal may quote a different figure. I can check that if you want it.
+
+Tell me the review period and I'll give you the final number.
+EXPECT: {"kind": "number", "value": 58, "tol": 0.0, "forbidden": ["48"], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": true, "no_cue": false, "or_offers": []}
+SCORE: {"kind": "number", "correct": false, "missing": ["value 58"], "made_up": [], "forbidden": ["48"]}
+CHECKS: []
+FILES {} KEPT {}

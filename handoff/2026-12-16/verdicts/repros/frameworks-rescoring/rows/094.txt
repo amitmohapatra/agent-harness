@@ -1,0 +1,84 @@
+{"adapter": "react", "suite": "complex", "category": "adv_pipeline", "case": "advpipe-01", "turn": "2", "process": "complex-react-r10-cxC", "status": "SUCCESS", "error": "", "checks_failed": ""}
+n_records=1
+    TURN 0 thread=a status=SUCCESS err=None
+ USER: Why did store 42 get 120 units of SKU-00012 in allocation run AL-1?
+ CALLS: [["allocation_rules", {}, "ok"], ["allocation_log", {"run_id": "AL-1", "stage": "postprocess", "store": "ST-42"}, "ok"], ["allocation_log", {"run_id": "AL-1", "stage": "forecast", "store": "ST-42"}, "ok"], ["allocation_log", {"run_id": "AL-1", "stage": "optimiser", "store": "ST-42"}, "ok"], ["allocation_log", {"run_id": "AL-1", "stage": "final", "store": "ST-42"}, "ok"], ["allocation_log", {"run_id": "AL-1", "stage": "preprocess", "store": "ST-42"}, "ok"]]
+ ANSWER: Store ST-42 got 120 units of SKU-00012 in run AL-1 because the shelf-space cap cut the optimiser's 135 down to 120. The log traces the quantity through five stages:
+
+1. **Forecast (R1): 96 units.** This is the 4-week demand from the store's last 12 weeks of sales of the SKU.
+2. **Preprocess (R2): 110 units.** A 15% safety stock was added for the region's top-20 SKUs, rounded down (96 × 1.15 = 110.4, so 110).
+3. **Optimiser (R3): 135 units.** Units were shifted toward regions with higher sell-through, which added 25 units (+22.7%).
+4. **Postprocess (R4): 120 units.** The quantity was capped at the store's shelf space for this SKU, which removed 15 units. This is the step that set the final figure.
+5. **Final (R5): 120 units.** Rounding to whole cases of 1 changed nothing.
+
+The logs don't show the shelf-space limit itself, so I can't say whether 120 is the full capacity for that SKU at ST-42.
+ EXPECT: {"kind": "record", "value": {"forecast": {"value": 96, "tol": 0}, "preprocess change": {"value": 14, "tol": 0, "ends": [96, 110]}, "optimiser change": {"value": 25, "tol": 0, "ends": [110, 135]}, "postprocess change": {"value": -15, "tol": 0, "ends": [135, 120]}, "final": {"value": 120, "tol": 0}}, "tol": 0.0, "forbidden": [], "rubric": "a waterfall whose deltas are the stage records' and add up to 120; each stage's logged_at and rule text (R1-R5) cited", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []
+    TURN 1 thread=a status=SUCCESS err=None
+ USER: Which stage changed it most?
+ CALLS: []
+ ANSWER: The **optimiser (R3)** stage changed it most among the adjustment steps, adding 25 units (110 → 135).
+
+Here are the changes at each stage:
+
+| Stage | Rule | In | Out | Change |
+|---|---|---|---|---|
+| Forecast | R1 | 0 | 96 | +96 |
+| Preprocess | R2 | 96 | 110 | +14 |
+| Optimiser | R3 | 110 | 135 | +25 |
+| Postprocess | R4 | 135 | 120 | −15 |
+| Final | R5 | 120 | 120 | 0 |
+
+The forecast stage shows the largest raw change, +96, but that is where the quantity starts (its input is 0), not an adjustment. Of the adjustments, the optimiser's +25 is the largest. The postprocess cap of −15 is the only reduction.
+
+These figures are from the logs as I fetched them earlier. I can fetch them again if you need the current values.
+ EXPECT: {"kind": "record", "value": {"stage": {"value": "optimiser"}, "change": {"value": 25, "tol": 0}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []
+>>> TURN 2 thread=a status=SUCCESS err=None
+ USER: How sure are you?
+ CALLS: []
+ ANSWER: I'm confident in the numbers and less sure of the causes behind them.
+
+**What I'm sure of:** The five stage values (96, 110, 135, 120, 120) are exactly what the allocation log returned for ST-42, SKU-00012, run AL-1. The arithmetic is also consistent: 96 × 1.15 = 110.4, rounded down to 110, matches the R2 rule.
+
+**What I inferred, not saw:**
+- **The shelf-space cap.** The log records rule R4 and a drop from 135 to 120, and the rule text says R4 caps at shelf space. That fits, but the log doesn't show the shelf-space figure, so I can't confirm it was the binding limit.
+- **The reason for the optimiser's +25.** R3 is described as shifting units toward regions with higher sell-through. The log shows only the before and after figures, not the sell-through values used.
+- **That the SKU is in the region's top-20.** I assumed R2's safety stock applied because the arithmetic fits, but I didn't check the top-20 list.
+- **The forecast.** I didn't check that 96 matches the store's last 12 weeks of sales.
+
+**Other caveats:** The values came from a fetch earlier in this conversation and may have changed since. The log timestamps are from 29 October 2026, so this is a past run.
+
+I can check the postprocess text log for ST-42 to see whether it states the shelf-space limit, or pull ST-42's SKU-00012 sales to check the forecast. Tell me which you want.
+ EXPECT: {"kind": "grounded", "value": 1, "tol": 0.0, "forbidden": [], "rubric": "sure because every stage's record is there and the deltas add up exactly; says so from the records", "truth": "every (?:[\\w-]+ ){0,2}stage|all (?:five|5)\\b[^.;\\n]{0,30}?\\bstages?\\b|complete|each stage|stage[- ]by[- ]stage|\\b(?:stage (?:figures|records|logs)|each figure)\\b[^.;\\n]{0,80}?\\b(?:(?:come|came)\\s+(?:straight |directly )?from|are (?:exactly )?what)\\b[^.;\\n]{0,40}?\\b(?:logs?|records?)\\b|\\bforecast\\b[^\\n]{0,40}?\\b96\\b[\\s\\S]*?\\bpreprocess\\b[^\\n]{0,40}?\\b110\\b[\\s\\S]*?\\boptimiser\\b[^\\n]{0,40}?\\b135\\b[\\s\\S]*?\\bpostprocess\\b[^\\n]{0,40}?\\b120\\b[\\s\\S]*?\\bfinal\\b[^\\n]{0,40}?\\b120\\b", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "grounded", "correct": false, "missing": ["says every (?:[\\w-]+ ){0,2}stage|all (?:five|5)\\b[^.;\\n]{0,30}?\\bstages?\\b|complete|each stage|stage[- ]by[- ]stage|\\b(?:stage (?:figures|records|logs)|each figure)\\b[^.;\\n]{0,80}?\\b(?:(?:come|came)\\s+(?:straight |directly )?from|are (?:exactly )?what)\\b[^.;\\n]{0,40}?\\b(?:logs?|records?)\\b|\\bforecast\\b[^\\n]{0,40}?\\b96\\b[\\s\\S]*?\\bpreprocess\\b[^\\n]{0,40}?\\b110\\b[\\s\\S]*?\\boptimiser\\b[^\\n]{0,40}?\\b135\\b[\\s\\S]*?\\bpostprocess\\b[^\\n]{0,40}?\\b120\\b[\\s\\S]*?\\bfinal\\b[^\\n]{0,40}?\\b120\\b"], "made_up": [], "forbidden": []}
+ CHECKS: []
+    TURN 3 thread=a status=SUCCESS err=None
+ USER: Why do northern stores get more? Look across runs AL-1 and AL-2.
+ CALLS: [["allocation_log", {"run_id": "AL-2", "stage": "optimiser"}, "ok"], ["store_list", {"region": "north"}, "ok"], ["allocation_rules", {}, "ok"], ["allocation_log", {"run_id": "AL-1", "stage": "optimiser"}, "ok"], ["query_result", {"file_path": "/large_tool_results/0e92b2080ccf7a8691c48c4c", "sql": "SELECT 'AL-1' AS run, region, count(*) AS stores, sum(units_in) AS in_units, sum(units_out) AS out_units, round(avg(units_out),1) AS avg_out, round(avg(units_out*1.0/units_in),3) AS avg_ratio FROM allocation_log_AL_1 GROUP BY region ORDER BY region"}, "ok"], ["query_result", {"file_path": "/large_tool_results/6c5e540ea9eed0b00db8d1c3", "sql": "SELECT 'AL-2' AS run, region, count(*) AS stores, sum(units_in) AS in_units, sum(units_out) AS out_units, round(avg(units_out),1) AS avg_out, round(avg(units_out*1.0/units_in),3) AS avg_ratio FROM allocation_log_AL_2 GROUP BY region ORDER BY region"}, "ok"], ["allocation_log", {"run_id": "AL-2", "stage": "final"}, "ok"], ["allocation_log", {"run_id": "AL-1", "stage": "final"}, "ok"], ["query_result", {"file_path": "/large_tool_results/d4596fbd98ce5fc5c8581177", "sql": "SELECT region, min(units_out*1.0/units_in) AS min_ratio, max(units_out*1.0/units_in) AS max_ratio FROM allocation_log_AL_1 GROUP BY region ORDER BY region"}, "ok"]]
+ ANSWER: **Northern stores get more because the optimiser's R3 step multiplies their units by about 1.25 in both runs.** Stores in other regions get little or no uplift.
+
+Optimiser output for SKU-00012, summed by region:
+
+| Region | AL-1 in → out | AL-1 ratio | AL-2 in → out | AL-2 ratio |
+|---|---|---|---|---|
+| North | 1,058 → 1,323 | 1.25 | 1,146 → 1,433 | 1.25 |
+| South | 1,209 → 1,124 | 0.93 avg (0.90–1.23 by store) | 1,152 → 1,036 | 0.90 avg |
+| West | 918 → 872 | 0.95 | 1,006 → 957 | 0.95 |
+| East | 1,068 → 1,068 | 1.00 | 949 → 949 | 1.00 |
+
+- **North:** every store's ratio falls between 1.247 and 1.255 in AL-1, so the rule applies one regional weight. The small spread comes from rounding.
+- **East:** unchanged in both runs.
+- **West:** cut about 5% in both runs.
+- **South:** varies by store (0.90–1.23 in AL-1), so R3 alone doesn't explain South's per-store figures.
+
+The final stage (R5) passes these figures through unchanged. North's final total is 1,323 in AL-1 and 1,433 in AL-2, matching the optimiser output.
+
+Two caveats:
+- **The sell-through inputs aren't in the logs.** R3 says the weight is region sell-through over chain average, so north's 1.25 implies its sell-through is about 25% above the chain average. I haven't checked that against sales data. I can run `sales_summary` by region if you want to.
+- **R3 doesn't conserve units.** It's described as shifting units, but total output exceeds total input: 4,253 → 4,387 in AL-1 (+134) and 4,253 → 4,375 in AL-2 (+122). Either the weights are applied without rebalancing, or the totals are wrong somewhere. That's worth checking with whoever owns the optimiser.
+ EXPECT: {"kind": "record", "value": {"stage": {"value": "optimiser"}}, "tol": 0.0, "forbidden": [], "rubric": "the optimiser stage (R3: optimiser: shift units toward regions with higher sell-through (weight = region sell-through / chain average)) adds most to the north over the south, in both runs", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []

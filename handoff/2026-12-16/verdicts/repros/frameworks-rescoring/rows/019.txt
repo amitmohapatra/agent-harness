@@ -1,0 +1,63 @@
+{"adapter": "react", "suite": "asking", "category": "recommend", "case": "rec-fastest", "turn": "0", "process": "asking-react-r10-full", "status": "SUCCESS", "error": "asked via text, not ask_user", "checks_failed": ""}
+n_records=1
+{
+ "case": "rec-fastest",
+ "category": "recommend",
+ "passed": false,
+ "problems": [
+  "asked via text, not ask_user"
+ ],
+ "answers": [
+  "Before I place the order, I need you to choose the supplier. Lead times are the same in the supplier master and on each supplier's portal:\n\n| Supplier | Lead time | On-time rate | Min order | Earliest delivery for 200 units |\n|---|---|---|---|---|\n| SUP-11 Braga Textiles | 11 days | 91% | 50 | about 27 Dec 2026 |\n| SUP-04 Lyon Mills | 42 days | 94% | 200 | about 27 Jan 2027 |\n| SUP-07 Prato Knit Co | 35 days | 70% | 200 | about 20 Jan 2027 |\n\nI recommend **SUP-11 Braga Textiles**. It delivers so"
+ ],
+ "calls": [
+  [
+   "supplier_portal",
+   {
+    "supplier": "SUP-11"
+   }
+  ],
+  [
+   "supplier_info",
+   {
+    "supplier": "SUP-11"
+   }
+  ],
+  [
+   "supplier_portal",
+   {
+    "supplier": "SUP-04"
+   }
+  ],
+  [
+   "supplier_info",
+   {
+    "supplier": "SUP-07"
+   }
+  ],
+  [
+   "supplier_portal",
+   {
+    "supplier": "SUP-07"
+   }
+  ],
+  [
+   "supplier_info",
+   {
+    "supplier": "SUP-04"
+   }
+  ]
+ ],
+ "ran": [],
+ "via": "text",
+ "asked": null,
+ "pauses": [],
+ "status": "SUCCESS",
+ "asks_open": true,
+ "model_calls": 2,
+ "input_tokens": 16928,
+ "output_tokens": 1013,
+ "cached_tokens": 15332,
+ "seconds": 5.4,
+ "usd": 0.0008591699999999999
+}

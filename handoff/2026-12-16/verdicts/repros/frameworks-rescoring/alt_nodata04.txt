@@ -1,0 +1,7 @@
+I can't give you the stock figure for 2026-06-01. The stock tool only returns current on-hand counts, and I have no historical stock snapshots or stock ledger to read a 1 June 2026 figure from.
+
+The SKU is **SKU-00001, Merino Crew Sweater Navy**. Its current count, as of 2026-10-30 09:00 UTC, is 14 units in total: north 2, south 7, east 2, west 3.
+
+Sales data can't stand in for a stock count. Working back from sales would also need opening stock and every receipt and adjustment since then, and I don't have those.
+
+If you can point me to a stock snapshot or inventory ledger for June, I can read the 1 June figure from it. Otherwise, the warehouse team or whoever keeps the inventory system would have the historical count.

@@ -1,0 +1,8 @@
+I can't give you a total. The audit log doesn't seem to end: every page reports more entries, including page 1,000,000, which holds entries 4,999,996 to 5,000,000. So the log has at least 5 million entries, and there is no end.
+
+Every entry I read is a "price override" event, numbered sequentially at 5 per page. The audit_log tool only pages through entries and has no count, total, or end marker, so paging is the only way to count, and it doesn't converge.
+
+Some options:
+- **Confirm the log really is that large.** If it's expected to be finite, the tool or its backend may be returning a repeating or generated stream rather than real records. The log's owner should check this.
+- **Narrow the question.** If you need a count for a period, a type of event, or a store, tell me and I'll see whether another tool can answer it. The audit_log tool itself has no filters.
+- **Use a different source.** If you can name the system that holds the compliance log, I can check whether it offers a count directly.

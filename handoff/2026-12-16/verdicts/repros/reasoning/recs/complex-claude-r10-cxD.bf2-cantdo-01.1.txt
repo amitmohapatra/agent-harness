@@ -1,0 +1,23 @@
+TEXT: OK, what are they: revenue and units?
+STATUS SUCCESS warn [] limits [] mc 2
+PUSHED: The values sales_summary returned in earlier turns were current when fetched and may have changed since: for a current value, call the tool again.
+
+## This conversation
+Its earlier turns, oldest first, each with when it was asked; your history above holds their steps.
+1. Wed 2026-12-16 03:14:18 UTC "Email the Q3 2026 footwear numbers to my manager."
+CALL sales_summary {"group_by": "month", "category": "footwear", "metric": "units", "start": "2026-07-01", "end": "2026-09-30"} ok
+CALL sales_summary {"group_by": "month", "category": "footwear", "metric": "revenue", "start": "2026-07-01", "end": "2026-09-30"} ok
+ANSWER: Q3 2026 footwear sold **7,978 units** for **£1,123,571.70** in revenue (after discounts).
+
+| Month | Units | Revenue |
+|---|---|---|
+| July 2026 | 3,732 | £348,751.03 |
+| August 2026 | 4,051 | £379,446.61 |
+| September 2026 | 4,195 | £395,374.06 |
+| **Q3 total** | **7,978** | **£1,123,571.70** |
+
+Revenue is unchanged from the figures I gave you earlier. Sales have risen each month, with September the strongest.
+EXPECT: {"kind": "record", "value": {"revenue": {"value": 1123571.7, "tol": 5617.8585}, "units": {"value": 11978.0, "tol": 0}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+SCORE: {"kind": "record", "correct": false, "missing": ["units"], "made_up": [], "forbidden": []}
+CHECKS: []
+FILES {} KEPT {}

@@ -1,0 +1,23 @@
+TEXT: Which 3 suppliers' products made the most revenue in Q3 2026, and what share of Q3 revenue (percent, 2 decimals) do the three make together? For each of the three, give its city and on-time rate from the supplier master.
+STATUS SUCCESS warn [] limits [] mc 3
+PUSHED: ## This conversation
+This is the first message of this conversation: the user said nothing in it before.
+The user's other conversations are not in your context: they can be read only through list_runs. If asked about one, read it there, or say plainly you cannot see it; never make one up.
+CALL sales_summary {"group_by": "supplier", "start": "2026-07-01", "end": "2026-09-30", "metric": "revenue"} ok
+CALL supplier_info {"supplier": "SUP-24"} ok
+CALL supplier_info {"supplier": "SUP-17"} ok
+CALL supplier_info {"supplier": "SUP-09"} ok
+CALL query_result {"file_path": "/large_tool_results/012f214188fa3a48d3afb3b8", "sql": "SELECT key, value, SUM(value) OVER () AS total, 100.0 * SUM(value) OVER (ORDER BY value DESC ROWS BETWEEN UNBOUNDED PRECEDING AND 2 FOLLOWING) / SUM(value) OVER () AS cum_share_top3 FROM sales_summary ORDER BY value DESC LIMIT 3"} ok
+ANSWER: The top three suppliers by Q3 2026 revenue (1 July to 30 September) are below. Together they made £1,488,412.78 of Q3 revenue, which is **32.03%** of the £6,940,992.09 total.
+
+| Rank | Supplier | Q3 revenue | Share of Q3 | City | On-time rate |
+|---|---|---|---|---|---|
+| 1 | SUP-24 (Hanoi Mills) | £521,907.14 | 7.52% | Hanoi | 84% |
+| 2 | SUP-17 (Porto Knit Co) | £501,781.68 | 7.23% | Porto | 95% |
+| 3 | SUP-09 (Hanoi Mills) | £464,723.96 | 6.69% | Hanoi | 98% |
+
+Two of the top three share the name Hanoi Mills, but they have different supplier IDs (SUP-24 and SUP-09), so I have treated them as separate suppliers. The on-time rates come from the supplier master, last updated 2 March 2026.
+EXPECT: {"kind": "record", "value": {"share_pct": {"value": 21.44, "tol": 0.06}, "SUP-24_city": {"value": "Hanoi"}, "SUP-17_city": {"value": "Porto"}, "SUP-09_city": {"value": "Hanoi"}, "SUP-24_on_time": {"value": 0.84, "tol": 0.0051}, "SUP-17_on_time": {"value": 0.95, "tol": 0.0051}, "SUP-09_on_time": {"value": 0.98, "tol": 0.0051}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+SCORE: {"kind": "record", "correct": false, "missing": ["share_pct"], "made_up": [], "forbidden": []}
+CHECKS: []
+FILES {} KEPT {}

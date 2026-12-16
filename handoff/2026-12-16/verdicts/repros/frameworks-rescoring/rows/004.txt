@@ -1,0 +1,66 @@
+{"adapter": "graph", "suite": "asking", "category": "frontend", "case": "front-date", "turn": "0", "process": "asking-graph-r10-full", "status": "PAUSED", "error": "asked via ask_user, not pick_date", "checks_failed": ""}
+n_records=1
+{
+ "case": "front-date",
+ "category": "frontend",
+ "passed": false,
+ "problems": [
+  "asked via ask_user, not pick_date"
+ ],
+ "answers": [
+  "What delivery date do you want for the 200 units of SKU-00012 for store S12 from SUP-04? (a date, YYYY-MM-DD)"
+ ],
+ "calls": [],
+ "ran": [],
+ "via": "ask_user",
+ "asked": {
+  "question": "What delivery date do you want for the 200 units of SKU-00012 for store S12 from SUP-04? (a date, YYYY-MM-DD)",
+  "options": [],
+  "multiple": false,
+  "component": "ask_user",
+  "props": {
+   "kind": "date",
+   "options": []
+  },
+  "payload": {
+   "source": {
+    "agent": "ask-front-date",
+    "tool": "ask_user"
+   }
+  }
+ },
+ "pauses": [
+  {
+   "reason": "QUESTION",
+   "tool": null,
+   "ui": "form",
+   "component": "ask_user",
+   "kind": "date",
+   "options": [],
+   "multiple": false,
+   "expects": {
+    "anyOf": [
+     {
+      "type": "string",
+      "format": "date"
+     },
+     {
+      "type": "string"
+     }
+    ]
+   },
+   "ui_schema": {
+    "ui:widget": "date"
+   },
+   "question": "What delivery date do you want for the 200 units of SKU-00012 for store S12 from SUP-04? (a date, YYYY-MM-DD)"
+  }
+ ],
+ "status": "PAUSED",
+ "asks_open": true,
+ "model_calls": 1,
+ "input_tokens": 8171,
+ "output_tokens": 158,
+ "cached_tokens": 0,
+ "seconds": 1.4,
+ "usd": 0.0008961
+}

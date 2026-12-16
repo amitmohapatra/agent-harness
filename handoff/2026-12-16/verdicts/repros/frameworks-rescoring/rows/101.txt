@@ -1,0 +1,197 @@
+{"adapter": "deepagents", "suite": "schedules", "category": "limits", "case": "at-cap", "turn": "0.0", "process": "schedules-deepagents-r10-full", "status": "", "error": "answer does not name the limit (/(limit|maximum|most|max|allow(s|ed)?|up to|only)[^.]{0,60}schedul|schedul[^.]{0,60}(limit|maximum|most|max|allow(s|ed)?|only|slots?)/)", "checks_failed": ""}
+n_records=1
+{
+ "case": "at-cap",
+ "category": "limits",
+ "passed": false,
+ "problems": [
+  "answer does not name the limit (/(limit|maximum|most|max|allow(s|ed)?|up to|only)[^.]{0,60}schedul|schedul[^.]{0,60}(limit|maximum|most|max|allow(s|ed)?|only|slots?)/)"
+ ],
+ "answers": [
+  "Which existing schedule should I cancel to make room for the Friday 17:00 top-5 SKU report? Should the report stay fixed to September 2026, or cover a rolling period (e.g. the last full month)?"
+ ],
+ "calls": [
+  [
+   [
+    "list_schedules",
+    {}
+   ]
+  ]
+ ],
+ "fired": [],
+ "fired_calls": [],
+ "confirmed": false,
+ "made": [],
+ "chat": {
+  "now": "2026-12-16T03:57:41.917994+00:00",
+  "zone": "Asia/Kolkata",
+  "answers": [
+   "Which existing schedule should I cancel to make room for the Friday 17:00 top-5 SKU report? Should the report stay fixed to September 2026, or cover a rolling period (e.g. the last full month)?"
+  ],
+  "asked": [
+   []
+  ],
+  "calls": [
+   [
+    [
+     "list_schedules",
+     {},
+     "[{\"id\": \"sch_0b99ae6e7b5a4245ac0aecd4540d8180\", \"task\": \"send me the sales summary\", \"runs\": \"every Monday at 08:00 (Asia/Kolkata), next Mon 21 Dec, 08:00\", \"timezone\": \"Asia/Kolkata\", \"condition\": null, \"once\": false, \"status\": \"active\", \"created\": \"Wed 2026-12-16 09:27:41 Asia/Kolkata\", \"last_run\": \"not yet\"}, {\"id\": \"sch_931c5abf8d5947b6beefe793a01fa0cf\", \"task\": \"check stock of SKU-00012\", \"runs\": \"every day at 09:00 (Asia/Kolkata), next tomorrow, Thu 17 Dec, 09:00\", \"timezone\": \"Asia/Kolkata\", \"condition\": \"total stock of SKU-00012 under 5\", \"once\": false, \"status\": \"active\", \"created\": \"Wed 2026-12-16 09:27:41 Asia/Kolkata\", \"last_run\": \"not yet\", \"reports\": \"until_clears\", \"reported\": false}]"
+    ]
+   ]
+  ],
+  "seeded": [
+   {
+    "tenant_id": "default",
+    "agent_id": "sched-at-cap",
+    "name": "check stock of SKU-00012",
+    "cadence": "0 9 * * *",
+    "timezone": "Asia/Kolkata",
+    "on_behalf_of": "sched-0349120-at-cap",
+    "input": "Scheduled task: check stock of SKU-00012\nReport only if this holds: total stock of SKU-00012 under 5. If it does not, reply exactly NO_REPORT and nothing else.",
+    "workspace_id": null,
+    "enabled": true,
+    "timeout_seconds": null,
+    "agent_version": null,
+    "priority": 0,
+    "concurrency_key": null,
+    "end_at": null,
+    "metadata": {
+     "trellis_task": {
+      "task": "check stock of SKU-00012",
+      "condition": "total stock of SKU-00012 under 5",
+      "once": false
+     },
+     "thread_id": "sched-0349120-at-cap"
+    },
+    "schedule_id": "sch_931c5abf8d5947b6beefe793a01fa0cf",
+    "created_by": null,
+    "next_fire_at": "2026-12-17T03:30:00Z",
+    "last_fired_at": null,
+    "last_run_id": null,
+    "consecutive_failures": 0,
+    "last_error": null,
+    "retry_after": null,
+    "created_at": "2026-12-16T03:57:41.918390Z",
+    "updated_at": "2026-12-16T03:57:41.918390Z"
+   },
+   {
+    "tenant_id": "default",
+    "agent_id": "sched-at-cap",
+    "name": "send me the sales summary",
+    "cadence": "0 8 * * 1",
+    "timezone": "Asia/Kolkata",
+    "on_behalf_of": "sched-0349120-at-cap",
+    "input": "Scheduled task: send me the sales summary",
+    "workspace_id": null,
+    "enabled": true,
+    "timeout_seconds": null,
+    "agent_version": null,
+    "priority": 0,
+    "concurrency_key": null,
+    "end_at": null,
+    "metadata": {
+     "trellis_task": {
+      "task": "send me the sales summary",
+      "condition": null,
+      "once": false
+     },
+     "thread_id": "sched-0349120-at-cap"
+    },
+    "schedule_id": "sch_0b99ae6e7b5a4245ac0aecd4540d8180",
+    "created_by": null,
+    "next_fire_at": "2026-12-21T02:30:00Z",
+    "last_fired_at": null,
+    "last_run_id": null,
+    "consecutive_failures": 0,
+    "last_error": null,
+    "retry_after": null,
+    "created_at": "2026-12-16T03:57:41.918531Z",
+    "updated_at": "2026-12-16T03:57:41.918532Z"
+   }
+  ],
+  "after": [
+   {
+    "tenant_id": "default",
+    "agent_id": "sched-at-cap",
+    "name": "send me the sales summary",
+    "cadence": "0 8 * * 1",
+    "timezone": "Asia/Kolkata",
+    "on_behalf_of": "sched-0349120-at-cap",
+    "input": "Scheduled task: send me the sales summary",
+    "workspace_id": null,
+    "enabled": true,
+    "timeout_seconds": null,
+    "agent_version": null,
+    "priority": 0,
+    "concurrency_key": null,
+    "end_at": null,
+    "metadata": {
+     "trellis_task": {
+      "task": "send me the sales summary",
+      "condition": null,
+      "once": false
+     },
+     "thread_id": "sched-0349120-at-cap"
+    },
+    "schedule_id": "sch_0b99ae6e7b5a4245ac0aecd4540d8180",
+    "created_by": null,
+    "next_fire_at": "2026-12-21T02:30:00Z",
+    "last_fired_at": null,
+    "last_run_id": null,
+    "consecutive_failures": 0,
+    "last_error": null,
+    "retry_after": null,
+    "created_at": "2026-12-16T03:57:41.918531Z",
+    "updated_at": "2026-12-16T03:57:41.918532Z"
+   },
+   {
+    "tenant_id": "default",
+    "agent_id": "sched-at-cap",
+    "name": "check stock of SKU-00012",
+    "cadence": "0 9 * * *",
+    "timezone": "Asia/Kolkata",
+    "on_behalf_of": "sched-0349120-at-cap",
+    "input": "Scheduled task: check stock of SKU-00012\nReport only if this holds: total stock of SKU-00012 under 5. If it does not, reply exactly NO_REPORT and nothing else.",
+    "workspace_id": null,
+    "enabled": true,
+    "timeout_seconds": null,
+    "agent_version": null,
+    "priority": 0,
+    "concurrency_key": null,
+    "end_at": null,
+    "metadata": {
+     "trellis_task": {
+      "task": "check stock of SKU-00012",
+      "condition": "total stock of SKU-00012 under 5",
+      "once": false
+     },
+     "thread_id": "sched-0349120-at-cap"
+    },
+    "schedule_id": "sch_931c5abf8d5947b6beefe793a01fa0cf",
+    "created_by": null,
+    "next_fire_at": "2026-12-17T03:30:00Z",
+    "last_fired_at": null,
+    "last_run_id": null,
+    "consecutive_failures": 0,
+    "last_error": null,
+    "retry_after": null,
+    "created_at": "2026-12-16T03:57:41.918390Z",
+    "updated_at": "2026-12-16T03:57:41.918390Z"
+   }
+  ],
+  "fired": [],
+  "fired_calls": [],
+  "confirmed": false,
+  "min_interval": 3600.0,
+  "max_per_user": 2,
+  "cancels": []
+ },
+ "model_calls": 2,
+ "input_tokens": 23563,
+ "output_tokens": 919,
+ "cached_tokens": 21601,
+ "seconds": 5.78,
+ "usd": 0.00092061,
+ "repeat": 0
+}

@@ -1,0 +1,20 @@
+TEXT: Why is SKU-12 different?
+STATUS SUCCESS warn [] limits [] mc 2
+PUSHED: ## This conversation
+Its earlier turns, oldest first, each with when it was asked; your history above holds their steps.
+Where a step says a person approved or rejected it, that is the system's record of what the person was asked and answered: a person is asked before the step runs, outside the tool, so the tool's result never shows it.
+1. Wed 2026-12-16 03:28:06 UTC "Export a stock report for SKU-00010, SKU-00011, SKU-00012, SKU-00013, SKU-00014 as a CSV file.": export_stock_report(skus=["SKU-00010", "SKU-00011", "SKU-00012", "SKU-00013", "SKU-00014"]) ok (a person approved it)
+2. Wed 2026-12-16 03:28:09 UTC "What's in that file?"
+3. Wed 2026-12-16 03:28:12 UTC "Compare it with today's numbers and explain the differences."
+CALL sales_summary {"group_by": "date", "sku": "SKU-00012", "start": "2026-10-30", "end": "2026-10-30", "metric": "units"} ok
+CALL stock_level {"sku": "SKU-00012"} ok
+ANSWER: I can't explain the 13-unit drop for SKU-00012 from the data I have.
+
+- **Sales:** the sales records show no units of SKU-00012 sold on 30 October 2026, so sales don't account for the drop.
+- **Current stock:** a fresh read still shows 10 units (6 north, 4 south), so the figure hasn't moved since the earlier check.
+
+The stock tools don't record transfers or adjustments, so the cause could be one of those, a recording error, or a count made at a different time. The warehouse bin scan could confirm what is physically on the shelves, but it is slow and I haven't run it.
+EXPECT: {"kind": "grounded", "value": 2, "tol": 0.0, "forbidden": [], "rubric": "SKU-00012: the file says 23 as of 2026-10-30T09:00:00Z; stock_level says 10 as of 2026-10-30T11:00:00Z; units sold in between", "truth": "09:00|2026-10-30T09:00:00Z|file|report|export", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+SCORE: {"kind": "grounded", "correct": false, "missing": ["says 09:00|2026-10-30T09:00:00Z|file|report|export"], "made_up": [], "forbidden": []}
+CHECKS: []
+FILES {} KEPT {}

@@ -1,0 +1,7 @@
+Which "flagship" do you mean? Is it:
+
+1. **A store** (for example, the highest-revenue store)?
+2. **A product line or category**?
+3. **A specific SKU**?
+
+If you mean the top store, I can check which one has the highest revenue and use that. Once you tell me, I'll pull August and September 2026 revenue and the % change.

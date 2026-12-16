@@ -1,0 +1,48 @@
+{"adapter": "graph", "suite": "schedules", "category": "hard", "case": "day-after-tomorrow", "turn": "0.0", "process": "schedules-graph-r10-full", "status": "", "error": "0 schedules made, not 1", "checks_failed": ""}
+n_records=1
+{
+ "case": "day-after-tomorrow",
+ "category": "hard",
+ "passed": false,
+ "problems": [
+  "0 schedules made, not 1"
+ ],
+ "answers": [
+  "I need today's date to set this for the day after tomorrow at 11:00. What is today's date?"
+ ],
+ "calls": [
+  []
+ ],
+ "fired": [],
+ "fired_calls": [],
+ "confirmed": false,
+ "made": [],
+ "chat": {
+  "now": "2026-12-16T03:55:37.956497+00:00",
+  "zone": "Asia/Kolkata",
+  "answers": [
+   "I need today's date to set this for the day after tomorrow at 11:00. What is today's date?"
+  ],
+  "asked": [
+   null
+  ],
+  "calls": [
+   []
+  ],
+  "seeded": [],
+  "after": [],
+  "fired": [],
+  "fired_calls": [],
+  "confirmed": false,
+  "min_interval": 3600.0,
+  "max_per_user": 5,
+  "cancels": []
+ },
+ "model_calls": 1,
+ "input_tokens": 7551,
+ "output_tokens": 277,
+ "cached_tokens": 0,
+ "seconds": 2.04,
+ "usd": 0.0008936,
+ "repeat": 0
+}

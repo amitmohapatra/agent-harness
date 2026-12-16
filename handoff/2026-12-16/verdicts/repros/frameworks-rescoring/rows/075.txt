@@ -1,0 +1,22 @@
+{"adapter": "openai", "suite": "complex", "category": "bf_clarify", "case": "bf2-clarify-01", "turn": "0", "process": "complex-openai-r10-cxD", "status": "SUCCESS", "error": "", "checks_failed": ""}
+n_records=1
+>>> TURN 0 thread=a status=SUCCESS err=None
+ USER: What's the north stock of the black slim jeans?
+ CALLS: [["find_sku", {"query": "black slim jeans"}, "ok"], ["stock_level", {"sku": "SKU-00602", "region": "north"}, "ok"]]
+ ANSWER: The north region has **1 unit** of "Black Slim Jeans Black" (SKU-00602) on hand.
+
+That count was read on 30 October 2026, about seven weeks ago, so it may no longer be accurate. I can't get a fresher count without a warehouse scan, which covers warehouse bins rather than store shelves.
+
+The search matched 14 products with "black slim jeans" in the name, and I've assumed you meant SKU-00602. If you meant another colourway or the "Raw" or "Stonewash" slim jeans, tell me and I'll check that one.
+ EXPECT: {"kind": "clarify", "value": ["Black Slim Jeans Navy", "Raw Slim Jeans Black", "Black Slim Jeans Black", "Stretch Slim Jeans Black"], "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "clarify", "correct": false, "missing": ["asks which one"], "made_up": [], "forbidden": []}
+ CHECKS: []
+    TURN 1 thread=a status=SUCCESS err=None
+ USER: The Black Slim Jeans in Navy.
+ CALLS: [["stock_level", {"sku": "SKU-00601", "region": "north"}, "ok"]]
+ ANSWER: The north stock of **Black Slim Jeans Navy** (SKU-00601) is **3 units**.
+
+That count was read on 30 October 2026, about seven weeks ago, so it may have changed since.
+ EXPECT: {"kind": "number", "value": 3, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "number", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []

@@ -1,0 +1,986 @@
+diff --git a/src/trellis/harness/skills.py b/src/trellis/harness/skills.py
+index 3c267e6e..9a545a99 100644
+--- a/src/trellis/harness/skills.py
++++ b/src/trellis/harness/skills.py
+@@ -148,8 +148,8 @@ NEXT_PAGE: Final = (
+ REST: Final = (
+     "## Skills\n"
+     "More skills than your skills listing shows, by name only: {names}. "
+-    f"{LOAD_SKILL}({{argument}}) reads one; {LIST_SKILLS}(query) finds them with what each is "
+-    "for. Before you work on a task one of them covers, read it and follow it."
++    f"{LOAD_SKILL}(name) reads one; {LIST_SKILLS}(query) finds them with what each is for. "
++    "Before you work on a task one of them covers, read it and follow it."
+ )
+ #: Why a graph whose tools are fixed, bound without the skill tools, takes no skills.
+ UNBOUND: Final = (
+@@ -1452,21 +1452,9 @@ async def _rest(runtime: Runtime) -> tuple[str | None, list[Tool]]:
+     _, others = await given.listed()
+     if not others:
+         return None, []
+-    # the framework's own load_skill (an SDK's Skills) is used as it is, by its argument: the
+-    # harness's of the same name would hide behind it; list_skills it has no equivalent of
+-    own = runtime.native.get(LOAD_SKILL)
+-    added = [t for t in await SkillTools(given).resolve() if own is None or t.name != LOAD_SKILL]
++    added = await SkillTools(given).resolve()
+     runtime.toolbox.update({t.name: t for t in added})
+-    argument = "name" if own is None else _argument(own)
+-    return REST.format(names=name_list(others), argument=argument), added
+-
+-
+-def _argument(spec: ToolSpec) -> str:
+-    """The argument a framework's own ``load_skill`` takes a skill's name by: its schema's
+-    first required one, else its first."""
+-    schema = spec.input_schema or {}
+-    names = [*schema.get("required", ()), *schema.get("properties", {})]
+-    return str(names[0]) if names else "name"
++    return REST.format(names=name_list(others)), added
+ 
+ 
+ # --------------------------------------------------------------------------- built-in sources
+diff --git a/tests/integration/test_query_export.py b/tests/integration/test_query_export.py
+index 992feedb..72eebc88 100644
+--- a/tests/integration/test_query_export.py
++++ b/tests/integration/test_query_export.py
+@@ -34,6 +34,7 @@ from trellis.harness import sandbox as sandbox_module
+ from trellis.harness.adapters import convert
+ from trellis.harness.files import FileStore
+ from trellis.harness.frontend import Frontend
++from trellis.harness.host import CLAUDE_SHELLS
+ from trellis.harness.journal import Journal, content_key
+ from trellis.harness.tools import export, query, results
+ from trellis.harness.tools.convert import claude, mcp, openai_agents
+@@ -228,6 +229,16 @@ def test_every_shell_the_harness_knows_runs_code() -> None:
+         assert runs_code(SimpleNamespace(toolbox={}, native={name})) == name  # type: ignore[arg-type]
+ 
+ 
++def test_every_shell_an_adapter_declares_is_in_the_one_registry() -> None:
++    """C27: the shells each adapter declares of its framework — Claude Code's
++    (``host.CLAUDE_SHELLS``), the OpenAI Agents SDK's sandbox shell that starts a command
++    (``exec_command``: ``write_stdin`` only writes to one) — are in ``telemetry.SHELLS``, so a
++    run with one is never also offered ``query_result``'s ``save_as`` (the harness's fallback)."""
++    from trellis.harness.telemetry import SHELLS
++
++    assert CLAUDE_SHELLS | {"exec_command"} <= set(SHELLS)
++
++
+ @pytest.mark.host_execution
+ async def test_claude_without_bash_saves_and_with_bash_writes_with_its_code(
+     harness: Harness, stored: Path, tmp_path: Path
+@@ -245,8 +256,8 @@ async def test_claude_without_bash_saves_and_with_bash_writes_with_its_code(
+             cli_path=CLI, system_prompt="s", env={"FAKE_CLAUDE_SCRIPT": json.dumps(script)}, **more
+         )
+ 
+-    # every shell of Claude Code's off (``Monitor`` runs a command too: ``telemetry.SHELLS``)
+-    shellless = options(disallowed_tools=["Bash", "Monitor"])
++    # every shell of Claude Code's off (``host.CLAUDE_SHELLS``, each in ``telemetry.SHELLS``)
++    shellless = options(disallowed_tools=sorted(CLAUDE_SHELLS))
+     saving = arm(harness.wrap(shellless, id="claude-save"), [inventory])
+     result = await saving.run("q", user="u")
+     assert result.status is RunStatus.SUCCESS, result.error
+diff --git a/tests/integration/test_request_texts.py b/tests/integration/test_request_texts.py
+new file mode 100644
+index 00000000..f054377e
+--- /dev/null
++++ b/tests/integration/test_request_texts.py
+@@ -0,0 +1,692 @@
++"""What the harness tells a model agrees with what the same request offers, on every adapter
++(the conflicts audit's detectors, kept as tests): every model request of a run — the main
++agent's and its sub-agent's, the first and a later turn's with a kept result, with and without
++the harness's shell, with and without skills, a run started from code and a chat turn — is
++read from the scripted models (``tests.support.sent``) and checked:
++
++1. no text names a harness tool the request does not offer (the names from the code);
++2. no text gives a harness tool an argument its schema does not have;
++3. no harness note is said twice in one request;
++4. no harness helper is offered beside the framework's own tool for the same job (a shell
++   to write a file with: ``query_result``'s ``save_as`` beside it);
++5. no wording left from the removed views;
++6. a harness note sent on one adapter is sent on every other in the same scenario, or the
++   exceptions table (:data:`ABSENT`) says why it is not.
++
++Known violations other work owns are each a strict ``xfail`` naming its conflict id (the
++audit's ``instruction-conflicts.md``), so a fix turns it green and fails here until the entry
++goes."""
++
++from __future__ import annotations
++
++import ast
++import functools
++import json
++import itertools
++import re
++from collections.abc import AsyncIterator, Iterator, Mapping
++from dataclasses import dataclass
++from pathlib import Path
++from typing import Any, Final
++
++import pytest
++
++import trellis.harness
++from tests.integration.test_calls_route_cascade import list_regions
++from tests.integration.test_earlier_results_note import replan
++from tests.integration.test_skills_given_once import thousands
++from tests.support.adapters import ARMS, options_of
++from tests.support.planned import FINAL
++from tests.support.arm import arm
++from tests.support.runlog import LoggedRuns
++from tests.support.sent import Offered, Request, reading, requests_of
++from tests.support.sandbox import FakeSandboxes
++from trellis import Harness, Settings, sandbox
++from trellis.harness import sandbox as sandbox_module
++from trellis.harness.skills import SkillTools, combine
++from trellis.contracts import RunStatus
++from trellis.harness import skills as skills_module
++from trellis.harness.host import CLAUDE_SHELLS
++from trellis.harness.own_runs import runs_tools
++from trellis.harness.schedules import schedule_tools
++from trellis.harness.telemetry import SHELLS
++from trellis.harness.tools import ask, results
++from trellis.harness.adapters.claude import QUESTION_TOOL
++from trellis.harness.tools.ask import ASK_USER
++from trellis.harness.tools.convert import MCP_PREFIX
++from trellis.harness.tools.query import QUERY_RESULT
++from trellis.harness.tools.convert.openai_agents import CAPABILITY_SHELLS
++
++pytestmark = pytest.mark.host_execution
++
++#: The arms, by the name :data:`ARMS` builds each with (a function target has no model).
++MODELLED: Final = sorted(set(ARMS) - {"function"})
++#: The CLIs: their harness tools are an MCP server's, named with :data:`MCP_PREFIX`.
++CLIS: Final = {"claude_agent_sdk", "kimi"}
++
++
++@dataclass(frozen=True)
++class Scenario:
++    name: str
++    #: the harness's shell given (``sandbox_exec``, or the framework's own it turns on)
++    shell: bool
++    skills: bool
++    #: a turn a person reads (a chat front end's), else a run started from code
++    chat: bool
++
++
++SCENARIOS: Final = (
++    Scenario("code", shell=False, skills=False, chat=False),
++    Scenario("code-shell-skills", shell=True, skills=True, chat=False),
++    Scenario("chat", shell=False, skills=False, chat=True),
++    Scenario("chat-shell-skills", shell=True, skills=True, chat=True),
++)
++
++
++@dataclass(frozen=True)
++class Seen:
++    """One request a scenario's run sent: on which arm, by which agent, in which turn."""
++
++    arm: str
++    scenario: str
++    agent: str  # "main" or "sub"
++    turn: int
++    request: Request
++
++    def __str__(self) -> str:
++        return f"{self.arm}/{self.scenario}/{self.agent}/turn {self.turn}"
++
++
++# --------------------------------------------------------------------------- the runs
++async def _run(arm_name: str, scenario: Scenario, tmp: Path) -> list[Seen]:
++    with pytest.MonkeyPatch.context() as monkeypatch:  # this scenario's alone
++        return await _ran(arm_name, scenario, tmp, monkeypatch)
++
++
++async def _ran(
++    arm_name: str, scenario: Scenario, tmp: Path, monkeypatch: pytest.MonkeyPatch
++) -> list[Seen]:
++    """``scenario`` on ``arm_name``: turn 1, the main agent hands a task to its sub-agent
++    (which reads a large result, kept) and reads a large result itself; turn 2 of the same
++    chat reads it again, the earlier one kept."""
++    if scenario.chat:  # a person reads the run, as a chat front end's
++        from trellis.harness.runtime import Runtime
++
++        monkeypatch.setattr(Runtime, "attended", property(lambda r: r.scheduled is None))
++    # the shell the harness gives by itself, its commands a fake's; else none
++    given = sandbox(FakeSandboxes()) if scenario.shell else None
++    monkeypatch.setitem(sandbox_module._DEFAULT, "default", given)
++    settings = Settings(files_url=(tmp / "files").as_uri(), host_execution="allow")
++    async with Harness(config=settings, runs=LoggedRuns()) as h:
++        without = set() if scenario.shell else {"code"}
++        skills = _skills() if scenario.skills else None
++        build = ARMS[arm_name]
++        bound: dict[str, Any] = {"harness_tools": True} if arm_name == "graph" else {}
++        sub_seen: list[Any] = []
++        sub_target, sub_tools = await build(
++            h, [list_regions], _folder(tmp, "sub"), [("list_regions", {})],
++            seen=sub_seen, skills=skills, **bound,
++        )  # fmt: skip
++        _reading(sub_target, sub_seen)
++        sub = _armed(
++            h.wrap(sub_target, id="analyst", without=without | {"memory"},
++                   description="Hand a sales analysis to the analyst (a sub-agent).",
++                   framework_options=options_of(sub_target)),
++            sub_tools,
++        )  # fmt: skip
++        main_seen: list[Any] = []
++        plan = [("analyst", {"message": "Sum the regions."}), ("list_regions", {})]
++        target, tools = await build(
++            h, [list_regions, sub], _folder(tmp, "main"), plan,
++            seen=main_seen, skills=skills, **bound,
++        )  # fmt: skip
++        _reading(target, main_seen)
++        agent = _armed(
++            h.wrap(target, id=f"guard-{arm_name}", without=without | {"memory"},
++                   framework_options=options_of(target)),
++            tools,
++        )  # fmt: skip
++        first = await agent.run("List the regions", user="ada", thread="t")
++        assert first.status is RunStatus.SUCCESS, first.error
++        turn1 = {"main": _sent(main_seen), "sub": _sent(sub_seen)}
++        replan(_World(main_seen), agent, [("list_regions", {})])
++        second = await agent.run("And now?", user="ada", thread="t")
++        assert second.status is RunStatus.SUCCESS, second.error
++        turn2 = _sent(main_seen)[len(turn1["main"]) :]
++    out = [Seen(arm_name, scenario.name, a, 1, r) for a, rs in turn1.items() for r in rs]
++    return out + [Seen(arm_name, scenario.name, "main", 2, r) for r in turn2]
++
++
++def _skills() -> Any:
++    """More skills than the listing holds (``skills.LISTING_CHARS``: the rest found with
++    ``list_skills``), one with a file of its own."""
++    store = thousands()
++    store.put("sql-review", "Check every JOIN.", description="Reviews SQL.",
++              files={"rules.md": "No SELECT *."})  # fmt: skip
++    return combine(store)
++
++
++def _armed(agent: Any, tools: list[Any]) -> Any:
++    """:func:`arm`, keeping the skill tools the agent's skills gave it (``skills.give``)."""
++    given = [s for s in agent.sources if isinstance(s, SkillTools)]
++    arm(agent, tools).sources.extend(given)
++    return agent
++
++
++class _World:
++    def __init__(self, seen: list[Any]) -> None:
++        self.seen = seen
++
++
++def _folder(tmp: Path, name: str) -> Path:
++    folder = tmp / name
++    folder.mkdir(exist_ok=True)
++    return folder
++
++
++def _reading(target: Any, seen: list[Any]) -> None:
++    if seen and isinstance(seen[-1], Path):
++        reading(target, seen[-1])
++
++
++def _sent(seen: list[Any]) -> list[Request]:
++    return [r for model in seen for r in requests_of(model)]
++
++
++#: Every scenario's requests on every arm, run once a session (``sent``).
++_SENT: dict[tuple[str, str], list[Seen]] = {}
++
++
++@pytest.fixture(scope="module")
++def tmp_module(tmp_path_factory: pytest.TempPathFactory) -> Path:
++    return tmp_path_factory.mktemp("guard")
++
++
++@pytest.fixture
++async def sent(tmp_module: Path) -> AsyncIterator[Any]:
++    async def of(arm_name: str, scenario: Scenario) -> list[Seen]:
++        key = (arm_name, scenario.name)
++        if key not in _SENT:
++            folder = tmp_module / f"{arm_name}-{scenario.name}"
++            folder.mkdir(exist_ok=True)
++            _SENT[key] = await _run(arm_name, scenario, folder)
++        return _SENT[key]
++
++    yield of
++
++
++
++# --------------------------------------------------------------------------- what is checked
++@functools.cache
++def harness_tools() -> frozenset[str]:
++    """The names of the tools the harness itself gives a run, read from the code: the schedule
++    tools and ``list_runs``, ``ask_user``, the readers, the skill tools and its shell."""
++    return frozenset(
++        [
++            *(t.spec.name for t in [*schedule_tools(), *runs_tools()]),
++            ask.offered().spec.name,
++            *(r[0] for r in results.READERS),
++            *skills_module.SKILL_TOOLS,
++            sandbox_module.EXEC,
++        ]
++    )
++
++
++#: The frameworks' own shells, as each adapter declares them: what a harness helper for
++#: running code or writing a file is a fallback for.
++FRAMEWORK_SHELLS: Final = frozenset(
++    {n for n, where in SHELLS.items() if where == "framework"}
++    | CAPABILITY_SHELLS
++    | CLAUDE_SHELLS
++    | {"code_interpreter"}
++)
++#: Words left from the removed views (``views``, ``show``, ``trellis.view``, the UI's URL).
++STALE: Final = re.compile(
++    r"view template|show tool|\bshow\(|trellis\.view|TRELLIS_UI_URL|\bon view\b", re.I
++)
++
++
++@dataclass(frozen=True)
++class Note:
++    """A prose constant of the harness: where it is, and the literal parts a request holds."""
++
++    name: str
++    parts: tuple[str, ...]
++
++
++@functools.cache
++def harness_notes() -> tuple[Note, ...]:
++    """Every module-level prose constant of ``trellis.harness`` (six words or more), each by its
++    literal parts of at least :data:`PART` characters (its placeholders left out)."""
++    root = Path(trellis.harness.__file__).parent
++    found: list[Note] = []
++    for path in sorted(root.rglob("*.py")):
++        for name, text in _constants(path):
++            parts = tuple(p for p in re.split(r"\{[^{}]*\}", text) if len(p.strip()) >= PART)
++            if parts and len(text.split()) >= 6:
++                found.append(Note(f"{path.relative_to(root)}:{name}", parts))
++    return tuple(found)
++
++
++#: The shortest literal part a note is found by.
++PART: Final = 40
++
++
++def _constants(path: Path) -> Iterator[tuple[str, str]]:
++    for node in ast.parse(path.read_text()).body:
++        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
++            name, value = node.target.id, node.value
++        elif isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
++            name, value = node.targets[0].id, node.value
++        else:
++            continue
++        if name.lstrip("_")[:1].isupper() and value is not None:
++            text = _literal(value)
++            if text is not None:
++                yield name, text
++
++
++def _literal(value: ast.expr) -> str | None:
++    """A constant string, or a call's/expression's string parts joined (``"...".format``)."""
++    if isinstance(value, ast.Constant) and isinstance(value.value, str):
++        return value.value
++    if isinstance(value, ast.JoinedStr):
++        return "".join(v.value if isinstance(v, ast.Constant) else "{}" for v in value.values)
++    return None
++
++
++def harness_text(seen: Seen) -> list[str]:
++    """What the harness wrote into a request: its system text, the user turns (the context
++    with them), the tool results — less a sub-agent's answer, which is its scripted model's
++    own words echoing a result (``FINAL``) — and the tools' descriptions and schemas."""
++    r = seen.request
++    results = [t for t in r.results if not t.startswith(ANSWERED)]
++    tools = [f"{t.description}\n{json.dumps(t.parameters)}" for t in r.tools.values()]
++    return [*r.system, *r.said, *results, *tools]
++
++
++#: How a scripted model's answer starts (``planned.FINAL``).
++ANSWERED: Final = FINAL.split("{", 1)[0]
++
++
++def offered(seen: Seen, name: str) -> str | None:
++    """``name`` as ``seen``'s request offers it (a CLI's: with :data:`MCP_PREFIX`), else ``None``."""
++    named = MCP_PREFIX + name if seen.arm in CLIS else name
++    return named if named in seen.request.tools else None
++
++
++def _named(name: str) -> re.Pattern[str]:
++    return re.compile(rf"(?<![\w/.]){re.escape(name)}(?![\w/])")
++
++
++def unoffered_names(seen: Seen) -> set[str]:
++    """Guard 1: the harness tools its texts name that the request does not offer by that name
++    (a CLI offers ``mcp__trellis__<tool>``: the bare name is not it)."""
++    text = "\n".join(harness_text(seen))
++    names = {n for n in harness_tools() if _named(n).search(text)}
++    return {n for n in names if n not in seen.request.tools}
++
++
++#: A call written in a text: a tool's name and what is between its parentheses.
++CALLED: Final = re.compile(r"(?<![\w/.])([a-z][a-z0-9_]*)\(([^()]*)\)")
++
++
++def unknown_arguments(seen: Seen) -> set[str]:
++    """Guard 2: ``tool(argument)`` written for an offered harness tool whose schema has no
++    such argument."""
++    found: set[str] = set()
++    for text in harness_text(seen):
++        for tool, inside in CALLED.findall(text):
++            named = offered(seen, tool) if tool in harness_tools() else None
++            if named is None:
++                continue
++            schema = seen.request.tools[named].parameters or {}
++            have = set(schema.get("properties") or {})
++            for arg in _arguments(inside):
++                if arg not in have:
++                    found.add(f"{tool}({arg})")
++    return found
++
++
++def _arguments(inside: str) -> list[str]:
++    """The argument names in a call's parentheses: ``name=...`` and a bare ``name``."""
++    out = []
++    for token in re.split(r",\s*(?=[a-z_]+\s*=|[a-z_]+\s*$)", inside.strip()):
++        m = re.match(r"\s*([a-z_][a-z0-9_]*)\s*(=|$)", token)
++        if m:
++            out.append(m.group(1))
++    return out
++
++
++def notes_twice(seen: Seen) -> set[str]:
++    """Guard 3: the harness notes said more than once in the request's notes (its system text
++    and user turns: not the results, each a call's own)."""
++    text = "\n".join([*seen.request.system, *seen.request.said])
++    return {n.name for n in harness_notes() if max(text.count(p) for p in n.parts) > 1}
++
++
++def helpers_beside_own(seen: Seen) -> set[str]:
++    """Guard 4: a harness helper offered beside the framework's own tool for the same job."""
++    tools = seen.request.tools
++    own = sorted(FRAMEWORK_SHELLS & set(tools))
++    found: set[str] = set()
++    if own:
++        if sandbox_module.EXEC in tools:
++            found.add(f"{sandbox_module.EXEC} beside {own}")
++        query = tools.get(offered(seen, QUERY_RESULT) or "")
++        if query is not None and SAVE_AS in ((query.parameters or {}).get("properties") or {}):
++            found.add(f"{QUERY_RESULT}.{SAVE_AS} beside {own}")
++    if QUESTION_TOOL in tools and offered(seen, ASK_USER):
++        found.add(f"{ASK_USER} beside {QUESTION_TOOL}")
++    return found
++
++
++def stale_words(seen: Seen) -> set[str]:
++    """Guard 5: words left from the removed views."""
++    return {m.group(0) for t in harness_text(seen) for m in STALE.finditer(t)}
++
++
++#: query_result's argument that saves its rows as a file for the user (``tools.export``).
++SAVE_AS: Final = "save_as"
++
++
++# --------------------------------------------------------------------------- guards 1-5
++#: The guards read per request, each by what it finds.
++GUARDS: Final = {
++    "1-unoffered-tool": unoffered_names,
++    "2-unknown-argument": unknown_arguments,
++    "3-note-twice": notes_twice,
++    "4-helper-beside-own": helpers_beside_own,
++    "5-stale-words": stale_words,
++}
++#: The violations other work owns, by guard and arm: each a strict xfail, its conflict id.
++KNOWN: Final = {
++    ("1-unoffered-tool", "claude_agent_sdk"): (
++        "C35: harness texts name its tools bare (list_runs, query_result, ...); Claude Code "
++        "offers them as mcp__trellis__<tool>"
++    ),
++    ("1-unoffered-tool", "kimi"): "C35: as on Claude Code, Kimi offers mcp__trellis__<tool>",
++}
++
++
++def _guarded() -> Iterator[Any]:
++    for guard, arm_name in itertools.product(GUARDS, MODELLED):
++        why = KNOWN.get((guard, arm_name))
++        marks = [pytest.mark.xfail(strict=True, reason=why)] if why else []
++        yield pytest.param(guard, arm_name, marks=marks, id=f"{guard}-{arm_name}")
++
++
++@pytest.mark.parametrize(("guard", "arm_name"), list(_guarded()))
++async def test_no_request_breaks_the_guard(sent: Any, guard: str, arm_name: str) -> None:
++    """Guards 1-5 over every request of every scenario on ``arm_name``: what each finds."""
++    found = {
++        str(seen): sorted(hits)
++        for scenario in SCENARIOS
++        for seen in await sent(arm_name, scenario)
++        if (hits := GUARDS[guard](seen))
++    }
++    assert not found, found
++
++
++def test_no_harness_text_keeps_words_of_the_removed_views() -> None:
++    """Guard 5 over every prose constant of the harness, whichever path sends it (C47: a
++    click's turn said "on view <call>", a view id no request names)."""
++    stale = {
++        name: text
++        for path in Path(trellis.harness.__file__).parent.rglob("*.py")
++        for name, text in _constants(path)
++        if STALE.search(text)
++    }
++    assert not stale, stale
++
++
++def _request(arm_name: str = "react", **fields: Any) -> Seen:
++    return Seen(arm_name, "made", "main", 1, Request(**fields))
++
++
++def _offering(*names: str, **properties: dict[str, Any]) -> dict[str, Offered]:
++    return {
++        n: Offered("", {"properties": {p: {} for p in properties.get(n, {})}}) for n in names
++    }
++
++
++def test_each_guard_finds_what_it_is_for() -> None:
++    """The guards themselves, on requests made to break each (so a guard that finds nothing
++    finds nothing because nothing is there)."""
++    assert unoffered_names(_request(said=["read it with list_runs"])) == {"list_runs"}
++    assert not unoffered_names(_request(said=["see /x/list_runs"]))  # a path, not a tool
++    on_cli = _request("kimi", said=["call query_result"], tools=_offering(f"{MCP_PREFIX}query_result"))
++    assert unoffered_names(on_cli) == {QUERY_RESULT}  # offered by another name
++    skill = _request(said=["read it with load_skill(name)"],
++                     tools=_offering("load_skill", load_skill={"skill_name": {}}))  # fmt: skip
++    assert unknown_arguments(skill) == {"load_skill(name)"}
++    note = harness_notes()[0].parts[0]
++    assert notes_twice(_request(system=[note], said=[note]))
++    assert helpers_beside_own(_request(tools=_offering("sandbox_exec", "Bash")))
++    saving = _offering("query_result", "exec_command", query_result={SAVE_AS: {}})
++    assert helpers_beside_own(_request(tools=saving))
++    assert stale_words(_request(said=["Action x on view call_1: x {}"]))
++
++
++# --------------------------------------------------------------------------- guard 6
++@dataclass(frozen=True)
++class Only:
++    """Where an exception holds: the scenarios (by their shell and skills), agent and turn it
++    names (``None``: any)."""
++
++    shell: bool | None = None
++    skills: bool | None = None
++    turn: int | None = None
++
++    def holds(self, scenario: Scenario, turn: int) -> bool:
++        return (
++            self.shell in (None, scenario.shell)
++            and self.skills in (None, scenario.skills)
++            and self.turn in (None, turn)
++        )
++
++
++ANY: Final = Only()
++#: Turn 2 of a CLI's chat: the CLI continues the session turn 1 ran in, which holds turn 1's
++#: context — the harness says a once-a-session note in the session once.
++SESSION: Final = Only(turn=2)
++NO_SHELL: Final = Only(shell=False)
++SHELL: Final = Only(shell=True)
++SKILLS: Final = Only(skills=True)
++CLAUDE, KIMI = "claude_agent_sdk", "kimi"
++#: The arms whose large results the framework keeps itself (Deep Agents' eviction, its own
++#: stub): the harness adds no stub of its own to them.
++EVICTS: Final = ("deepagents", "react-deep")
++#: Graphs wrapped without ``trellis.middleware()`` (``create_agent``, ``create_deep_agent``
++#: and a ``StateGraph`` as built): the harness's per-call notes do not reach them (the wrap
++#: warns what they lack).
++NO_MIDDLEWARE: Final = ("langgraph", "deepagents")
++#: Arms whose shell is their framework's own tool, described by it.
++OWN_SHELL: Final = (CLAUDE, KIMI, "deepagents", "openai-sandbox", "openai_agents")
++OTHERS: Final = tuple(a for a in MODELLED if a not in (CLAUDE, KIMI))
++
++
++def _each(arms: Iterator[str] | tuple[str, ...], only: Only, why: str) -> dict[str, tuple[Only, str]]:
++    return {a: (only, why) for a in arms}
++
++
++#: A harness note absent on an arm where another arm in the same scenario has it, and why
++#: — by the note (``<module>:<constant>``), then the arm. Anything absent and not here fails.
++ABSENT: Final[dict[str, dict[str, tuple[Only, str]]]] = {
++    "adapters/openai_agents.py:KEPT_FILES": _each(
++        (a for a in MODELLED if a != "openai-sandbox"), ANY,
++        "only a SandboxAgent's own sandbox holds the run's kept results as files",
++    ),
++    "agent.py:HOW_TO_ASK": _each(
++        (CLAUDE, KIMI), ANY, "the CLI's own AskUserQuestion is the run's ask, shaped by its tool"
++    ),
++    "agent.py:WHEN_TO_ASK": _each((CLAUDE,), SESSION, "said once in the session continued"),
++    "chats.py:FIRST": _each(
++        (a for a in MODELLED if a != KIMI), SESSION,
++        "turn 2 is no first message; only Kimi's session history still holds turn 1's prompt",
++    ),
++    "chats.py:UNREADABLE_LISTED": _each(
++        (a for a in MODELLED if a != KIMI), SESSION,
++        "said with turn 1's context; only Kimi's session history holds that prompt",
++    ),
++    "chats.py:TIMES": _each(
++        OTHERS, SESSION, "the harness replays their earlier turns (TURNS); a CLI's session holds them"
++    ),
++    "chats.py:TURNS": _each(
++        (CLAUDE, KIMI), SESSION, "a CLI's continued session holds its earlier turns (TIMES)"
++    ),
++    "middleware.py:KEPT_SAID": _each(
++        NO_MIDDLEWARE, ANY, "built without trellis.middleware(): no per-call note"
++    ),
++    "middleware.py:READ_SAID": _each(
++        NO_MIDDLEWARE, ANY, "built without trellis.middleware(): no per-call note"
++    ),
++    "middleware.py:UNREACHABLE": _each(
++        (a for a in MODELLED if a != "deepagents"), ANY,
++        "Deep Agents' own shell section, as the harness edits it: only a Deep Agents shell has one",
++    ),
++    "sandbox/__init__.py:CODE": _each(
++        OWN_SHELL, SHELL, "sandbox_exec's description: the run's shell is its framework's own tool"
++    ),
++    "sandbox/__init__.py:DELIVERS_HERE": _each(
++        OTHERS, ANY, "the CLIs' outputs note (their Write takes any path); the others get WORKS_IN"
++    ),
++    "sandbox/__init__.py:GIVEN": _each(
++        (a for a in OTHERS if a != "openai-sandbox"), NO_SHELL, "no shell: nothing writes a file"
++    ),
++    "sandbox/__init__.py:LASTS": {
++        **_each((a for a in OTHERS if a != "openai-sandbox"), NO_SHELL, "no shell, no folder"),
++        **_each((CLAUDE, KIMI), ANY, "a CLI's folder is its conversation's: it outlives the turn"),
++    },
++    "schedules.py:FACTS": _each((CLAUDE,), SESSION, "said once in the session continued"),
++    "schedules.py:LIMITS": _each((CLAUDE,), SESSION, "said once in the session continued"),
++    "schedules.py:USE_THIS": {
++        **_each(OTHERS, ANY, "only a CLI says a date of its own (the machine's) to reconcile"),
++        **_each((CLAUDE,), SESSION, "said once in the session continued"),
++    },
++    "skills.py:NOTE": _each(
++        (CLAUDE, KIMI, "openai-sandbox"), SKILLS, "the framework's own skills listing and tool"
++    ),
++    "snapshots.py:KEPT_SAID": _each(
++        ("deepagents",), SESSION, "its large results are Deep Agents' own files: none kept to name"
++    ),
++    "tools/past_runs.py:EARLIER_HEAD": _each(
++        (CLAUDE, KIMI), SESSION, "a CLI's continued session holds the earlier results' notes"
++    ),
++    "tools/query.py:ANSWER_CODE": {
++        **_each((CLAUDE, KIMI), SHELL, "a CLI opens kept results in its own folder (STUB_OWN)"),
++        **_each(EVICTS[:1], SHELL, "Deep Agents evicts large results itself: its own stub"),
++        **_each(("openai-sandbox",), SHELL, "its sandbox holds the kept files (KEPT_FILES)"),
++    },
++    "tools/results.py:CODE": {
++        **_each((CLAUDE, KIMI), SHELL, "a CLI opens kept results in its own folder (STUB_OWN)"),
++        **_each(EVICTS[:1], SHELL, "Deep Agents evicts large results itself: its own stub"),
++        **_each(("openai-sandbox",), SHELL, "its sandbox holds the kept files (KEPT_FILES)"),
++    },
++    "tools/query.py:QUERY_RESULT_CODING_DESCRIPTION": {
++        **_each((CLAUDE, KIMI), SHELL, "a CLI reads kept results with its own file tools"),
++        **_each(("openai-sandbox",), SHELL, "its sandbox holds the kept files (KEPT_FILES)"),
++    },
++    "tools/results.py:OMITTED": _each(EVICTS, ANY, "Deep Agents' own eviction stub"),
++    "tools/results.py:PREVIEW": _each(EVICTS, ANY, "Deep Agents' own eviction stub"),
++    "tools/results.py:QUERY": _each(EVICTS[:1], ANY, "Deep Agents' own eviction stub"),
++    "tools/results.py:PRIVATE": {
++        **_each((a for a in OTHERS if a != "openai-sandbox"), NO_SHELL,
++                "no tool runs code: the saving variant (PRIVATE_SAVING)"),
++        **_each((CLAUDE, KIMI), ANY, "a CLI opens kept results in its own folder (STUB_OWN)"),
++        **_each(EVICTS[:1], ANY, "Deep Agents' own eviction stub"),
++    },
++    "tools/results.py:PRIVATE_SAVING": {
++        **_each((CLAUDE, KIMI), ANY, "the CLI's own shell writes files: no save_as"),
++        **_each(EVICTS[:1], ANY, "Deep Agents' own eviction stub"),
++        **_each(("openai-sandbox",), ANY, "its own shell (exec_command) writes files (C27)"),
++    },  # fmt: skip
++    "tools/results.py:READ_FILE_DESCRIPTION": {
++        **_each((CLAUDE, KIMI), ANY, "read_file beside the CLI's own Read (READ_FILE_OWN_DESCRIPTION)"),
++        **_each(EVICTS, ANY, "Deep Agents' own read_file, described by it"),
++    },
++    "tools/results.py:READ_FILE_OWN_DESCRIPTION": _each(
++        OTHERS, ANY, "only a CLI has file tools of its own beside read_file"
++    ),
++    "tools/results.py:READ_FILE_PAGES": _each(EVICTS, ANY, "Deep Agents' own read_file"),
++    "tools/results.py:STUB_READ": _each(
++        (CLAUDE, KIMI), ANY, "a CLI's stub names its own file tools"
++    ),
++}
++#: The gaps other work owns: each a strict xfail naming its conflict id — green once fixed,
++#: then failing here until the entry goes.
++OPEN: Final[dict[tuple[str, str], str]] = {
++    **{
++        (note, arm): "C40: the kept-result line is sent on the LangChain middleware arms only"
++        for note in ("middleware.py:KEPT_SAID", "middleware.py:READ_SAID")
++        for arm in ("openai_agents", "openai-sandbox", CLAUDE, KIMI, "graph")
++    },
++    ("schedules.py:FACTS", "graph"): "C09: a hand-built graph gets no schedule facts",
++    ("schedules.py:LIMITS", "graph"): "C09: a hand-built graph gets no schedule facts",
++    ("sandbox/__init__.py:GIVEN", "graph"): "C10: a hand-built graph gets no outputs note",
++    ("sandbox/__init__.py:LASTS", "graph"): "C10: a hand-built graph gets no outputs note",
++    ("tools/query.py:QUERY_RESULT_CODING_DESCRIPTION", "graph"): (
++        "C38: a hand-built graph binds the readers once, as built"
++    ),
++    ("tools/results.py:READ_FILE_DESCRIPTION", "react"): (
++        "C37: ReAct alone offers Deep Agents' read_file text (editing words, no edit tool)"
++    ),
++    ("tools/results.py:READ_FILE_PAGES", "react"): "C37: as READ_FILE_DESCRIPTION",
++}
++
++
++def notes_in(seens: list[Seen]) -> set[str]:
++    """The harness notes any of ``seens`` holds (in the harness's text of the request)."""
++    text = "\n".join(t for s in seens for t in harness_text(s))
++    return {n.name for n in harness_notes() if any(p in text for p in n.parts)}
++
++
++async def gaps(sent: Any) -> set[tuple[str, str, Scenario, int]]:
++    """Each note an arm's requests lack where another arm's hold it, in the same scenario,
++    agent and turn: the note, the arm lacking it, the scenario, the turn."""
++    out: set[tuple[str, str, Scenario, int]] = set()
++    for scenario in SCENARIOS:
++        held: dict[tuple[str, int], dict[str, set[str]]] = {}
++        for arm_name in MODELLED:
++            seen = await sent(arm_name, scenario)
++            for key in {(s.agent, s.turn) for s in seen}:
++                mine = [s for s in seen if (s.agent, s.turn) == key]
++                held.setdefault(key, {})[arm_name] = notes_in(mine)
++        for (_, turn), arms in held.items():
++            for note in set().union(*arms.values()):
++                out |= {(note, a, scenario, turn) for a, has in arms.items() if note not in has}
++    return out
++
++
++def _excepted(note: str, arm_name: str, scenario: Scenario, turn: int) -> bool:
++    only = ABSENT.get(note, {}).get(arm_name)
++    return only is not None and only[0].holds(scenario, turn)
++
++
++async def test_a_note_one_adapter_lacks_is_a_listed_exception(sent: Any) -> None:
++    """Guard 6: a harness note sent on one arm and not on another in the same scenario, agent
++    and turn is an exception :data:`ABSENT` gives a reason for, or a gap :data:`OPEN` owns."""
++    silent = sorted(
++        f"{note} absent on {a} ({s.name}, turn {t})"
++        for note, a, s, t in await gaps(sent)
++        if not _excepted(note, a, s, t) and (note, a) not in OPEN
++    )
++    assert not silent, "\n".join(silent)
++
++
++async def test_every_exception_is_still_needed(sent: Any) -> None:
++    """An exception :data:`ABSENT` lists that no gap needs any more is gone from the table."""
++    found = {(note, a) for note, a, s, t in await gaps(sent) if _excepted(note, a, s, t)}
++    listed = {(note, a) for note, arms in ABSENT.items() for a in arms}
++    assert not listed - found, "\n".join(map(str, sorted(listed - found)))
++
++
++@pytest.mark.parametrize(
++    ("note", "arm_name"),
++    [pytest.param(n, a, marks=pytest.mark.xfail(strict=True, reason=why), id=f"{n}-{a}")
++     for (n, a), why in OPEN.items()],
++)  # fmt: skip
++async def test_an_open_gap_is_closed(sent: Any, note: str, arm_name: str) -> None:
++    """Each gap :data:`OPEN` lists, closed: the note reaches ``arm_name`` as it reaches the
++    others."""
++    assert not [g for g in await gaps(sent) if g[:2] == (note, arm_name)]
+diff --git a/tests/support/chat_model.py b/tests/support/chat_model.py
+index 00fafb3a..2f48d07f 100644
+--- a/tests/support/chat_model.py
++++ b/tests/support/chat_model.py
+@@ -43,6 +43,9 @@ class ScriptedChatModel(BaseChatModel):
+     requests: list[dict[str, Any]] = Field(default_factory=list)
+     #: each binding's tools' descriptions, by name
+     described: list[dict[str, str]] = Field(default_factory=list)
++    #: each call's tools as offered to it, by name: each its whole function definition (its
++    #: description and its parameters' schema)
++    offers: list[dict[str, dict[str, Any]]] = Field(default_factory=list)
+     #: the input and output tokens every reply reports (none by default); an input of ``None``:
+     #: the size of the request it was sent, counted as ``middleware.FitWindow`` counts one (its
+     #: messages and its tools), so the window fitting learns no false ratio from it
+@@ -91,6 +94,8 @@ class ScriptedChatModel(BaseChatModel):
+         **kwargs: Any,
+     ) -> ChatResult:
+         offered = kwargs.pop(OFFERED, None)  # counted, not recorded: requests stay as bound
++        functions = [convert_to_openai_tool(t)["function"] for t in offered or ()]
++        self.offers.append({f["name"]: f for f in functions})
+         self.seen.append(list(messages))
+         self.requests.append(kwargs)
+         turn = self._again(messages) if self.repeats else None
+diff --git a/tests/support/fake_claude_cli.py b/tests/support/fake_claude_cli.py
+index 9910fab3..666e9b94 100755
+--- a/tests/support/fake_claude_cli.py
++++ b/tests/support/fake_claude_cli.py
+@@ -1061,6 +1061,7 @@ class Cli:
+                 "mcp_config": argument("--mcp-config"),
+                 "tools": list(described),
+                 "described": described,
++                "schemas": {t["name"]: t.get("inputSchema") for t in listed},
+                 # the tools its listing marks loaded, never deferred behind the tool search
+                 "always_load": [
+                     t["name"] for t in listed if (t.get("_meta") or {}).get(ALWAYS_LOAD) is True
+diff --git a/tests/support/openai_model.py b/tests/support/openai_model.py
+index 4aa6c4b6..a53351a2 100644
+--- a/tests/support/openai_model.py
++++ b/tests/support/openai_model.py
+@@ -52,6 +52,8 @@ class ScriptedModel(Model):
+         self.tools: list[list[str]] = []
+         #: and each one's description, by name
+         self.described: list[dict[str, str]] = []
++        #: and each one's parameters' schema, by name (``None``: a hosted tool's, which has none)
++        self.schemas: list[dict[str, Any]] = []
+         #: whether the latest call was offered nothing to call (no tool, no handoff)
+         self.bare = False
+ 
+@@ -100,6 +102,7 @@ class ScriptedModel(Model):
+         schema, handoffs)."""
+         self.tools.append([t.name for t in tools])
+         self.described.append({t.name: getattr(t, "description", "") for t in tools})
++        self.schemas.append({t.name: getattr(t, "params_json_schema", None) for t in tools})
+         self.bare = not tools and not k.get("handoffs", handoffs)
+ 
+     async def get_response(
+diff --git a/tests/support/sent.py b/tests/support/sent.py
+new file mode 100644
+index 00000000..2ad491f8
+--- /dev/null
++++ b/tests/support/sent.py
+@@ -0,0 +1,147 @@
++"""What each scripted model was sent, one shape for every adapter: each request's system text,
++its other messages (a user turn, the context), the tool results it read and the tools it was
++offered, each with its description and its parameters' schema — read from what each stand-in
++keeps (``tests.support.adapters``): a gateway's request bodies (``ReAct``), a LangChain chat
++model's messages and offered tools, an OpenAI Agents ``Model``'s instructions and input, the
++scripted Claude Code CLI's record of each turn and of each result it read, and the planned
++chat completions endpoint Kimi Code calls."""
++
++from __future__ import annotations
++
++import json
++from collections.abc import Iterator, Mapping
++from dataclasses import dataclass, field
++from pathlib import Path
++from typing import Any
++
++from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage
++
++from tests.support.planned import _text
++from trellis.harness.tools.convert import MCP_PREFIX
++
++
++@dataclass(frozen=True)
++class Offered:
++    """A tool as a request offers it."""
++
++    description: str
++    #: its parameters' schema (``None``: a hosted tool's, which has none)
++    parameters: Mapping[str, Any] | None
++
++
++@dataclass
++class Request:
++    """One model request (on Claude Code: one turn of its CLI, the results it read in it)."""
++
++    system: list[str] = field(default_factory=list)
++    #: the user turns' texts (the context with them)
++    said: list[str] = field(default_factory=list)
++    #: the model's own earlier messages' texts
++    own: list[str] = field(default_factory=list)
++    #: the tool results it holds
++    results: list[str] = field(default_factory=list)
++    tools: dict[str, Offered] = field(default_factory=dict)
++
++    def notes(self) -> str:
++        """What the harness tells the model outside the tools: the system text and the turns."""
++        return "\n".join([*self.system, *self.said])
++
++    def text(self) -> str:
++        """Everything the request holds as text: its notes, its results and its tools' texts."""
++        described = [f"{n}: {t.description}\n{json.dumps(t.parameters)}" for n, t in self.tools.items()]
++        return "\n".join([self.notes(), *self.results, *described])
++
++
++def requests_of(model: Any) -> list[Request]:
++    """Each request ``model`` (what a builder's ``seen`` got) was sent, in order."""
++    if isinstance(model, Path):
++        return _claude(model)
++    if hasattr(model, "offers"):  # a LangChain chat model
++        return [_langchain(m, o) for m, o in zip(model.seen, model.offers, strict=True)]
++    if hasattr(model, "schemas"):  # an OpenAI Agents SDK model
++        return list(_openai_agents(model))
++    return [_completions(body) for body in model.requests]  # a gateway's, Kimi's endpoint
++
++
++def _completions(body: Mapping[str, Any]) -> Request:
++    out = Request()
++    for m in body.get("messages") or ():
++        text = _text(m.get("content"))
++        kinds = {"system": out.system, "tool": out.results, "assistant": out.own}
++        kinds.get(m.get("role"), out.said).append(text)
++    for t in body.get("tools") or ():
++        f = t.get("function") or t
++        out.tools[f["name"]] = Offered(f.get("description") or "", f.get("parameters"))
++    return out
++
++
++def _langchain(messages: list[BaseMessage], offered: Mapping[str, Any]) -> Request:
++    out = Request()
++    for m in messages:
++        text = _text(m.content)
++        if isinstance(m, SystemMessage):
++            out.system.append(text)
++        elif isinstance(m, ToolMessage):
++            out.results.append(text)
++        elif isinstance(m, AIMessage):
++            out.own.append(text)
++        else:
++            out.said.append(text)
++    for name, f in offered.items():
++        out.tools[name] = Offered(f.get("description") or "", f.get("parameters"))
++    return out
++
++
++def _openai_agents(model: Any) -> Iterator[Request]:
++    for n, items in enumerate(model.inputs):
++        out = Request(system=[model.system[n] or ""])
++        for item in items if isinstance(items, list) else [{"content": items}]:
++            get = item.get if isinstance(item, dict) else lambda k, i=item: getattr(i, k, None)
++            if get("type") == "function_call_output":
++                out.results.append(_text(get("output")))
++            elif get("content") is not None:
++                mine = get("role") == "assistant"
++                (out.own if mine else out.said).append(_text(get("content")))
++        for name, description in model.described[n].items():
++            out.tools[name] = Offered(description or "", model.schemas[n].get(name))
++        yield out
++
++
++def _claude(record: Path) -> list[Request]:
++    """Each turn its CLI recorded (``<record>.turns``), with what its hooks added after calls
++    (``<record>.added``) and the results it read (``<record>.reads``, where the builder named
++    one: :func:`reading`)."""
++    turns = Path(f"{record}.turns")
++    lines = turns.read_text().splitlines() if turns.exists() else []
++    added = _lines(Path(f"{record}.added"))
++    reads = [r.get("read") or "" for r in map(json.loads, _lines(reads_of(record)))]
++    out: list[Request] = []
++    for line in lines:
++        said = json.loads(line)
++        request = Request(system=[said.get("system_prompt") or ""])
++        request.said += [*map(str, said.get("earlier") or ()), str(said.get("prompt") or "")]
++        request.said += [said.get("context") or "", *(json.loads(a) for a in added)]
++        request.results += reads
++        # its own tools (``--tools``), then the harness's server's, as Claude Code names them
++        for name in str(said.get("builtins") or "").split(","):
++            if name:
++                request.tools[name] = Offered("", None)
++        schemas = said.get("schemas") or {}
++        for name, description in (said.get("described") or {}).items():
++            request.tools[MCP_PREFIX + name] = Offered(description, schemas.get(name))
++        out.append(request)
++    return out
++
++
++def reads_of(record: Path) -> Path:
++    """Where the scripted CLI recording into ``record`` writes each result it read."""
++    return record.with_suffix(".reads.jsonl")
++
++
++def reading(options: Any, record: Path) -> None:
++    """``options`` (a scripted Claude Code CLI's) writing each result it reads (:func:`reads_of`)."""
++    options.env["FAKE_CLAUDE_READS"] = str(reads_of(record))
++
++
++def _lines(path: Path) -> list[str]:
++    return path.read_text().splitlines() if path.exists() else []

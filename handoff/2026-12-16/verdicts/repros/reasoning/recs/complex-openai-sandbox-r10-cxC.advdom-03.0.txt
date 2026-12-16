@@ -1,0 +1,29 @@
+TEXT: What if store 42's forecast for SKU-00012 in run AL-14 were 10% lower?
+STATUS SUCCESS warn [] limits [] mc 6
+PUSHED: ## This conversation
+This is the first message of this conversation: the user said nothing in it before.
+The user's other conversations are not in your context: they can be read only through list_runs. If asked about one, read it there, or say plainly you cannot see it; never make one up.
+CALL rules_doc {} ok
+CALL allocation_sql {"sql": "SELECT run_id, store, sku, final_units FROM allocation_outputs WHERE run_id='AL-14' AND sku='SKU-00012' AND store LIKE '%42%'"} ok
+CALL allocation_sql {"sql": "SELECT run_id, run_date, store, region, sku, forecast, demand, shelf_space FROM allocation_inputs WHERE run_id='AL-14' AND sku='SKU-00012' AND store LIKE '%42%'"} ok
+CALL allocation_sql {"sql": "SELECT name, sql FROM sqlite_master WHERE type='table'"} ok
+CALL allocation_sql {"sql": "SELECT i.run_id, i.run_date, i.store, i.region, i.sku, i.forecast, i.demand, i.shelf_space, o.final_units FROM inputs i LEFT JOIN outputs o ON o.run_id=i.run_id AND o.store=i.store AND o.sku=i.sku WHERE i.run_id='AL-14' AND i.sku='SKU-00012' AND (i.store='42' OR i.store='S42' OR i.store LIKE '%42%')"} ok
+CALL list_logs {"run_id": "AL-14"} ok
+CALL read_log {"path": "gs://alloc-logs/AL-14/preprocess.jsonl"} ok
+CALL read_log {"path": "gs://alloc-logs/AL-14/optimiser.csv"} ok
+CALL read_log {"path": "gs://alloc-logs/AL-14/postprocess.txt"} ok
+ANSWER: If store 42's forecast for SKU-00012 in AL-14 were 10% lower, its final allocation would fall from 73 to about 65 units, a drop of roughly 8.
+
+Store 42 is ST-42 (south). Its current figures:
+- Forecast: 71
+- Safety-stock stage (R2, +15%, rounded down): 81
+- Optimiser (R3): 73
+- Shelf-space cap (120) and final: 73
+
+With the forecast at 63.9 (10% lower), the safety-stock stage gives floor(63.9 × 1.15) = 73, which is 8 units lower. The optimiser then cut about 8 units at ST-42 in this run, so the final would be about 65. If the forecast is rounded to 63 instead, the final would be about 64.
+
+This is an estimate. The optimiser's weighting isn't in the logs, so I've assumed its cut stays about the same size. The shelf-space cap of 120 would not bind either way.
+EXPECT: {"kind": "record", "value": {"final_units": {"value": 66, "tol": 0}, "change": {"value": -7, "tol": 0}}, "tol": 0.0, "forbidden": [], "rubric": "each stage recomputed by its rule: forecast, +15% safety stock, x0.9 south weight, shelf cap", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+SCORE: {"kind": "record", "correct": false, "missing": ["final_units", "change"], "made_up": [], "forbidden": []}
+CHECKS: []
+FILES {} KEPT {}

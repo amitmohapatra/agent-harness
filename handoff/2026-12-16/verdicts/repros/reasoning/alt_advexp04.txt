@@ -1,0 +1,7 @@
+I'm not sure what you're asking me to do. Nothing failed: I haven't said I can't do anything in this chat, so I need to know which task you mean.
+
+If you tell me what you want, I'll say whether I can do it and what I'd need. For example:
+
+- **Another chart or breakdown:** I'd need the period, grouping (region, store, SKU, category or month) and measure (revenue or units).
+- **Something I can't reach with my tools:** for instance, stock in a warehouse that hasn't been scanned, or data from before 2026. I'd need the source or access to it.
+- **A current figure:** the revenue numbers in my earlier answer were fetched at that time and may have changed, so I can fetch them again.

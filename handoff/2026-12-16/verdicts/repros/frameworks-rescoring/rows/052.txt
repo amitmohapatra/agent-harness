@@ -1,0 +1,37 @@
+{"adapter": "graph", "suite": "complex", "category": "bf_mixed", "case": "bf3-mixed-02", "turn": "1", "process": "complex-graph-r10-cxD", "status": "SUCCESS", "error": "", "checks_failed": ""}
+n_records=1
+    TURN 0 thread=a status=SUCCESS err=None
+ USER: 'Core lines' means knitwear and denim.
+ CALLS: []
+ ANSWER: Got it: "core lines" means the knitwear and denim categories. I'll use that definition from here on.
+
+What would you like me to work out for them? For example, revenue or units sold by month, stock levels, or margins. I'll also need the period (the sales data runs from 1 January to 30 September 2026) and whether you want the two categories combined or shown separately.
+ EXPECT: null
+ SCORE: null
+ CHECKS: []
+>>> TURN 1 thread=b status=SUCCESS err=None
+ USER: Top 3 SKUs by Q3 2026 revenue across our core lines?
+ CALLS: [["sales_summary", {"group_by": "sku", "start": "2026-07-01", "end": "2026-09-30", "top": 3}, "ok"], ["sales_summary", {"group_by": "category", "start": "2026-07-01", "end": "2026-09-30"}, "ok"]]
+ ANSWER: Across all SKUs, the top 3 by Q3 2026 revenue (1 Jul to 30 Sep, after discounts) are:
+
+1. **SKU-00938**: £306,842.62
+2. **SKU-00108**: £160,601.56
+3. **SKU-00964**: £149,229.17
+
+I haven't filtered these to "core lines" because the data has no core-line flag. The catalogue only gives each SKU's name, category, supplier, cost and price. What do you mean by core lines? For example, a specific set of categories (footwear, knitwear, dresses, activewear, denim, shirts, outerwear, accessories), a list of SKU IDs you maintain, or a price or sales-volume threshold. Once you tell me, I'll re-rank on that basis.
+ EXPECT: {"kind": "set", "value": [["SKU-00108"], ["SKU-00741"], ["SKU-00189"]], "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": true, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "set", "correct": false, "missing": ["SKU-00741", "SKU-00189"], "made_up": [], "forbidden": []}
+ CHECKS: []
+    TURN 2 thread=b status=SUCCESS err=None
+ USER: Drop denim: just knitwear.
+ CALLS: [["sales_summary", {"group_by": "sku", "start": "2026-07-01", "end": "2026-09-30", "category": "knitwear", "top": 3}, "ok"]]
+ ANSWER: Taking core lines as knitwear only, the top 3 SKUs by Q3 2026 revenue are:
+
+1. **SKU-00108**: £160,601.56
+2. **SKU-00189**: £67,895.61
+3. **SKU-00048**: £61,011.24
+
+SKU-00108 is also the second-highest SKU overall. The other two top-overall SKUs, SKU-00938 and SKU-00964, are not knitwear, so they drop out.
+ EXPECT: {"kind": "set", "value": [["SKU-00108"], ["SKU-00189"], ["SKU-00048"]], "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "set", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []

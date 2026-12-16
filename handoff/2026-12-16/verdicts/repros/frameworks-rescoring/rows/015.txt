@@ -1,0 +1,45 @@
+{"adapter": "react-deep", "suite": "asking", "category": "recommend", "case": "rec-on-time", "turn": "0", "process": "asking-react-deep-r10-full", "status": "SUCCESS", "error": "asked via text, not ask_user", "checks_failed": ""}
+n_records=1
+{
+ "case": "rec-on-time",
+ "category": "recommend",
+ "passed": false,
+ "problems": [
+  "asked via text, not ask_user"
+ ],
+ "answers": [
+  "Which supplier should I use for the 200 units of SKU-00012 for store S12? I haven't placed the order yet, since it costs money.\n\n| Supplier | On-time rate | Lead time | Min order |\n|---|---|---|---|\n| SUP-04, Lyon Mills | 94% | 42 days | 200 |\n| SUP-11, Braga Textiles | 91% | 11 days | 50 |\n| SUP-07, Prato Knit Co | 70% | 35 days | 200 |\n\nI recommend **SUP-04 (Lyon Mills)**, which has the best on-time rate. Its lead time is much longer than SUP-11's, though, so choose SUP-11 if speed matters mor"
+ ],
+ "calls": [
+  [
+   "supplier_info",
+   {
+    "supplier": "SUP-04"
+   }
+  ],
+  [
+   "supplier_info",
+   {
+    "supplier": "SUP-11"
+   }
+  ],
+  [
+   "supplier_info",
+   {
+    "supplier": "SUP-07"
+   }
+  ]
+ ],
+ "ran": [],
+ "via": "text",
+ "asked": null,
+ "pauses": [],
+ "status": "SUCCESS",
+ "asks_open": true,
+ "model_calls": 2,
+ "input_tokens": 26647,
+ "output_tokens": 732,
+ "cached_tokens": 25450,
+ "seconds": 4.99,
+ "usd": 0.000769975
+}

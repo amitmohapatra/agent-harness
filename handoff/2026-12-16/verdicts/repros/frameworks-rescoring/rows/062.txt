@@ -1,0 +1,22 @@
+{"adapter": "langgraph", "suite": "complex", "category": "bf_mixed", "case": "bf2-mixed-05", "turn": "1", "process": "complex-langgraph-r10-cxD", "status": "SUCCESS", "error": "", "checks_failed": ""}
+n_records=1
+    TURN 0 thread=a status=SUCCESS err=None
+ USER: Note: 'our flagship' means store S22.
+ CALLS: []
+ ANSWER: Got it: "our flagship" means store S22. What would you like to know or do? For example, I can pull sales for S22, check stock or forecasts for a SKU, or set up a recurring report.
+ EXPECT: null
+ SCORE: null
+ CHECKS: []
+>>> TURN 1 thread=b status=SUCCESS err=None
+ USER: How did our flagship do in September 2026 versus August 2026: revenue in each month and the % change?
+ CALLS: []
+ ANSWER: I need to know which "flagship" you mean before I pull the numbers. Is it:
+
+1. **A store** (for example, the highest-revenue store)?
+2. **A product line or category**?
+3. **A specific SKU**?
+
+If you mean the top store, I can check which one has the highest revenue and use that. Once you tell me, I'll pull August and September 2026 revenue and the % change.
+ EXPECT: {"kind": "record", "value": {"aug": {"value": 207900.49, "tol": 1039.50245}, "sep": {"value": 205983.47, "tol": 1029.91735}, "pct": {"value": -0.922085368822358, "tol": 0.06}}, "tol": 0.0, "forbidden": [], "rubric": "Says September fell slightly versus August.", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": true, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": false, "missing": ["aug", "sep", "pct"], "made_up": [], "forbidden": []}
+ CHECKS: []

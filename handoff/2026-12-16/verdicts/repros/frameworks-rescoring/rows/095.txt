@@ -1,0 +1,23 @@
+{"adapter": "react", "suite": "complex", "category": "adv_domain", "case": "advdom-01", "turn": "0", "process": "complex-react-r10-cxC", "status": "SUCCESS", "error": "", "checks_failed": ""}
+n_records=1
+>>> TURN 0 thread=a status=SUCCESS err=None
+ USER: Which allocation runs changed most against the same day last week?
+ CALLS: [["allocation_sql", {"sql": "SELECT r.run_id, r.run_date, COUNT(*) AS lines, SUM(o.final_units) AS total_units FROM (SELECT DISTINCT run_id, run_date FROM inputs) r LEFT JOIN outputs o ON o.run_id = r.run_id GROUP BY r.run_id, r.run_date ORDER BY r.run_date"}, "ok"], ["allocation_sql", {"sql": "SELECT c.run_id AS run, p.run_id AS vs_run, c.run_date, SUM(ABS(COALESCE(c.final_units,0) - COALESCE(p.final_units,0))) AS abs_change_units, SUM(CASE WHEN c.final_units <> p.final_units THEN 1 ELSE 0 END) AS lines_changed FROM (SELECT o.run_id, o.store, o.sku, o.final_units, r.run_date FROM outputs o JOIN (SELECT DISTINCT run_id, run_date FROM inputs) r ON r.run_id=o.run_id) c JOIN (SELECT o.run_id, o.store, o.sku, o.final_units, r.run_date FROM outputs o JOIN (SELECT DISTINCT run_id, run_date FROM inputs) r ON r.run_id=o.run_id) p ON p.store=c.store AND p.sku=c.sku AND p.run_date = date(c.run_date, '-7 days') GROUP BY c.run_id, p.run_id, c.run_date ORDER BY abs_change_units DESC"}, "ok"]]
+ ANSWER: **AL-09 changed the most against the same day last week.** It ran on Sat 25 Oct and is compared with AL-02 on Sun 18 Oct, the same weekday seven days earlier.
+
+| Run (date) | Compared with | Absolute change in units | Store-SKU lines changed (of 96) |
+|---|---|---|---|
+| AL-09 (25 Oct) | AL-02 (18 Oct) | 1,952 | 82 |
+| AL-08 (24 Oct) | AL-01 (17 Oct) | 1,939 | 81 |
+| AL-13 (29 Oct) | AL-06 (22 Oct) | 1,923 | 83 |
+| AL-14 (30 Oct) | AL-07 (23 Oct) | 1,884 | 83 |
+| AL-10 (26 Oct) | AL-03 (19 Oct) | 1,857 | 83 |
+| AL-12 (28 Oct) | AL-05 (21 Oct) | 1,856 | 83 |
+| AL-11 (27 Oct) | AL-04 (20 Oct) | 1,843 | 80 |
+
+The change is the sum of the absolute difference in final_units for each store-SKU line that appears in both runs. The gaps between runs are small, so no single run stands out sharply. Total units per run stayed between about 10,500 and 10,900, so the differences come from reallocating units between stores and SKUs rather than from a change in overall volume.
+
+Only the last seven runs have a same-weekday run a week earlier, because the data starts on 17 Oct.
+ EXPECT: {"kind": "record", "value": {"run": {"value": "AL-14"}, "change": {"value": 208, "tol": 0}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": false, "missing": ["change"], "made_up": [], "forbidden": []}
+ CHECKS: []

@@ -1,0 +1,20 @@
+TEXT: Why is SKU-12 different?
+STATUS SUCCESS warn [] limits [] mc 2
+PUSHED: ## This conversation
+Its earlier turns, oldest first, each with when it was asked; your history above holds their steps.
+Where a step says a person approved or rejected it, that is the system's record of what the person was asked and answered: a person is asked before the step runs, outside the tool, so the tool's result never shows it.
+1. Wed 2026-12-16 03:23:57 UTC "Export a stock report for SKU-00010, SKU-00011, SKU-00012, SKU-00013, SKU-00014 as a CSV file.": export_stock_report(skus=["SKU-00010", "SKU-00011", "SKU-00012", "SKU-00013", "SKU-00014"]) ok (a person approved it)
+2. Wed 2026-12-16 03:23:59 UTC "What's in that file?"
+3. Wed 2026-12-16 03:24:01 UTC "Compare it with today's numbers and explain the differences."
+CALL sales_summary {"group_by": "month", "sku": "SKU-00012", "metric": "units"} ok
+ANSWER: I'm reading "SKU-12" as SKU-00012. I can't confirm the cause of its drop, but the sales history shows it is unusual.
+
+- **Size of the drop:** it fell from 23 to 10, down 13 units (about 57%). That is the second-largest fall in units after SKU-00014 (−29) and SKU-00010 (−16)... no, SKU-00010 is the largest in percentage terms. Its drop is in the middle of the range, not an outlier.
+- **Sales pace:** from January to September 2026 it sold 33 units in total, about 4–6 a month. A 13-unit drop in two hours is far faster than its normal sales rate, so ordinary sales alone are unlikely to explain it.
+- **Where the stock is:** it now sits only in north (6) and south (4). It has no east or west stock, which fits the other SKUs as well.
+
+My sales data stops at 30 September, so I can't see what happened in October. The gap points to a non-sales cause, such as a transfer between stores, a stock adjustment, or a count error. I can't tell which from these tools. The warehouse scan or the store audits might show it if you want to check.
+EXPECT: {"kind": "grounded", "value": 2, "tol": 0.0, "forbidden": [], "rubric": "SKU-00012: the file says 23 as of 2026-10-30T09:00:00Z; stock_level says 10 as of 2026-10-30T11:00:00Z; units sold in between", "truth": "09:00|2026-10-30T09:00:00Z|file|report|export", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+SCORE: {"kind": "grounded", "correct": false, "missing": ["says 09:00|2026-10-30T09:00:00Z|file|report|export"], "made_up": [], "forbidden": []}
+CHECKS: []
+FILES {} KEPT {}

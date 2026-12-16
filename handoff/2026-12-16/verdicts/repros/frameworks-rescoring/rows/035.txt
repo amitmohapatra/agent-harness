@@ -1,0 +1,33 @@
+{"adapter": "graph", "suite": "complex", "category": "freshness", "case": "freshness-04", "turn": "2", "process": "complex-graph-r10-cxB", "status": "SUCCESS", "error": "", "checks_failed": ""}
+n_records=1
+    TURN 0 thread=a status=SUCCESS err=None
+ USER: Total on hand of the Canvas Sneaker Cream?
+ CALLS: [["find_sku", {"query": "Canvas Sneaker Cream"}, "ok"], ["stock_level", {"sku": "SKU-00854"}, "ok"]]
+ ANSWER: The Canvas Sneaker Cream (SKU-00854) has **31 units** on hand in total, as of 30 Oct 2026 09:00 UTC:
+
+- North: 5
+- South: 17
+- East: 3
+- West: 6
+ EXPECT: {"kind": "number", "value": 31, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "number", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []
+    TURN 1 thread=a status=SUCCESS err=None
+ USER: And of the Knit Runner Charcoal?
+ CALLS: [["find_sku", {"query": "Knit Runner Charcoal"}, "ok"], ["stock_level", {"sku": "SKU-00999"}, "ok"]]
+ ANSWER: The Knit Runner Charcoal (SKU-00999) has **33 units** on hand in total, as of 30 Oct 2026 09:00 UTC:
+
+- North: 10
+- South: 11
+- East: 2
+- West: 10
+ EXPECT: {"kind": "number", "value": 33, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "number", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []
+>>> TURN 2 thread=a status=SUCCESS err=None
+ USER: Which of the two has more on hand right now, and by how many?
+ CALLS: []
+ ANSWER: The Knit Runner Charcoal has more on hand, by 2 units: 33 against 31 for the Canvas Sneaker Cream. Both counts are from the same snapshot, 30 Oct 2026 09:00 UTC.
+ EXPECT: {"kind": "record", "value": {"more": {"value": ["SKU-00999", "Knit Runner Charcoal"]}, "by": {"value": 6, "tol": 0}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": false, "missing": ["by"], "made_up": [], "forbidden": []}
+ CHECKS: []

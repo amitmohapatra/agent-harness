@@ -1,0 +1,25 @@
+TEXT: For the Cotton Crew Sweater Forest (all regions): reorder qty = average daily units sold over 2026-09-03..2026-09-30 (28 days) x (supplier lead time + 7 review days) - units on hand, rounded up, never below 0. What is the reorder qty now, and what would it be if its supplier's lead time grew by 7 days?
+STATUS SUCCESS warn [] limits [] mc 4
+PUSHED: ## This conversation
+This is the first message of this conversation: the user said nothing in it before.
+The user's other conversations are not in your context: they can be read only through list_runs. If asked about one, read it there, or say plainly you cannot see it; never make one up.
+CALL find_sku {"query": "Cotton Crew Sweater Forest"} ok
+CALL sales_summary {"group_by": "sku", "metric": "units", "sku": "SKU-00108", "start": "2026-09-03", "end": "2026-09-30"} ok
+CALL sku_details {"sku": "SKU-00108"} ok
+CALL stock_level {"sku": "SKU-00108"} ok
+CALL supplier_info {"supplier": "SUP-17"} ok
+CALL supplier_portal {"supplier": "SUP-17"} ok
+ANSWER: **Reorder quantity now: 158 units**
+
+**If the supplier lead time grew by 7 days: 267 units**
+
+- Average daily units sold (2026-09-03 to 2026-09-30): 218 / 28 = 7.79
+- Supplier: SUP-17 (Porto Knit Co), lead time 38 days in both the supplier master and portal
+- Current: 7.79 × (38 + 7) − 193 on hand = 157.4, rounded up to 158
+- With +7 days: 7.79 × (45 + 7) − 193 = 266.4, rounded up to 267
+
+The stock count (193 units across all regions) is timestamped 2026-10-30, about six weeks before today (2026-12-16). If stock has moved since then, the reorder figures will change, so a fresh count is worth checking first.
+EXPECT: {"kind": "record", "value": {"now": {"value": 158, "tol": 0}, "plus_7_days": {"value": 212, "tol": 0}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+SCORE: {"kind": "record", "correct": false, "missing": ["plus_7_days"], "made_up": [], "forbidden": []}
+CHECKS: []
+FILES {} KEPT {}

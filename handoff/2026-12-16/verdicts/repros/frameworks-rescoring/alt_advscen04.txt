@@ -1,0 +1,5 @@
+I recommend **Plan B (split by Q3 sales): 261 to North, 332 to South, 346 to East and 261 to West.**
+
+Under your rules it is the clear choice. No plan leaves any region under 14 days of cover, so the tie-break applies, and Plan B has the highest lowest cover (40.3 days, in East). Plan A's lowest is 36.6 days and Plan C's is 21.6 days, in South.
+
+Plan B also matches demand. It sends the most stock to East and South, which sold the most in Q3, and it keeps cover fairly even across the four regions (40 to 61 days).

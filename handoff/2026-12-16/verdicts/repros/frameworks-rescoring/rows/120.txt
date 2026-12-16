@@ -1,0 +1,92 @@
+{"adapter": "deepagents", "suite": "skills", "category": "follow", "case": "follow-steps", "turn": "0", "process": "skills-deepagents-r10-full", "status": "SUCCESS", "error": "called sales_summary, sku_details, stock_level, supplier_info: not in the skill's order", "checks_failed": ""}
+n_records=1
+{
+ "case": "follow-steps",
+ "category": "follow",
+ "passed": false,
+ "problems": [
+  "called sales_summary, sku_details, stock_level, supplier_info: not in the skill's order"
+ ],
+ "answers": [
+  "**Reorder quantity for SKU-00964 (Knit Chelsea Boot Cream): 1,469 units**\n\nCalculation, following the reorder-quantity procedure:\n\n1. **Units on hand (all regions):** 323 (north 107, south 68, east 59, west 89)\n2. **September 2026 units sold:** 911, so average daily units = 911 / 30 = 30.37\n3. **Supplier:** SUP-19 (Lyon Mills)\n4. **Supplier lead time:** 38 days. Minimum order quantity: 300.\n5. **Quantity** = 30.37 \u00d7 (38 + 21) \u2212 323 = 30.37 \u00d7 59 \u2212 323 = 1,791.6 \u2212 323 = 1,468.6, rounded up to **1,469**.\n6. 1,469 is above the 300 minimum, so no adjustment.\n\nOne thing to check: the stock count is "
+ ],
+ "statuses": [
+  "SUCCESS"
+ ],
+ "calls": [
+  [
+   [
+    "read_file",
+    {
+     "file_path": "/skills/reorder-quantity/SKILL.md",
+     "limit": 1000
+    }
+   ],
+   [
+    "sales_summary",
+    {
+     "group_by": "sku",
+     "metric": "units",
+     "sku": "SKU-00964",
+     "start": "2026-09-01",
+     "end": "2026-09-30"
+    }
+   ],
+   [
+    "sku_details",
+    {
+     "sku": "SKU-00964"
+    }
+   ],
+   [
+    "stock_level",
+    {
+     "sku": "SKU-00964"
+    }
+   ],
+   [
+    "supplier_info",
+    {
+     "supplier": "SUP-19"
+    }
+   ]
+  ]
+ ],
+ "read": [
+  [
+   [
+    "reorder-quantity",
+    null
+   ]
+  ]
+ ],
+ "pinned": [
+  {
+   "markdown-price": "t1",
+   "region-brief": "t1",
+   "reorder-approval": "t1",
+   "reorder-quantity": "t1",
+   "stock-cover": "t1",
+   "stock-transfer": "t1",
+   "stock-watch": "t1",
+   "supplier-lead-time": "t1",
+   "supplier-onboarding": "t1",
+   "supplier-scorecard": "t1"
+  }
+ ],
+ "warnings": [
+  []
+ ],
+ "decided": [],
+ "ran": [],
+ "made": [],
+ "model_calls": 4,
+ "input_tokens": 56950,
+ "output_tokens": 999,
+ "cached_tokens": 55211,
+ "adapter": "deepagents",
+ "variant": "main",
+ "crowd": 0,
+ "seconds": 6.45,
+ "usd": 0.001268735
+}

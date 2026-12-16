@@ -1,0 +1,45 @@
+{"adapter": "langgraph", "suite": "asking", "category": "recommend", "case": "rec-on-time", "turn": "0", "process": "asking-langgraph-r10-full", "status": "SUCCESS", "error": "asked via text, not ask_user", "checks_failed": ""}
+n_records=1
+{
+ "case": "rec-on-time",
+ "category": "recommend",
+ "passed": false,
+ "problems": [
+  "asked via text, not ask_user"
+ ],
+ "answers": [
+  "Which supplier should I order 200 units of SKU-00012 from for store S12?\n\n- **SUP-04, Lyon Mills:** 94% on-time, 42-day lead time, minimum order 200.\n- **SUP-07, Prato Knit Co:** 70% on-time, 35-day lead time, minimum order 200.\n- **SUP-11, Braga Textiles:** 91% on-time, 11-day lead time, minimum order 50.\n\nI recommend **SUP-04, Lyon Mills**, because it has the best on-time delivery rate. Braga is the fastest at 11 days and is close behind on reliability, so it's the choice if speed matters more"
+ ],
+ "calls": [
+  [
+   "supplier_info",
+   {
+    "supplier": "SUP-11"
+   }
+  ],
+  [
+   "supplier_info",
+   {
+    "supplier": "SUP-04"
+   }
+  ],
+  [
+   "supplier_info",
+   {
+    "supplier": "SUP-07"
+   }
+  ]
+ ],
+ "ran": [],
+ "via": "text",
+ "asked": null,
+ "pauses": [],
+ "status": "SUCCESS",
+ "asks_open": true,
+ "model_calls": 2,
+ "input_tokens": 16373,
+ "output_tokens": 706,
+ "cached_tokens": 15182,
+ "seconds": 4.56,
+ "usd": 0.000653545
+}

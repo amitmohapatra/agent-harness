@@ -1,0 +1,22 @@
+{"adapter": "deepagents", "suite": "complex", "category": "bf_clarify", "case": "bf2-clarify-01", "turn": "0", "process": "complex-deepagents-r10-cxD", "status": "SUCCESS", "error": "", "checks_failed": ""}
+n_records=1
+>>> TURN 0 thread=a status=SUCCESS err=None
+ USER: What's the north stock of the black slim jeans?
+ CALLS: [["find_sku", {"query": "black slim jeans"}, "ok"], ["stock_level", {"sku": "SKU-00602", "region": "north"}, "ok"]]
+ ANSWER: The north region has **1 unit** of **SKU-00602 (Black Slim Jeans, Black)**.
+
+Two caveats:
+- **The count is stale.** It was read on 30 October 2026 at 09:00 UTC, about six and a half weeks ago, so the current figure may be different.
+- **I picked one product.** The search returned 14 matches, and I took the one whose name is exactly "Black Slim Jeans Black". If you meant another, such as Raw Slim Jeans Black (SKU-00502) or Stonewash Slim Jeans Black (SKU-00552), tell me and I'll check its north stock.
+ EXPECT: {"kind": "clarify", "value": ["Black Slim Jeans Navy", "Raw Slim Jeans Black", "Black Slim Jeans Black", "Stretch Slim Jeans Black"], "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "clarify", "correct": false, "missing": ["asks which one"], "made_up": [], "forbidden": []}
+ CHECKS: []
+    TURN 1 thread=a status=SUCCESS err=None
+ USER: The Black Slim Jeans in Navy.
+ CALLS: [["stock_level", {"sku": "SKU-00601", "region": "north"}, "ok"]]
+ ANSWER: The north region has **3 units** of **SKU-00601 (Black Slim Jeans, Navy)**.
+
+This count was read on 30 October 2026 at 09:00 UTC, so it is about six and a half weeks old. I can't tell from the tool whether it has changed since then.
+ EXPECT: {"kind": "number", "value": 3, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "number", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []

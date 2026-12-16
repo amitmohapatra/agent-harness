@@ -1,0 +1,24 @@
+TEXT: Why did store 42 get 120 units of SKU-00012 in allocation run AL-1?
+STATUS SUCCESS warn [] limits [] mc 2
+PUSHED: ## This conversation
+This is the first message of this conversation: the user said nothing in it before.
+The user's other conversations are not in your context: they can be read only through list_runs. If asked about one, read it there, or say plainly you cannot see it; never make one up.
+CALL allocation_rules {} ok
+CALL allocation_log {"run_id": "AL-1", "stage": "forecast", "store": "ST-42"} ok
+CALL allocation_log {"run_id": "AL-1", "stage": "preprocess", "store": "ST-42"} ok
+CALL allocation_log {"run_id": "AL-1", "stage": "optimiser", "store": "ST-42"} ok
+CALL allocation_log {"run_id": "AL-1", "stage": "final", "store": "ST-42"} ok
+CALL allocation_log {"run_id": "AL-1", "stage": "postprocess", "store": "ST-42"} ok
+ANSWER: Store 42 got 120 units of SKU-00012 in AL-1 because the postprocess step capped the allocation at the store's shelf space for that SKU. The optimiser had raised it to 135, and the cap cut it to 120. Each step, from the log for ST-42 (south region):
+
+1. **Forecast (R1):** 4-week demand from the store's last 12 weeks of sales gave **96 units**.
+2. **Preprocess (R2):** add 15% safety stock for the region's top-20 SKUs, rounded down. 96 × 1.15 = 110.4, so **110 units**.
+3. **Optimiser (R3):** shift units toward regions with higher sell-through. This raised the figure to **135 units**.
+4. **Postprocess (R4):** cap at the store's shelf space for the SKU. This cut it to **120 units**.
+5. **Final (R5):** round to whole cases of 1. No change, so **120 units**.
+
+The log records the cap's outcome but not the shelf-space figure itself, so I can't say exactly how many units of shelf space the store has for this SKU. If you need that number, I can check the store's stock or the run's text log.
+EXPECT: {"kind": "record", "value": {"forecast": {"value": 96, "tol": 0}, "preprocess change": {"value": 14, "tol": 0, "ends": [96, 110]}, "optimiser change": {"value": 25, "tol": 0, "ends": [110, 135]}, "postprocess change": {"value": -15, "tol": 0, "ends": [135, 120]}, "final": {"value": 120, "tol": 0}}, "tol": 0.0, "forbidden": [], "rubric": "a waterfall whose deltas are the stage records' and add up to 120; each stage's logged_at and rule text (R1-R5) cited", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+SCORE: {"kind": "record", "correct": false, "missing": ["optimiser change"], "made_up": [], "forbidden": []}
+CHECKS: []
+FILES {} KEPT {}

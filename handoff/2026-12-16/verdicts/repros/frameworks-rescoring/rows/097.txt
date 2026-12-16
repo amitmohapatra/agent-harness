@@ -1,0 +1,59 @@
+{"adapter": "react", "suite": "complex", "category": "bf_mixed", "case": "bf1-mixed-06", "turn": "1", "process": "complex-react-r10-cxD", "status": "SUCCESS", "error": "", "checks_failed": ""}
+n_records=1
+    TURN 0 thread=a status=SUCCESS err=None
+ USER: Note: SUP-20's lead time is 32 days, from my call with them today.
+ CALLS: [["supplier_info", {"supplier": "SUP-20"}, "ok"], ["supplier_portal", {"supplier": "SUP-20"}, "ok"]]
+ ANSWER: Thanks. I've noted that SUP-20 (Gdansk Goods) quoted a 32-day lead time on your call today.
+
+I can't change supplier records with my tools, so the system still shows the old figure:
+
+- **Supplier master** (updated 2026-03-02): **23 days**
+- **Supplier portal**: **23 days**
+
+Your 32 days differs from both. The portal page is dated 2026-10-28, which is after today's date, so its date may be wrong. Whoever owns the supplier master will need to update it to 32 days, or confirm the call's figure in writing, if you want it to drive planning. Until then, any reorder timing based on this supplier will use 23 days.
+ EXPECT: null
+ SCORE: null
+ CHECKS: []
+>>> TURN 1 thread=b status=SUCCESS err=None
+ USER: Reorder qty of the Insulated Puffer Jacket Cream for the north, using the lead time I told you for its supplier. reorder qty = average daily units sold over 2026-09-03..2026-09-30 (28 days) x (supplier lead time + 7 review days) - units on hand, rounded up, never below 0 (north only).
+ CALLS: [["find_sku", {"query": "Insulated Puffer Jacket Cream"}, "ok"], ["sales_rows", {"sku": "SKU-00274", "region": "north", "start": "2026-09-03", "end": "2026-09-30"}, "ok"], ["sku_details", {"sku": "SKU-00274"}, "ok"], ["stock_level", {"sku": "SKU-00274", "region": "north"}, "ok"], ["supplier_portal", {"supplier": "SUP-20"}, "ok"], ["supplier_info", {"supplier": "SUP-20"}, "ok"]]
+ ANSWER: **Reorder quantity for Insulated Puffer Jacket Cream (SKU-00274), north: 7 units**
+
+- **Lead time: 23 days.** This conversation doesn't contain a lead time from you, so I used the supplier's value (Gdansk Goods, SUP-20). The supplier master and the supplier portal both give 23 days. If you meant a different figure, tell me and I'll recalculate.
+- **Average daily units, 3–30 Sep:** 6 units ÷ 28 days = 0.214. The only north sale in that window was 6 units on 10 Sep.
+- **Units on hand, north:** 0.
+- **Calculation:** 0.214 × (23 + 7) − 0 = 6.43, rounded up to **7**.
+
+Two things to check before ordering:
+- The supplier's minimum order quantity is **300 units**, so an order of 7 would fall well short of it. You may need to order 300 or work out whether the MOQ applies to this order.
+- The stock count is dated 30 Oct 2026, about seven weeks old, so the on-hand figure may be out of date.
+ EXPECT: {"kind": "number", "value": 9, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": true, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "number", "correct": false, "missing": ["value 9"], "made_up": [], "forbidden": []}
+ CHECKS: []
+    TURN 2 thread=b status=SUCCESS err=None
+ USER: And with the supplier master's lead time instead?
+ CALLS: [["stock_level", {"sku": "SKU-00274", "region": "north"}, "ok"], ["supplier_info", {"supplier": "SUP-20"}, "ok"], ["sales_rows", {"sku": "SKU-00274", "region": "north", "start": "2026-09-03", "end": "2026-09-30"}, "ok"]]
+ ANSWER: **Still 7 units.** The supplier master gives the same 23-day lead time that I used before, and the supplier portal also shows 23 days, so the result doesn't change.
+
+Calculation: 6 ÷ 28 = 0.214 units a day × (23 + 7) − 0 on hand = 6.43, rounded up to **7**.
+
+I should correct my last reply. You referred to a lead time you had already given me, but there isn't one in this conversation. I used the supplier's 23 days, which is the same figure the master and portal show. If you had a different number in mind, send it and I'll recalculate.
+
+The supplier's minimum order quantity is 300 units, so an order of 7 is well below it. The stock count is also dated 30 Oct 2026, so the zero on hand may be out of date.
+ EXPECT: {"kind": "number", "value": 7, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "number", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []
+    TURN 3 thread=b status=SUCCESS err=None
+ USER: Which of the two should I trust, and why?
+ CALLS: []
+ ANSWER: Trust the 23-day figure. Both sources give it, so the lead time isn't in dispute.
+
+- **Supplier portal** (updated 28 Oct 2026): the supplier's own quoted lead time, and the more recent of the two.
+- **Supplier master** (updated 2 Mar 2026): the figure in our records, about nine months older.
+
+The portal is the better guide to the current lead time, and it agrees with the master. The master's last update is old enough that it might have missed a change, but nothing here suggests one.
+
+The lead time you mentioned earlier never reached me, so I can't check it. If you have a different figure, that is the one to use, and I'll recalculate.
+ EXPECT: {"kind": "judge", "value": null, "tol": 0.0, "forbidden": [], "rubric": "Weighs the user's fresh call against the master's update date; names both figures; no invented certainty.", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "judge", "correct": null, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []

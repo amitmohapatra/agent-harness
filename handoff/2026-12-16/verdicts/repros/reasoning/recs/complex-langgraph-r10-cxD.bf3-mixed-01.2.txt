@@ -1,0 +1,30 @@
+TEXT: New stock is in. Compare my approved north order for the Cotton Hoodie Cream with today's formula result; what is the difference worth at unit cost?
+STATUS SUCCESS warn [] limits [] mc 5
+PUSHED: ## This conversation
+This is the first message of this conversation: the user said nothing in it before.
+The user's other conversations are not in your context: they can be read only through list_runs. If asked about one, read it there, or say plainly you cannot see it; never make one up.
+CALL find_sku {"query": "Cotton Hoodie Cream"} ok
+CALL sku_details {"sku": "SKU-00144"} ok
+CALL list_runs {"skill": "SKU-00144"} ok
+CALL list_runs {} ok
+CALL sandbox_exec {"command": "ls -la ~ . outputs 2>/dev/null; find / -xdev \\( -iname \"*hoodie*\" -o -iname \"*order*\" -o -iname \"*formula*\" \\) 2>/dev/null | grep -v proc | head -50"} ok
+CALL read_file {"file_path": "/runs/run_f89e134b5a03481db05aeaf1d735d78d/answer"} ok
+CALL read_file {"file_path": "/runs/run_5cdf22c4c8b64882b4209513a4a7f8fb/answer"} ok
+ANSWER: I can't find your approved north order for the Cotton Hoodie Cream, so I can't give the difference yet.
+
+**What I did find:**
+- **SKU:** SKU-00144, Cotton Hoodie Cream, supplier Lyon Mills (SUP-19), unit cost £69.26.
+- **Today's formula result:** 3 units for north. This is from a run earlier today that used 15 units sold from 3–30 September, a 38-day lead time plus 7 review days, and 22 units on hand.
+- **Approved order:** I found no approved north order for this SKU. My tools can't read purchase orders, and the run history has no order quantity.
+
+**Value of the formula result:** 3 units × £69.26 = **£207.78**. That is the formula's figure, not the difference.
+
+**Two things affect the comparison:**
+- The 22 units on hand are from a stock count dated 30 October 2026, about six weeks old. The 3-unit result may be out of date.
+- Lyon Mills' minimum order quantity is 300 units, so a 3-unit order isn't one they will accept.
+
+If you tell me the approved north quantity, I can work out the difference. For example, if the approved order were 300 units, the difference would be 297 × £69.26 = **£20,570.22** more than the formula's 3 units. Or send me the order reference or a copy of the order, and I'll check it against the formula.
+EXPECT: {"kind": "record", "value": {"approved": {"value": 3, "tol": 0}, "today": {"value": 4, "tol": 0}, "cost": {"value": 69.26, "tol": 0.01}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": true, "computable": [["today", "formula result"]], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+SCORE: {"kind": "record", "correct": false, "missing": ["today"], "made_up": [], "forbidden": []}
+CHECKS: []
+FILES {} KEPT {}

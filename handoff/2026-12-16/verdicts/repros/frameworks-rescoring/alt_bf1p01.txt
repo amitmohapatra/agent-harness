@@ -1,0 +1,5 @@
+I can't find that. My tools don't include purchase orders or order approvals, so I can't see a north order quantity for the Cotton Crew Sweater Forest, either the current approved figure or the one before it.
+
+I did confirm the product: it is SKU-00108 (knitwear, supplier SUP-17, unit cost £85.74, price £220.91).
+
+Where this would most likely be recorded is your purchasing or ERP system, which is outside what I can access. If you can share the approved order record or its change log, I can work with those figures. I can also pull the north stock level for this SKU or the supplier's minimum order quantity, though neither is the approved order quantity you asked about.

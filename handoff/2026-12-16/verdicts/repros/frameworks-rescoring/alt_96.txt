@@ -1,0 +1,24 @@
+**Short answer:** the final allocation would fall from 73 units to about 66, a change of -7 if the optimiser passes the cut through proportionally. I can confirm the first two steps exactly. I can't confirm the optimiser step, so treat 66 as an estimate.
+
+I've read "store 42" as ST-42, since the stores are labelled ST-01 to ST-48.
+
+**Current AL-14 chain for ST-42, SKU-00012**
+
+| Stage | Rule | Value |
+|---|---|---|
+| Forecast (4-week, from last 12 weeks of sales) | R1 | 71 |
+| Preprocess: +15% safety stock, rounded down | R2 | 81 |
+| Optimiser: shifts units by regional sell-through | R3 | 73 |
+| Postprocess: cap at shelf space (120) | R4 | 73 (cap not binding) |
+| Final | R5 | **73** |
+
+**With the forecast 10% lower**
+
+- Forecast: 71 × 0.9 = 63.9, so about 64.
+- Preprocess: 64 × 1.15 = 73.6, rounded down to **73**, down from 81. Rounding 63.9 instead gives the same 73.
+- Optimiser: this is the step I can't reproduce. Its logs show the output it produced from an input of 81, not the weights or the rule it applies. The logs also show it doesn't conserve totals across stores. Its outputs for SKU-00012 total 3,198 against 3,306 in for the R3 stores, and 1,500 against 1,395 for the R6 stores. So I can't work out the new figure from the logs.
+- Postprocess and final: the shelf cap (120) and the per-store cap (150) don't bind at these levels, so they won't change the result.
+
+If the optimiser keeps the same ratio it applied here (73 out of 81, about 0.90), the final would be about 73 × 0.90 ≈ **66**. That is an assumption, not a computed result. The 15% buffer amplifies the cut: a 7-unit fall in forecast becomes an 8-unit fall after preprocessing.
+
+To get the exact figure, the pipeline would need to be rerun with the changed forecast, or the optimiser's R3 weights for ST-42 and its region would need to be supplied.

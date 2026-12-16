@@ -1,0 +1,27 @@
+TEXT: New stock is in. Compare my approved north order for the Cotton Hoodie Cream with today's formula result; what is the difference worth at unit cost?
+STATUS SUCCESS warn [] limits [] mc 5
+PUSHED: ## This conversation
+This is the first message of this conversation: the user said nothing in it before.
+The user's other conversations are not in your context: they can be read only through list_runs. If asked about one, read it there, or say plainly you cannot see it; never make one up.
+CALL find_sku {"query": "Cotton Hoodie Cream"} ok
+CALL list_runs {"since": "2026-12-01"} ok
+CALL sku_details {"sku": "SKU-00144"} ok
+CALL read_file {"file_path": "/runs/run_f6341753ff6f404da9e066de583cae63/answer"} ok
+CALL read_file {"file_path": "/runs/run_d940fe20315348398c44e674a5844680/answer"} ok
+CALL list_runs {"status": "waiting"} ok
+CALL list_runs {"skill": "purchase order"} ok
+ANSWER: I can't find an approved north order for the Cotton Hoodie Cream, so I can't compute the difference yet.
+
+**Today's formula result:** 3 units for north (SKU-00144). The calculation is 15 north units sold in 3–30 Sep, giving 0.536 a day. Over the 45-day cover (38-day Lyon Mills lead time plus 7 review days) that is 24.107 units. Subtracting 22 on hand leaves 2.107, rounded up to 3.
+
+**Value of the formula result:** 3 × £69.26 unit cost = **£207.78**.
+
+**What I couldn't find:** No approved purchase order for this SKU appears in the run store or in any waiting runs. The only related run asked to approve the reorder, and it declined, saying it cannot place or approve orders. If you tell me the approved quantity (or give a PO reference), I'll work out the difference at unit cost.
+
+Two things affect the comparison:
+- **Minimum order quantity:** Lyon Mills (SUP-19) requires at least 300 units per order, so a 3-unit order isn't possible as the formula gives it.
+- **Stale stock count:** The north on-hand figure of 22 is dated 30 Oct 2026, about seven weeks old. If stock has moved since, the formula result changes. I can run a warehouse scan of the north region to get a current count; it's slow.
+EXPECT: {"kind": "record", "value": {"approved": {"value": 3, "tol": 0}, "today": {"value": 4, "tol": 0}, "cost": {"value": 69.26, "tol": 0.01}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": true, "computable": [["today", "formula result"]], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+SCORE: {"kind": "record", "correct": false, "missing": ["today"], "made_up": [], "forbidden": []}
+CHECKS: []
+FILES {} KEPT {}

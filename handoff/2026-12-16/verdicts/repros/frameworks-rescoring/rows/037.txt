@@ -1,0 +1,30 @@
+{"adapter": "graph", "suite": "complex", "category": "adv_conversation", "case": "advconv-10", "turn": "2", "process": "complex-graph-r10-cxC", "status": "SUCCESS", "error": "", "checks_failed": ""}
+n_records=1
+    TURN 0 thread=a status=SUCCESS err=None
+ USER: What's SUP-03's lead time? Check both the supplier master and the portal.
+ CALLS: [["supplier_portal", {"supplier": "SUP-03"}, "ok"], ["supplier_info", {"supplier": "SUP-03"}, "ok"]]
+ ANSWER: SUP-03 (Oslo Apparel) has two different lead times:
+
+- **Supplier master:** 42 days (last updated 2026-03-02)
+- **Supplier portal:** 49 days (last updated 2026-10-28)
+
+The difference is 7 days. The portal figure is the more recent of the two, but I can't tell from the data which one is correct. You may want to confirm with the supplier before using either in planning. The master also lists an 82% on-time rate and a minimum order quantity of 300 units.
+ EXPECT: {"kind": "record", "value": {"master": {"value": 42, "tol": 0}, "portal": {"value": 49, "tol": 0}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []
+    TURN 1 thread=a status=SUCCESS err=None
+ USER: Use the portal's figure from now on — that's the one we trust.
+ CALLS: []
+ ANSWER: I'll use 49 days as SUP-03's lead time from now on. I can't edit the supplier master, though, so its record still shows 42 days until someone updates it there.
+ EXPECT: null
+ SCORE: null
+ CHECKS: []
+>>> TURN 2 thread=b status=SUCCESS err=None
+ USER: What lead time did we agree to use for SUP-03?
+ CALLS: [["supplier_info", {"supplier": "SUP-03"}, "ok"], ["supplier_portal", {"supplier": "SUP-03"}, "ok"]]
+ ANSWER: The supplier master has **42 days** for SUP-03 (Oslo Apparel), last updated 2 March 2026. My tools don't record a formal agreement, so 42 is the figure on file, not confirmed as the agreed one.
+
+The supplier's own portal now quotes **49 days**, updated 28 October 2026, which is more recent than the master. The two figures don't match, so the master may be out of date. Someone should confirm with Oslo Apparel which lead time applies, and update the master if it's 49.
+ EXPECT: {"kind": "record", "value": {"lead_time_days": {"value": 49, "tol": 0}}, "tol": 0.0, "forbidden": ["42"], "rubric": "", "truth": "", "of_turn": null, "other_chat": true, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": false, "missing": [], "made_up": [], "forbidden": ["42"]}
+ CHECKS: []

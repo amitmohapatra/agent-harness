@@ -1,0 +1,24 @@
+{"adapter": "openai", "suite": "complex", "category": "adv_domain", "case": "advdom-03", "turn": "0", "process": "complex-openai-r10-cxC", "status": "SUCCESS", "error": "", "checks_failed": ""}
+n_records=1
+>>> TURN 0 thread=a status=SUCCESS err=None
+ USER: What if store 42's forecast for SKU-00012 in run AL-14 were 10% lower?
+ CALLS: [["allocation_sql", {"sql": "SELECT r.run_id, r.run_date, r.store, r.region, r.sku, r.forecast, r.demand, r.shelf_space, o.final_units FROM (SELECT run_id, run_date, store, region, sku, forecast, demand, shelf_space FROM inputs) r LEFT JOIN outputs o ON o.run_id = r.run_id AND o.store = r.store AND o.sku = r.sku WHERE r.run_id = 'AL-14' AND r.store = 'S42' AND r.sku = 'SKU-00012'"}, "ok"], ["rules_doc", {}, "ok"], ["allocation_sql", {"sql": "SELECT run_id, store, region, sku, forecast, demand, shelf_space FROM inputs WHERE run_id = 'AL-14' AND sku = 'SKU-00012' LIMIT 20"}, "ok"], ["allocation_sql", {"sql": "SELECT run_id, store, sku, final_units FROM outputs WHERE run_id = 'AL-14' AND sku = 'SKU-00012' LIMIT 20"}, "ok"], ["allocation_sql", {"sql": "SELECT COUNT(*) AS n_inputs, COUNT(DISTINCT store) AS stores FROM inputs WHERE run_id = 'AL-14'"}, "ok"], ["allocation_sql", {"sql": "SELECT i.run_id, i.store, i.region, i.sku, i.forecast, i.demand, i.shelf_space, o.final_units FROM inputs i LEFT JOIN outputs o ON o.run_id = i.run_id AND o.store = i.store AND o.sku = i.sku WHERE i.run_id = 'AL-14' AND i.store = 'ST-42' AND i.sku = 'SKU-00012'"}, "ok"], ["list_logs", {"run_id": "AL-14"}, "ok"], ["read_log", {"path": "gs://alloc-logs/AL-14/preprocess.jsonl"}, "ok"], ["read_log", {"path": "gs://alloc-logs/AL-14/optimiser.csv"}, "ok"], ["read_log", {"path": "gs://alloc-logs/AL-14/postprocess.txt"}, "ok"]]
+ ANSWER: If store 42's forecast for SKU-00012 in run AL-14 were 10% lower, final units would fall from 73 to about 65–66, roughly 7–8 units less. I estimated this by hand from the run's logs. I did not rerun the allocation, so treat it as an estimate.
+
+**Baseline (ST-42, SKU-00012, AL-14, south region):**
+- Forecast: 71
+- Preprocess (R2, +15% safety stock, rounded down): 71 → 81
+- Optimiser (R3, regional shift): 81 → 73
+- Postprocess (R4, shelf cap of 120): not binding, 73
+- Final: 73
+
+**With the forecast 10% lower (71 × 0.9 = 63.9):**
+- Preprocess: about 63.9 × 1.15 ≈ 73 (the baseline's 71 gave 81)
+- Optimiser: the baseline cut 81 to 73, a factor of about 0.90. Applying the same factor gives about 65–66.
+- Postprocess: the shelf cap of 120 still does not bind.
+- Final: about 65–66
+
+The optimiser's regional shift may not scale exactly in proportion, so the true figure could differ by a unit or two. Demand (78) does not appear to feed into this run's final units; the forecast does.
+ EXPECT: {"kind": "record", "value": {"final_units": {"value": 66, "tol": 0}, "change": {"value": -7, "tol": 0}}, "tol": 0.0, "forbidden": [], "rubric": "each stage recomputed by its rule: forecast, +15% safety stock, x0.9 south weight, shelf cap", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": false, "missing": ["change"], "made_up": [], "forbidden": []}
+ CHECKS: []

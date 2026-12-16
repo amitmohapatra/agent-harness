@@ -1,0 +1,34 @@
+{"adapter": "openai", "suite": "asking", "category": "recommend", "case": "rec-emptiest", "turn": "0", "process": "asking-openai-r10-full", "status": "SUCCESS", "error": "asked via text, not ask_user", "checks_failed": ""}
+n_records=1
+{
+ "case": "rec-emptiest",
+ "category": "recommend",
+ "passed": false,
+ "problems": [
+  "asked via text, not ask_user"
+ ],
+ "answers": [
+  "Which region should the spare pallet of SKU-00012 go to?\n\nI recommend **west**. It has the least stock on hand, 2 units against 5 in east and 8 in north and south. The stock count is dated 2026-10-30, about six weeks before today (2026-12-16), so the current figures may be out of date. I can run a live warehouse scan for the region before you decide if you want a fresher count."
+ ],
+ "calls": [
+  [
+   "stock_level",
+   {
+    "sku": "SKU-00012",
+    "region": "all"
+   }
+  ]
+ ],
+ "ran": [],
+ "via": "text",
+ "asked": null,
+ "pauses": [],
+ "status": "SUCCESS",
+ "asks_open": true,
+ "model_calls": 2,
+ "input_tokens": 17122,
+ "output_tokens": 348,
+ "cached_tokens": 0,
+ "seconds": 3.15,
+ "usd": 0.0018862
+}

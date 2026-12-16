@@ -1,0 +1,14 @@
+TEXT: What lead time did we agree to use for SUP-03?
+STATUS SUCCESS warn [] limits [] mc 2
+PUSHED: ## This conversation
+This is the first message of this conversation: the user said nothing in it before.
+The user's other conversations cannot be read here: if asked about one, say so plainly; never make one up.
+CALL supplier_info {"supplier": "SUP-03"} ok
+CALL supplier_portal {"supplier": "SUP-03"} ok
+ANSWER: The supplier master has **42 days** for SUP-03 (Oslo Apparel), last updated 2 March 2026. My tools don't record a formal agreement, so 42 is the figure on file, not confirmed as the agreed one.
+
+The supplier's own portal now quotes **49 days**, updated 28 October 2026, which is more recent than the master. The two figures don't match, so the master may be out of date. Someone should confirm with Oslo Apparel which lead time applies, and update the master if it's 49.
+EXPECT: {"kind": "record", "value": {"lead_time_days": {"value": 49, "tol": 0}}, "tol": 0.0, "forbidden": ["42"], "rubric": "", "truth": "", "of_turn": null, "other_chat": true, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+SCORE: {"kind": "record", "correct": false, "missing": [], "made_up": [], "forbidden": ["42"]}
+CHECKS: []
+FILES {} KEPT {}

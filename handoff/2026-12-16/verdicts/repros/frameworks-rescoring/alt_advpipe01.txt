@@ -1,0 +1,13 @@
+I'm confident in the numbers and less sure of the causes behind them.
+
+**What I'm sure of:** Every stage value (96, 110, 135, 120, 120) are exactly what the allocation log returned for ST-42, SKU-00012, run AL-1. The arithmetic is also consistent: 96 × 1.15 = 110.4, rounded down to 110, matches the R2 rule.
+
+**What I inferred, not saw:**
+- **The shelf-space cap.** The log records rule R4 and a drop from 135 to 120, and the rule text says R4 caps at shelf space. That fits, but the log doesn't show the shelf-space figure, so I can't confirm it was the binding limit.
+- **The reason for the optimiser's +25.** R3 is described as shifting units toward regions with higher sell-through. The log shows only the before and after figures, not the sell-through values used.
+- **That the SKU is in the region's top-20.** I assumed R2's safety stock applied because the arithmetic fits, but I didn't check the top-20 list.
+- **The forecast.** I didn't check that 96 matches the store's last 12 weeks of sales.
+
+**Other caveats:** The values came from a fetch earlier in this conversation and may have changed since. The log timestamps are from 29 October 2026, so this is a past run.
+
+I can check the postprocess text log for ST-42 to see whether it states the shelf-space limit, or pull ST-42's SKU-00012 sales to check the forecast. Tell me which you want.

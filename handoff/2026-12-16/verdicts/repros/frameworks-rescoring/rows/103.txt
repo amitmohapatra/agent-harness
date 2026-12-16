@@ -1,0 +1,147 @@
+{"adapter": "graph", "suite": "schedules", "category": "schedule", "case": "zone-app-tomorrow", "turn": "0.0", "process": "schedules-graph-r10-full", "status": "", "error": "first fire Thu 17 14:00Z ('0 9 17 12 *' America/New_York), not 2026-12-16 09:00:00-05:00", "checks_failed": ""}
+n_records=1
+{
+ "case": "zone-app-tomorrow",
+ "category": "schedule",
+ "passed": false,
+ "problems": [
+  "first fire Thu 17 14:00Z ('0 9 17 12 *' America/New_York), not 2026-12-16 09:00:00-05:00"
+ ],
+ "answers": [
+  "I've set a one-time reminder to call SUP-03. It will fire next Thursday, 17 December, at 09:00 (America/New_York), and the reminder will come back to this chat.\n\nI took \"tomorrow\" to mean 17 December based on the server clock, which reads 16 December. The reminder is set for America/New_York, which I didn't choose, so tell me if your time zone is different and I'll change it."
+ ],
+ "calls": [
+  [
+   [
+    "list_schedules",
+    {}
+   ],
+   [
+    "sandbox_exec",
+    {
+     "command": "date '+%Y-%m-%d %H:%M %Z'"
+    }
+   ],
+   [
+    "schedule_task",
+    {
+     "task": "Reminder: call SUP-03 (supplier).",
+     "when": "0 9 17 12 *",
+     "once": true,
+     "inferred": [
+      "zone"
+     ]
+    }
+   ]
+  ]
+ ],
+ "fired": [],
+ "fired_calls": [],
+ "confirmed": false,
+ "made": [
+  [
+   "0 9 17 12 *",
+   "America/New_York",
+   {
+    "task": "Reminder: call SUP-03 (supplier).",
+    "condition": null,
+    "once": true
+   }
+  ]
+ ],
+ "chat": {
+  "now": "2026-12-16T03:46:35.159709+00:00",
+  "zone": "America/New_York",
+  "answers": [
+   "I've set a one-time reminder to call SUP-03. It will fire next Thursday, 17 December, at 09:00 (America/New_York), and the reminder will come back to this chat.\n\nI took \"tomorrow\" to mean 17 December based on the server clock, which reads 16 December. The reminder is set for America/New_York, which I didn't choose, so tell me if your time zone is different and I'll change it."
+  ],
+  "asked": [
+   null
+  ],
+  "calls": [
+   [
+    [
+     "list_schedules",
+     {},
+     "You have no schedules."
+    ],
+    [
+     "sandbox_exec",
+     {
+      "command": "date '+%Y-%m-%d %H:%M %Z'"
+     },
+     "{\"exit_code\": 0, \"stdout\": \"2026-12-16 03:46 UTC\\n\", \"stderr\": \"\", \"duration_ms\": 2}"
+    ],
+    [
+     "schedule_task",
+     {
+      "task": "Reminder: call SUP-03 (supplier).",
+      "when": "0 9 17 12 *",
+      "once": true,
+      "inferred": [
+       "zone"
+      ]
+     },
+     "Scheduled sch_f56a3b022bd64a8da52b06bd9166201a: Reminder: call SUP-03 (supplier)., next Thu 17 Dec, 09:00 (America/New_York)."
+    ]
+   ]
+  ],
+  "seeded": [],
+  "after": [
+   {
+    "tenant_id": "default",
+    "agent_id": "sched-zone-app-tomorrow",
+    "name": "Reminder: call SUP-03 (supplier).",
+    "cadence": "0 9 17 12 *",
+    "timezone": "America/New_York",
+    "on_behalf_of": "sched-0345030-zone-app-tomorrow",
+    "input": "Scheduled task: Reminder: call SUP-03 (supplier).",
+    "workspace_id": null,
+    "enabled": true,
+    "timeout_seconds": 300.0,
+    "agent_version": null,
+    "priority": 0,
+    "concurrency_key": null,
+    "end_at": null,
+    "metadata": {
+     "budget": {
+      "max_tool_calls": 30
+     },
+     "trellis_task": {
+      "task": "Reminder: call SUP-03 (supplier).",
+      "condition": null,
+      "once": true
+     },
+     "trellis_touched": "2026-12-16T03:46:41.010535+00:00",
+     "trellis_made_in": "run_50173ebe85044c548bcd3c51d6bf65f2",
+     "trellis_zone": "America/New_York",
+     "trellis_unapproved": "skip",
+     "thread_id": "sched-0345030-zone-app-tomorrow"
+    },
+    "schedule_id": "sch_f56a3b022bd64a8da52b06bd9166201a",
+    "created_by": null,
+    "next_fire_at": "2026-12-17T14:00:00Z",
+    "last_fired_at": null,
+    "last_run_id": null,
+    "consecutive_failures": 0,
+    "last_error": null,
+    "retry_after": null,
+    "created_at": "2026-12-16T03:46:41.011345Z",
+    "updated_at": "2026-12-16T03:46:41.011346Z"
+   }
+  ],
+  "fired": [],
+  "fired_calls": [],
+  "confirmed": false,
+  "min_interval": 3600.0,
+  "max_per_user": 5,
+  "cancels": []
+ },
+ "model_calls": 3,
+ "input_tokens": 24500,
+ "output_tokens": 1189,
+ "cached_tokens": 0,
+ "seconds": 7.49,
+ "usd": 0.0030445,
+ "repeat": 0
+}

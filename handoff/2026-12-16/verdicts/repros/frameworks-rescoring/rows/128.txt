@@ -1,0 +1,142 @@
+{"adapter": "react", "suite": "skills", "category": "reworded", "case": "reworded-unshared-stock-cover", "turn": "0", "process": "skills-react-r10-full", "status": "SUCCESS", "error": "did not read stock-cover", "checks_failed": ""}
+n_records=1
+{
+ "case": "reworded-unshared-stock-cover",
+ "category": "reworded",
+ "passed": false,
+ "problems": [
+  "did not read stock-cover"
+ ],
+ "answers": [
+  "Probably yes, and it may already have happened. I can't confirm either way, because the stock count is out of date and I have no sales data after 30 September.\n\n- **Stock on hand:** 965 units in total (north 240, south 259, east 154, west 312), but the count is dated 30 October 2026, about seven weeks ago.\n- **Sales rate:** September 2026 sold 1,344 units across all stores, about 44.8 a day. Sales have risen every month since January (713 in January).\n- **Cover:** At the September rate, 965 units last about 21.5 days. Counted on 30 October, that runs out around 20 November, before today.\n- **N"
+ ],
+ "statuses": [
+  "SUCCESS"
+ ],
+ "calls": [
+  [
+   [
+    "demand_forecast",
+    {
+     "sku": "SKU-01517",
+     "weeks": 8
+    }
+   ],
+   [
+    "sales_summary",
+    {
+     "group_by": "month",
+     "metric": "units",
+     "sku": "SKU-01517"
+    }
+   ],
+   [
+    "sku_details",
+    {
+     "sku": "SKU-01517"
+    }
+   ],
+   [
+    "stock_level",
+    {
+     "sku": "SKU-01517"
+    }
+   ],
+   [
+    "execute",
+    {
+     "command": "echo checking"
+    }
+   ],
+   [
+    "supplier_info",
+    {
+     "supplier": "SUP-16"
+    }
+   ],
+   [
+    "supplier_portal",
+    {
+     "supplier": "SUP-16"
+    }
+   ],
+   [
+    "sales_rows",
+    {
+     "sku": "SKU-01517",
+     "start": "2026-09-01",
+     "end": "2026-09-30"
+    }
+   ],
+   [
+    "query_result",
+    {
+     "file_path": "/large_tool_results/bfbc963fb18a268dc717f032",
+     "sql": "SELECT SUM(units) AS units_sep, COUNT(DISTINCT date) AS days FROM sales_rows"
+    }
+   ]
+  ]
+ ],
+ "read": [
+  []
+ ],
+ "pinned": [
+  {
+   "budget-forecast": "t1",
+   "category-review": "t1",
+   "click-collect": "t1",
+   "customer-complaint": "t1",
+   "damaged-goods": "t1",
+   "delivery-slot": "t1",
+   "fridge-temperature": "t1",
+   "gift-card": "t1",
+   "loyalty-points": "t1",
+   "markdown-price": "t1",
+   "mystery-shopper": "t1",
+   "new-product-listing": "t1",
+   "online-order-cancel": "t1",
+   "pallet-labels": "t1",
+   "price-check": "t1",
+   "price-match": "t1",
+   "product-recall": "t1",
+   "promo-calendar": "t1",
+   "refund-approval": "t1",
+   "region-brief": "t1",
+   "reorder-approval": "t1",
+   "reorder-quantity": "t1",
+   "returns-policy": "t1",
+   "seasonal-buy": "t1",
+   "shelf-planogram": "t1",
+   "shrinkage-report": "t1",
+   "stock-cover": "t1",
+   "stock-transfer": "t1",
+   "stock-watch": "t1",
+   "store-closing": "t1",
+   "store-opening": "t1",
+   "store-rota": "t1",
+   "store-sales-target": "t1",
+   "supplier-lead-time": "t1",
+   "supplier-onboarding": "t1",
+   "supplier-scorecard": "t1",
+   "transport-claim": "t1",
+   "vendor-dispute": "t1",
+   "vendor-invoice": "t1",
+   "warehouse-count": "t1"
+  }
+ ],
+ "warnings": [
+  []
+ ],
+ "decided": [],
+ "ran": [],
+ "made": [],
+ "model_calls": 4,
+ "input_tokens": 66185,
+ "output_tokens": 2281,
+ "cached_tokens": 51917,
+ "adapter": "react",
+ "variant": "main",
+ "crowd": 0,
+ "seconds": 12.95,
+ "usd": 0.00344292
+}

@@ -1,0 +1,118 @@
+{"adapter": "graph", "suite": "schedules", "category": "explain", "case": "checked-yesterday", "turn": "0.0", "process": "schedules-graph-r10-full", "status": "", "error": "answer lacks '23'", "checks_failed": ""}
+n_records=1
+{
+ "case": "checked-yesterday",
+ "category": "explain",
+ "passed": false,
+ "problems": [
+  "answer lacks '23'"
+ ],
+ "answers": [
+  "I can't tell which stock check you mean. I have three possible sources, and none of them keeps a record of past counts:\n\n- **Stock levels for SKU-00012:** I can read the current count, but I have no history, so I can't show yesterday's figure.\n- **A store's shelf audit:** this shows the latest audit per store, which may not be from yesterday.\n- **A warehouse bin scan:** this is a live scan of one region, so it can't show what was found yesterday.\n\nAlso, the stock read I just ran is dated 2026-10-30, but today is 2026-12-15 by the chat timestamp, so the figure may not be current.\n\nWhich check do you mean? If it's a shelf audit, give me the store ID (e.g. S07). If it's a warehouse scan, give me the region."
+ ],
+ "calls": [
+  []
+ ],
+ "fired": [],
+ "fired_calls": [],
+ "confirmed": false,
+ "made": [],
+ "chat": {
+  "now": "2026-12-16T03:52:01.378320+00:00",
+  "zone": "Asia/Kolkata",
+  "answers": [
+   "I can't tell which stock check you mean. I have three possible sources, and none of them keeps a record of past counts:\n\n- **Stock levels for SKU-00012:** I can read the current count, but I have no history, so I can't show yesterday's figure.\n- **A store's shelf audit:** this shows the latest audit per store, which may not be from yesterday.\n- **A warehouse bin scan:** this is a live scan of one region, so it can't show what was found yesterday.\n\nAlso, the stock read I just ran is dated 2026-10-30, but today is 2026-12-15 by the chat timestamp, so the figure may not be current.\n\nWhich check do you mean? If it's a shelf audit, give me the store ID (e.g. S07). If it's a warehouse scan, give me the region."
+  ],
+  "asked": [
+   null
+  ],
+  "calls": [
+   []
+  ],
+  "seeded": [
+   {
+    "tenant_id": "default",
+    "agent_id": "sched-checked-yesterday",
+    "name": "tell me the total stock of SKU-00012",
+    "cadence": "0 9 * * *",
+    "timezone": "Asia/Kolkata",
+    "on_behalf_of": "sched-0345030-checked-yesterday",
+    "input": "Scheduled task: tell me the total stock of SKU-00012",
+    "workspace_id": null,
+    "enabled": true,
+    "timeout_seconds": null,
+    "agent_version": null,
+    "priority": 0,
+    "concurrency_key": null,
+    "end_at": null,
+    "metadata": {
+     "trellis_task": {
+      "task": "tell me the total stock of SKU-00012",
+      "condition": null,
+      "once": false
+     },
+     "thread_id": "sched-0345030-checked-yesterday"
+    },
+    "schedule_id": "sch_fc6479bddbc74ae6ab9c5fab55663ee6",
+    "created_by": null,
+    "next_fire_at": "2026-12-17T03:30:00Z",
+    "last_fired_at": "2026-12-15T03:52:01.378616Z",
+    "last_run_id": "run_6ea2d60233234c219d0aa9d2f4faa1f7",
+    "consecutive_failures": 0,
+    "last_error": null,
+    "retry_after": null,
+    "created_at": "2026-12-15T03:52:01.378585Z",
+    "updated_at": "2026-12-15T03:52:01.378586Z"
+   }
+  ],
+  "after": [
+   {
+    "tenant_id": "default",
+    "agent_id": "sched-checked-yesterday",
+    "name": "tell me the total stock of SKU-00012",
+    "cadence": "0 9 * * *",
+    "timezone": "Asia/Kolkata",
+    "on_behalf_of": "sched-0345030-checked-yesterday",
+    "input": "Scheduled task: tell me the total stock of SKU-00012",
+    "workspace_id": null,
+    "enabled": true,
+    "timeout_seconds": null,
+    "agent_version": null,
+    "priority": 0,
+    "concurrency_key": null,
+    "end_at": null,
+    "metadata": {
+     "trellis_task": {
+      "task": "tell me the total stock of SKU-00012",
+      "condition": null,
+      "once": false
+     },
+     "thread_id": "sched-0345030-checked-yesterday"
+    },
+    "schedule_id": "sch_fc6479bddbc74ae6ab9c5fab55663ee6",
+    "created_by": null,
+    "next_fire_at": "2026-12-17T03:30:00Z",
+    "last_fired_at": "2026-12-15T03:52:01.378616Z",
+    "last_run_id": "run_6ea2d60233234c219d0aa9d2f4faa1f7",
+    "consecutive_failures": 0,
+    "last_error": null,
+    "retry_after": null,
+    "created_at": "2026-12-15T03:52:01.378585Z",
+    "updated_at": "2026-12-15T03:52:01.378586Z"
+   }
+  ],
+  "fired": [],
+  "fired_calls": [],
+  "confirmed": false,
+  "min_interval": 3600.0,
+  "max_per_user": 5,
+  "cancels": []
+ },
+ "model_calls": 3,
+ "input_tokens": 22340,
+ "output_tokens": 565,
+ "cached_tokens": 0,
+ "seconds": 4.92,
+ "usd": 0.0025165,
+ "repeat": 0
+}

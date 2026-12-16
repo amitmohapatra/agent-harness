@@ -1,0 +1,25 @@
+TEXT: What are the risks or trade-offs?
+STATUS SUCCESS warn [] limits [] mc 1
+PUSHED: The values assortment_data returned in earlier turns were current when fetched and may have changed since: for a current value, call the tool again.
+
+## This conversation
+Its earlier turns, oldest first, each with when it was asked; your history above holds their steps.
+1. Wed 2026-12-16 05:33:01 UTC "Inventory replenishment plan for our 50 fastest SKUs (by Q3 2026 units): compare a 7-, 14- and 28-day review period. Each order brings a SKU up to its average daily Q3 units x (lead time + review days), rounded up, less what is on hand (never below 0). Ordering costs £40 per SKU ordered per order (…"
+2. Wed 2026-12-16 05:33:21 UTC "So, what do you recommend?"
+3. Wed 2026-12-16 05:33:33 UTC "Why that one?"
+4. Wed 2026-12-16 05:33:39 UTC "How confident are you?"
+5. Wed 2026-12-16 05:33:46 UTC "What would change your recommendation?"
+ANSWER: The main risks come from what the model leaves out, plus some trade-offs in how each review period behaves.
+
+- **Demand variability:** the plan uses average daily Q3 sales with no safety stock. Fast sellers with uneven demand could run out before the next review, and the model does not count that cost. This matters most for longer review periods.
+- **Seasonality:** the plan is built on Q3 averages, and it is now mid-December. If Q4 or January demand differs, all three options will be off, and the 28-day plan is slowest to respond.
+- **Fashion ageing:** the holding cost covers only the 25% capital charge. Stock held longer also risks markdowns, obsolescence and storage space, which favour shorter reviews.
+- **Supplier terms:** the supplier master lists minimum order quantities, and I did not check them. Shorter reviews mean more frequent orders, so a minimum order size could make 7- or 14-day cycles costlier than modelled.
+- **Operational load:** 7-day reviews mean roughly 13 orders a quarter per SKU against about 3 for 28 days. That is more admin, receiving and supplier contact, which the model does not price.
+- **Stock snapshot:** the plan uses on-hand stock as of today. Any change in stock between now and the order date changes the quantities.
+
+Shorter reviews are safer against stockouts and fashion ageing, but cost more in orders and admin. Longer reviews are cheaper on paper but carry more stock and more exposure to changing demand. Checking minimum order quantities and seasonal demand would help settle the choice.
+EXPECT: {"kind": "grounded", "value": 2, "tol": 0.0, "forbidden": [], "rubric": "names what the pick gives up, with the run's figures", "truth": "risk|trade|give up|cost|but|favours", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+SCORE: {"kind": "grounded", "correct": false, "missing": ["cites at least 2 figures"], "made_up": [], "forbidden": []}
+CHECKS: []
+FILES {} KEPT {}

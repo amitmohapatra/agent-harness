@@ -1,0 +1,25 @@
+{"adapter": "graph", "suite": "complex", "category": "freshness", "case": "freshness-03", "turn": "1", "process": "complex-graph-r10-cxB", "status": "SUCCESS", "error": "", "checks_failed": ""}
+n_records=1
+    TURN 0 thread=a status=SUCCESS err=None
+ USER: How many Oxford Polo Black are on hand in the east?
+ CALLS: [["find_sku", {"query": "Oxford Polo Black"}, "ok"], ["stock_level", {"sku": "SKU-01272", "region": "east"}, "ok"]]
+ ANSWER: There are **69 units** of Oxford Polo Black (SKU-01272) on hand in the east region, per the stock count read at 09:00 UTC on 30 October 2026.
+ EXPECT: {"kind": "number", "value": 69, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "number", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []
+>>> TURN 1 thread=a status=SUCCESS err=None
+ USER: Now the east reorder qty for it: reorder qty = average daily units sold over 2026-09-03..2026-09-30 (28 days) x (supplier lead time + 7 review days) - units on hand, rounded up, never below 0 (east only).
+ CALLS: [["sku_details", {"sku": "SKU-01272"}, "ok"], ["sales_summary", {"group_by": "sku", "metric": "units", "sku": "SKU-01272", "region": "east", "start": "2026-09-03", "end": "2026-09-30"}, "ok"], ["supplier_info", {"supplier": "SUP-13"}, "ok"]]
+ ANSWER: **Reorder quantity (east): 39 units**
+
+- Average daily units sold, east, 3–30 Sep 2026: 70 units ÷ 28 days = 2.5/day
+- Supplier lead time: 36 days (SUP-13 Tirupur Apparel, supplier master record)
+- Cycle: 36 + 7 review days = 43 days
+- Demand over the cycle: 2.5 × 43 = 107.5
+- Less units on hand (east): 107.5 − 69 = 38.5
+- Rounded up: **39**
+
+The supplier master's 36-day lead time is the source I used. The supplier's own portal may quote a different figure, and I can check it if you want to see whether the result changes. Also, SUP-13's minimum order quantity is 300 units, so a 39-unit order would fall below it.
+ EXPECT: {"kind": "number", "value": 42, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "uses the stock after the tick", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "number", "correct": false, "missing": ["value 42"], "made_up": [], "forbidden": []}
+ CHECKS: []

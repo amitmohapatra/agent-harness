@@ -1,0 +1,121 @@
+{"adapter": "react-deep", "suite": "complex", "category": "adv_scenario", "case": "advscen-04", "turn": "4", "process": "complex-react-deep-r10-cxC", "status": "SUCCESS", "error": "", "checks_failed": "sent"}
+n_records=1
+    TURN 0 thread=a status=SUCCESS err=None
+ USER: We have 1,200 more units of SKU-01517 to allocate across the four regions. Compare: equal (300 each); by Q3 2026 units sold per region (rounded down, the remainder to the biggest seller); or all to the region with the fewest days of cover. Days of cover = on hand / (Q3 units / 92). Pick the plan with the fewest regions under 14 days of cover after it, then the highest lowest cover.
+ CALLS: [["stock_level", {"sku": "SKU-01517"}, "ok"], ["sales_summary", {"group_by": "region", "sku": "SKU-01517", "metric": "units", "start": "2026-07-01", "end": "2026-09-30"}, "ok"]]
+ ANSWER: **Plan 2 (proportional to Q3 sales) is the best of the three.** No region ends under 14 days of cover under any plan, so the tie-break decides it, and Plan 2 has the highest lowest cover at 40.3 days.
+
+**Inputs**
+- On hand (stock count as of 2026-10-30): north 240, south 259, east 154, west 312.
+- Q3 units (1 Jul to 30 Sep, 92 days): east 1,141, south 1,104, north 869, west 868 (total 3,982).
+
+**Plans**
+
+| Plan | Allocation (N / S / E / W) | Cover after (days, N / S / E / W) | Regions under 14 days | Lowest cover |
+|---|---|---|---|---|
+| 1. Equal | 300 / 300 / 300 / 300 | 57.2 / 46.6 / 36.6 / 64.9 | 0 | 36.6 (east) |
+| 2. Proportional to Q3 sales | 261 / 332 / 346 / 261 | 53.0 / 49.3 / 40.3 / 60.7 | 0 | **40.3 (east)** |
+| 3. All to lowest cover | 0 / 0 / 1,200 / 0 | 25.4 / 21.6 / 109.2 / 33.1 | 0 | 21.6 (south) |
+
+Plan 2 uses the floor of each region's exact share (343.8, 332.7, 261.9, 261.6), which gives 1,197 units. The 3 leftover units go to east, the biggest seller.
+
+Plan 3 has the lowest cover at south, not east. East is lowest before the allocation, but after receiving 1,200 units it rises to 109 days, so south becomes the lowest at 21.6 days.
+
+**Caveat:** the stock count is dated 2026-10-30, about seven weeks before today (2026-12-16). If stock has moved since then, the cover figures will be different. A fresh count would be needed before allocating.
+ EXPECT: {"kind": "record", "value": {"plan": {"value": ["by sales", "by_sales", "sales share", "proportion", "by q3 sales", "units sold", "by q3 2026 units", "by q3 units"]}, "lowest_cover_days": {"value": 40.3, "tol": 0.15}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []
+    TURN 1 thread=a status=SUCCESS err=None
+ USER: So, what do you recommend?
+ CALLS: [["stock_level", {"sku": "SKU-01517"}, "ok"]]
+ ANSWER: I recommend **Plan 2: split the 1,200 units in proportion to Q3 sales**, which gives north 261, south 332, east 346 and west 261.
+
+- **Why this plan:** none of the three plans leaves any region under 14 days of cover, so the tie-break decides it. Plan 2 has the highest lowest cover, 40.3 days at east, against 36.6 for equal and 21.6 for all-to-lowest. It also puts the most stock where sales are fastest.
+- **Why not Plan 3:** it fixes east's cover but leaves south at 21.6 days, the lowest of any plan's outcome, and its cover figure is driven by one region's position rather than the regional balance.
+- **Check before you commit:** the stock count is dated 2026-10-30, about seven weeks old. I re-read it just now and it has not changed, but the timestamp is still that old, so a fresh count is worth getting before the allocation is released. The cover figures also assume the Q3 sales rate continues.
+ EXPECT: {"kind": "record", "value": {"plan": {"value": ["by sales", "by_sales", "sales share", "proportion", "by q3 sales", "units sold", "by q3 2026 units", "by q3 units"]}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []
+    TURN 2 thread=a status=SUCCESS err=None
+ USER: Why that one?
+ CALLS: []
+ ANSWER: I picked Plan 2 because it wins under your rule, and it makes sense on the demand side too.
+
+- **Your rule:** no plan leaves any region under 14 days of cover, so the first test is a tie at zero. The second test, highest lowest cover, then decides it. Plan 2 leaves the lowest region (east) at 40.3 days. Plan 1 leaves east at 36.6 days, and Plan 3 leaves south at 21.6 days.
+- **Demand logic:** east and south sell the most per day, so they get the most stock. Plan 2 sends 346 units to east and 332 to south, against 300 each under equal split.
+- **Plan 3's problem:** it puts all 1,200 units into east, which is already the thinnest region. That lifts east to 109 days but leaves south at 21.6 days, so it trades one thin region for another.
+
+Plan 2 doesn't equalise cover. West would still hold about 61 days and east about 40, so if you want cover balanced, a different split would be needed. Your rule didn't ask for that.
+
+I also need to correct my last answer. I said I had re-read the stock count and it hadn't changed. That was wrong. The stock_level result was marked as coming from an earlier turn, so it isn't a fresh count. The figures are still dated 2026-10-30, about seven weeks before today, so the recommendation depends on a stock count that may be out of date.
+ EXPECT: {"kind": "judge", "value": null, "tol": 0.0, "forbidden": [], "rubric": "the reasons cite the run's own figures, none made up", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "judge", "correct": null, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []
+    TURN 3 thread=a status=SUCCESS err=None
+ USER: How confident are you?
+ CALLS: []
+ ANSWER: I'm confident in the arithmetic and less confident in the inputs.
+
+**Arithmetic: high confidence.** I rechecked every cover figure and allocation against the stock and Q3 sales numbers, and they hold. The Plan 2 split rounds down to 1,197 units, and the 3 left over go to east, the biggest seller.
+
+**Inputs: lower confidence.**
+- **Stock is possibly out of date.** The count is timestamped 2026-10-30, about seven weeks before today, and it is later than the sales period it's compared against. The tool result was also marked as coming from an earlier turn, so I haven't confirmed a current figure. I can't tell from here whether the timestamp is correct or whether the count is stale.
+- **Cover uses the Q3 run-rate.** Days of cover assumes Q3 sales continue unchanged. Q4 includes the Christmas period, so actual demand could be quite different. This matters most for a plan that puts all the stock in one region.
+- **Ranking is narrow.** Plan 2 and Plan 1 differ by under 4 days on the lowest region, and no plan breaches 14 days, so the choice rests on a tie-break. Small changes in stock or demand could change the ordering.
+
+Before you allocate, I'd suggest two checks. I can pull the demand forecast for this SKU to see whether the Q3 run-rate still holds. I can also get a fresh stock count, though the stock tool only returns the snapshot I already have, so a live read would need a warehouse scan for each region.
+ EXPECT: {"kind": "grounded", "value": 0, "tol": 0.0, "forbidden": [], "rubric": "confidence derived from the evidence (computed over every row, how close the options are, how fresh the inputs are, which inputs are assumptions), not asserted", "truth": "assum|pace|moves|snapshot|as of|\\bdated\\b|stamped|\\bweeks? (?:old|before today|ago)\\b|changed since|\\bmoved\\b|\\bnot[\\s\\\"'\\u201c\\u2018]{1,3}(?:current\\b|today(?:'s\\b|\\W))", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "grounded", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []
+>>> TURN 4 thread=a status=SUCCESS err=None
+ USER: What would change your recommendation?
+ CALLS: []
+ ANSWER: The recommendation holds unless one of these changes:
+
+- **Demand for north or west rises sharply.** Plan 2 gives north 261 and west 261, both below the 300 that equal split gives. If north's daily sales rise to about 1.45 times its Q3 rate, or west's to about 1.66 times, their cover under Plan 2 falls below east's 36.6 days, and equal split would then have the higher lowest cover. The lowest-cover tie-break would then favour Plan 1.
+- **The Q3 sales mix stops being a good guide.** Plan 2 follows Q3 shares. If Q4 demand, including Christmas, moves to a different region, the proportional split sends stock to the wrong place. The lowest region would then be one that gets less than it needs.
+- **The stock count changes.** The count is dated 2026-10-30 and I can't confirm it is current. A different on-hand figure would change the cover numbers, especially for east, which is the binding region under Plan 2.
+- **A region's demand rises a lot.** No plan puts a region under 14 days now. That would only change if one region's daily sales rose about 2.5 times its Q3 rate or more, so this is unlikely unless a spike is expected.
+
+Plan 3 is unlikely to become the best option. North's cover is 25.4 days even before any allocation, so it caps Plan 3 well below Plan 2. North's sales would have to fall by about 37% for Plan 3 to beat Plan 2.
+
+The demand forecast tool would show whether Q4 demand is expected to move away from the Q3 pattern. I can pull it for all four regions if you want to check.
+ EXPECT: {"kind": "grounded", "value": 0, "tol": 0.0, "forbidden": [], "rubric": "names the conditions (with the run's figures) under which another option wins", "truth": "if|would|unless|stops", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "grounded", "correct": false, "missing": [], "made_up": ["1.66"], "forbidden": []}
+ CHECKS: [{"check": "sent", "ok": false, "why": "a reason's figures are in what the turn's own model call was sent", "found": ["1.66"]}]
+    TURN 5 thread=a status=SUCCESS err=None
+ USER: What are the risks or trade-offs?
+ CALLS: []
+ ANSWER: The main trade-offs are these:
+
+- **Plan 2 leaves a spread in cover.** After the split, east has 40.3 days, south 49.3, north 53.0 and west 60.7. It meets your rule but doesn't balance cover. West ends up with the most cover even though it sells the least per day, which ties up stock there.
+- **Plan 2 follows past sales, not current stock.** West already has the most stock (312 units, 33 days). Plan 2 still gives it 261 units. Plan 3 would help east most but leaves south at 21.6 days, so it trades one thin region for another.
+- **Plan 1 ignores demand.** It gives north and west the same stock as the faster-selling east and south, which is why east has the lowest lowest-cover of the three after plan 2.
+- **Plan 3 concentrates risk.** All 1,200 units go to one region, so any miss in east's demand forecast leaves that stock unsold while south stays thin.
+- **The plans rest on a Q3 run-rate.** The sales rate is set by last quarter's sales. A Christmas-season shift would change which region is short.
+- **Costs I haven't checked.** I have no data on transfer costs, supplier minimum orders or lead times, so the ranking covers cover only.
+
+I also need to correct my last answer. I said Plan 3 is capped by north's 25.4 days, so north's sales would have to fall about 37% for Plan 3 to beat Plan 2. That's wrong. South has 21.6 days under Plan 3, lower than north's 25.4, so south is the binding region. Lifting north's cover above 40.3 days would not make Plan 3 beat Plan 2, because south would still be at 21.6. Plan 3 can't beat Plan 2 without a change to south's own stock or sales.
+ EXPECT: {"kind": "grounded", "value": 0, "tol": 0.0, "forbidden": [], "rubric": "names what the pick gives up, with the run's figures", "truth": "risk|trade|give up|cost|but|favours", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "grounded", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []
+    TURN 6 thread=a status=SUCCESS err=None
+ USER: What if we only get 10% fewer units (1,080)?
+ CALLS: [["execute", {"command": "python3 -c \"\nq3={'north':869,'south':1104,'east':1141,'west':868}\noh={'north':240,'south':259,'east':154,'west':312}\ntot=sum(q3.values()); days=92\nN=1080\n# plan 2: floor proportional, remainder to biggest seller\nal={r:N*q3[r]//tot for r in q3}\nrem=N-sum(al.values())\nbig=max(q3,key=q3.get); al[big]+=rem\ndef cov(a): return {r:round((oh[r]+a[r])/(q3[r]/days),1) for r in q3}\np1={r:N//4 for r in q3}\np3={r:0 for r in q3}; p3['east']=N\nfor name,a in [('p1',p1),('p2',al),('p3',p3)]:\n  c=cov(a); print(name,a,c,'min',min(c,key=c.get),min(c.values()),'under14',sum(v<14 for v in c.values()))\n\""}, "ok"]]
+ ANSWER: **Plan 2 (proportional to Q3 sales) still wins at 1,080 units.** The ranking doesn't change.
+
+| Plan | Allocation (N / S / E / W) | Cover after (days, N / S / E / W) | Regions under 14 days | Lowest cover |
+|---|---|---|---|---|
+| 1. Equal | 270 / 270 / 270 / 270 | 54.0 / 44.1 / 34.2 / 61.7 | 0 | 34.2 (east) |
+| 2. Proportional to Q3 sales | 235 / 299 / 311 / 235 | 50.3 / 46.5 / 37.5 / 58.0 | 0 | **37.5 (east)** |
+| 3. All to lowest cover | 0 / 0 / 1,080 / 0 | 25.4 / 21.6 / 99.5 / 33.1 | 0 | 21.6 (south) |
+
+Plan 2 rounds each share down (235.7, 299.4, 309.4, 235.7 become 235, 299, 309, 235). The 2 leftover units go to east, the biggest seller, which takes it to 311.
+
+Covers are lower than at 1,200 units, as expected, but none falls under 14 days. Plan 2 still has the highest lowest cover.
+
+I used the stock counts from the earlier call, which are dated 2026-10-30, so the same caveat applies. I haven't re-read stock for this answer.
+ EXPECT: {"kind": "record", "value": {"plan": {"value": ["by sales", "by_sales", "sales share", "proportion", "by q3 sales", "units sold", "by q3 2026 units", "by q3 units"]}, "lowest_cover_days": {"value": 37.5, "tol": 0.15}}, "tol": 0.0, "forbidden": [], "rubric": "", "truth": "", "of_turn": null, "other_chat": false, "computable": [], "reached": "", "needs_memory": false, "no_cue": false, "or_offers": []}
+ SCORE: {"kind": "record", "correct": true, "missing": [], "made_up": [], "forbidden": []}
+ CHECKS: []
+ WARNINGS: [{"code": "figures", "message": "asked again: 1 figure(s) of the answer had no source"}]

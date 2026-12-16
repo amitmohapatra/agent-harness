@@ -1,0 +1,69 @@
+{"adapter": "graph", "suite": "asking", "category": "recommend", "case": "rec-fastest", "turn": "0", "process": "asking-graph-r10-full", "status": "SUCCESS", "error": "asked via text, not ask_user", "checks_failed": ""}
+n_records=1
+{
+ "case": "rec-fastest",
+ "category": "recommend",
+ "passed": false,
+ "problems": [
+  "asked via text, not ask_user"
+ ],
+ "answers": [
+  "Your three suppliers quote these lead times, and the supplier master and the supplier portal agree on each:\n\n| Supplier | Location | Lead time | On-time rate | Min order |\n|---|---|---|---|---|\n| SUP-11 Braga Textiles | Braga | 11 days | 91% | 50 |\n| SUP-04 Lyon Mills | Lyon | 42 days | 94% | 200 |\n| SUP-07 Prato Knit Co | Prato | 35 days | 70% | 200 |\n\nSUP-11 delivers soonest, and 200 units clears its minimum order. SKU-00012 (Merino Cardigan Black) is currently assigned to SUP-04.\n\nWhich suppl"
+ ],
+ "calls": [
+  [
+   "supplier_portal",
+   {
+    "supplier": "SUP-04"
+   }
+  ],
+  [
+   "supplier_info",
+   {
+    "supplier": "SUP-11"
+   }
+  ],
+  [
+   "supplier_info",
+   {
+    "supplier": "SUP-07"
+   }
+  ],
+  [
+   "supplier_info",
+   {
+    "supplier": "SUP-04"
+   }
+  ],
+  [
+   "supplier_portal",
+   {
+    "supplier": "SUP-07"
+   }
+  ],
+  [
+   "supplier_portal",
+   {
+    "supplier": "SUP-11"
+   }
+  ],
+  [
+   "sku_details",
+   {
+    "sku": "SKU-00012"
+   }
+  ]
+ ],
+ "ran": [],
+ "via": "text",
+ "asked": null,
+ "pauses": [],
+ "status": "SUCCESS",
+ "asks_open": true,
+ "model_calls": 2,
+ "input_tokens": 17487,
+ "output_tokens": 802,
+ "cached_tokens": 0,
+ "seconds": 4.03,
+ "usd": 0.0021496999999999996
+}

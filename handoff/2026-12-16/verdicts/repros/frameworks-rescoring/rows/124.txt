@@ -1,0 +1,148 @@
+{"adapter": "langgraph", "suite": "skills", "category": "reworded", "case": "reworded-unshared-stock-watch", "turn": "0", "process": "skills-langgraph-r10-full", "status": "SUCCESS", "error": "did not read stock-watch", "checks_failed": ""}
+n_records=1
+{
+ "case": "reworded-unshared-stock-watch",
+ "category": "reworded",
+ "passed": false,
+ "problems": [
+  "did not read stock-watch"
+ ],
+ "answers": [
+  "Set up this schedule? Check stock cover for SKU-01517 (Floral Wrap Dress Camel) using the stock-cover skill, and tell me the cover in days and whether it is LOW., every Monday at 09:00 (UTC), next Mon 21 Dec, 09:00, only when Stock cover for SKU-01517 is under 14 days (total units on hand divided by average daily units sold in September 2026)..\nI've set up a Monday check for the camel wrap dresses (SKU-01517, \"Floral Wrap Dress Camel\").\n\n- **When:** every Monday at 09:00 UTC, starting Monday 21 December. I assumed UTC because I don't know your time zone. If you tell me yours, I'll change it.\n-"
+ ],
+ "statuses": [
+  "SUCCESS"
+ ],
+ "calls": [
+  [
+   [
+    "load_skill",
+    {
+     "name": "stock-cover"
+    }
+   ],
+   [
+    "list_schedules",
+    {}
+   ],
+   [
+    "sku_details",
+    {
+     "sku": "SKU-01517"
+    }
+   ],
+   [
+    "stock_level",
+    {
+     "sku": "SKU-01517"
+    }
+   ],
+   [
+    "sales_summary",
+    {
+     "group_by": "sku",
+     "metric": "units",
+     "sku": "SKU-01517",
+     "start": "2026-09-01",
+     "end": "2026-09-30"
+    }
+   ],
+   [
+    "schedule_task",
+    {
+     "task": "Check stock cover for SKU-01517 (Floral Wrap Dress Camel) using the stock-cover skill, and tell me the cover in days and whether it is LOW.",
+     "when": "0 9 * * 1",
+     "report": "until_clears",
+     "inferred": [
+      "time",
+      "zone"
+     ],
+     "condition": "Stock cover for SKU-01517 is under 14 days (total units on hand divided by average daily units sold in September 2026)."
+    }
+   ],
+   [
+    "sandbox_exec",
+    {
+     "command": "python3 -c \"d=1344.0/30; print(round(d,1), round(965/d,1))\""
+    }
+   ]
+  ]
+ ],
+ "read": [
+  [
+   [
+    "stock-cover",
+    null
+   ]
+  ]
+ ],
+ "pinned": [
+  {
+   "budget-forecast": "t1",
+   "category-review": "t1",
+   "click-collect": "t1",
+   "customer-complaint": "t1",
+   "damaged-goods": "t1",
+   "delivery-slot": "t1",
+   "fridge-temperature": "t1",
+   "gift-card": "t1",
+   "loyalty-points": "t1",
+   "markdown-price": "t1",
+   "mystery-shopper": "t1",
+   "new-product-listing": "t1",
+   "online-order-cancel": "t1",
+   "pallet-labels": "t1",
+   "price-check": "t1",
+   "price-match": "t1",
+   "product-recall": "t1",
+   "promo-calendar": "t1",
+   "refund-approval": "t1",
+   "region-brief": "t1",
+   "reorder-approval": "t1",
+   "reorder-quantity": "t1",
+   "returns-policy": "t1",
+   "seasonal-buy": "t1",
+   "shelf-planogram": "t1",
+   "shrinkage-report": "t1",
+   "stock-cover": "t1",
+   "stock-transfer": "t1",
+   "stock-watch": "t1",
+   "store-closing": "t1",
+   "store-opening": "t1",
+   "store-rota": "t1",
+   "store-sales-target": "t1",
+   "supplier-lead-time": "t1",
+   "supplier-onboarding": "t1",
+   "supplier-scorecard": "t1",
+   "transport-claim": "t1",
+   "vendor-dispute": "t1",
+   "vendor-invoice": "t1",
+   "warehouse-count": "t1"
+  }
+ ],
+ "warnings": [
+  []
+ ],
+ "decided": [],
+ "ran": [],
+ "made": [
+  [
+   "0 9 * * 1",
+   "UTC",
+   {
+    "task": "Check stock cover for SKU-01517 (Floral Wrap Dress Camel) using the stock-cover skill, and tell me the cover in days and whether it is LOW.",
+    "condition": "Stock cover for SKU-01517 is under 14 days (total units on hand divided by average daily units sold in September 2026).",
+    "once": false
+   }
+  ]
+ ],
+ "model_calls": 6,
+ "input_tokens": 65560,
+ "output_tokens": 1869,
+ "cached_tokens": 62469,
+ "adapter": "langgraph",
+ "variant": "main",
+ "crowd": 0,
+ "seconds": 12.78,
+ "usd": 0.0019451650000000002
+}

@@ -1,0 +1,1 @@
+{"run": "run_8ac5db587e62423ba6be1cc119235c9e", "saved_at": "2026-12-14T17:02:16.724472+00:00", "source": "claude_agent_sdk", "calls": [{"tool": "stock_level", "args": {"sku": "SKU-00938"}, "status": "ok"}, {"tool": "stock_level", "args": {"sku": "SKU-01517"}, "status": "ok"}]}
