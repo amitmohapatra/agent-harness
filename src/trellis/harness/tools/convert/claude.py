@@ -23,13 +23,14 @@ Claude Code defers every MCP server's tools behind its own tool search (``ToolSe
 model is told their names, and loads the ones it needs before it calls one) unless the
 server's config, or the tool's own ``_meta`` (:data:`ALWAYS_LOAD`), says ``alwaysLoad``. The
 tools the harness's server lists in a run that are the harness's own (``list_runs``, the
-schedule tools, ``read_file``, ``query_result``, memory's) or the app's (its front end's and
-those the agent's builder declared) are listed loaded (:func:`loading`): described to the model
-up front, as on every other adapter, never left to a search the model may not make (its note
-names ``list_runs``). The gateway's MCP tools on it (the virtual key's: a deployment may have
-40 and more) are neither: left to Claude Code's search, as a team's own servers' tools are. The
-server's config says nothing of it, and a team's own servers and Claude Code's own tools keep
-their own loading.
+schedule tools, ``read_file``, ``query_result``, memory's, its shell) or the app's front end's
+are listed loaded (:func:`loading`): described to the model up front, as on every other
+adapter, never left to a search the model may not make (its note names ``list_runs``). The
+team's on it, those its agent's toolbox lists (the agent's builder declared them, or the
+gateway serves them for the virtual key: ``Agent.teams``), are left to Claude Code's search, as
+a team's own servers' tools are: in an A/B on real runs the right skill was opened before the
+first data tool in 46 of 60 runs so, 30 of 60 with them loaded. The server's config says
+nothing of it, and a team's own servers and Claude Code's own tools keep their own loading.
 
 A CLI process that serves several turns of a conversation (``bridges.claude_live``) lists the
 server once, for all of them, while each turn has its own tools (bound to its run): that
@@ -126,7 +127,7 @@ def _server(served: list[Any]) -> McpSdkServerConfig:
 
 def loading(server: McpSdkServerConfig, deferred: Collection[str]) -> McpSdkServerConfig:
     """``server`` (one :func:`convert` made) listing every tool it serves but ``deferred`` (the
-    gateway's MCP tools) loaded: each one's ``_meta`` says :data:`ALWAYS_LOAD`, as its
+    team's: ``Agent.teams``) loaded: each one's ``_meta`` says :data:`ALWAYS_LOAD`, as its
     ``tools/list`` answers."""
     left = _DEFERRED[server["instance"]] = frozenset(deferred)
     server["instance"].middleware.append(_listed_loaded(left))

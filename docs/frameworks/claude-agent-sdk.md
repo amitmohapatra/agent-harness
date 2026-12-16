@@ -60,13 +60,16 @@ path or its JSON text); the harness's permission callback lets them through: the
 their check. Claude Code defers every MCP server's tools behind its own tool search
 (`ToolSearch`: the model is told each tool's name and loads the ones it needs) unless the
 server's config, or the tool's own `_meta`, says `anthropic/alwaysLoad`. The tools on the
-harness's server in a run that are the app's (its front end's own controls, such as a date
-picker), those your agent's builder declared, and the harness's own (`list_runs`, the schedule
-tools, `read_file`, `query_result`, memory's) are listed with `_meta` `anthropic/alwaysLoad`
-(seen with the bundled CLI, 2.1.325): the model is told them whole, up front, as every other
-adapter offers them. The gateway's MCP tools on it (the virtual key's, which may be 40 and
-more) are not: Claude Code's search takes them as it takes your own servers'. A part the run
-is `without` is not served, so not listed. The server's config says nothing of it, and your
+harness's server in a run that are the harness's own (`list_runs`, the schedule tools,
+`read_file`, `query_result`, memory's) and the app's (its front end's own controls, such as a
+date picker) are listed with `_meta` `anthropic/alwaysLoad` (seen with the bundled CLI,
+2.1.325): the model is told them whole, up front, as every other adapter offers them. Your
+team's tools on it — those its toolbox lists: the ones your agent's builder declared and the
+gateway's MCP tools for the virtual key — are not: Claude Code's search takes them as it takes
+your own servers'. In an A/B on real runs (60 per variant), the right skill was opened with
+`Skill` before the first data tool, and the answer passed, in 46 runs with the declared tools
+left to the search against 30 with them loaded; ordinary skill cases held. A part the run is
+`without` is not served, so not listed. The server's config says nothing of it, and your
 own servers in `mcp_servers` and Claude Code's own tools are not touched: their loading is
 Claude Code's. Memory's tool
 hints disallow none: the query's `disallowed_tools` are the options' own, then only the

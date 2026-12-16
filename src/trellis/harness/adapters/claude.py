@@ -1774,12 +1774,12 @@ async def _options(
     if run.native_tools is not None:
         servers = configured_servers(options.mcp_servers)
         # the harness's own tools and the app's are listed loaded, as every adapter offers them
-        # up front (``convert.loading``); the gateway's MCP tools are left to Claude Code's
-        # tool search, as a team's servers' are
-        remote = runtime.agent.remote(runtime)
+        # up front (``convert.loading``); the team's (its builder's, the gateway's MCP tools)
+        # are left to Claude Code's tool search, as a team's servers' are
+        teams = runtime.agent.teams(runtime)
         changes["mcp_servers"] = {
             **servers,
-            convert.SERVER: convert.loading(run.native_tools, remote),
+            convert.SERVER: convert.loading(run.native_tools, teams),
         }
     # the network the tool catalog refuses every call of: not offered
     offline = await bridge.offline(runtime, sorted(CLAUDE_NETWORK))

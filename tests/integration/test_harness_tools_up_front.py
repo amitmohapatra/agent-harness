@@ -1,11 +1,13 @@
-"""Every tool the harness serves a run — its own and the app's, not the gateway's MCP tools (the
-virtual key's, none here: on Claude they are left to Claude Code's tool search, as a team's own
-servers' tools are) — is offered to the model in its first request, on every adapter: never
-left to a framework's tool search or deferral. On Claude Code, whose MCP tools are deferred
-behind its ``ToolSearch`` unless listed ``anthropic/alwaysLoad``, that is each such tool of the
-harness's server listed loaded (``convert.loading``); on the others the harness's tools are
-among the tools of the first request. A part the run is ``without`` is not served, so not
-offered.
+"""Every tool the harness serves a run — its own and the app's — is offered to the model in its
+first request, on every adapter: never left to a framework's tool search or deferral. On Claude
+Code, whose MCP tools are deferred behind its ``ToolSearch`` unless listed
+``anthropic/alwaysLoad``, that is each such tool of the harness's server listed loaded
+(``convert.loading``); on the others the harness's tools are among the tools of the first
+request. The team's tools (those the agent's builder declared, here ``stock``, and the gateway's
+MCP tools) are offered in the first request too, but on Claude Code, which has a tool search of
+its own, they are left to it, as a team's own servers' tools are: listed, not loaded (the A/B
+E1: the right skill opened before the first data tool 46/60 so, 30/60 all loaded). A part the
+run is ``without`` is not served, so not offered.
 
 Kimi Code is not here: its stand-in (``tests.support.fake_acp_agent``) does not list the tools of
 the MCP server it is given (which tools Kimi's model is shown is Kimi's own), and the real
@@ -43,6 +45,8 @@ UP_FRONT: Final = (
 #: what the harness serves a conversation's run beside the agent's own ``stock``
 SCHEDULES: Final = {"schedule_task", "list_schedules", "update_schedule", "cancel_schedule"}
 RUNS: Final = {*SCHEDULES, "list_runs"}
+#: the arm with a tool search of its own, which takes the team's tools (``stock``) as it is
+SEARCHED: Final = "claude_agent_sdk"
 
 
 @tool(side_effects="read")
@@ -88,18 +92,21 @@ async def test_every_tool_the_harness_serves_is_offered_in_the_first_request(
     harness: Harness, tmp_path: Path, adapter: str
 ) -> None:
     """A conversation's run is served the agent's ``stock``, the schedule tools and
-    ``list_runs``: each is in the first request's tools (Claude: listed loaded)."""
+    ``list_runs``: each is in the first request's tools (Claude: the harness's listed loaded,
+    the team's ``stock`` left to its tool search)."""
     offered = await first_of(harness, tmp_path, adapter, frozenset())
-    assert {"stock", *RUNS} <= offered, offered
+    assert offered >= RUNS, offered
+    assert ("stock" in offered) is (adapter != SEARCHED), offered
 
 
 @pytest.mark.parametrize("adapter", PER_RUN)
 async def test_a_part_the_run_is_without_is_not_offered(
     harness: Harness, tmp_path: Path, adapter: str
 ) -> None:
-    """``without=["runs"]``: no schedule tool and no ``list_runs`` is offered; ``stock`` is."""
+    """``without=["runs"]``: no schedule tool and no ``list_runs`` is offered; ``stock`` is
+    (Claude: left to its tool search)."""
     offered = await first_of(harness, tmp_path, adapter, frozenset({"runs"}))
-    assert "stock" in offered and not RUNS & offered, offered
+    assert ("stock" in offered) is (adapter != SEARCHED) and not RUNS & offered, offered
 
 
 async def first_of(h: Harness, tmp_path: Path, adapter: str, without: frozenset[str]) -> set[str]:

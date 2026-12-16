@@ -5,6 +5,19 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: on Claude the team's tools are left to Claude Code's tool search
+
+Every tool the harness's server listed but the gateway's MCP tools was listed loaded
+(`anthropic/alwaysLoad`), the tools the agent's builder declared among them. In an A/B on real
+runs (60 per variant), the right skill was opened with `Skill` before the first data tool, and
+the answer passed, in 30 runs with them loaded and in 46 with them left to Claude Code's
+`ToolSearch`; the control of ordinary skill cases held. The team's tools on the server — those
+the agent's toolbox lists: its builder's and the gateway's for the virtual key, but the shell
+the harness gives by itself (`Agent.teams`, one rule: no list of names) — are now left to the
+search, as a team's own MCP servers' tools are. The harness's own (`list_runs`, the schedule
+tools, `read_file`, `query_result`, memory's) and the app's front-end tools stay listed loaded,
+up front. A builder-declared `ask_user` is the team's too. No wording changes.
+
 ### Fixed: a sandboxed Kimi's files reach the user with a sandbox that shares this disk
 
 A sandboxed ACP agent (Kimi) works at a path of this machine, linked in the sandbox to the
