@@ -5,6 +5,16 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a sandboxed Kimi's files reach the user with a sandbox that shares this disk
+
+A sandboxed ACP agent (Kimi) works at a path of this machine, linked in the sandbox to the
+sandbox's working directory, whose `outputs/` the user is given. With a provider whose sandbox
+shares this machine's disk, the path was already there (the agent's own working folder), the
+link was skipped without a word, and the files it wrote never reached the sandbox's `outputs/`
+(the user got none). The path is now the sandbox's directory by construction: an old link or
+that folder is replaced by the link, what the folder held copied over first; a file that
+differs, or no link possible, fails the run saying why — never a folder beside the sandbox's.
+
 ### Fixed: what the model marks assumed in a schedule is confirmed, whatever its cron
 
 `schedule_task` promises that what the model assumed (`inferred`) is confirmed by the user in

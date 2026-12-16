@@ -2512,12 +2512,24 @@ READS_NOT_ISOLATED: Final = (
 )
 #: How a sandbox with no workspace of the isolation layer's makes the folder the agent works in
 #: (``{work}``, named by its path on this machine) the directory its commands start in, whose
-#: ``outputs/`` the user is given: a link to it, unless the path is already there (the run's
-#: sandbox made again from its snapshot) — or, where no link can be made, a folder of its own.
+#: ``outputs/`` the user is given — that directory itself, by construction: a link to it, kept
+#: where the path is one already (the run's sandbox made again from its snapshot), made in place
+#: of an old link elsewhere, or of a folder there — the one the agent's process works in, where
+#: the sandbox shares this machine's disk —, what that folder holds copied into the sandbox's
+#: first (what the harness put there for the agent: its kept results), never over a file that
+#: differs. A file there that differs from the sandbox's, a file at the path, or no link
+#: possible fails, naming it: the run says why (:data:`UNMADE_WORK`), never a folder of its own
+#: beside the sandbox's, whose files no one would be given.
 LINKED_WORK: Final = (
-    "mkdir -p {parent} && "
-    '{{ [ -e {work} ] || ln -s "$PWD" {work} 2>/dev/null || mkdir -p {work}; }}'
+    'mkdir -p {parent} && here="$(pwd -P)" && '
+    'if [ "$(cd {work} 2>/dev/null && pwd -P)" != "$here" ]; then '
+    "{{ if [ -L {work} ]; then rm -f {work}; elif [ -d {work} ]; then "
+    'cp -Rn {work}/. "$here"/ && '
+    '! diff -rq {work} "$here" | grep -vF "Only in $here" | grep . >&2 && rm -rf {work}; '
+    "fi; }} && "
+    'ln -s "$here" {work}; fi'
 )
+
 
 #: Why a run's agent cannot work in a sandbox that could not make its folder (:data:`LINKED_WORK`
 #: failed: a read-only root, a provider with no POSIX shell): its paths would not exist there.

@@ -470,3 +470,55 @@ def test_a_sessions_own_folder_holds_what_kimi_saved_of_its_tools_and_nothing_el
     assert not usage.holds("sessions/wd_work/session_1/x.log")
     assert not usage.holds(str(tmp_path / "config.toml"))
     assert not usage.holds(str(tmp_path / "sessions" / "wd_work"))
+
+
+@pytest.mark.parametrize("before", ["none", "empty", "linked", "stale", "held", "clash"])
+async def test_the_agents_folder_is_the_sandboxs_folder_or_the_run_says_why(
+    tmp_path: Path, before: str
+) -> None:
+    """The path the agent works in is the sandbox's working directory, by construction
+    (:data:`acp.LINKED_WORK`), with a provider that shares this machine's disk too, where
+    the harness made that path first (the agent's own working folder), or a sandbox made again
+    from its snapshot holds the link already, or an old link points elsewhere. What that folder
+    held (the harness's kept results for the agent) is copied into the sandbox's first; a file
+    that differs from the sandbox's is not overwritten, nor the folder kept beside the
+    sandbox's as if it were it: the command fails, which the run says (``UNMADE_WORK``)."""
+    import posixpath
+    import shlex
+
+    from tests.support.remote_sandbox import RemoteSandboxes
+    from trellis.harness.sandbox.base import SandboxRef, SandboxSpec
+
+    service = RemoteSandboxes(tmp_path / "service")
+    box = await service.create(SandboxRef(provider="remote", id="r1"), SandboxSpec())
+    here = (await box.exec("pwd -P")).stdout.strip()
+    work = tmp_path / "trellis-acp" / "run" / "work"
+    work.parent.mkdir(parents=True)
+    if before == "empty":
+        work.mkdir()
+    elif before == "linked":
+        work.symlink_to(here)
+    elif before == "stale":
+        work.symlink_to(tmp_path / "elsewhere")
+    elif before in ("held", "clash"):
+        (work / ".results").mkdir(parents=True)
+        (work / ".results" / "r1").write_text("kept rows")
+        (work / "kept.txt").write_text("mine")
+        if before == "clash":
+            (Path(here) / "kept.txt").write_text("the sandbox's")
+    command = acp.LINKED_WORK.format(
+        work=shlex.quote(str(work)), parent=shlex.quote(posixpath.dirname(str(work)))
+    )
+    made = await box.exec(command)
+    if before == "clash":
+        assert made.exit_code != 0 and (work / "kept.txt").read_text() == "mine"
+        assert (Path(here) / "kept.txt").read_text() == "the sandbox's"
+        return
+    assert made.exit_code == 0, made.stderr
+    assert work.resolve() == Path(here).resolve()  # noqa: ASYNC240 - a test's own folders
+    if before == "held":  # what the harness put there for the agent, there still
+        assert (work / ".results" / "r1").read_text() == "kept rows"
+        assert (work / "kept.txt").read_text() == "mine"
+    (work / "outputs").mkdir(exist_ok=True)
+    (work / "outputs" / "top20.xlsx").write_text("x")
+    assert (Path(here) / "outputs" / "top20.xlsx").exists()  # the user's file, where it is read
