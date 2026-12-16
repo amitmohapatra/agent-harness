@@ -148,8 +148,8 @@ NEXT_PAGE: Final = (
 REST: Final = (
     "## Skills\n"
     "More skills than your skills listing shows, by name only: {names}. "
-    f"{LOAD_SKILL}(name) reads one; {LIST_SKILLS}(query) finds them with what each is for. "
-    "Before you work on a task one of them covers, read it and follow it."
+    f"{LOAD_SKILL}({{argument}}) reads one; {LIST_SKILLS}(query) finds them with what each is "
+    "for. Before you work on a task one of them covers, read it and follow it."
 )
 #: Why a graph whose tools are fixed, bound without the skill tools, takes no skills.
 UNBOUND: Final = (
@@ -1452,9 +1452,21 @@ async def _rest(runtime: Runtime) -> tuple[str | None, list[Tool]]:
     _, others = await given.listed()
     if not others:
         return None, []
-    added = await SkillTools(given).resolve()
+    # the framework's own load_skill (an SDK's Skills) is used as it is, by its argument: the
+    # harness's of the same name would hide behind it; list_skills it has no equivalent of
+    own = runtime.native.get(LOAD_SKILL)
+    added = [t for t in await SkillTools(given).resolve() if own is None or t.name != LOAD_SKILL]
     runtime.toolbox.update({t.name: t for t in added})
-    return REST.format(names=name_list(others)), added
+    argument = "name" if own is None else _argument(own)
+    return REST.format(names=name_list(others), argument=argument), added
+
+
+def _argument(spec: ToolSpec) -> str:
+    """The argument a framework's own ``load_skill`` takes a skill's name by: its schema's
+    first required one, else its first."""
+    schema = spec.input_schema or {}
+    names = [*schema.get("required", ()), *schema.get("properties", {})]
+    return str(names[0]) if names else "name"
 
 
 # --------------------------------------------------------------------------- built-in sources

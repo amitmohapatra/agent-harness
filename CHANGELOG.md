@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: an OpenAI `SandboxAgent` with very many skills is told the `load_skill` it has
+
+Past the skills listing's limit, an OpenAI `SandboxAgent` was told "load_skill(name) reads
+one" while the only `load_skill` it was offered is the SDK's own, which takes `skill_name`
+(the harness's of the same name hidden behind it): a call by `name` was refused. The run now
+names the framework's own `load_skill` by its argument and is given `list_skills` alone,
+which the SDK has no equivalent of.
+
 ### Fixed: a graph built by hand that binds `list_runs` is told to read other chats with it
 
 A graph built by hand that binds the harness's tools (`list_runs` among them) was told the

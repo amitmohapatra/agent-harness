@@ -474,6 +474,45 @@ async def test_with_many_skills_an_openai_sandbox_agent_lists_what_fits_and_find
     assert str(result.answer).count("- wire-dispute:") == 1  # the model's search found it
 
 
+@pytest.mark.host_execution
+async def test_past_the_listing_an_openai_sandbox_agent_is_told_the_load_skill_it_has(
+    harness: Harness,
+) -> None:
+    """The SDK's own ``Skills`` has its ``load_skill``, which takes ``skill_name``: past the
+    listing the run is told the rest by name, how to load one with the tool it has —
+    ``load_skill(skill_name)``, never the harness's ``load_skill(name)``, which a shared name
+    would hide —, and is given ``list_skills``, which the SDK has no equivalent of. The model
+    told so loads a skill by that argument, and its search runs."""
+    from agents import RunConfig
+    from agents.sandbox import SandboxAgent, SandboxRunConfig
+    from agents.sandbox.capabilities import Shell
+    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+
+    from tests.support.planned import PlannedModel
+
+    plan = [
+        ("list_skills", {"query": "invoice dispute"}),
+        ("load_skill", {"skill_name": "wire-dispute"}),
+    ]
+    model = PlannedModel(plan)
+    target = SandboxAgent(
+        name="box",
+        instructions="Work.",
+        model=model,
+        capabilities=[Shell(), skills.openai(combine(thousands()))],
+    )
+    config = RunConfig(sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()))
+    governed = declaring(harness, exec_command="read", load_skill="read")
+    agent = governed.wrap(target, id="oai-told", framework_options={"run_config": config})
+    result = await agent.run(QUESTION, user="ada")
+    assert result.status is RunStatus.SUCCESS, result.error
+    system = json.loads(model.said())[0][0]
+    assert "load_skill(skill_name) reads one" in system and "load_skill(name)" not in system
+    assert model.tools[0].count("load_skill") == 1 and "list_skills" in model.tools[0]
+    said = json.loads(model.said())[-1][1]
+    assert "'status': 'loaded'" in json.dumps(said) or '"status": "loaded"' in json.dumps(said)
+
+
 async def test_a_graph_with_fixed_tools_carrying_skills_and_no_skill_tool_is_refused_at_wrap(
     harness: Harness,
 ) -> None:
