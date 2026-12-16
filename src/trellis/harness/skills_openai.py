@@ -23,12 +23,15 @@ from pydantic import ConfigDict, Field
 
 from trellis.contracts import ToolError
 from trellis.harness.runtime import current
-from trellis.harness.sandbox import read_skill
-from trellis.harness.sandbox.base import runnable
+from trellis.harness.sandbox import holds_skills, read_skill
+from trellis.harness.sandbox.base import SKILLS_PATH, runnable
 from trellis.harness.skills import SkillSet
 
 #: The ``status`` of a skill ``load_skill`` could not load (``"loaded"`` is the SDK's own).
 UNAVAILABLE: Final = "unavailable"
+#: What ``load_skill`` says where the run's commands run in the SDK's own sandbox: the folder a
+#: skill's text names its files by (the harness's, ``SKILLS_PATH``) is the SDK's there.
+PATHS_HERE: Final = "The {named}/ paths of this skill are at {here}/ here."
 
 
 class TrellisSkillSource(LazySkillSource):
@@ -67,7 +70,12 @@ class TrellisSkillSource(LazySkillSource):
         user: str | User | None = None,
     ) -> dict[str, str]:
         skills = self.skills
-        loaded = {"skill_name": skill_name, "path": f"{skills_path}/{skill_name}"}
+        runtime = current()
+        named, here = f"{SKILLS_PATH}/{skill_name}", f"{skills_path}/{skill_name}"
+        # the folder the run's commands find it at: the harness's sandbox where they run there
+        # (``holds_skills``: ``with_skills`` writes it, ``read_skill`` below), else the SDK's
+        held = holds_skills(runtime)
+        loaded = {"skill_name": skill_name, "path": named if held else here}
         try:
             files = await skills.files_of(skill_name)
         except ToolError as exc:
@@ -80,8 +88,9 @@ class TrellisSkillSource(LazySkillSource):
         scripts = [home / path for path, data in files.items() if runnable(data)]
         if scripts:  # its scripts run by their path, as in the skill's own folder
             await session.exec("chmod", "+x", *scripts, shell=False, user=user)
-        read_skill(current(), skill_name)  # one the run used, as the harness's load_skill notes
-        return {"status": "loaded", **loaded}
+        read_skill(runtime, skill_name)  # one the run used, as the harness's load_skill notes
+        said = {} if held else {"note": PATHS_HERE.format(named=named, here=here)}
+        return {"status": "loaded", **loaded, **said}
 
 
 class TrellisSkills(Skills):

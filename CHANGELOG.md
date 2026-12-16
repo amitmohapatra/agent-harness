@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: an OpenAI `SandboxAgent`'s `load_skill` answers the path its commands find
+
+A `SandboxAgent` whose commands run in the harness's sandbox (`sandbox_exec`, local or remote)
+was told its loaded skill was at `.agents/<name>`, the SDK's own workspace, which that shell
+never sees; the skill was at `/skills/<name>`. `load_skill` now answers `/skills/<name>` there
+(`sandbox.holds_skills`), and `.agents/<name>` where the commands run in the SDK's own sandbox,
+saying that the skill's `/skills/<name>/` paths are there.
+
 ### Fixed: one freshness note per request; a kept earlier result is redrawn with no new call
 
 A graph whose checkpointer keeps the thread was sent two freshness notes after its question when

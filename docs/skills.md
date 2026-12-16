@@ -184,7 +184,10 @@ read or change them.
     sandbox: a skill a command names by that path is written there first, at that path, where
     the sandbox does not see this machine's folder (a container);
   - the OpenAI SDK's `SandboxAgent`: the SDK's own `load_skill` copies the skill into its
-    sandbox, at the path it answers with.
+    sandbox (`.agents/<name>` in its workspace) and answers that path, saying that the skill's
+    `/skills/<name>/` paths are there; where the run's commands run in the harness's sandbox
+    instead (`sandbox_exec`: a `sandbox()` among its tools), it answers `/skills/<name>`, where
+    that sandbox holds it.
 
   Each file is written as its bytes: a binary file (an image, a font, a spreadsheet template a
   script reads) arrives as it is in the skill's folder, line ends too. A source that holds such

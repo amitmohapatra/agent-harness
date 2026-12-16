@@ -249,6 +249,93 @@ async def test_an_openai_sandbox_agent_runs_a_skills_script_where_its_load_skill
     assert FORMAT in ran and TOTAL in ran, ran
 
 
+async def test_an_openai_sandbox_agents_load_skill_says_where_its_skills_paths_are_in_its_own(
+    tmp_path: Path,
+) -> None:
+    """H39: where the run's commands run in the SDK's own sandbox (its ``Shell``, no shell of
+    the harness's), ``load_skill`` answers the SDK's folder (``.agents/report``) and says that
+    the skill's ``/skills/report/`` paths (the harness's folder, which a skill's text names)
+    are there."""
+    from agents import RunConfig
+    from agents.sandbox import SandboxAgent, SandboxRunConfig
+    from agents.sandbox.capabilities import Shell
+    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+
+    model = ScriptedModel([("load_skill", {"skill_name": "report"}), "done"])
+    config = RunConfig(sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()))
+    skills = sk.openai(sk.directory(skill_folder(tmp_path)))
+    target = SandboxAgent(
+        name="box", instructions="Work.", model=model, capabilities=[Shell(), skills]
+    )
+    given = Harness(config=Settings(host_execution="allow"), memory=False)
+    async with declaring(given, load_skill="read") as h:
+        agent = h.wrap(target, id="oa-own", framework_options={"run_config": config})
+        done = await agent.run("show the format", user="u1")
+    assert done.status is RunStatus.SUCCESS, done.error
+    loaded = str(model.outputs()[0])
+    assert "'path': '.agents/report'" in loaded, loaded
+    assert "The /skills/report/ paths of this skill are at .agents/report/ here." in loaded, loaded
+
+
+@pytest.mark.parametrize("mode", ["sandbox", "remote"])
+async def test_an_openai_sandbox_agents_load_skill_names_where_the_harnesss_shell_has_it(
+    mode: str, tmp_path: Path
+) -> None:
+    """H39: a ``SandboxAgent`` whose run's commands run in the harness's sandbox
+    (``sandbox_exec``: a local one, a provider's as a remote one is): its ``load_skill``
+    (``skills_openai``) answers the folder that shell has the skill at (``/skills/report``),
+    not the SDK's own workspace's (``.agents/report``), which that shell never sees; the
+    skill's file is there for a command."""
+    from agents import RunConfig
+    from agents.sandbox import SandboxAgent, SandboxRunConfig
+    from agents.sandbox.capabilities import Shell
+    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+
+    from tests.support.arm import arm
+
+    answered = re.compile(r"'path': '([^']*report)'")
+
+    class Told(ScriptedModel):
+        def _next(self, input: Any, system: str | None) -> list[Any]:
+            found = answered.findall(str(input))
+            turn = self.turns[0] if self.turns else None
+            args = turn[1] if isinstance(turn, tuple) else None
+            if found and isinstance(turn, tuple) and isinstance(args, dict):
+                made = {k: v.replace(SKILL, found[-1]) for k, v in args.items()}
+                self.turns[0] = (turn[0], made)
+            return super()._next(input, system)
+
+    model = Told(
+        [
+            ("load_skill", {"skill_name": "report"}),
+            ("sandbox_exec", {"command": f"cat {SKILL}/references/format.md"}),
+            "done",
+        ]
+    )
+    remote = FakeSandboxes()
+    box = sandbox(LocalFolders(tmp_path / "box")) if mode == "sandbox" else sandbox(remote)
+    config = RunConfig(sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()))
+    skills = sk.openai(sk.directory(skill_folder(tmp_path)))
+    target = SandboxAgent(
+        name="box", instructions="Work.", model=model, capabilities=[Shell(), skills]
+    )
+    given = Harness(config=Settings(host_execution="allow"), memory=False)
+    async with declaring(given, load_skill="read") as h:
+        agent = arm(
+            h.wrap(target, id="oa-box", framework_options={"run_config": config}), [box.tools()]
+        )
+        done = await agent.run("show the format", user="u1")
+    assert done.status is RunStatus.SUCCESS, done.error
+    loaded = str(model.outputs()[0])
+    assert answered.findall(loaded) == ["/skills/report"], loaded
+    if mode == "sandbox":
+        assert FORMAT in str(model.outputs()[1]), model.outputs()
+    else:
+        assert any(k.endswith("/report/references/format.md") for k in remote.contents), (
+            remote.contents
+        )
+
+
 # --------------------------------------------------------------------------- what is written
 async def test_only_the_skills_read_or_named_are_written_and_none_of_another_name(
     folders: LocalFolders, tmp_path: Path
