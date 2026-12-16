@@ -30,15 +30,16 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
-from trellis.contracts import ToolCall, ToolOutcome, ToolSpec, ToolStatus
+from trellis.contracts import ToolCall, ToolOutcome, ToolSpec, ToolStatus, is_pause_signal
 from trellis.harness import snapshots
+from trellis.harness.asking import RunCancelled
 from trellis.harness.bounded import LRU
 from trellis.harness.history import Said
 from trellis.harness.journal import Journal, ResultRef, call_key, content_key, stored_text
 from trellis.harness.runtime import current
 from trellis.harness.task_tools import UNFINISHED, outdated
 from trellis.harness.tools import bridge, query
-from trellis.harness.tools.base import arguments_problem, not_run
+from trellis.harness.tools.base import Tool, arguments_problem, execute, not_run
 from trellis.harness.tools.convert import text_of
 
 if TYPE_CHECKING:
@@ -749,16 +750,30 @@ async def decided(
     if runtime is None:
         return await answer(args)
     runtime.replay.began(ToolCall(tool=name, args=args))  # when its step began
-    if not runtime.agent.hooks:
-        return await recorded(name, args, await answer(args), ref=ref)
-    allowed = await bridge.hooked_only(ToolSpec(name=name, side_effects="read"), args, call_id=ref)
-    if isinstance(allowed, ToolOutcome):
-        return await recorded(name, args, allowed, ref=ref)
-    return await recorded(name, allowed.args, await answer(allowed.args), ref=ref)
+    spec = ToolSpec(name=name, side_effects="read")
+    if runtime.agent.hooks:
+        allowed = await bridge.hooked_only(spec, args, call_id=ref)
+        if isinstance(allowed, ToolOutcome):
+            return await recorded(name, args, allowed, ref=ref)
+        args = allowed.args
+    # answered as any call runs (``base.execute``): one that raises fails, typed, as the
+    # model, the stream and the run's steps read it — never the run; a pause or a cancel goes on
+    outcome, error = await execute(Tool(spec=spec, run=answer, retried=True), args, reads=True)
+    if error is None:
+        return await recorded(name, args, outcome.output, ref=ref)
+    if isinstance(error, RunCancelled) or is_pause_signal(error):
+        raise error
+    await runtime.agent.hooks.failed("tool", error)
+    return await recorded(name, args, outcome, ref=ref, after=True)
 
 
 async def recorded(
-    name: str, args: dict[str, Any], said: str | ToolOutcome, *, ref: str | None = None
+    name: str,
+    args: dict[str, Any],
+    said: str | ToolOutcome,
+    *,
+    ref: str | None = None,
+    after: bool = False,
 ) -> str:
     """A reader's call, answered (``said``; an outcome: one not answered, :func:`decided`),
     recorded as the run's tool call like any harness tool's (``bridge.answered``): on its
@@ -775,8 +790,8 @@ async def recorded(
     key = call_key(name, args)
     call = ToolCall(tool=name, args=args, step=bridge.next_number(runtime))
     ref = ref or runtime.replay.claimed(key) or f"{runtime.run_id}:{key}:{call.step}"
-    if isinstance(said, ToolOutcome):
-        outcome = await bridge.answered(runtime, ref, call, said)
+    if isinstance(said, ToolOutcome):  # not answered; or failed (``after``: hooks told)
+        outcome = await bridge.answered(runtime, ref, call, said, after=after)
     else:
         status = ToolStatus.ERROR if failed(name, said) else ToolStatus.OK
         outcome = ToolOutcome(tool=name, status=status, output=said)

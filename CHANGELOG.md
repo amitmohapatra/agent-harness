@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a reader that raises fails its call, not the run
+
+`query_result` and `read_file` were answered outside the path every other tool call runs
+through, so an error nobody expected inside one (H41's `_csv.Error`) ended the run. A reader's
+call now runs as any call does (`tools.base.execute`): one that raises is a failed call, its
+error class on the run's steps, the `on_error` and `after_tool` hooks told, the model reading
+what failed — and the run goes on. A pause or a cancellation still goes through.
+
 ### Fixed: a run resumed after an approval binds a table by the name it was told
 
 A run that kept a result (its table told by its tool's name) and then waited on an approval
