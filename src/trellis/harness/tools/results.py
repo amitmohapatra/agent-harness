@@ -30,9 +30,8 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
-from trellis.contracts import ToolCall, ToolOutcome, ToolSpec, ToolStatus, is_pause_signal
+from trellis.contracts import ToolCall, ToolOutcome, ToolSpec, ToolStatus
 from trellis.harness import snapshots
-from trellis.harness.asking import RunCancelled
 from trellis.harness.bounded import LRU
 from trellis.harness.history import Said
 from trellis.harness.journal import Journal, ResultRef, call_key, content_key, stored_text
@@ -757,12 +756,12 @@ async def decided(
             return await recorded(name, args, allowed, ref=ref)
         args = allowed.args
     # answered as any call runs (``base.execute``): one that raises fails, typed, as the
-    # model, the stream and the run's steps read it — never the run; a pause or a cancel goes on
+    # model, the stream and the run's steps read it — never the run. A reader asks no person
+    # and runs no framework: no pause or run cancel comes from one (an asyncio cancel is no
+    # ``Exception``: it goes on)
     outcome, error = await execute(Tool(spec=spec, run=answer, retried=True), args, reads=True)
     if error is None:
         return await recorded(name, args, outcome.output, ref=ref)
-    if isinstance(error, RunCancelled) or is_pause_signal(error):
-        raise error
     await runtime.agent.hooks.failed("tool", error)
     return await recorded(name, args, outcome, ref=ref, after=True)
 

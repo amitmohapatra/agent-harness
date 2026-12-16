@@ -417,14 +417,16 @@ def fuel_index(region: str) -> str:
     return "fuel index 1.42"
 
 
+@pytest.mark.parametrize("parts", [False, True])
 @pytest.mark.parametrize("kind", ["kept", "kept_deep"])
 async def test_a_thread_kept_turn_and_a_listed_one_come_with_one_note_naming_both(
-    kind: str, monkeypatch: pytest.MonkeyPatch
+    kind: str, parts: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """T2b: a graph whose checkpointer keeps the thread, and a turn of the conversation its
     thread does not hold (served before its checkpointer was new: a restart) — the thread's
     earlier result is noted by the middleware, the listed one in the run's context. The request
-    is sent one note naming both tools, never two (the paid middleware run was sent two)."""
+    is sent one note naming both tools, never two (the paid middleware run was sent two) — a
+    question in parts too (a multimodal message: the note a part of its own, merged there)."""
     fetched = datetime.now(UTC)
     monkeypatch.setattr(snapshots, "now", lambda: fetched)
     store = LoggedRuns()
@@ -438,7 +440,11 @@ async def test_a_thread_kept_turn_and_a_listed_one_come_with_one_note_naming_bot
         agent = await _agent(two, kind, model, [fuel_index, freight_quote])
         await _ran(agent, "Quote freight for lane LN-1.")
         monkeypatch.setattr(snapshots, "now", lambda: fetched + timedelta(hours=1))
-        await _ran(agent, "Are those still right?")
+        asked = "Are those still right?"
+        given: Any = asked
+        if parts:
+            given = [{"role": "user", "content": [{"type": "text", "text": asked}]}]
+        await _ran(agent, given)
     last = _requests(kind, model)[-1]
     assert last.count(NOTE_START) == 1, last
     assert "freight_quote" in _noted(last) and "fuel_index" in _noted(last), last

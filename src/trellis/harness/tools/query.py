@@ -245,17 +245,18 @@ def csv_rows(text: str, delimiter: str = ",") -> Iterator[list[str]]:
     return csv.reader(io.StringIO(text), delimiter=delimiter)
 
 
+#: The largest C ``long`` where it is 32 bits (Windows): the most ``csv.field_size_limit`` takes.
+LONG_32: Final = 2**31 - 1
+
+
 @functools.cache
 def _unlimited() -> None:
     """The ``csv`` module's field limit lifted, once: to the largest field the platform takes
-    (``sys.maxsize``, else halved until its C ``long`` holds it)."""
-    most = sys.maxsize
-    while True:
-        try:
-            csv.field_size_limit(most)
-            return
-        except OverflowError:
-            most //= 2
+    — ``sys.maxsize``, or where its C ``long`` is 32 bits (Windows) the most that holds."""
+    try:
+        csv.field_size_limit(sys.maxsize)
+    except OverflowError:
+        csv.field_size_limit(LONG_32)
 
 
 def _csv_rows(text: str, delimiter: str) -> Table:

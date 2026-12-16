@@ -300,3 +300,30 @@ def test_a_csv_text_with_a_field_past_the_csv_modules_limit_is_its_rows() -> Non
     big = "n" * (CSV_FIELD_LIMIT * 4)
     columns, rows = query.rows_of(f"id,note\n1,{big}\n2,short\n")
     assert columns == ["id", "note"] and rows == [["1", big], ["2", "short"]]
+
+
+def test_where_a_c_long_is_32_bits_the_csv_limit_is_its_most(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """H41: Windows' C ``long`` is 32 bits, where ``csv.field_size_limit(sys.maxsize)`` raises
+    ``OverflowError`` (simulated, as the repo simulates Windows elsewhere): the limit is then
+    the most a 32-bit ``long`` holds, and a field past the module's default is still read whole."""
+    import csv
+
+    real = csv.field_size_limit
+    asked: list[int] = []
+
+    def windows(*limit: int) -> int:
+        if limit and limit[0] > query.LONG_32:
+            raise OverflowError("Python int too large to convert to C long")
+        asked.extend(limit)
+        return real(*limit)
+
+    monkeypatch.setattr(csv, "field_size_limit", windows)
+    query._unlimited.cache_clear()
+    try:
+        big = "n" * (CSV_FIELD_LIMIT * 2)
+        assert list(query.csv_rows(f"id,note\n1,{big}\n")) == [["id", "note"], ["1", big]]
+        assert asked == [query.LONG_32]
+    finally:
+        query._unlimited.cache_clear()
