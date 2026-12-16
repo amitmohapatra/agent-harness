@@ -5,6 +5,13 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a kept result with a field past 131,072 characters no longer ends the run
+
+With a sandbox, `query_result` counted the rows of the CSV it keeps for code by parsing it back
+with Python's `csv` module, which refuses a field past 131,072 characters: the call raised
+`_csv.Error` and the run ended. The rows are now counted as they are written, and every CSV the
+harness reads (`query.csv_rows`) reads a field of any size whole.
+
 ### Fixed: a click's result is replayed once, not again as its turn's answer
 
 A click's turn (the calls route) answers with its call's output, which the front end shows. A

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 
 import pytest
 
@@ -262,3 +263,40 @@ def test_markup_is_queried_as_its_lines_and_the_answer_says_so(text: str) -> Non
     stub = results.readable(HTML * 2000)
     assert "is an HTML or XML document: the table holds its lines" in stub, stub
     assert "query_result(" in stub, stub
+
+
+#: Python's ``csv`` module refuses a field longer than this by default (``field_size_limit``).
+CSV_FIELD_LIMIT = 131_072
+
+
+@pytest.mark.parametrize("size", [CSV_FIELD_LIMIT + 1, 8 * CSV_FIELD_LIMIT])
+def test_a_query_with_a_sandbox_keeps_rows_whose_field_is_of_any_size(
+    size: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """H41: with a coding tool, a query's every row is kept as CSV and its answer says how many
+    rows the file holds; a field past the ``csv`` module's limit (just past it, and far past)
+    is kept and counted like any — the call answers, the run never ends on ``_csv.Error``."""
+    monkeypatch.setattr(results, "coding_tool", lambda: "execute")
+    text = json.dumps([{"id": 1, "note": "n" * size}, {"id": 2, "note": "short"}])
+    said = ask(text, "SELECT id, note FROM result ORDER BY id")
+    path = re.search(rf"{results.PREFIX}/\w+", said.split("\n\n", 1)[1])
+    assert path is not None, said[-400:]
+    assert query.ANSWER_CODE.format(rows=2, path=path.group(), tool="execute") in said
+    kept = query.saved(runtime_module._current.get())[path.group()]
+    assert len(kept) > size and kept.endswith("2,short"), kept[-40:]
+
+
+@pytest.mark.parametrize("size", [CSV_FIELD_LIMIT + 1, 8 * CSV_FIELD_LIMIT])
+def test_a_kept_csv_whose_field_is_of_any_size_is_its_table(size: int) -> None:
+    """H41: a kept CSV result with a field past the ``csv`` module's limit is read as its table,
+    that field whole."""
+    text = "id,note\n1," + "n" * size + "\n2,short\n" + "".join(f"{n},x\n" for n in range(3, 40))
+    assert ask(text, "SELECT length(note) n FROM result WHERE id = 1") == f"n\n{size}"
+
+
+def test_a_csv_text_with_a_field_past_the_csv_modules_limit_is_its_rows() -> None:
+    """H41: ``rows_of`` (a kept result's columns and rows, as a table's note counts them) reads
+    a CSV field of any size whole."""
+    big = "n" * (CSV_FIELD_LIMIT * 4)
+    columns, rows = query.rows_of(f"id,note\n1,{big}\n2,short\n")
+    assert columns == ["id", "note"] and rows == [["1", big], ["2", "short"]]

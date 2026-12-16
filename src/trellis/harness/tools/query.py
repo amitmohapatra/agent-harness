@@ -57,6 +57,7 @@ import contextlib
 import csv
 import dataclasses
 import difflib
+import functools
 import hashlib
 import importlib
 import io
@@ -67,6 +68,7 @@ import math
 import os
 import re
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -234,9 +236,31 @@ def rows_of(text: str) -> tuple[list[str], list[list[Any]]]:
     return ["line"], [[line] for line in found]
 
 
+def csv_rows(text: str, delimiter: str = ",") -> Iterator[list[str]]:
+    """CSV text's rows, read as they are asked for, a field of any size whole: the ``csv``
+    module refuses a field past its limit (131,072 characters by default,
+    ``field_size_limit``), which a kept result may hold — so it reads with no limit but the
+    largest the platform's C ``long`` takes."""
+    _unlimited()
+    return csv.reader(io.StringIO(text), delimiter=delimiter)
+
+
+@functools.cache
+def _unlimited() -> None:
+    """The ``csv`` module's field limit lifted, once: to the largest field the platform takes
+    (``sys.maxsize``, else halved until its C ``long`` holds it)."""
+    most = sys.maxsize
+    while True:
+        try:
+            csv.field_size_limit(most)
+            return
+        except OverflowError:
+            most //= 2
+
+
 def _csv_rows(text: str, delimiter: str) -> Table:
     """CSV text as its table: its first row its columns, each row padded or cut to them."""
-    read = list(csv.reader(io.StringIO(text), delimiter=delimiter))
+    read = list(csv_rows(text, delimiter))
     width = len(read[0])
     return list(read[0]), [_padded(r, width) for r in read[1:] if r]
 
@@ -895,11 +919,10 @@ async def query(args: dict[str, Any], text: str | None = None) -> str:
 
     code = results.coding_tool()  # a sandbox: the query's rows are a file there too
     found = await run(path, sql, (), given, past=past[0], whole=code is not None)
-    answer, rows = found if isinstance(found, tuple) else (found, None)
+    answer, rows, counted = found if isinstance(found, tuple) else (found, None, 0)
     if answer.startswith("Error"):
         return answer
     if rows is not None and code is not None and (kept := results.keep(rows, tool=QUERY_RESULT)):
-        counted = sum(1 for _ in csv.reader(io.StringIO(rows))) - 1  # its header
         answer += f"\n\n{ANSWER_CODE.format(rows=counted, path=kept, tool=code)}"
     if args.get("keep"):
         answer += await _kept_rows(runtime, answer, path, sql, given, past=past[0])
@@ -1004,7 +1027,7 @@ async def every_row(
     its time and memory limits; with no row, a markdown table of its columns alone (what no
     CSV says: one with no row, or of one column of text, is read back as lines of text); or
     what is wrong (``Error: ...``), past :data:`LOAD_CHARS` too."""
-    head, *rows = list(csv.reader(io.StringIO(shown)))
+    head, *rows = list(csv_rows(shown))
     if not rows:
         return _columns_only(head)
     body = sql.rstrip().rstrip(";")
@@ -1242,7 +1265,7 @@ async def run(
     take: Callable[[Any, list[str]], Any]
     take, seconds = (_first, SECONDS) if save is None else (_saved(save), SAVE_SECONDS)
     if whole and save is None:
-        take, seconds = _whole, SAVE_SECONDS
+        take, seconds = _whole_counted, SAVE_SECONDS
     work = asyncio.to_thread(
         _answer, texts, own, sql, params, call=call, take=take, seconds=seconds
     )
@@ -1369,19 +1392,28 @@ def _whole(cursor: Any, names: list[str]) -> tuple[str, str | None]:
     """A query's rows as :func:`_first` shows them, and every row as CSV — the file code in
     the run's sandbox starts from. ``None`` for a result of one row or none (a figure: nothing
     to make a file of) and for one past :data:`LOAD_CHARS` (more than a query loads)."""
+    shown, rows, _ = _whole_counted(cursor, names)
+    return shown, rows
+
+
+def _whole_counted(cursor: Any, names: list[str]) -> tuple[str, str | None, int]:
+    """:func:`_whole`, and how many rows its CSV holds, counted as they are written (never by
+    parsing it back: a field may be of any size)."""
     rows = cursor.fetchmany(ROWS + 1)
     shown = _shown_rows(names, rows)
     if len(rows) < 2:
-        return shown, None
+        return shown, None, len(rows)
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\n")
     writer.writerow(names)
+    counted = 0
     while rows:
         writer.writerows([_shown(v) for v in row] for row in rows)
+        counted += len(rows)
         if out.tell() > LOAD_CHARS:
-            return shown, None
+            return shown, None, counted
         rows = cursor.fetchmany(BATCH_ROWS)
-    return shown, out.getvalue().rstrip("\n")
+    return shown, out.getvalue().rstrip("\n"), counted
 
 
 def _shown_rows(names: list[str], rows: Sequence[Sequence[Any]]) -> str:
@@ -1733,7 +1765,7 @@ class DuckDB:
             else:
                 out.write(body)
         if kind == "csv":
-            names = column_names(next(csv.reader(io.StringIO(body), delimiter=found)))
+            names = column_names(next(csv_rows(body, found)))
             spec = ", ".join(f"{_quoted(n)}: 'VARCHAR'" for n in names)
             # as Python's csv reads it: short rows padded, long ones cut, blank lines skipped
             source = (
