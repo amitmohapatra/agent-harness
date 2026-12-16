@@ -100,6 +100,17 @@ def review_regions(regions: list[Any]) -> str:
     return f"{len(regions)} regions reviewed"
 
 
+@tool(side_effects="write")
+def save_choice(region: str) -> str:
+    """Save the region picked: asks first.
+
+    Args:
+        region: the region picked.
+    """
+    RAN.append(("save_choice", region))
+    return f"{region} saved"
+
+
 TOOLS: Final = [list_regions, list_stores, list_styles, render_ui, review_regions]
 
 
@@ -326,6 +337,61 @@ async def test_a_pick_reads_the_rendering_runs_results_by_its_data_reference(
         response = await Front(served(picker)).pick(
             first[-1]["runId"], ui_call(first), "review_regions", {"regions": rows}
         )
+    events = ok(response)
+    assert events[-1]["outcome"]["type"] == "success", events[-1]
+    assert RAN[-1] == ("review_regions", [{"region": "R07"}])
+
+
+@pytest.mark.parametrize("elsewhere", [False, True])
+@pytest.mark.parametrize("asks", ["ask_user", "approval", None])
+async def test_a_pick_reads_a_waiting_deep_agents_result_its_own_thread_keeps(
+    harness: Harness, tmp_path: Path, asks: str | None, elsewhere: bool
+) -> None:
+    """H36: a Deep Agent with a checkpointer of its own keeps the large result it saved
+    (``call_1_0``) in its own thread's state, which the harness does not carry. The run waits on
+    a question or an approval; a pick carrying a data reference to ``call_1_0`` is given its
+    rows, as the tables route pages it, here and on another Harness sharing the stores — and
+    after the run ended."""
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    waits = {"ask_user": [("ask_user", {"question": "Which one?"})],
+             "approval": [("save_choice", {"region": "R07"})]}.get(asks or "", [])  # fmt: skip
+    plan = [("list_regions", {}), ("render_ui", rendered("deepagents")), *waits]
+
+    def own() -> dict[str, Any]:  # a checkpointer of its own, each server's
+        return {"checkpointer": InMemorySaver()}
+
+    target, tools = await BUILDERS["deepagents"](harness, [*TOOLS, save_choice], tmp_path, plan,
+                                                 **own())  # fmt: skip
+    agent = arm(harness.wrap(target, id="calls-deep-own"), tools)
+    first = await Front(served(agent)).run("Pick a store")
+    assert first[-1]["outcome"]["type"] == ("interrupt" if asks else "success"), first[-1]
+    (bound,) = [e["value"] for e in first if e.get("name") == BOUND_ROWS]
+    (reference,) = bound["bind"].values()
+    assert reference["ref"] == "call_1_0"
+    rows = {ROWS_KEY: {**reference, "where": [["region", "eq", "R07"]]}}
+    files = (tmp_path / "files").as_uri()
+    async with Harness(config=Settings(files_url=files), runs=harness.runs) as other:
+        if elsewhere:
+            again, more = await BUILDERS["deepagents"](
+                other,
+                [*TOOLS, save_choice],
+                tmp_path / "replica",
+                plan,
+                **own(),
+            )
+            picker = arm(other.wrap(again, id="calls-deep-own"), more)
+        else:
+            picker = agent
+        front = Front(served(picker))
+        page = await front.http.get(
+            f"{PATH}/runs/{first[-1]['runId']}/results/call_1_0/tables/regions",
+            params={"rows": "objects", "columns": "region", "limit": 200},
+        )
+        response = await front.pick(
+            first[-1]["runId"], ui_call(first), "review_regions", {"regions": rows}
+        )
+    assert page.status_code == 200 and len(page.json()["rows"]) == len(REGIONS), page.text
     events = ok(response)
     assert events[-1]["outcome"]["type"] == "success", events[-1]
     assert RAN[-1] == ("review_regions", [{"region": "R07"}])

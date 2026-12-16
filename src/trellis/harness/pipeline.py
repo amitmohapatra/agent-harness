@@ -131,7 +131,7 @@ from trellis.harness.runs import ERROR_SAID
 from trellis.harness.runtime import STALLED, Runtime, _call, _current, interrupt_id
 from trellis.harness.schedules import Fired
 from trellis.harness.telemetry import RunTrace, agent_span, concluded, decided, metrics, output
-from trellis.harness.tools import actions, bridge, past_runs, query, results, stored
+from trellis.harness.tools import actions, bridge, past_runs, query, results, shown, stored
 from trellis.harness.tools.base import SOURCES
 from trellis.harness.tools.convert import text_of
 from trellis.harness.tools.results import merged as merged_state
@@ -901,7 +901,7 @@ async def _waited_on(agent: Agent, runtime: Runtime) -> None:
         )
         return
     journal = runtime.replay.journal
-    refs = {**held.result_refs, **held.stored}
+    refs = {**shown.named_wholes(held), **held.result_refs, **held.stored}
     journal.result_refs = {**refs, **journal.result_refs}
     whole = {p: t for p, t in held.results.items() if p not in held.stored}
     runtime.earlier_results = {**whole, **runtime.earlier_results}
@@ -941,7 +941,8 @@ async def _handed(
     stored = await asyncio.gather(
         *(_stored(agent, identity, worker_id, path, text) for path, text in own)
     )
-    refs = dict(journal.result_refs)
+    # those its framework kept itself under names of its own, by those names (Deep Agents')
+    refs = {**shown.named_wholes(journal), **journal.result_refs}
     for path, ref in journal.stored.items():  # stored as the run saved: by reference already
         refs.pop(path, None)
         refs[path] = ref.model_copy(

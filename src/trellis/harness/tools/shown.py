@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from trellis.harness import trail
-from trellis.harness.journal import Journal, content_key, stored_text
+from trellis.harness.journal import Journal, ResultRef, content_key, stored_text
 from trellis.harness.tools import query, results
 from trellis.harness.tools.convert import text_of
 from trellis.harness.views import BadPage
@@ -229,10 +229,9 @@ async def _unstored(
 ) -> str | None:
     """Call ``ident``'s whole result where it is not stored by reference: as the run holds it
     while it works here, else as its record kept it."""
-    if journal is not None and (cut := journal.cut_refs.get(ident)) is not None:
-        found = journal.cut_stored.get(f"{results.PREFIX}/{cut}")
-        if found is not None:  # stored for this route alone (``Journal.keep_cut``)
-            return await stored_text(harness.runs.artifacts, found, tenant=record.tenant_id)
+    found = None if journal is None else cut_whole(journal, ident)
+    if found is not None:  # stored for the routes (``Journal.keep_cut``)
+        return await stored_text(harness.runs.artifacts, found, tenant=record.tenant_id)
     held = journal.seen_so_far.shown if journal is not None else {}
     calls = _calls(journal, ident)
     found = next((c for c in calls if c in held), None)
@@ -241,6 +240,29 @@ async def _unstored(
     kept = await trail.read(harness.runs.artifacts, record)
     steps = (kept or {}).get("steps", [])
     return next((s.get("output") for s in steps if s.get("call_id") in calls), None)
+
+
+def cut_whole(journal: Journal, ident: str) -> ResultRef | None:
+    """The whole result a cut result named ``ident`` (its call, or a name a data reference read
+    it by: ``Journal.cut_refs``) stands for, where it is stored for the routes alone
+    (``Journal.cut_stored``: a framework kept it itself, as Deep Agents' files); ``None``."""
+    cut = journal.cut_refs.get(ident)
+    return None if cut is None else journal.cut_stored.get(f"{results.PREFIX}/{cut}")
+
+
+def named_wholes(journal: Journal) -> dict[str, ResultRef]:
+    """The large results ``journal``'s run read by names of its framework's own (Deep Agents'
+    ``call_…``) and kept for the routes alone (:func:`cut_whole`), by those names' paths: what
+    a data reference names them by on any server — as :func:`kept` pages them, past the keep
+    limit only (a result the model read whole is no table) — none the run keeps itself (its
+    own name for it is the one handed on)."""
+    own = {*journal.results, *journal.stored, *journal.result_refs}
+    found = {
+        f"{results.PREFIX}/{name}": cut_whole(journal, name)
+        for name, cut in journal.cut_refs.items()
+        if f"{results.PREFIX}/{cut}" not in own
+    }
+    return {p: r for p, r in found.items() if r is not None and (r.size or 0) > results.MAX_CHARS}
 
 
 def _calls(journal: Journal | None, ident: str) -> list[str]:

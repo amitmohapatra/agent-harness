@@ -194,12 +194,18 @@ async def _deepagents(
     seen: list[Any] | None = None,
     stall: float = 0.0,
     skills: Any = None,
+    checkpointer: Any = None,
 ) -> Built:
+    """``create_deep_agent``; with ``checkpointer``, one of its own, which keeps its state (its
+    files) where the harness does not carry it."""
     model = PlannedChatModel(plan=plan, stall=stall)
     _saw(seen, model)
     built = await native_tools(h, *tools, framework="deepagents")
     given = [*built, *bound_skills(skills)]
-    return create_deep_agent(model=model, tools=given, system_prompt=system), tools
+    agent = create_deep_agent(
+        model=model, tools=given, system_prompt=system, checkpointer=checkpointer
+    )
+    return agent, tools
 
 
 async def _openai_agents(
