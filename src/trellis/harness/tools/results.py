@@ -308,7 +308,7 @@ def keep(text: str, *, tool: str | None = None) -> str | None:
         return None
     journal = runtime.replay.journal
     path = f"{PREFIX}/{content_key('result', text)}"
-    if path not in journal.results and path not in journal.stored:
+    if path not in journal.results:
         path = _alike(journal, text, path)
     journal.results.setdefault(path, text)
     query.on_disk(

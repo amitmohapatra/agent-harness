@@ -17,6 +17,7 @@ from tests.support.chat_model import ScriptedChatModel
 from trellis.harness import middleware as ours
 from trellis.harness import runtime as runtime_module
 from trellis.harness.clients.memory import TOOL_SEARCH
+from trellis.harness.journal import Journal
 from trellis.harness.middleware import FitWindow
 
 COUNTS = (3, 9, 18, 40, 120)
@@ -31,7 +32,7 @@ class Run:
     def __init__(self, used: set[str], fitting: set[str] | None) -> None:
         self.used, self.fitting = used, tuple(sorted(fitting or ()))
         self.events = SimpleNamespace(warning=lambda *said: None)
-        self.replay = SimpleNamespace(journal=SimpleNamespace(results={}, result_refs={}))
+        self.replay = SimpleNamespace(journal=Journal())  # what a run keeps, as every run
         self.earlier_results: dict[str, str] = {}
         self.toolbox: dict[str, object] = {}  # the run's own tools: none runs code
         self.native: dict[str, object] = {}
