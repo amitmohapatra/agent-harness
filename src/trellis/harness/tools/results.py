@@ -24,6 +24,7 @@ table's columns; a run with a sandbox is also told the result is a file there to
 
 from __future__ import annotations
 
+import json
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -305,14 +306,36 @@ def keep(text: str, *, tool: str | None = None) -> str | None:
     runtime = current()
     if runtime is None:
         return None
+    journal = runtime.replay.journal
     path = f"{PREFIX}/{content_key('result', text)}"
-    runtime.replay.journal.results[path] = text
-    query.on_disk(path, text, runtime)  # a file where a CLI's own tools open it, if one has
+    if path not in journal.results and path not in journal.stored:
+        path = _alike(journal, text, path)
+    journal.results.setdefault(path, text)
+    query.on_disk(
+        path, journal.results[path], runtime
+    )  # a file where a CLI's own tools open it, if one has
     if tool is not None and getattr(runtime, "kept_from", None) is not None:
         runtime.kept_from.setdefault(path, tool)
+    # the name its table is told by, kept with it in the journal (``shown.base_of`` reads it):
+    # an attempt's tool names are its own, and a resumed one, or a click's turn, had none
+    if path not in journal.named:
+        journal.named[path] = query.tables(runtime)[path]
     if getattr(runtime, "kept_at", None) is not None:
         runtime.kept_at.setdefault(path, snapshots.now())  # when it was fetched
     return path
+
+
+def _alike(journal: Any, text: str, path: str) -> str:
+    """The path ``text`` is kept at: that of a result the run kept already which is the same
+    JSON in another key order (``Journal.alike``: a call replayed from the journal on a
+    resume), else ``path`` — noted as its JSON's, for a replay of it later."""
+    if text[:1] not in "[{":
+        return path
+    try:
+        same = json.dumps(json.loads(text), sort_keys=True, separators=(",", ":"))
+    except ValueError:
+        return path
+    return journal.alike.setdefault(content_key("result", same), path)
 
 
 def ref_of(path: str) -> str:

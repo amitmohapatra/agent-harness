@@ -651,6 +651,37 @@ async def test_the_name_a_binding_takes_is_the_one_the_tables_route_pages(
     assert [r["region"] for r in page.json()["rows"]] == REGIONS
 
 
+@pytest.mark.parametrize("elsewhere", [False, True])
+@pytest.mark.parametrize("framework", [f for f in FRAMEWORKS if f != "function"] + ["react-deep"])
+async def test_a_run_resumed_after_an_approval_binds_a_table_by_the_name_it_was_told(
+    harness: Harness, tmp_path: Path, framework: Any, elsewhere: bool
+) -> None:
+    """H40: a run keeps a result (its table told by its tool's name, ``list_regions``), then
+    waits on an approval before any data reference reads it; resumed — here, or on another
+    Harness sharing the stores — its ``render_ui`` binds the table by that name, as it does
+    with no wait. The name the run told is kept with the result as it is kept, not only once a
+    reference read it (an attempt's tool names are its own: the resumed one had none)."""
+    plan = [
+        ("list_regions", {}),
+        ("save_choice", {"region": "R07"}),
+        ("render_ui", by_sql_name(framework)),
+    ]
+    agent = await built(harness, framework, tmp_path, plan)
+    first = await Front(served(agent)).run("Pick a store")
+    assert first[-1]["outcome"]["type"] == "interrupt", first[-1]
+    (asked,) = first[-1]["outcome"]["interrupts"]
+    files = (tmp_path / "files").as_uri()
+    (tmp_path / "replica").mkdir()  # where another server's CLI keeps its session
+    async with Harness(config=Settings(files_url=files), runs=harness.runs) as other:
+        resumer = await built(other, framework, tmp_path / "replica", plan) if elsewhere else agent
+        done = await Front(served(resumer)).resume(asked["id"], True)
+    told = [e.get("content") for e in done if e["type"] == "TOOL_CALL_RESULT"]
+    assert done[-1]["outcome"]["type"] == "success", done[-1]
+    assert ("save_choice", "R07") in RAN, RAN
+    assert any(name == "render_ui" for name, _ in RAN), told
+    assert shown_regions() == REGIONS, told
+
+
 # --------------------------------------------------------------------------- a hand-built graph
 async def graph_of(h: Harness, tmp: Path, plan: list[Any], hooks: list[Any]) -> Any:
     """The benchmark's hand-built graph (``benchmark/cost/complex.py``, kind ``graph``): the

@@ -662,6 +662,11 @@ class Journal(BaseModel):
     named: dict[str, str] = Field(default_factory=dict)
     #: the table prefix of each sub-agent run this run started, by its run id (stable on resume)
     prefixes: dict[str, str] = Field(default_factory=dict)
+    #: each kept JSON result's path, by the content name of its JSON in a canonical key order
+    #: (``tools.results.keep``): a call replayed from the journal on a resume returns its
+    #: stored output, whose keys the run store's encoding put in its own order — the same
+    #: result, kept once under the path (and table name) the run told it by
+    alike: dict[str, str] = Field(default_factory=dict)
     #: the files its framework's own file tools wrote directly in the folder it works in (a
     #: bare name there: what a user names without a place) and that are not kept for its user
     #: yet: each by its whole path, with the SHA-256 of what the call left there (empty: in

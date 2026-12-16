@@ -5,6 +5,16 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a run resumed after an approval binds a table by the name it was told
+
+A run that kept a result (its table told by its tool's name) and then waited on an approval
+was refused that name after its resume ("no table big_candidates …: its tables are
+result_10"): the tool a result came from was known to the attempt that kept it alone. The name
+a kept result's table is told by is now kept with it in the journal (`Journal.named`), which a
+binding, a click and the tables route all read. A call replayed from the journal on a resume,
+whose stored output comes back with its keys in the run store's order, is the same kept result,
+not a second one under another name (`Journal.alike`).
+
 ### Fixed: a kept result with a field past 131,072 characters no longer ends the run
 
 With a sandbox, `query_result` counted the rows of the CSV it keeps for code by parsing it back
