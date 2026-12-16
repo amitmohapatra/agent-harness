@@ -469,6 +469,34 @@ async def test_the_note_says_a_kept_earlier_result_is_shown_again_with_no_new_ca
     assert "stock_rows" in _noted(last), last
 
 
+def _offered(kind: str, model: Any) -> list[list[str]]:
+    """The tools each request offered the model, by name."""
+    if kind == "openai_agents":
+        return list(model.tools)
+    if kind in GRAPHS:
+        return [list(d) for d in model.described]
+    return [[t["function"]["name"] for t in r.get("tools", [])] for r in model.requests]
+
+
+@pytest.mark.parametrize("kind", [*KINDS, "kept"])
+async def test_a_later_turn_whose_conversation_keeps_a_result_is_offered_its_readers_at_once(
+    harness: Harness, kind: str
+) -> None:
+    """Readers rule (b): a turn whose conversation keeps an earlier turn's result it can query
+    at once is offered ``query_result`` and ``read_file`` from its first request — the tools
+    stay the same from its first request to its last (a prefix the provider caches); a turn
+    that holds none is offered none (``test_large_data``)."""
+    again = [("stock_rows", {"region": "US"})]
+    model = _model(kind, turns=[[("stock_rows", {"region": "EU"})], "Kept.", again, "Drawn."])
+    agent = await _agent(harness, kind, model, [stock_rows])
+    await _ran(agent, "Stock for EU?")
+    first = len(_offered(kind, model))
+    await _ran(agent, "Draw only the SKUs under 5 units.")
+    later = _offered(kind, model)[first:]
+    assert len(later) == 2 and {"query_result", "read_file"} <= set(later[0]), later
+    assert all(r == later[0] for r in later), later
+
+
 def _noted(text: str) -> str:
     """The tools the freshness note in ``text`` names."""
     return text.split(NOTE_START, 1)[1].split(" returned in earlier turns", 1)[0]
