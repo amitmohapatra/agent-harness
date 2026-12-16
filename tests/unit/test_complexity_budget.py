@@ -38,8 +38,9 @@ MAX_OVER_15 = 62
 #: case, an empty question, a last run's own error — each a bug a user would meet, 2026-11-20)
 #: must not drift upwards (4.1104 once show, view templates and tool views were removed,
 #: 2026-12-15; 4.1097 with the calls route's double-click check, the waiting turn's results
-#: and the earlier turns' results note, once the checks no reference can fail were removed)
-MAX_MEAN_COMPLEXITY = 4.110
+#: and the earlier turns' results note, once the checks no reference can fail were removed;
+#: 4.1102 with the waiting turn's whose-turn check back, a check of who may read whose results)
+MAX_MEAN_COMPLEXITY = 4.111
 
 _BRANCHING = (
     ast.If,

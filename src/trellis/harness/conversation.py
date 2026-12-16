@@ -712,10 +712,12 @@ async def waiting(runtime: Runtime) -> dict[str, Any] | None:
             if summary.status.final:
                 return None  # a turn ended after any that waits: it handed their results on
             continue
-        # listed as a turn of this user's (``top_level``, ``user``): its checkpoint, unless the
-        # run store let go of it since
+        # the run store lists the runs acting for the user (``run_user``): only their own turn
+        # is read — not a run another started on their behalf, which is no turn of theirs
         record = await agent.harness.runs.get(summary.run_id, tenant=tenant)
-        return None if record is None else record.checkpoint or None
+        if record is None or not a_turn(record) or turn_user(record) != runtime.user:
+            return None
+        return record.checkpoint or None
     return None
 
 

@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, cast
 
 import httpx
 import pytest
@@ -437,3 +437,38 @@ async def test_a_pick_while_the_waiting_turn_cannot_be_read_is_refused_and_said(
     told = [e["content"] for e in events if e["type"] == "TOOL_CALL_RESULT"]
     assert f"no stored result {reference['ref']} in this run" in told[-1]
     assert "the results of the turn that waits were not read: OSError" in caplog.text
+
+
+class _Asking:
+    """What ``conversation.waiting`` reads of a turn: the user it is, its conversation."""
+
+    def __init__(self, runs: LocalRuns) -> None:
+        self.agent = type("A", (), {"harness": type("H", (), {"runs": runs})()})()
+        self.agent_id, self.thread, self.user = "planner", "t1", "u1"
+        self.tenant, self.run_id = "acme", "run_click"
+
+
+@pytest.mark.parametrize(
+    ("user_id", "metadata", "read"),
+    [
+        ("u1", {}, True),  # the user's own turn waits: its results are the click's to read
+        (None, {"schedule_id": "s1"}, True),  # the user's schedule's fire: their turn too
+        # no user's turn: started by another on the user's behalf, though the run store lists
+        # it among the runs acting for them (``run_user``): never read by the user's click
+        (None, {}, False),
+    ],
+)
+async def test_only_the_users_own_turn_that_waits_is_read_by_their_click(
+    user_id: str | None, metadata: dict[str, Any], read: bool
+) -> None:
+    from trellis.contracts import Interrupt, RunStart
+    from trellis.harness import conversation
+
+    runs = LocalRuns()
+    start = RunStart(run_id="run_waits", tenant_id="acme", agent_id="planner", thread_id="t1",
+                     user_id=user_id, on_behalf_of="u1", input="x", metadata=metadata)  # fmt: skip
+    await runs.start(start)
+    asked = Interrupt(tenant_id="acme", run_id="run_waits", question="Which one?")
+    await runs.pause(asked, checkpoint={"journal": "theirs"})
+    found = await conversation.waiting(cast(Any, _Asking(runs)))
+    assert found == ({"journal": "theirs"} if read else None)
