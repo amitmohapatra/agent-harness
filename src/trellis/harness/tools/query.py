@@ -115,7 +115,8 @@ QUERY_RESULT_SCHEMA: Final[dict[str, Any]] = {
         },
         "keep": {
             "type": "boolean",
-            "description": "Also keep every row as a stored result, by a ref to show or query.",
+            "description": "Also keep every row as a stored result, by a ref a data reference "
+            "or a query names.",
         },
     },
     "required": ["sql"],
@@ -948,8 +949,8 @@ async def _in_sandbox(runtime: Any, file_path: Any, path: str | None) -> str | N
 
 #: What a query that keeps its rows (``keep``) adds to its answer: where they are kept.
 KEPT_ROWS: Final = (
-    "Every row is kept as {path} (ref {ref}): show it by that ref, or query it as the table "
-    "{table}."
+    "Every row is kept as {path} (ref {ref}): name it by that ref in a data reference, or query "
+    "it as the table {table}."
 )
 
 
