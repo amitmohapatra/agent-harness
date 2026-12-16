@@ -422,7 +422,10 @@ tools, for its best answer, and the run ends `PARTIAL`, its result's error `BUDG
 What is counted: the model replies of a `ReAct` (and any graph with `ModelHooks`) and of an
 OpenAI Agents run (tokens; its dollars are not reported), a Claude Agent SDK run (each query's
 tokens and `total_cost_usd`, from its `ResultMessage`, subagents included), and every harness
-tool call of any framework. A tenant's or a team's budget is
+tool call of any framework. Not counted as tool calls: the readers of a kept result
+(`read_file`, `query_result`), a framework's own state tools (Deep Agents' `write_todos`, `ls`,
+`read_file`, `write_file`, `edit_file`, `delete`, `glob`, `grep`), and a call refused or denied
+before it ran. A tenant's or a team's budget is
 the gateway's (Bifrost's virtual-key budgets).
 
 ## Tools

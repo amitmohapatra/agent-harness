@@ -383,3 +383,51 @@ async def test_a_framework_run_call_past_the_budget_is_refused_at_the_decision_p
         assert isinstance(outcome, ToolOutcome) and outcome.status is ToolStatus.ERROR, outcome
         assert outcome.error_class == budget.BUDGET_EXCEEDED, outcome
         assert outcome.output.startswith(f"{outcome.tool} was not run: {budget.SPENT}"), outcome
+
+
+LEDGER: str = "\n".join(["sku,units", *(f"S{n},{n}" for n in range(30_000))])
+
+
+@pytest.mark.parametrize("framework", ["react", "deepagents"])
+async def test_readers_and_a_frameworks_state_tools_do_not_count_toward_max_tool_calls(
+    harness: Harness, framework: str, tmp_path: Any
+) -> None:
+    """``Budget(max_tool_calls=)`` counts the calls the harness runs (``bridge.call``): one
+    each. Not counted: the readers of a kept result (``read_file``, ``query_result``, answered
+    by ``results.decided`` on every adapter), a framework's own state tools (Deep Agents'
+    ``write_todos``, ``ls``, …: ``middleware.STATE_TOOLS``), and a call denied before it ran."""
+    from tests.support.adapters import BUILDERS
+    from trellis import Deny, Hooks
+    from trellis.harness.journal import content_key
+
+    @tool(side_effects="read")
+    def ledger() -> str:
+        """The ledger: every line."""
+        return LEDGER
+
+    @tool(side_effects="read")
+    def closed() -> str:
+        """A tool nobody may call."""
+        return "never"
+
+    class DenyClosed(Hooks):
+        async def before_tool(self, call: Any) -> Any:
+            return Deny("closed") if call.tool == "closed" else None
+
+    ref = "call_1_0" if framework == "deepagents" else content_key("result", LEDGER)
+    kept = f"/large_tool_results/{ref}"
+    state = [("write_todos", {"todos": []}), ("ls", {"path": "/"})]
+    plan = [
+        ("ledger", {}),
+        ("query_result", {"file_path": kept, "sql": "SELECT count(*) AS n FROM result"}),
+        ("query_result", {"file_path": kept, "sql": "SELECT sum(units) AS s FROM result"}),
+        ("read_file", {"file_path": kept, "offset": 0, "limit": 3}),
+        ("closed", {}),
+        *(state if framework == "deepagents" else []),
+    ]
+    target, tools = await BUILDERS[framework](harness, [ledger, closed], tmp_path, plan)
+    agent = arm(harness.wrap(target, id=f"free-{framework}", hooks=[DenyClosed()]), tools)
+    events = [e async for e in agent.stream("count the ledger", user="u")]
+    called = [e.data.get("tool") for e in events if e.type is RunEventType.TOOL_CALL_START]
+    assert called.count("query_result") == 2 and "read_file" in called, called
+    assert events[-1].data["spent"]["tool_calls"] == 1, (called, events[-1].data)

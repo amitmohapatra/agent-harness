@@ -72,7 +72,14 @@ NO_ANSWER: Final = "NO_ANSWER"
 class Budget:
     """The most one run may spend: ``max_tokens`` (input and output, every model call),
     ``max_cost`` in US dollars as the gateway reports them, and ``max_tool_calls`` harness tool
-    calls (each ``None``: no limit). A sub-agent's run counts toward its parent's."""
+    calls (each ``None``: no limit). A sub-agent's run counts toward its parent's.
+
+    ``max_tool_calls`` counts each call the harness runs (``bridge.call``: the run's tools,
+    governed), once as it starts. It does not count the readers of a kept result
+    (``read_file``, ``query_result``: answered by ``results.decided``), a framework's own state
+    tools (Deep Agents' ``write_todos``, ``ls``, ``read_file``, ``write_file``, ``edit_file``,
+    ``delete``, ``glob``, ``grep``: ``middleware.STATE_TOOLS``), nor a call refused or denied
+    before it ran."""
 
     max_tokens: int | None = None
     max_cost: float | None = None
