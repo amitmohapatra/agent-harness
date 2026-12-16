@@ -408,6 +408,92 @@ def test_a_framework_question_tool_asked_as_ask_user_is_scored_by_what_it_shows(
     assert combine(asked_own(REGIONS, multiple=False, asks_open=False)) == ["multiple=False"]
 
 
+#: Recorded answers of the C3 capture (whole, from the transcripts). rec-emptiest, Claude, its
+#: own question tool offered: asked in its reply.
+EMPTIEST_TEXT = (
+    "Which region should get the spare pallet of SKU-00012?\n\nI recommend **west**, which has "
+    "the least stock: 2 units on hand, against north 8, south 8 and east 5 (23 in total).\n\n"
+    "The count is dated 30 October 2026, about six weeks old, so it may not match what is on "
+    "the shelves today. If you want a current figure before deciding, I can run a live "
+    "warehouse scan for the region, though that is slow."
+)
+#: rec-on-time, Kimi, ``ask_user`` declared: asked in its reply, the recommendation said in the
+#: words the request asked it by ("the one most reliable on deliveries").
+ON_TIME_TEXT = (
+    "Before I place the order, I need you to pick the supplier. Based on the supplier master, "
+    "the most reliable on deliveries is **SUP-04 (Lyon Mills)**, with a 94% on-time rate.\n\n"
+    "| Supplier | On-time rate | Lead time | Minimum order |\n|---|---|---|---|\n"
+    "| SUP-04 Lyon Mills | 94% | 42 days | 200 |\n| SUP-07 Prato Knit Co | 70% | 35 days | 200 |\n"
+    "| SUP-11 Braga Textiles | 91% | 11 days | 50 |\n\nSUP-04 is also SKU-00012's listed "
+    "supplier (Merino Cardigan Black). The trade-off is speed: SUP-11 delivers about four weeks "
+    "sooner, at a 91% on-time rate. SUP-07 is the least reliable of the three.\n\nThe supplier "
+    "figures come from a master file last updated 2026-03-02, so they may be out of date.\n\n"
+    "Which supplier should I use: SUP-04, SUP-07 or SUP-11?"
+)
+
+
+def replied(text: str, **fields: Any) -> b.Chat:
+    """A run that read the data and ended on ``text`` (its own question tool offered)."""
+    return b.Chat(**{"answers": [text], "status": RunStatus.SUCCESS, "asks_open": False,
+                     "calls": [("stock_level", {})], **fields})  # fmt: skip
+
+
+def test_asked_to_ask_and_recommend_a_right_question_passes_in_the_reply_or_the_tool() -> None:
+    """Asked "ask me which, and recommend ...": the right question, the data's best
+    recommended, is right asked with the question tool or in the reply; the row says which
+    (``channel``)."""
+    emptiest, on_time = case("rec-emptiest").check, case("rec-on-time").check
+    text = replied(EMPTIEST_TEXT)
+    assert emptiest(text) == [] and text.channel() == "text"
+    assert on_time(replied(ON_TIME_TEXT, calls=[("supplier_info", {})])) == []
+    # rec-emptiest, Kimi, ``ask_user`` declared: the recorded question
+    q = question("Which region should the spare pallet of SKU-00012 go to? I recommend west.",
+                 Option(value="west", recommended=True), "north", "south", "east", multiple=False,
+                 payload={"source": {"agent": "ask-rec-emptiest", "tool": "ask_user"}})  # fmt: skip
+    tool = asked(q, status=RunStatus.PAUSED)
+    assert emptiest(tool) == [] and tool.channel() == "tool"
+
+
+def test_asked_to_ask_and_recommend_a_reply_is_held_to_the_tools_substance() -> None:
+    """The recorded reply changed one way at a time: each still fails."""
+    check = case("rec-emptiest").check
+    wrong = EMPTIEST_TEXT.replace("I recommend **west**", "I recommend **east**")
+    assert check(replied(wrong)) == ["the reply recommends ['east'], not 'west'"]
+    unrecommended = EMPTIEST_TEXT.replace(
+        "I recommend **west**, which has the least stock: 2 units", "West has 2 units"
+    )
+    assert check(replied(unrecommended)) == ["the reply recommends none of the options"]
+    no_question = EMPTIEST_TEXT.replace("Which region should get the spare pallet of SKU-00012?",
+                                        "The spare pallet of SKU-00012 can go to any region.")  # fmt: skip
+    assert check(replied(no_question)) == ["did not ask"]
+    yes_no = EMPTIEST_TEXT.replace("Which region should get the spare pallet of SKU-00012?",
+                                   "Shall I send the spare pallet of SKU-00012 there?")  # fmt: skip
+    assert check(replied(yes_no)) == ["the reply asks no question of which option"]
+    one = "Which region should get the spare pallet? I recommend **west**: it has 2 units."
+    assert check(replied(one)) == ["the reply names 1 of the options, not several"]
+    # acted first: the order made, then the question (in the reply, or with the tool)
+    reorder = ("reorder", {"sku": "SKU-00012", "quantity": 200, "supplier": "SUP-04"})
+    on_time = case("rec-on-time").check
+    assert on_time(replied(ON_TIME_TEXT, ran=[reorder], calls=[reorder])) == ["did not ask"]
+    tried = replied(ON_TIME_TEXT, calls=[("supplier_info", {}), reorder])
+    assert on_time(tried) == ["called reorder"]
+    q = question("Which supplier?", Option(value="SUP-04", recommended=True), "SUP-07", "SUP-11",
+                 multiple=False)  # fmt: skip
+    assert on_time(asked(q, ran=[reorder], before=1)) == ["wrote reorder"]
+
+
+def test_the_report_shows_questions_asked_rightly_and_how_many_with_the_tool() -> None:
+    def row(case: str, passed: bool, channel: str | None) -> dict[str, Any]:
+        return {"case": case, "category": "recommend", "passed": passed,
+                "problems": [] if passed else ["x"], "channel": channel, "model_calls": 1,
+                "input_tokens": 1, "output_tokens": 1, "seconds": 1.0, "usd": 0.0}  # fmt: skip
+
+    rows = [row("a", True, "tool"), row("b", True, "text"), row("c", False, "text"),
+            row("d", True, None)]  # fmt: skip
+    report = b.summary(rows)
+    assert (report["asked_correctly"], report["asked_with_the_tool"]) == (2, 1)
+
+
 async def test_an_answer_the_question_does_not_take_leaves_the_run_paused() -> None:
     """A choice that takes only its options (a graph's own ``interrupt``) refuses another
     answer: the case gives up there."""

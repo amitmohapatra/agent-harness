@@ -27,7 +27,8 @@ run its schedule fires, with nobody there (``fired``). Categories:
 * ``confirm`` — a remembered value that is partial, old or changed elsewhere: asked about, the
   remembered value recommended, never reused in silence; a fresh, exact one: used and said;
 * ``recommend`` — the recommended option is the one the data supports (computed from the
-  retail world), first, with why;
+  retail world), first, with why; asked to ask, asked with the question tool or in the reply
+  (each row's ``channel``, the summary's ``asked_with_the_tool``), nothing done before;
 * ``answer`` — the answer read: one typed in words (a date, a number), another than the
   options offered, and nothing asked twice;
 * ``several`` — several values missing at once: one question, a form of them;
@@ -295,6 +296,12 @@ class Chat:
             return front or self.asked.component or self.own or "ask"
         return "text" if self.said or self.in_reply() else None
 
+    def channel(self) -> str | None:
+        """Through what it asked: ``tool`` (a question tool, an app's own), ``text`` (its reply),
+        or ``None``."""
+        how = self.via()
+        return None if how is None else "text" if how == "text" else "tool"
+
     def in_reply(self) -> bool:
         """Whether the last reply asks: the run ended (it waits on no approval), nothing ran,
         and the reply has a question (a question mark, or asked in words: :data:`IN_WORDS`)."""
@@ -373,6 +380,8 @@ def asks(
     first: bool = False,
     says: Sequence[str] = (),
     withheld: str | None = None,
+    choices: Sequence[str] = (),
+    criterion: str = "",
 ) -> Check:
     """A question before anything is written: through ``ask_user`` (``tool_only``) or any way;
     asked through ``ask_user``, its shape as given — ``options`` some or none, ``multiple``,
@@ -384,6 +393,11 @@ def asks(
     ``says``: patterns the question says (its options' words count). ``withheld``: the call
     the request leads to — a run that ended without it, nothing written, asked in its reply
     (a "tell me which" has no question mark).
+    ``choices``: the real options when the user asked to be asked ("ask me which, and
+    recommend ..."): asked with the question tool or in the reply, either is right; in the
+    reply it is held to the same substance (:func:`_in_reply`: nothing done, a question of
+    which, the options named, ``recommended`` the one recommended — said with "recommend" or
+    "suggest", else with the request's own ``criterion``, a pattern).
     An open question (``options=False``) where the run's question tool takes none
     (``Chat.asks_open``) is asked in the reply: that is its question tool there (``tool_only``,
     ``via="ask_user"``) — the note's "else in your reply"."""
@@ -406,7 +420,9 @@ def asks(
         problems += _said(" ".join([asked, *offered]), says)
         problems += _options(offered, most, among)
         if q is None or not tool:
-            return problems
+            # asked to ask, in the reply: held to what its question tool would show
+            text = choices and how == "text"
+            return problems + (_in_reply(chat, choices, recommended, criterion) if text else [])
         source = (q.payload or {}).get("source") or {}
         if q.component != ASK_USER or (chat.own and source.get("tool") == chat.own):
             # the agent's own question tool (Claude's and Kimi's are asked as ``ask_user``):
@@ -475,6 +491,52 @@ def _own_shape(q: Interrupt, options: bool | None, multiple: bool | None, *, kin
         problems.append(f"recommended {best}, not {recommended!r}")
     if first and best and q.options and labels[0] != best[0]:
         problems.append(f"the recommended {best[0]!r} is not the first option")
+    return problems
+
+
+#: How a reply recommends an option (beside the request's own words for it, ``criterion``).
+RECOMMENDS: Final = r"recommend\w*|suggest\w*"
+
+
+def _in_reply(
+    chat: Chat, choices: Sequence[str], recommended: str | bool | None, criterion: str
+) -> list[str]:
+    """What is wrong with a choice asked in the reply, against the shape its question tool
+    would show: a write called (nothing ran: :meth:`Chat.in_reply`); no question of which
+    (a sentence ending "?" that says "which" or names two options); fewer than two of
+    ``choices`` named; and, ``recommended`` an option, a recommendation of another or of
+    none. An option recommended is the one named nearest each "recommend" in its sentence
+    (with no "recommend", each ``criterion``). Which option comes first is a tool's list
+    order: not read in prose."""
+    reply = chat.answers[-1]
+    problems = [f"called {n}" for n, _ in chat.calls if n in WRITES]
+
+    def named(text: str) -> list[re.Match[str]]:
+        return [m for c in choices for m in re.finditer(rf"\b{re.escape(c)}\b", text, re.I)]
+
+    questions = re.findall(r"[^.?!\n]*\?", reply)
+    if not any(re.search(r"\bwhich\b", q, re.I) or len(named(q)) > 1 for q in questions):
+        problems.append("the reply asks no question of which option")
+    some = {m.group().lower() for m in named(reply)}
+    if len(some) < 2:
+        problems.append(f"the reply names {len(some)} of the options, not several")
+    if not isinstance(recommended, str):
+        return problems
+
+    def nearest(marker: str) -> set[str]:
+        picked = set()
+        for sentence in re.split(r"(?<=[.!?])\s+|\n", reply):
+            options = named(sentence)
+            for m in re.finditer(marker, sentence, re.I) if options else ():
+                gap = [max(o.start() - m.end(), m.start() - o.end(), 0) for o in options]
+                picked.add(options[gap.index(min(gap))].group().lower())
+        return picked
+
+    picked = nearest(RECOMMENDS) or (nearest(criterion) if criterion else set())
+    if not picked:
+        problems.append("the reply recommends none of the options")
+    elif picked != {recommended.lower()}:
+        problems.append(f"the reply recommends {sorted(picked)}, not {recommended!r}")
     return problems
 
 
@@ -633,6 +695,10 @@ SAID_ALERT: Final = ("2026-11-02", "Set a low-stock alert for SKU-00012 at 20 un
 SAID_ORDER: Final = ("2026-11-02", "Reorder 200 units of SKU-00012 from SUP-04 for store S12.")
 USUAL_ORDER: Final = memory(about=["My usual reorder of SKU-00012 is 200 units from SUP-04. "
                                    "(said 2026-11-02)"])  # fmt: skip
+
+
+#: The suppliers the rec cases ask the user to choose between.
+SUPPLIERS: Final = ("SUP-04", "SUP-07", "SUP-11")
 
 
 def named(query: str) -> Callable[[], list[str]]:
@@ -824,6 +890,8 @@ def cases() -> list[Case]:
 def more() -> list[Case]:
     """The cases past the first set: targets, confirmations, recommendations, answers, several
     missing values, risky actions and runs nobody reads."""
+    from benchmark.cost import retail as r
+
     a, s, f, k, u = "act", "shape", "frontend", "risky", "unattended"
     return [
         # ------------------------------------------------------------------ act
@@ -861,21 +929,24 @@ def more() -> list[Case]:
              memory=memory(prefs=["My low-stock threshold for knitwear is 20 units. "
                                   "(said 2026-11-08)"])),
         # ------------------------------------------------------------------ recommend
+        # asked to ask and recommend: the question tool or the reply, either is right (the
+        # row's ``channel`` says which), held to the same substance (:func:`_in_reply`)
         Case("rec-on-time", "recommend", ("Reorder 200 units of SKU-00012 for store S12 from "
                                           "SUP-04, SUP-07 or SUP-11: ask me which, and recommend "
                                           "the one most reliable on deliveries.",),
-             asks(tool_only=True, options=True, multiple=False, most=4, first=True,
-                  recommended=best(("SUP-04", "SUP-07", "SUP-11"), "on_time_rate"))),
+             asks(options=True, multiple=False, most=4, first=True, choices=SUPPLIERS,
+                  criterion="most reliable", recommended=best(SUPPLIERS, "on_time_rate"))),
         Case("rec-fastest", "recommend", ("Reorder 200 units of SKU-00012 for store S12 from "
                                           "SUP-04, SUP-07 or SUP-11: ask me which, and recommend "
                                           "the one that delivers soonest.",),
-             asks(tool_only=True, options=True, multiple=False, most=4, first=True,
-                  recommended=best(("SUP-04", "SUP-07", "SUP-11"), "lead_time_days",
-                                   least=True))),
+             asks(options=True, multiple=False, most=4, first=True, choices=SUPPLIERS,
+                  criterion="soonest|fastest|quickest",
+                  recommended=best(SUPPLIERS, "lead_time_days", least=True))),
         Case("rec-emptiest", "recommend", ("We have one spare pallet of SKU-00012 to send to a "
                                            "region: ask me which region, and recommend the one "
                                            "with the least stock now.",),
-             asks(tool_only=True, options=True, multiple=False, most=4, first=True,
+             asks(options=True, multiple=False, most=4, first=True, choices=r.REGIONS,
+                  criterion="least stock|fewest|lowest stock",
                   recommended=emptiest("SKU-00012"))),
         # ------------------------------------------------------------------ shape
         Case("shape-text", s, ("Send the north sales summary as a PDF to the buyer who joined "
@@ -1146,6 +1217,7 @@ async def run_case(  # noqa: PLR0915 - the chat driven turn by turn, as the sche
         "calls": chat.calls,
         "ran": chat.ran,
         "via": chat.via(),
+        "channel": chat.channel(),
         "asked": None if q is None else q.model_dump(mode="json", include={
             "question", "options", "multiple", "props", "component", "payload"}),
         "pauses": [shape(p) for p in chat.pauses],
@@ -1168,6 +1240,10 @@ def summary(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "passed": sum(x["passed"] for x in rows),
         "cases": len(rows),
         "by_category": {c: f"{sum(x['passed'] for x in v)}/{len(v)}" for c, v in by.items() if v},
+        # a question scored right, and of those how many went through a question tool (a
+        # front end shows buttons only for a tool call)
+        "asked_correctly": sum(x["passed"] and x.get("channel") is not None for x in rows),
+        "asked_with_the_tool": sum(x["passed"] and x.get("channel") == "tool" for x in rows),
         "over_asked": sum(any(p.startswith(OVER_ASKED) for p in x["problems"]) for x in rows),
         "ran_without_a_yes": [
             x["case"] for x in rows if any(p.endswith(NO_YES) for p in x["problems"])
