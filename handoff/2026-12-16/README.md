@@ -94,3 +94,19 @@ Owner's decisions (16 Dec, in his words summarised; confirm item 2 before buildi
 4. The skill-note wording that gained 6.7 points (E2: 164/180 -> 176/180, control held): take it, but
    test that it causes no regression before it goes to main (goldens will change: list them; rerun the
    skills suite and the pick-none control on the arms that use the harness note).
+
+## Update 17 Dec 00:25 UTC
+main = e202b35d: adds the skill-note wording (d713666c; E2: 164/180 -> 176/180, control held) and the
+asking scorer accepting a correct question in reply text (e202b35d; channel recorded per row).
+Not on main:
+- schedule-vague-ask.bundle (d4c966da): schedule_task says what a vague ask is (4 goldens). Local suites
+  pass (6389). HELD: the paid schedules suite on this commit (r11) shows 8 rows that passed in r10 and
+  fail now (react skill, why-quiet-reported; claude skill, extend-march; kimi zone-said,
+  cannot-competitor, why-quiet-reported, extend-march) against 10 that went fail -> pass. Suspect: the
+  earlier commit 1e74ee59 (assumed schedule details always confirmed) asking users to confirm what they
+  said. Under investigation: verdicts file r11-schedule-flips.md when written; repeats not yet run.
+- fix-claude-write-policy.bundle: an own-tool write outside the run's folder is refused by policy with a
+  typed message (Claude and Kimi), no question to the end user; about 90 existing tests still to be moved
+  to "approval comes from a catalog rule". Finding: with no sandbox in its options (the default) Claude
+  Code's own Bash can write anywhere the service's user can; only TRELLIS_HOST_EXECUTION=deny stops it.
+  Owner to decide: refuse the unconfined shell by default (policy allows it explicitly) or keep the default.
