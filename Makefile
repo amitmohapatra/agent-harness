@@ -129,7 +129,7 @@ lint:  ## Ruff
 
 .PHONY: typecheck
 typecheck: typings  ## Pyright
-	.venv/bin/pyright
+	NODE_OPTIONS=--max-old-space-size=4096 .venv/bin/pyright
 
 .PHONY: check
 check: lint typecheck test  ## Everything CI runs, except the benchmark
