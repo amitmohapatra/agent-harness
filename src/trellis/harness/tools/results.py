@@ -20,6 +20,10 @@ their parts 5.1, 5.2… in one page): a one-line JSON result pages too.
 a top-N or a group over every row, exact — and the stub says so before its preview, naming the
 table's columns; a run with a sandbox is also told the result is a file there to run code over
 (:data:`CODE`: the sandbox writes every kept result in, ``SandboxSource.with_results``).
+
+A run without ``results`` (``without={"results"}``: :func:`used`) has none of this: a result is
+the framework's whole, as the tool returned it, nothing is kept for the model, no reader is
+offered, and a call of one is refused as an unoffered tool's.
 """
 
 from __future__ import annotations
@@ -30,7 +34,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
-from trellis.contracts import ToolCall, ToolOutcome, ToolSpec, ToolStatus
+from trellis.contracts import ToolCall, ToolNotFoundError, ToolOutcome, ToolSpec, ToolStatus
 from trellis.harness import snapshots
 from trellis.harness.bounded import LRU
 from trellis.harness.history import Said
@@ -39,7 +43,7 @@ from trellis.harness.runtime import current
 from trellis.harness.task_tools import UNFINISHED, outdated
 from trellis.harness.tools import bridge, query
 from trellis.harness.tools.base import Tool, arguments_problem, execute, not_run
-from trellis.harness.tools.convert import text_of
+from trellis.harness.tools.convert import NO_TOOL, text_of
 
 if TYPE_CHECKING:
     from trellis.harness.chats import Steps
@@ -166,6 +170,13 @@ CLIPPED: Final = (
 )
 
 
+def used(runtime: Any = None) -> bool:
+    """Whether ``runtime``'s run (else the current one) keeps large results for its model
+    (``without={"results"}`` turns it off); outside a run, nothing is kept either way."""
+    uses = getattr(runtime or current(), "uses", None)  # a test's stand-in run says nothing
+    return uses is None or uses("results")
+
+
 def readable(
     output: Any,
     tool: str | None = None,
@@ -262,9 +273,12 @@ def tabled(
     more (``tools.query.rows_of``: CSV with a header, or JSON objects), kept as well, followed
     by where and how ``query_result`` computes over its rows, so a count, a sum or a ranking is
     exact rather than done by hand. Parsed only when long enough to hold that many rows; a text
-    over ``most`` is the cut's (:func:`readable`, or the framework's own), not this."""
+    over ``most`` is the cut's (:func:`readable`, or the framework's own), not this; a run
+    without ``results`` (:func:`used`) reads it as it is."""
     runtime = current()
     if runtime is None or len(text) < TABLE_ROWS * MIN_ROW_CHARS or not fits(text, most):
+        return text
+    if not used():  # a run without ``results`` keeps no table for a query
         return text
     columns, rows = query.rows_of(text)
     if len(rows) < TABLE_ROWS or columns == ["line"]:
@@ -302,9 +316,10 @@ def keep(text: str, *, tool: str | None = None) -> str | None:
     run's sandbox finds it: ``sandbox.SandboxSource``), and the path it is kept at — named by
     its content, so the same text is kept once; ``None`` outside a run. ``tool``: what its
     table is named in a query (``tools.query.tables``) — the tool that returned it, and, of a
-    reply's several calls of that tool, what this one asked (``middleware._table``)."""
+    reply's several calls of that tool, what this one asked (``middleware._table``). ``None``
+    in a run without ``results`` too (:func:`used`)."""
     runtime = current()
-    if runtime is None:
+    if runtime is None or not used():
         return None
     journal = runtime.replay.journal
     path = f"{PREFIX}/{content_key('result', text)}"
@@ -421,9 +436,9 @@ def kept() -> bool:
     held here, or by reference, ``Journal.result_refs``), was told of files
     kept for its user (``tools.stored``), or of past results an earlier conversation's steps
     name (``Runtime.past_results``), or given an earlier run's addresses (``Runtime.runs_told``):
-    ``read_file`` and ``query_result`` are offered then."""
+    ``read_file`` and ``query_result`` are offered then — never in a run without ``results``."""
     runtime = current()
-    if runtime is None:
+    if runtime is None or not used():
         return False
     return (
         bool(query.saved(runtime))
@@ -744,11 +759,20 @@ async def decided(
     reads why), governance's risk a read's —, answered (``answer``, with the arguments the
     hooks leave), and :func:`recorded` with what its ``after_tool`` hooks make of it: what the
     model reads — the one place every adapter's readers are decided. Outside a run: answered;
-    a run with no tool hooks has nothing to ask first."""
+    a run with no tool hooks has nothing to ask first. In a run without ``results``, refused
+    as an unoffered tool's call is (``ToolNotFoundError``): the reader is not the run's."""
     runtime = current()
     if runtime is None:
         return await answer(args)
     runtime.replay.began(ToolCall(tool=name, args=args))  # when its step began
+    if not used():
+        gone = ToolOutcome(
+            tool=name,
+            status=ToolStatus.ERROR,
+            output=NO_TOOL.format(name=name),
+            error_class=ToolNotFoundError.__name__,
+        )
+        return await recorded(name, args, gone, ref=ref)
     spec = ToolSpec(name=name, side_effects="read")
     if runtime.agent.hooks:
         allowed = await bridge.hooked_only(spec, args, call_id=ref)
@@ -854,11 +878,15 @@ def readers() -> tuple[Reader, ...]:
     that runs code (``query.saving``), :data:`CODING` in one with a sandbox
     (:func:`coding_tool`), else :data:`READERS` — ``read_file`` described as reading what the
     framework's own file tools cannot (:data:`READ_FILE_OWN_DESCRIPTION`) where they open the
-    rest (:func:`opens_own`)."""
+    rest (:func:`opens_own`); none in a run without ``results`` (:func:`used`)."""
+    if not used():
+        return NONE
     found = SAVING if query.saving(current()) else CODING if coding_tool() is not None else READERS
     return (OWN_READER, *found[1:]) if opens_own() else found
 
 
+#: The readers of a run without ``results``: none.
+NONE: Final[tuple[Reader, ...]] = ()
 #: ``read_file`` as a run whose framework opens its kept files itself is offered it.
 OWN_READER: Final[Reader] = (READ_FILE, READ_FILE_OWN_DESCRIPTION, *READERS[0][2:])
 

@@ -95,7 +95,11 @@ Columns: **Claude** (Agent SDK with Claude Code), **Kimi** (Kimi Code over ACP),
   and shortens older results only). Today the harness raises Claude's MCP limit to 60,000
   tokens and cuts its own tools' results at 80,000 characters, and at Kimi's 50,000 on Kimi
   (its `Profile.results`: Kimi's cut is not a setting), so on Claude and Kimi ours runs
-  before theirs: to change, after the file's place and lifetime are recorded.
+  before theirs: to change, after the file's place and lifetime are recorded. A run
+  `without={"results"}` has none of ours, on every framework: the result reaches the framework
+  whole, Claude's MCP limit is left at its default, and each framework's own handling above
+  applies — neither `read_file` nor `query_result` is offered
+  ([configuration.md](../configuration.md#what-is-on-and-how-to-turn-it-off)).
 * **Exact compute over rows.** A table of `results.TABLE_ROWS` rows or more is also kept, and
   the model is told to compute over it with `query_result`: a model counting or adding a few
   dozen rows by hand gets it wrong (the measured cases are in `results.TABLE_ROWS`). No

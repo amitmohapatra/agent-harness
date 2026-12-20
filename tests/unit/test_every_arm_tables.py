@@ -44,6 +44,8 @@ TABLES: Final[dict[str, dict[str, str]]] = {
     "tests.integration.test_run_history:SKILL_ARMS": {},
     "tests.integration.test_react_many_tools:FITTED": {},
     "tests.integration.test_harness_tools_up_front:UP_FRONT": {},
+    "tests.integration.test_without_results:NAMES": {},
+    "tests.integration.test_without_results:REFUSED": {},
 }
 _STALL = (
     "its loop is stopped first by StallGuard (src/trellis/harness/middleware.py:3134), which "

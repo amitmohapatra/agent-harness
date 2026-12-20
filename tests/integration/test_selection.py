@@ -63,7 +63,9 @@ def test_runs_names_the_agents_run_store_tools_and_schedules_is_no_name() -> Non
     tools, ``list_runs``); ``schedules``, its name before, is refused like any word that
     names no feature."""
     assert features(["runs"]) == {"runs"}
-    every = "memory, recall, tool_search, mcp, code_mode, grounding, judges, runs, ask, code"
+    every = (
+        "memory, recall, tool_search, mcp, code_mode, grounding, judges, runs, ask, code, results"
+    )
     with pytest.raises(
         ConfigurationError, match=f"names no feature 'schedules': the features are {every}$"
     ):

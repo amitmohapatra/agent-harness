@@ -5,6 +5,19 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Added: `without={"results"}`, the framework's own handling of a large result
+
+An eleventh `without=` name, per agent or per run, on every adapter: the harness keeps no tool
+result for the model. A result reaches the framework whole, as the tool returned it, and its own
+handling applies — Claude Code and Kimi Code save one past their own limit to a file their own
+tools read (Claude Code's MCP limit is left at its default, not raised), Deep Agents and
+`ReAct` save it to their files and read it with Deep Agents' `read_file`, and any other
+framework's model reads it whole. Neither `read_file` nor `query_result` is offered, nothing
+the model is told names them (the kept-result notes, the files and earlier runs' notes, a
+cleared result's placeholder), and a call of one is refused as a tool the run does not offer
+(`ToolNotFoundError`). The chat surface's results routes serve a cut result by its call as
+before. Without the name nothing changes.
+
 ### Changed: on Claude the team's tools are left to Claude Code's tool search
 
 Every tool the harness's server listed but the gateway's MCP tools was listed loaded

@@ -105,7 +105,7 @@ from trellis.harness.history import MEMORY_THREAD, Called, Said, Speaker, answer
 from trellis.harness.journal import Pending, governance_held
 from trellis.harness.runtime import Runtime, current, reason_of
 from trellis.harness.skills import apart, carried, carried_by_tool
-from trellis.harness.tools import bridge, query
+from trellis.harness.tools import bridge, query, results
 from trellis.harness.tools.base import arguments_of
 from trellis.harness.tools.convert.openai_local import through
 from trellis.harness.tools.mcp import data_of_listed, side_effects_of
@@ -830,9 +830,10 @@ def _governing(kind: type) -> type:
             )
             said = boxes.WORKS_IN if kept is not None else boxes.DELIVERED
             # where its code finds the results the run keeps, once it keeps one
-            # (:func:`_with_results`)
+            # (:func:`_with_results`) — a run without ``results`` reads none of them
             journal = runtime.replay.journal
-            files = KEPT_FILES if query.saved(runtime) or journal.result_refs else None
+            held = query.saved(runtime) or journal.result_refs
+            files = KEPT_FILES if held and results.used(runtime) else None
             return "\n".join(part for part in (own, said, files) if part)
 
     from agents.sandbox.capabilities.shell import Shell

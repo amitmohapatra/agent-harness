@@ -235,7 +235,10 @@ async def note(runtime: Runtime) -> str | None:
 def readers(runtime: Runtime) -> set[str]:
     """The readers of a kept file the run is offered: the harness's own, offered a run told of
     files (``results.kept``) — but a target whose tools are fixed when it is built (a graph
-    built by hand) has only those it binds (``Adapter.binds``: ``h.harness_tools()``)."""
+    built by hand) has only those it binds (``Adapter.binds``: ``h.harness_tools()``); a run
+    without ``results`` none (``results.used``)."""
+    if not results.used(runtime):
+        return set()
     names = {results.READ_FILE, query.QUERY_RESULT}
     agent = runtime.agent
     if not agent.adapter.fixed_tools:

@@ -1234,8 +1234,12 @@ async def _kept_read(runtime: Runtime, request: ToolCallRequest) -> ToolMessage 
     """A call reading a result the run keeps, answered: ``read_file`` with its page (the graph
     has no ``read_file`` of its own, or the path is one the run keeps: a result cut to fit the
     window, in a Deep Agents graph); ``query_result`` with what it computes (``tools.query``)
-    — over a result the run keeps, or one Deep Agents saved in the graph's state. Any other
-    call: ``None``."""
+    — over a result the run keeps, or one Deep Agents saved in the graph's state; in a run
+    without ``results`` (``results.used``), only a call of the harness's own reader the graph
+    binds, refused there (``results.decided``). Any other call: ``None`` — the graph's own
+    tool, or its refusal of one it does not have."""
+    if not results.used() and not own_reader(request.tool):
+        return None
     call = request.tool_call
     args = dict(call["args"])
     path = "/" + str(args.get("file_path", "")).lstrip("/")
@@ -1437,9 +1441,11 @@ def _for_commands(runtime: Runtime, request: ToolCallRequest) -> Iterator[None]:
 
 
 def _saved(state: Any) -> bool:
-    """Whether the run keeps a result, or the graph's state holds one Deep Agents saved."""
+    """Whether the run keeps a result, or the graph's state holds one Deep Agents saved, for
+    the harness's readers: never in a run without ``results`` (``results.used``)."""
     files = (state.get("files") if isinstance(state, Mapping) else None) or {}
-    return results.kept() or any(str(p).startswith(results.PREFIX) for p in files)
+    held = results.kept() or any(str(p).startswith(results.PREFIX) for p in files)
+    return held and results.used()
 
 
 def _kept_own(
@@ -1491,13 +1497,14 @@ def _reader(name: str, description: str, schema: dict[str, Any], answer: Any) ->
         return str(await answer(args))
 
     # a read, as a graph that binds it itself (``Harness.harness_tools``) is governed by it;
-    # of a kept result, which does not change: static (never a value to fetch again)
+    # of a kept result, which does not change: static (never a value to fetch again); a part
+    # of ``results``, not offered in a run without it (:func:`_offers`)
     return StructuredTool.from_function(
         coroutine=run,
         name=name,
         description=description,
         args_schema=schema,
-        metadata={"side_effects": "read", FRESHNESS: STATIC},
+        metadata={"side_effects": "read", FRESHNESS: STATIC, converted.FEATURE: "results"},
     )
 
 
@@ -1515,6 +1522,7 @@ _OFFERED: Final = {
     id(results.READERS): READERS,
     id(results.SAVING): SAVING,
     id(results.CODING): CODING,
+    id(results.NONE): {},
 }
 #: The runs a :class:`HarnessTools` offers the harness's tools to (:func:`_paged`).
 _PAGED: Final[weakref.WeakSet[Runtime]] = weakref.WeakSet()
@@ -1543,9 +1551,10 @@ def _kept_said(request: ModelRequest[Any]) -> ModelRequest[Any]:
     """The request with :data:`KEPT_SAID` after its instructions, said once, where it offers
     a tool — :data:`READ_SAID` where one of them is ``query_result``: the line follows the
     tools the request offers (``_readers``), so it changes at the request whose tools change
-    and is the same for every call in between (one cached prefix)."""
+    and is the same for every call in between (one cached prefix). Nothing in a run without
+    ``results`` (``results.used``): it keeps no result."""
     system = request.system_message
-    if not request.tools:
+    if not request.tools or not results.used():
         return request
     said = READ_SAID if query.QUERY_RESULT in {_named(t) for t in request.tools} else KEPT_SAID
     if system is not None and said in system.text:
@@ -2322,9 +2331,9 @@ def _read_now(tools: Sequence[BaseTool | dict[str, Any]]) -> dict[str, BaseTool]
     the run offers them now, by name, where they differ: the run's (``results.readers()``,
     as :func:`_readers` offers them), ``query_result`` saving its result as a file in a run
     with no tool that runs code."""
-    run = _OFFERED[id(results.readers())]
+    run = _OFFERED[id(results.readers())]  # none in a run without ``results`` (:func:`_offers`)
     bound = [r for r in _OWN_READERS if any(t is r for t in tools)]
-    return {r.name: run[r.name] for r in bound if run[r.name] is not r}
+    return {r.name: run[r.name] for r in bound if run.get(r.name, r) is not r}
 
 
 def _offers(runtime: Runtime, tool: BaseTool | dict[str, Any]) -> bool:
@@ -2374,7 +2383,10 @@ def _stubs_tabled(runtime: Runtime, request: ModelRequest[Any]) -> ModelRequest[
     (``results.readable``): ``query_result`` reads it as that table (:func:`_kept_read`), and a
     model not told its name took ``result`` for it in another file's query (the priced pilot's
     ``long-data-02`` on ``ReAct`` with a backend: a failed query, one step more over 80,000
-    tokens of results). The request's copy says it, once, never the graph's state."""
+    tokens of results). The request's copy says it, once, never the graph's state — and not
+    in a run without ``results`` (``results.used``): Deep Agents' stub is its own."""
+    if not results.used():
+        return request
     files, tools = _graph_results(request.state, runtime)
     # a copy of a result the run keeps (:func:`_kept_copy`) is that result's table
     whole = _graph_results(request.state)[0]
@@ -3855,6 +3867,10 @@ class ContextTooLarge(ModelError):
     code = "CONTEXT_TOO_LARGE"
 
 
+#: What a cleared result reads as in a run without ``results``, whose readers are not offered.
+CLEARED_UNREAD: Final = "[result cleared to keep the context small]"
+
+
 @dataclass(slots=True)
 class ThisTurnsResults(ClearToolUsesEdit):
     """LangChain's ``ClearToolUsesEdit`` for the turn under way: past its ``trigger`` (counted
@@ -3867,7 +3883,8 @@ class ThisTurnsResults(ClearToolUsesEdit):
     ``placeholder`` names where it is read again (``{path}``: Deep Agents' path for its call,
     ``/large_tool_results/<call id>``, which :func:`_cleared_result` reads) — a model is not
     shown the ids of its calls, so a placeholder that left the id to it sent it to fetch the
-    result again."""
+    result again. In a run without ``results`` (``results.used``) nothing reads it again: it
+    reads :data:`CLEARED_UNREAD`."""
 
     def apply(self, messages: list[AnyMessage], *, count_tokens: TokenCounter) -> None:
         start = next(
@@ -3880,8 +3897,11 @@ class ThisTurnsResults(ClearToolUsesEdit):
         ClearToolUsesEdit.apply(
             replace(self, trigger=self.trigger - earlier), turn, count_tokens=count_tokens
         )
+        kept = results.used()
         for n, message in enumerate(turn):
-            if _cleared(message) and message.content == self.placeholder:
+            if _cleared(message) and message.content == self.placeholder and not kept:
+                turn[n] = message.model_copy(update={"content": CLEARED_UNREAD})
+            elif _cleared(message) and message.content == self.placeholder:
                 # the result's own rows, never the message's words: a kept table's message
                 # ends with its note, and read with it a JSON result's "columns" were its data
                 path, result = _shown(shown[n], f"{results.PREFIX}/{message.tool_call_id}")
