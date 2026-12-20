@@ -21,7 +21,7 @@ still running. The timing benchmark (`checks (Python 3.12)`), red since `1767119
 
 | Branch | State | Owner's word |
 |---|---|---|
-| `without-results` | Agent's work in progress, 2 commits. Not reviewed, full CI not run. | Build it: `without={"results"}` gives the framework's native handling, no `read_file`/`query_result`, no UI piece. Test every adapter with and without. |
+| `without-results` | Finished by the agent, 2 commits on `02226cf7`; its shards and coverage gate passed (its figures). My full CI running. | Build it: `without={"results"}` gives the framework's native handling, no `read_file`/`query_result`, no UI piece. Test every adapter with and without. |
 | `claude-agent-tools` | 1 commit on `02226cf7`. Lint, typecheck, docs pass; shards not all run; full CI not run. | Enable `SendMessage`, `ListAgents`, `TeamCreate`, `TeamDelete` on Claude. |
 | `fix-claude-write-policy` | 15 commits on `17671190`. Local CI passed except one matrix part killed by memory. | NOT to go to main: keep Claude's and Kimi's current behaviour (the user is asked). Shelved. |
 
