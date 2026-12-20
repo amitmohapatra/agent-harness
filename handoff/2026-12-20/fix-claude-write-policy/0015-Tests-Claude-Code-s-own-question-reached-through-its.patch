@@ -1,0 +1,160 @@
+From c678e0745d859608c8c40513eb230ac37dd5b5b8 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 03:10:53 +0000
+Subject: [PATCH 15/15] Tests: Claude Code's own question reached through its
+ permission check again
+
+The background subagent's call that waits for a person, and the run's own
+can_use_tool that never approves for the user, use PushNotification, which
+Claude Code still asks about through can_use_tool, in place of an outside
+Edit or Write under a catalog rule (asked in the hook, so the relay of the
+permission check and the run's own check were no longer exercised).
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ .../test_claude_background_session.py         | 26 +++++--------------
+ tests/integration/test_who_decides.py         | 18 ++++++-------
+ 2 files changed, 15 insertions(+), 29 deletions(-)
+
+diff --git a/tests/integration/test_claude_background_session.py b/tests/integration/test_claude_background_session.py
+index d0c0db27..02dcd56b 100644
+--- a/tests/integration/test_claude_background_session.py
++++ b/tests/integration/test_claude_background_session.py
+@@ -77,14 +77,6 @@ pytestmark = pytest.mark.host_execution
+ #: the deployment of the tests that make their own harness
+ HOST_ALLOWED = Settings(host_execution="allow")
+ 
+-
+-def edit_asks[H: Harness](harness: H) -> H:
+-    """``harness`` with the administrator's catalog rule that has a person asked about
+-    ``Edit`` outside Claude's folder (refused by default: ``bridge.asked``'s ``outside``)."""
+-    rules = {"Edit": Rule(risk="write", approve_when="true")}
+-    return with_governance(harness, Governance(FakeCatalog(rules)))
+-
+-
+ CLI = str(Path(__file__).resolve().parents[1] / "support" / "fake_claude_cli.py")
+ #: A subagent started in the background: its ``Agent`` call returns at once, task ``t1`` runs.
+ BACKGROUND = {"background": {"id": "t1", "agent": "researcher", "prompt": "research the market"}}
+@@ -1659,12 +1651,11 @@ async def test_a_rejected_call_of_a_background_subagent_is_told_to_it(
+     """Claude Code asks before a shell command that writes: the harness answers it for the
+     subagent's run (``can_use_tool``), a person decides in the next turn, and the subagent
+     reads the rejection."""
+-    edit_asks(harness)
+     scripts = [[BACKGROUND, {"text": "started it"}], [{"text": "ok"}]]
+     agent = harness.wrap(options(tmp_path, scripts), id="rejects")
+     first = await agent.run("research the market", user="u1", thread="t1")
+     child = await child_of(harness, first.run_id)
+-    touch = {"builtin": "Edit", "args": {"file_path": "/srv/notes.txt"}}
++    touch = {"builtin": "PushNotification", "args": {"message": "notes ready"}}
+     (tmp_path / "tasks" / "t1.call").write_text(json.dumps(touch))
+     await when(harness, child.run_id, RunStatus.PAUSED)
+     turn = await agent.run("how is it going?", user="u1", thread="t1")
+@@ -1676,7 +1667,7 @@ async def test_a_rejected_call_of_a_background_subagent_is_told_to_it(
+     await until((tmp_path / "tasks" / "t1.called").exists)
+     called = json.loads((tmp_path / "tasks" / "t1.called").read_text())
+     assert called == {
+-        "result": "Edit was not run: the approver rejected it (not there)",
++        "result": "PushNotification was not run: the approver rejected it (not there)",
+         "ok": False,
+     }
+     assert built_ins(tmp_path) == []
+@@ -1912,14 +1903,13 @@ async def test_a_question_nobody_answers_ends_the_background_run_and_stops_its_t
+     """The call waits in Claude Code's hook, which the CLI is told to wait for longer than the
+     harness waits for a person: unanswered, the run is cancelled and the task stopped —
+     never left to the CLI's own timeout."""
+-    edit_asks(harness)
+     monkeypatch.setattr(shared, "ANSWER_SECONDS", 0.2)
+     monkeypatch.setattr(shared, "WAITS_SECONDS", 0.1)
+     scripts = [[BACKGROUND, {"text": "started it"}]]
+     agent = harness.wrap(options(tmp_path, scripts), id="unanswered")
+     first = await agent.run("research the market", user="u1", thread="t1")
+     child = await child_of(harness, first.run_id)
+-    touch = {"builtin": "Edit", "args": {"file_path": "/srv/notes.txt"}}
++    touch = {"builtin": "PushNotification", "args": {"message": "notes ready"}}
+     (tmp_path / "tasks" / "t1.call").write_text(json.dumps(touch))
+     await when(harness, child.run_id, RunStatus.PAUSED)
+     await when(harness, child.run_id, RunStatus.CANCELLED)
+@@ -2001,13 +1991,12 @@ async def test_cancelling_a_background_run_that_waits_for_a_person_stops_its_tas
+ ) -> None:
+     """A paused run is cancelled at once, wherever it is cancelled from; the session, which
+     looks every few seconds, then stops the task and answers the call that waited."""
+-    edit_asks(harness)
+     monkeypatch.setattr(shared, "WAITS_SECONDS", 0.1)
+     scripts = [[BACKGROUND, {"text": "started it"}], [{"text": "ok"}]]
+     agent = harness.wrap(options(tmp_path, scripts), id="cancel-paused")
+     first = await agent.run("research the market", user="u1", thread="t1")
+     child = await child_of(harness, first.run_id)
+-    touch = {"builtin": "Edit", "args": {"file_path": "/srv/notes.txt"}}
++    touch = {"builtin": "PushNotification", "args": {"message": "notes ready"}}
+     (tmp_path / "tasks" / "t1.call").write_text(json.dumps(touch))
+     await when(harness, child.run_id, RunStatus.PAUSED)
+     assert (await agent.cancel(child.run_id)).status is RunStatus.CANCELLED
+@@ -2282,12 +2271,11 @@ async def test_another_users_thread_of_the_same_name_sees_nothing_of_a_backgroun
+ ) -> None:
+     """Ada's subagent waits for a person: Bob's thread of the same name has its own session
+     and its own subagent's run, and is asked nothing of hers."""
+-    edit_asks(harness)
+     scripts = [[BACKGROUND, {"text": "started it"}], [{"text": "ok"}]]
+     agent = harness.wrap(options(tmp_path, scripts), id="two-users-bg")
+     hers = await agent.run("research the market", user="ada", thread="t1")
+     child = await child_of(harness, hers.run_id)
+-    touch = {"builtin": "Edit", "args": {"file_path": "/srv/notes.txt"}}
++    touch = {"builtin": "PushNotification", "args": {"message": "notes ready"}}
+     (tmp_path / "tasks" / "t1.call").write_text(json.dumps(touch))
+     await when(harness, child.run_id, RunStatus.PAUSED)
+     his = await agent.run("research the market", user="bob", thread="t1")
+@@ -2389,12 +2377,12 @@ async def test_closing_the_harness_ends_every_process_and_part_even_when_the_run
+     from trellis.harness import telemetry
+ 
+     store = LocalRuns()
+-    harness = edit_asks(Harness(config=HOST_ALLOWED, runs=store))
++    harness = Harness(config=HOST_ALLOWED, runs=store)
+     scripts = [[BACKGROUND, {"text": "started it"}]]
+     agent = harness.wrap(options(tmp_path, scripts), id="closing")
+     first = await agent.run("research the market", user="u1", thread="t1")
+     child = await child_of(harness, first.run_id)
+-    touch = {"builtin": "Edit", "args": {"file_path": "/srv/notes.txt"}}
++    touch = {"builtin": "PushNotification", "args": {"message": "notes ready"}}
+     (tmp_path / "tasks" / "t1.call").write_text(json.dumps(touch))
+     await when(harness, child.run_id, RunStatus.PAUSED)  # its call waits for a person
+     [one] = served(tmp_path)
+diff --git a/tests/integration/test_who_decides.py b/tests/integration/test_who_decides.py
+index 0b72050d..c6708c92 100644
+--- a/tests/integration/test_who_decides.py
++++ b/tests/integration/test_who_decides.py
+@@ -405,23 +405,21 @@ async def test_claudes_permissions_are_loosened_by_no_other_run_option(
+ 
+ 
+ async def test_a_runs_own_permission_check_never_approves_for_the_user(
+-    memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path
++    memory_harness: Harness, tmp_path: Path
+ ) -> None:
+     """A run's own ``can_use_tool`` is asked when Claude Code would ask its user, and may
+     refuse the call; one that lets it through does not answer for the user, who is asked as
+-    without it. (The deployment's own, on the options it wraps, answers as it is.) The write is
+-    outside Claude's folder: the catalog's rule has it asked."""
+-    memory_service.catalog["Write"] = {"approve_when": "true"}
+-    step = {"builtin": "Write", "args": {"file_path": "/srv/notes.md"}}
++    without it. (The deployment's own, on the options it wraps, answers as it is.) The call is
++    one Claude Code asks about itself (a notification: a file it writes outside its folder is
++    the catalog's, never the user's)."""
++    step = {"builtin": "PushNotification", "args": {"message": "notes ready"}}
+     agent = memory_harness.wrap(claude(tmp_path, step), id="checked")
+     given = {"can_use_tool": allow_everything}
+     paused = await agent.run("w", user="ada", framework_options=given)
+     assert paused.interrupt is not None and ran(tmp_path) == [], paused
+-    # the deployment's own callback answers before any catalog rule asks: no rule here
+-    async with allowing_host(FakeMemoryService()) as h:
+-        deployed = h.wrap(claude(tmp_path, step, can_use_tool=allow_everything), id="d")
+-        allowed = await deployed.run("w", user="ada")
+-    assert allowed.status is RunStatus.SUCCESS and ran(tmp_path) == ["Write"], allowed
++    deployed = memory_harness.wrap(claude(tmp_path, step, can_use_tool=allow_everything), id="d")
++    allowed = await deployed.run("w", user="ada")
++    assert allowed.status is RunStatus.SUCCESS and ran(tmp_path) == ["PushNotification"], allowed
+ 
+ 
+ # --------------------------------------------------------------------------- Kimi Code
+-- 
+2.43.0
+

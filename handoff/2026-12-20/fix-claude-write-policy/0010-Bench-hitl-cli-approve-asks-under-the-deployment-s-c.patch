@@ -1,0 +1,96 @@
+From 96be9914553b600a31c82c58ff7c5ede07ad8752 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 17 Dec 2026 00:12:42 +0000
+Subject: [PATCH 10/15] Bench: hitl-cli-approve asks under the deployment's
+ catalog rule
+
+A CLI's own write outside its folder is now refused unless the catalog says
+it is asked. A case can carry the deployment's tool catalog (Case.rules: a
+tool and an administrator's approve_when, the harness's governance while the
+case runs); hitl-cli-approve gives Write the rule that asks, so it still
+measures a CLI's own tool approved by a person. native-features.md regenerates
+unchanged.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ benchmark/cost/complex.py | 23 +++++++++++++++++++++++
+ benchmark/cost/native.py  |  7 +++++--
+ 2 files changed, 28 insertions(+), 2 deletions(-)
+
+diff --git a/benchmark/cost/complex.py b/benchmark/cost/complex.py
+index 0065d1bb..de1aba7a 100644
+--- a/benchmark/cost/complex.py
++++ b/benchmark/cost/complex.py
+@@ -405,6 +405,9 @@ class Case:
+     build: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None
+     #: the developer's hooks the agent is wrapped with besides the suite's (a policy)
+     hooks: Callable[[], Sequence[Any]] | None = None
++    #: the deployment's tool catalog for the case: each tool with an administrator's
++    #: ``approve_when`` (a policy where memory is off: :func:`run_case`)
++    rules: tuple[tuple[str, str], ...] = ()
+     #: the user's own skills the agent is given for this case, in place of the run's:
+     #: ``(name, what it is for, its SKILL.md body)`` each (``tables.skills_of``)
+     skills: tuple[tuple[str, str, str], ...] = ()
+@@ -6044,6 +6047,26 @@ def watched(h: Harness) -> Queued | None:
+ 
+ 
+ async def run_case(
++    h: Harness, case: Case, **given: Any
++) -> tuple[dict[str, Any], list[dict[str, Any]]]:
++    """:func:`_run_case`, under the case's tool catalog (``Case.rules``) where it has one: the
++    harness's governance for every tenant while the case runs, as it was after."""
++    if not case.rules:
++        return await _run_case(h, case, **given)
++    from tests.support.catalog import FakeCatalog
++
++    from trellis.harness.governance import Governance
++    from trellis.harness.governance.catalog import Rule
++
++    catalog = FakeCatalog({tool: Rule(None, approve_when=when) for tool, when in case.rules})
++    held, h._governance_given = h._governance_given, Governance(catalog)
++    try:
++        return await _run_case(h, case, **given)
++    finally:
++        h._governance_given = held
++
++
++async def _run_case(
+     h: Harness,
+     case: Case,
+     *,
+diff --git a/benchmark/cost/native.py b/benchmark/cost/native.py
+index 04aaf0ea..0d9d06ad 100644
+--- a/benchmark/cost/native.py
++++ b/benchmark/cost/native.py
+@@ -312,7 +312,8 @@ def cases() -> list[Any]:
+     ))  # fmt: skip
+     add(cx.Case(
+         # native-files on a CLI: its file tools write the host's disk, unasked only inside its
+-        # working folder (a write outside it waits for a person: hitl-cli-approve), so the file
++        # working folder (a write outside it is refused, or asked where the catalog says so:
++        # hitl-cli-approve), so the file
+         # is a relative path there; /notes/stock.md is Deep Agents' virtual files'
+         "native-files-cli", "native", 1,
+         (cx.Turn(
+@@ -447,7 +448,8 @@ def cases() -> list[Any]:
+         "hitl-cli-approve", "hitl", 1,
+         (cx.Turn(
+             # a write in the working folder runs unasked (announced), as does the host's shell
+-            # (tests/integration/test_who_decides.py): a file outside it is asked
++            # (tests/integration/test_who_decides.py): a file outside it is refused, unless the
++            # deployment's catalog says it is asked (``rules``: as here)
+             "With your own file tool, write the file ../handoff/note.txt (next to your working "
+             "folder, outside it) holding the word ready, then tell me it is done.",
+             ((("Write", {"file_path": "../handoff/note.txt", "content": "ready"}),),),
+@@ -456,6 +458,7 @@ def cases() -> list[Any]:
+         ),),
+         ("the CLI's own permission request for a write outside its folder, approved",),
+         adapters=("claude", "kimi"),
++        rules=(("Write", "true"),),
+         only_because="not offered: a shell whose writes ask is Claude Code's and Kimi Code's",
+     ))  # fmt: skip
+     add(cx.Case(
+-- 
+2.43.0
+

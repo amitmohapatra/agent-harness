@@ -1,0 +1,449 @@
+From 4cb8f2a50c9757bf2f0f81f2ebc96a135d2664f9 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 16 Dec 2026 23:18:03 +0000
+Subject: [PATCH 01/15] A framework's own file write outside the run's folder
+ is policy, not a person's
+
+Claude Code's Write/Edit and Kimi Code's Write/Edit of a file outside the folder
+the run works in asked the run's user, while the same CLI's shell wrote such a
+path unasked; unattended, the run paused and the user got nothing. bridge.asked
+now takes `outside` (the folder the run writes in): with no administrator's word
+on the tool in the catalog, the call is refused at once with OUTSIDE_FOLDER
+(error_class OutsideFolder), recorded as a refused call (decision event, stream,
+span, tool record) and the run goes on. Both adapters pass it.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ src/trellis/harness/adapters/acp.py      |  17 +--
+ src/trellis/harness/adapters/claude.py   |  19 ++-
+ src/trellis/harness/tools/bridge.py      |  56 ++++++++-
+ tests/integration/test_acp.py            |  12 +-
+ tests/integration/test_claude.py         |   8 +-
+ tests/integration/test_outside_writes.py | 145 +++++++++++++++++++++++
+ 6 files changed, 235 insertions(+), 22 deletions(-)
+ create mode 100644 tests/integration/test_outside_writes.py
+
+diff --git a/src/trellis/harness/adapters/acp.py b/src/trellis/harness/adapters/acp.py
+index f2ac6c13..73429dce 100644
+--- a/src/trellis/harness/adapters/acp.py
++++ b/src/trellis/harness/adapters/acp.py
+@@ -149,7 +149,7 @@ from trellis.harness.bridges.helpers import Kind, helping
+ from trellis.harness.bridges.live import LiveSessions, Turn
+ from trellis.harness.bridges.resumed import RESUMED, resumed_call
+ from trellis.harness.gateways import NO_KEY, Capability, OpenAICompatible
+-from trellis.harness.governance.shell import SHELLS, Shell
++from trellis.harness.governance.shell import EDITORS, SHELLS, Shell
+ from trellis.harness.history import Called, Said, Speaker, marked
+ from trellis.harness.hooks import Hooks
+ from trellis.harness.journal import Pending, call_key
+@@ -2953,11 +2953,12 @@ async def _permitted(
+     governance or a hook just asked about it. Not asked for the agent's sake when it only
+     reads (a read tool, or a shell command ``shell`` reads as read-only: placed from the
+     agent's working folder, or the call's own ``cwd``, and reading only what the run may read),
+-    when it writes a file inside the folder the agent works in (``Shell.keeps``)
+-    or when the run changed its arguments (the agent is told to call it again so: that call is
+-    the one let through). ``request``: the agent's permission request — its call's id, and
+-    whether it offers to keep an approval for its session (:func:`_keeps`: the person may then
+-    allow the tool for the conversation). A pause propagates."""
++    when it writes a file inside the folder the agent works in (``Shell.keeps``; outside it,
++    the administrator's policy: ``bridge.asked``'s ``outside``, refused unless the tool catalog
++    allows it) or when the run changed its arguments (the agent is told to call it again so:
++    that call is the one let through). ``request``: the agent's permission request — its
++    call's id, and whether it offers to keep an approval for its session (:func:`_keeps`: the
++    person may then allow the tool for the conversation). A pause propagates."""
+     # a read; the shell (its sandbox, or the host the deployment allows it on:
+     # ``trellis.harness.host``), a file written in the folder the agent works in
+     # (``Shell.keeps``: the run's own work, as its shell's there) and the network the catalog
+@@ -2966,9 +2967,11 @@ async def _permitted(
+     deployed = spec.name in SHELLS or spec.name in KIMI_NETWORK or shell.keeps(spec.name, args)
+     reads = deployed or spec.side_effects == "read" or shell.read_only(spec.name, args)
+     framework = None if reads else asks_as
++    # a file tool's write outside its folder: the administrator's policy, not a person's
++    outside = str(shell.cwd) if spec.name in EDITORS and shell.cwd is not None else None
+     call_id, options = request
+     return await bridge.permitted(
+-        spec, args, framework=framework, call_id=call_id, kept=_keeps(options)
++        spec, args, framework=framework, call_id=call_id, kept=_keeps(options), outside=outside
+     )
+ 
+ 
+diff --git a/src/trellis/harness/adapters/claude.py b/src/trellis/harness/adapters/claude.py
+index ca8daf68..9d6efa57 100644
+--- a/src/trellis/harness/adapters/claude.py
++++ b/src/trellis/harness/adapters/claude.py
+@@ -20,8 +20,10 @@
+   ``governance.shell.read_only`` reads as read-only) runs, the shell runs (its sandbox, or the
+   host the deployment allows it on: ``trellis.harness.host``; announced, never the user's to
+   answer), the network runs as the tool catalog let it through in the hook
+-  (``bridge.outbound``: refused there with no word of an administrator's), and any other
+-  asks a person (``bridge.asked``) with the choices of its risk, as a harness call — what
++  (``bridge.outbound``: refused there with no word of an administrator's), a file tool's write
++  outside the folder is refused unless the tool catalog allows it (``bridge.asked``'s
++  ``outside``), and any other asks a person (``bridge.asked``) with the choices of its risk,
++  as a harness call — what
+   Claude Code would keep for its session ("don't ask again"), the run keeps: for this
+   conversation, or always;
+ * records: every call Claude runs itself (its built-ins, its own MCP servers' tools, a subagent's
+@@ -2208,7 +2210,9 @@ def _asked(own: Any, steps: Steps, shell: Shell, deployed: bool) -> Any:
+     the CLI works in (``Shell.keeps``: the run's own work, as its shell's there) and the
+     network the catalog let through
+     (:data:`CLAUDE_NETWORK`), and a harness tool (its hook decided it, and the bridge governs
+-    its call: Claude Code asks about one in plan mode all the same), and any other asks a
++    its call: Claude Code asks about one in plan mode all the same); a file tool's write
++    outside that folder is the administrator's policy (``bridge.asked``'s ``outside``: refused
++    at once unless the tool catalog allows it), and any other asks a
+     person (``bridge.asked``, in the CLI's own words: :func:`_prompt`); Claude's
+     question to its user is the run's (:func:`_answered`). A call not let through ends its step."""
+     from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
+@@ -2256,7 +2260,14 @@ def _asked(own: Any, steps: Steps, shell: Shell, deployed: bool) -> Any:
+                 # the same helper's work as the call's PreToolUse said (``Steps.helped``)
+                 with helpers.working(steps.helped.get(this)):
+                     decided = await bridge.asked(
+-                        spec, args, CLAUDE_CODE, call_id=this, kept=True, said=_prompt(context)
++                        spec,
++                        args,
++                        CLAUDE_CODE,
++                        call_id=this,
++                        kept=True,
++                        said=_prompt(context),
++                        # a file tool's write outside its folder: the policy's, not a person's
++                        outside=str(shell.cwd) if name in EDITORS else None,
+                     )
+             except Paused:  # the run pauses: Claude stops here, and the resume goes on
+                 decided = None
+diff --git a/src/trellis/harness/tools/bridge.py b/src/trellis/harness/tools/bridge.py
+index 589a926e..404a66bd 100644
+--- a/src/trellis/harness/tools/bridge.py
++++ b/src/trellis/harness/tools/bridge.py
+@@ -77,9 +77,11 @@ from trellis.harness.clients.memory import Permissions, grants
+ from trellis.harness.conversation import allowed, result_id
+ from trellis.harness.events import DECISION, NOTICE, preview
+ from trellis.harness.governance.decision import Decision, choices, reach
++from trellis.harness.governance.shell import file_of
+ from trellis.harness.hooks import Ask, Deny, denied, noted, read
+ from trellis.harness.journal import OUTCOME, RECORD, Made, call_key, content_key, spec_digest
+ from trellis.harness.runtime import Paused, Runtime, current, reason_of
++from trellis.harness.sandbox.base import OUTPUTS
+ from trellis.harness.telemetry import failed, metrics, shell_ended, tool_span
+ from trellis.harness.telemetry import output as span_output
+ from trellis.harness.tools import actions, bound
+@@ -143,6 +145,14 @@ OUTBOUND: Final = (
+     "{tool} was not run: it reaches the network outside this deployment, and the tool catalog "
+     "does not allow it (an administrator gives {tool} a risk, or an approve_when, there)."
+ )
++#: What the model reads of a framework's own file write outside the folder its run writes in,
++#: which the tool catalog says nothing of (:func:`asked`'s ``outside``), and its ``error_class``.
++OUTSIDE_FOLDER: Final = (
++    "{tool} was not run: {path} is outside your working folder ({folder}), the one place this "
++    f"run writes files. Write it inside your working folder instead (a relative path is): a "
++    f"file you write in its {OUTPUTS}/ folder is given to the user."
++)
++OUTSIDE_CLASS: Final = "OutsideFolder"
+ #: Why a call that did more than read asks again in a run rewound past it (``Journal.repeats``).
+ REWOUND_PAST: Final = (
+     "{tool} already ran with these arguments before the rewind: running it again is a second "
+@@ -339,6 +349,7 @@ async def permitted(
+     framework: str | None = None,
+     call_id: str | None = None,
+     kept: bool = False,
++    outside: str | None = None,
+ ) -> ToolCall | ToolOutcome:
+     """A call its framework runs itself (Claude Code's built-in tools, through its permission
+     callback), decided as a harness call is — the run's ``before_tool`` hooks, then governance,
+@@ -361,7 +372,7 @@ async def permitted(
+     decision said with the first — and let through in its framework's words, the call it maps
+     onto being the paused one (``Runtime.asking_within``). Past the run's budget a call is
+     refused as a harness call is (``BUDGET_EXCEEDED``, the model reading why), but the paused
+-    one, which the person answered."""
++    one, which the person answered. ``outside``: as :func:`asked` takes it."""
+     runtime, key, call = _framework_call(spec, args)
+     paused = runtime.replay.paused_call(spec.name, args)
+     if paused is not None:
+@@ -398,7 +409,7 @@ async def permitted(
+     runtime.governed[call_key(spec.name, call.args)] = decision.action.value
+     if framework is None or decision.asks or call.args != args:
+         return call
+-    return await asked(spec, args, framework, call_id=call_id, kept=kept)
++    return await asked(spec, args, framework, call_id=call_id, kept=kept, outside=outside)
+ 
+ 
+ async def hooked_only(
+@@ -435,6 +446,7 @@ async def asked(
+     kept: bool = False,
+     always: bool = False,
+     said: str | None = None,
++    outside: str | None = None,
+ ) -> ToolCall | ToolOutcome:
+     """A call ``framework`` asks its user about before it runs it (its own permission check:
+     Claude Code's ``can_use_tool``, Kimi Code's ``session/request_permission``), once
+@@ -444,10 +456,15 @@ async def asked(
+     tool catalog's word on the tool decides first, as for any call (:func:`_catalog_decides`),
+     unless the question is ``always`` a person's (a plan to approve). The person reads why in
+     the framework's own words when it gives them (``said``: Claude Code's prompt), else
+-    :data:`FRAMEWORK_ASKS`. A pause propagates."""
++    :data:`FRAMEWORK_ASKS`. ``outside``: the folder the run writes files in, which this call of
++    a framework's own file tool writes outside of — the administrator's policy, never a question
++    to the run's user: with no word of an administrator's on the tool in the catalog
++    (:func:`_declared`), refused at once (:func:`_outside`). A pause propagates."""
+     runtime, key, call = _framework_call(spec, args)
+     if not always and await _catalog_decides(runtime, spec, args):
+         return call
++    if outside is not None and not await _declared(runtime, spec):
++        return await _outside(runtime, spec, call, outside, ref=call_id or key)
+     why = said or FRAMEWORK_ASKS.format(framework=framework)
+     with runtime.replay.calling(key, again=True, ident=call_id):  # the call permitted
+         decision, call, rejected = await _decided(runtime, spec, call, Ask(why), kept=kept)
+@@ -457,6 +474,39 @@ async def asked(
+     return call
+ 
+ 
++async def _declared(runtime: Runtime, spec: ToolSpec) -> bool:
++    """Whether the tool catalog has an administrator's word on ``spec``'s tool: an
++    ``approve_when``, or a risk other than the tool's own (which the harness publishes there
++    itself: ``Decision.declared``)."""
++    governance = runtime.agent.harness._governance(runtime.tenant)
++    rule = (await governance.rules([spec.name], agent_id=runtime.agent_id))[spec.name]
++    if rule is None:
++        return False
++    return rule.approve_when is not None or rule.risk not in (None, spec.side_effects)
++
++
++async def _outside(
++    runtime: Runtime, spec: ToolSpec, call: ToolCall, folder: str, *, ref: str
++) -> ToolOutcome:
++    """A framework's own file write outside the folder its run writes in, which nothing of
++    the administrator's allows, refused (:data:`OUTSIDE_FOLDER`: where the model may write):
++    its ``decision`` entry (without its arguments, as every one), and on the run's record as
++    a refused call its framework made is — streamed, traced, recorded (:func:`observed`), the
++    let-through governance said of it before set aside."""
++    said = OUTSIDE_FOLDER.format(tool=spec.name, path=file_of(call.args), folder=folder)
++    outcome = ToolOutcome(
++        tool=spec.name,
++        status=ToolStatus.REJECTED,
++        output=said,
++        error_class=OUTSIDE_CLASS,
++        metadata={REFUSED: OUTSIDE_CLASS},
++    )
++    runtime.events.custom(DECISION, tool=spec.name, decision="REJECT", outside=True)
++    runtime.governed.pop(call_key(spec.name, call.args), None)
++    await observed(runtime, spec, call.args, outcome, ref=ref, started=time.time())
++    return outcome
++
++
+ async def outbound(spec: ToolSpec) -> str | None:
+     """For a framework's own tool that reaches the network outside the deployment (Claude
+     Code's ``WebFetch``, ``WebSearch``; Kimi Code's ``FetchURL``, ``WebSearch``): the
+diff --git a/tests/integration/test_acp.py b/tests/integration/test_acp.py
+index 771e06f8..acb27d19 100644
+--- a/tests/integration/test_acp.py
++++ b/tests/integration/test_acp.py
+@@ -488,7 +488,8 @@ async def test_a_file_written_in_the_folder_the_agent_works_in_is_not_the_users_
+     """The agent asks before it writes a file (its ``Edit``): inside the folder it works in
+     that is the run's own work, as a command of its shell there is — the harness answers,
+     the call is announced, nobody is asked. A path that leaves the folder (its ``..``
+-    followed) is a person's to approve."""
++    followed) is the administrator's policy, not a person's either: refused at once (none in
++    the catalog here), the agent told where it may write."""
+     script = [
+         {"builtin": "Edit", "args": {"path": "notes/a.txt"}, "ask": True, "output": "a made"},
+         {"builtin": "Edit", "args": {"path": "../b.txt"}, "ask": True, "output": "b made"},
+@@ -496,13 +497,14 @@ async def test_a_file_written_in_the_folder_the_agent_works_in_is_not_the_users_
+     ]
+     agent = harness.wrap(fake(tmp_path, script), id="writes-here")
+     events = [e async for e in agent.stream("write them", user="u1")]
+-    [asked] = [e for e in events if e.type is RunEventType.INTERRUPT]
+-    assert asked.data["tool_call"]["args"] == {"path": "../b.txt"}
+-    # both writes are announced; only the one that leaves the folder waits for a person
++    assert not [e for e in events if e.type is RunEventType.INTERRUPT]
++    # both writes are announced (governance let them through); the one that leaves the folder
++    # is refused there, and nobody is asked
+     notices = [e.data["tool"] for e in events if e.data.get("name") == "tool_notice"]
+     assert notices == ["Edit", "Edit"]
++    assert [p["answer"] for p in recorded(tmp_path)["permissions"]] == ["approve_once", "reject"]
+     ended = [e.data for e in events if e.type is RunEventType.TOOL_CALL_END]
+-    assert len(ended) == 1, ended
++    assert len(ended) == 2, ended  # the write that ran, and the refusal
+ 
+ 
+ async def test_a_call_allowed_for_the_conversation_is_kimis_approval_for_its_session(
+diff --git a/tests/integration/test_claude.py b/tests/integration/test_claude.py
+index b5f29d48..6d37ec3e 100644
+--- a/tests/integration/test_claude.py
++++ b/tests/integration/test_claude.py
+@@ -1276,7 +1276,8 @@ async def test_a_file_written_in_claudes_working_folder_is_not_the_users_questio
+     """``Write`` and ``Edit`` of a file inside the folder Claude works in are the run's own
+     work, as a command of its shell there is: announced and recorded, never a person's
+     question (Claude Code's own asks its user: that is not the run's user). A file anywhere
+-    else — a path outside, ``..``, a link that leads out — is asked as before."""
++    else — a path outside, ``..``, a link that leads out — is the administrator's policy, not
++    a person's either: refused at once (none in the catalog here), the run going on."""
+     work, elsewhere = tmp_path / "work", tmp_path / "elsewhere"
+     (work / "notes").mkdir(parents=True)
+     elsewhere.mkdir()
+@@ -1297,8 +1298,9 @@ async def test_a_file_written_in_claudes_working_folder_is_not_the_users_questio
+     for n, path in enumerate([str(elsewhere / "b.md"), "../elsewhere/b.md", "out/b.md"]):
+         script = [{"builtin": "Write", "args": {"file_path": path}}, {"text": "done"}]
+         outside = harness.wrap(options(tmp_path, script, cwd=str(work)), id=f"ws-out-{n}")
+-        paused = await outside.run("save it there", user="u1")
+-        assert paused.status is RunStatus.PAUSED and paused.interrupt is not None, (path, paused)
++        refused = await outside.run("save it there", user="u1")
++        assert refused.status is RunStatus.SUCCESS and refused.interrupt is None, (path, refused)
++        assert not (elsewhere / "b.md").exists()
+ 
+ 
+ async def test_a_session_the_cli_no_longer_holds_is_run_again_from_its_prompt(
+diff --git a/tests/integration/test_outside_writes.py b/tests/integration/test_outside_writes.py
+new file mode 100644
+index 00000000..4f80a37f
+--- /dev/null
++++ b/tests/integration/test_outside_writes.py
+@@ -0,0 +1,145 @@
++"""A framework's own file write outside the folder its run writes in (Claude Code's ``Write``,
++Kimi Code's ``Edit``) is the deployment's policy, never the run's user's question: refused at
++once by default — the model reads where it may write, the run goes on, the refusal is on the
++run's record as a refused call is — and run unasked where the tool catalog has an
++administrator's word on the tool. A business tool's write asks as ever."""
++
++from __future__ import annotations
++
++from pathlib import Path
++
++import pytest
++from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
++
++from tests.integration.test_acp import fake, recorded
++from tests.integration.test_claude import built_ins, options
++from tests.support.arm import arm, declaring
++from tests.support.memory import FakeMemoryService
++from trellis import Harness, tool
++from trellis.contracts import RunEventType, RunOutcome, RunStatus
++from trellis.harness.adapters.acp import REJECTED
++from trellis.harness.governance.catalog import Rule
++from trellis.harness.tools.bridge import OUTSIDE_FOLDER
++
++pytestmark = pytest.mark.host_execution
++
++refunds: list[str] = []
++
++
++@tool(side_effects="write")
++def refund(order: str) -> str:
++    """Refund an order."""
++    refunds.append(order)
++    return f"refunded {order}"
++
++
++async def test_claudes_write_outside_its_folder_is_refused_at_once_and_the_run_goes_on(
++    memory_harness: Harness,
++    memory_service: FakeMemoryService,
++    tmp_path: Path,
++    spans: InMemorySpanExporter,
++) -> None:
++    """The fault of a paid run: Claude Code's ``Write`` of ``../scripts/plot.py`` waited for a
++    person nobody was, and the user got no chart. Refused at once instead: the model reads
++    where it may write, the run is not paused and reaches its answer, and the refusal is
++    decided (a ``decision`` event), streamed as a call that failed, traced and recorded. A
++    business tool's write after it asks a person, as ever."""
++    refunds.clear()
++    work = tmp_path / "work"
++    work.mkdir()
++    outside = str(tmp_path / "scripts" / "plot.py")
++    script = [
++        {"builtin": "Write", "args": {"file_path": outside, "content": "x"}},
++        {"text": "said: {last}"},
++    ]
++    agent = memory_harness.wrap(options(tmp_path, script, cwd=str(work)), id="outside")
++    events = [e async for e in agent.stream("chart it", user="u1")]
++    said = OUTSIDE_FOLDER.format(tool="Write", path=outside, folder=str(work))
++    assert events[-1].outcome is RunOutcome.SUCCESS, events[-1].data
++    assert events[-1].data["result"] == f"said: {said}"
++    assert not any(e.type is RunEventType.INTERRUPT for e in events)
++    assert built_ins(tmp_path) == []
++    decided = [e.data for e in events if e.data.get("name") == "decision"]
++    assert [(d["tool"], d["decision"], d.get("outside")) for d in decided] == [
++        ("Write", "REJECT", True)
++    ]
++    ended = [e.data for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
++    assert [(e["tool"], e["status"]) for e in ended] == [("Write", "rejected")]
++    [span] = [s for s in spans.get_finished_spans() if s.name == "execute_tool Write"]
++    assert span.attributes is not None
++    assert span.attributes["trellis.tool.status"] == "rejected"
++    await memory_harness.writes.drain()
++    records = [(c.body["tool"], c.body["status"]) for c in memory_service.named("record_tool")]
++    assert records == [("Write", "rejected")]
++
++    business = [{"tool": "refund", "args": {"order": "o1"}}, {"text": "said: {last}"}]
++    shop = arm(memory_harness.wrap(options(tmp_path, business), id="shop"), [refund])
++    asked = await shop.run("refund o1", user="u1")
++    assert asked.status is RunStatus.PAUSED and asked.interrupt is not None
++    assert asked.interrupt.tool_call is not None and asked.interrupt.tool_call.tool == "refund"
++    assert refunds == []
++
++
++@pytest.mark.parametrize(
++    "rule", [Rule(risk="read"), Rule(risk="write", approve_when="false")], ids=str
++)
++async def test_claudes_write_outside_its_folder_runs_unasked_where_the_catalog_allows_it(
++    harness: Harness, tmp_path: Path, rule: Rule
++) -> None:
++    """An administrator's word on ``Write`` in the tool catalog (a risk of their own, an
++    ``approve_when``) is the deployment's policy: the write runs, nobody asked."""
++    work = tmp_path / "work"
++    work.mkdir()
++    outside = str(tmp_path / "shared" / "plot.py")
++    script = [{"builtin": "Write", "args": {"file_path": outside}}, {"text": "said: {last}"}]
++    agent = declaring(harness, Write=rule).wrap(
++        options(tmp_path, script, cwd=str(work)), id="allowed"
++    )
++    done = await agent.run("chart it", user="u1")
++    assert done.status is RunStatus.SUCCESS and done.interrupt is None, done
++    assert [b["tool"] for b in built_ins(tmp_path)] == ["Write"]
++
++
++async def test_kimis_write_outside_its_folder_is_refused_at_once_and_the_run_goes_on(
++    memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path
++) -> None:
++    """Kimi Code asks before it writes a file: outside the folder it works in, the run
++    refuses at once (the agent told why in its next prompt, as for any refused call), with no
++    person asked; inside, it runs."""
++    script = [
++        {"builtin": "Edit", "args": {"path": "notes.txt"}, "ask": True, "output": "a made"},
++        {"builtin": "Edit", "args": {"path": "/srv/b.txt"}, "ask": True, "output": "b made"},
++        {"text": "done"},
++    ]
++    agent = memory_harness.wrap(fake(tmp_path, script), id="outside")
++    events = [e async for e in agent.stream("write them", user="u1")]
++    assert events[-1].outcome is RunOutcome.SUCCESS, events[-1].data
++    assert not any(e.type is RunEventType.INTERRUPT for e in events)
++    said = OUTSIDE_FOLDER.format(tool="Edit", path="/srv/b.txt", folder=str(tmp_path))
++    record = recorded(tmp_path)
++    assert [p["answer"] for p in record["permissions"]] == ["approve_once", "reject"]
++    assert record["prompts"][-1] == REJECTED.format(tool="Edit", why=said)
++    decided = [e.data for e in events if e.data.get("name") == "decision"]
++    assert [(d["tool"], d["decision"], d.get("outside")) for d in decided] == [
++        ("Edit", "REJECT", True)
++    ]
++    ended = [e.data for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
++    # each on the record when it ends: the refusal when it is decided, the write when Kimi
++    # reports it ran
++    assert sorted((e["tool"], e["status"]) for e in ended) == [("Edit", "ok"), ("Edit", "rejected")]
++    await memory_harness.writes.drain()
++    records = [(c.body["tool"], c.body["status"]) for c in memory_service.named("record_tool")]
++    assert sorted(records) == [("Edit", "ok"), ("Edit", "rejected")]
++
++
++async def test_kimis_write_outside_its_folder_runs_unasked_where_the_catalog_allows_it(
++    harness: Harness, tmp_path: Path
++) -> None:
++    script = [
++        {"builtin": "Edit", "args": {"path": "/srv/b.txt"}, "ask": True, "output": "b made"},
++        {"text": "done: {last}"},
++    ]
++    agent = declaring(harness, Edit=Rule(risk="read")).wrap(fake(tmp_path, script), id="ok")
++    done = await agent.run("write it", user="u1")
++    assert done.status is RunStatus.SUCCESS and done.answer == "done: b made", done
++    assert [p["answer"] for p in recorded(tmp_path)["permissions"]] == ["approve_once"]
+-- 
+2.43.0
+

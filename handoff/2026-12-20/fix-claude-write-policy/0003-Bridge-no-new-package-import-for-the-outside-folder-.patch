@@ -1,0 +1,56 @@
+From 8fa2c9bdc5e7872a3a2a6960b1a4fecc49f1cac1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 16 Dec 2026 23:38:45 +0000
+Subject: [PATCH 03/15] Bridge: no new package import for the outside-folder
+ refusal
+
+The import budget allows no new pair of packages that import each other:
+tools.bridge no longer imports sandbox.base or governance.shell for the
+refusal's wording and path.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ src/trellis/harness/tools/bridge.py | 9 ++++-----
+ 1 file changed, 4 insertions(+), 5 deletions(-)
+
+diff --git a/src/trellis/harness/tools/bridge.py b/src/trellis/harness/tools/bridge.py
+index 404a66bd..331fd5ad 100644
+--- a/src/trellis/harness/tools/bridge.py
++++ b/src/trellis/harness/tools/bridge.py
+@@ -77,11 +77,9 @@ from trellis.harness.clients.memory import Permissions, grants
+ from trellis.harness.conversation import allowed, result_id
+ from trellis.harness.events import DECISION, NOTICE, preview
+ from trellis.harness.governance.decision import Decision, choices, reach
+-from trellis.harness.governance.shell import file_of
+ from trellis.harness.hooks import Ask, Deny, denied, noted, read
+ from trellis.harness.journal import OUTCOME, RECORD, Made, call_key, content_key, spec_digest
+ from trellis.harness.runtime import Paused, Runtime, current, reason_of
+-from trellis.harness.sandbox.base import OUTPUTS
+ from trellis.harness.telemetry import failed, metrics, shell_ended, tool_span
+ from trellis.harness.telemetry import output as span_output
+ from trellis.harness.tools import actions, bound
+@@ -149,8 +147,8 @@ OUTBOUND: Final = (
+ #: which the tool catalog says nothing of (:func:`asked`'s ``outside``), and its ``error_class``.
+ OUTSIDE_FOLDER: Final = (
+     "{tool} was not run: {path} is outside your working folder ({folder}), the one place this "
+-    f"run writes files. Write it inside your working folder instead (a relative path is): a "
+-    f"file you write in its {OUTPUTS}/ folder is given to the user."
++    "run writes files. Write it inside your working folder instead (a relative path is): a "
++    "file you write in its outputs/ folder is given to the user."  # ``sandbox.base.OUTPUTS``
+ )
+ OUTSIDE_CLASS: Final = "OutsideFolder"
+ #: Why a call that did more than read asks again in a run rewound past it (``Journal.repeats``).
+@@ -493,7 +491,8 @@ async def _outside(
+     its ``decision`` entry (without its arguments, as every one), and on the run's record as
+     a refused call its framework made is — streamed, traced, recorded (:func:`observed`), the
+     let-through governance said of it before set aside."""
+-    said = OUTSIDE_FOLDER.format(tool=spec.name, path=file_of(call.args), folder=folder)
++    path = call.args.get("file_path") or call.args.get("path")  # ``governance.shell.file_of``
++    said = OUTSIDE_FOLDER.format(tool=spec.name, path=path, folder=folder)
+     outcome = ToolOutcome(
+         tool=spec.name,
+         status=ToolStatus.REJECTED,
+-- 
+2.43.0
+

@@ -1,0 +1,582 @@
+From b66fd7b4e3ba27a526712fef89770507862f57b3 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 09:02:41 +0000
+Subject: [PATCH] claude: offer Claude Code's SendMessage, ListAgents and agent
+ teams
+
+The harness added SendMessage, ListAgents, TeamCreate and TeamDelete to every
+query's disallowed_tools (UNHELD_AGENTS). The owner wants them offered; a team's
+own disallowed_tools naming one still turns it off. Their calls go through the
+governance hook and are recorded as any built-in's: ListAgents is a read (runs),
+SendMessage a write (announced; a person answers where Claude Code's own check
+asks), TeamCreate/TeamDelete stay undeclared (removed names in the bundled CLI),
+so a person approves each call. Docs note the shared-worker caveat.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                                  | 14 +++++
+ benchmark/cost/native_surface.py              | 16 ++----
+ docs/frameworks/capabilities.md               |  8 +--
+ docs/frameworks/claude-agent-sdk.md           | 24 +++++---
+ docs/research/native-features.md              | 14 ++---
+ docs/testing/TEST_PLAN.md                     |  2 +-
+ src/trellis/harness/adapters/claude.py        | 43 +++++++--------
+ tests/contract/test_native_claude.py          |  1 -
+ tests/integration/test_claude.py              | 25 +++++----
+ .../test_claude_background_session.py         | 23 ++++----
+ tests/integration/test_claude_sdk_features.py | 55 ++++++++++++++++++-
+ tests/integration/test_native_tools.py        |  7 +--
+ tests/unit/test_adapters.py                   |  3 +-
+ 13 files changed, 147 insertions(+), 88 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 4c098bdd..f53c1e24 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,20 @@ tested with are in [docs/versioning.md](docs/versioning.md).
+ 
+ ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
+ 
++### Changed: Claude Code's messages to other agents and agent teams are offered
++
++`SendMessage`, `ListAgents`, `TeamCreate` and `TeamDelete` were added to every query's
++`disallowed_tools` (`UNHELD_AGENTS`), whatever the team's own `env` said. They are now
++offered as Claude Code has them (the owner's call); a team's own `disallowed_tools` naming one
++still turns it off. Each call goes through the governance hook and is recorded as any
++built-in's: `ListAgents` reads and runs unasked, `SendMessage` is a write (run announced, a
++person answering where Claude Code's own permission check asks), and `TeamCreate`/`TeamDelete` — removed names in the bundled CLI, an older
++CLI's agent-teams tools — say nothing of what they do, so a person approves each call. Every
++Claude Code a worker starts is one OS user's: `ListAgents` lists, and `SendMessage` can reach,
++that user's other Claude sessions, another tenant's runs among them on a shared worker;
++isolate tenants by worker. Messages other sessions send in stay refused
++(`crossSessionInbound: refuse`).
++
+ ### Changed: on Claude the team's tools are left to Claude Code's tool search
+ 
+ Every tool the harness's server listed but the gateway's MCP tools was listed loaded
+diff --git a/benchmark/cost/native_surface.py b/benchmark/cost/native_surface.py
+index aed275a0..7f613361 100644
+--- a/benchmark/cost/native_surface.py
++++ b/benchmark/cost/native_surface.py
+@@ -77,8 +77,7 @@ def surface() -> dict[str, list[str]]:
+     out = {
+         "claude": [
+             *(f"option:{n}" for n in _fields(claude.ClaudeAgentOptions)),
+-            *(f"tool:{n}" for n in sorted({*ours.BUILTIN_SIDE_EFFECTS, *ours.OUTLIVES_THE_QUERY,
+-                                           *ours.UNHELD_AGENTS})),
++            *(f"tool:{n}" for n in sorted({*ours.BUILTIN_SIDE_EFFECTS, *ours.OUTLIVES_THE_QUERY})),
+             *(f"mode:{n}" for n in typing.get_args(claude.PermissionMode)),
+             *(f"hook:{n}" for n in hooks if n and n != "Base"),
+             *(f"export:{n}" for n in claude.__all__),
+@@ -166,11 +165,6 @@ RULES: Final[dict[str, tuple[Rule, ...]]] = {
+             "by the harness's schedules (matrix F95): disallowed, as it dies with the query "
+             "(adapters/claude.py:320; " + _OPTIONS + ")",
+         ),
+-        _r(
+-            "tool:(SendMessage|ListAgents|TeamCreate|TeamDelete)",
+-            "design",
+-            "disallowed: agents no run can hold (adapters/claude.py:339)",
+-        ),
+         _r(
+             "tool:(WebSearch|WebFetch)",
+             "design",
+@@ -934,8 +928,8 @@ FINDINGS: Final = (
+      "the graph's state: neither governed nor passed to the hooks (middleware.py:675), traced "
+      "as scratch, so they are absent from a row's calls (the detector reads the requests)."),
+     ("N5", "Claude Code: `AskUserQuestion` disallowed in an unattended run "
+-     "(adapters/claude.py:1902); Cron/ScheduleWakeup/RemoteTrigger (adapters/claude.py:320) and "
+-     "agent teams (adapters/claude.py:339) always disallowed; `WebFetch`/`WebSearch` and Kimi's "
++     "(adapters/claude.py:1902); Cron/ScheduleWakeup/RemoteTrigger (adapters/claude.py:320) "
++     "always disallowed; `WebFetch`/`WebSearch` and Kimi's "
+      "`FetchURL`/`WebSearch` not offered until the catalog gives them a risk or an "
+      "`approve_when` (tools/bridge.py `offline`)."),
+     ("N6", "Claude Code and Kimi Code: a write in the working folder and the host shell run "
+@@ -1082,8 +1076,8 @@ REPLACED: Final = (
+      "ShellToolMiddleware: no sandbox_exec (adapters/langgraph.py:253)", "none"),
+     ("skills", "claude: its plugin; kimi: its skills folder; deep_agent(skills=): Deep Agents' "
+      "own; else list_skills/load_skill (tests/integration/test_skills_given_once.py)", "none"),
+-    ("sub-agents / background tasks", "every framework's own (Agent, task, handoffs); agent "
+-     "teams off on claude (owner's call, adapters/claude.py:339)", "none"),
++    ("sub-agents / background tasks", "every framework's own (Agent, task, handoffs, Claude "
++     "Code's SendMessage and agent teams)", "none"),
+     ("compaction / summarisation", "Deep Agents' and LangChain's own where the team gives "
+      "them; FitWindow elsewhere (react main); Claude Code and Kimi Code their own", "none"),
+     ("tool search", "claude: its own ToolSearch, no tool_search (rule B); FitWindow's "
+diff --git a/docs/frameworks/capabilities.md b/docs/frameworks/capabilities.md
+index 7bc3322e..c76c67e2 100644
+--- a/docs/frameworks/capabilities.md
++++ b/docs/frameworks/capabilities.md
+@@ -183,8 +183,8 @@ is a failure. **Fix** marks an addition that changes the framework's own behavio
+   days unless yours say. `sandbox`: Claude told to refuse to start rather than run unsandboxed
+   where every command must be sandboxed.
+ * `verbatim_prompts=True`: the user's text reads no `@file` and runs no `/command`.
+-* `mcp_servers`: the harness's server beside yours; `disallowed_tools`: the scheduling tools,
+-  the tools that reach other sessions, and those the run does not offer.
++* `mcp_servers`: the harness's server beside yours; `disallowed_tools`: the scheduling tools
++  and those the run does not offer.
+ * `session_store`: each step mirrored to the run's journal; `resume`: the run's own session.
+   `max_buffer_size`: a result as large as a run keeps fits one message from the CLI.
+   (`permission_prompt_tool_name` is the SDK's own, set wherever `can_use_tool` is.)
+@@ -192,8 +192,8 @@ is a failure. **Fix** marks an addition that changes the framework's own behavio
+ 
+ Claude Code answers two of these itself, changing the tools it offers — **decide**: given
+ `can_use_tool` (the harness's, to answer Claude's own questions and approvals) it offers its
+-plan tools (`EnterPlanMode`, `ExitPlanMode`), which a team that gave none does not see alone;
+-with `SendMessage` off, its `Agent` tool's text no longer names it. The harness's own tools
++plan tools (`EnterPlanMode`, `ExitPlanMode`), which a team that gave none does not see alone.
++The harness's own tools
+ are added to its tools, listed loaded (its MCP server, above; the team's tools on it deferred).
+ 
+ Checked by [test_native_claude.py](../../tests/contract/test_native_claude.py): the same
+diff --git a/docs/frameworks/claude-agent-sdk.md b/docs/frameworks/claude-agent-sdk.md
+index fbf794ea..03d47989 100644
+--- a/docs/frameworks/claude-agent-sdk.md
++++ b/docs/frameworks/claude-agent-sdk.md
+@@ -74,8 +74,7 @@ own servers in `mcp_servers` and Claude Code's own tools are not touched: their
+ Claude Code's. Memory's tool
+ hints disallow none: the query's `disallowed_tools` are the options' own, then only the
+ built-ins no run can serve (those whose work outlives the query, `OUTLIVES_THE_QUERY`:
+-`CronCreate`, `CronDelete`, `CronList`, `ScheduleWakeup`, ...; the agents no run holds,
+-`UNHELD_AGENTS`: `SendMessage`, `ListAgents`, `TeamCreate`, `TeamDelete`; `AskUserQuestion`
++`CronCreate`, `CronDelete`, `CronList`, `ScheduleWakeup`, ...; `AskUserQuestion`
+ where it is not the run's one ask: nobody reads the run, or its agent declares `ask_user`; and
+ `WebFetch`, `WebSearch` while the tool catalog has no word on them, below). `Skill` is
+ never disallowed by the hints: it is how the run's skills
+@@ -231,13 +230,20 @@ the user Claude Code would ask:
+   What the workflows' agents spend is in no reply the stream carries: the process's cost
+   grows by it, and it is charged to the turn (below), not to a workflow's run. The tool
+   catalog's risk for `Workflow` still decides its launch.
+-* **Not offered: messages to other agents.** `SendMessage` resumes a finished background
+-  subagent as a new task whose messages carry the call that first started it, or reaches
+-  another Claude session on the machine or in the cloud. No run holds that work, so it, `ListAgents` (the sessions it reaches: on a shared
+-  worker, other tenants' runs) and the agent-teams tools older CLIs have (`TeamCreate`, `TeamDelete`) are added to
+-  `disallowed_tools`, whatever `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` your `env` sets (the
+-  bundled CLI's named agents are background subagents, each a child run: below). Messages
+-  other Claude sessions send in are refused too (Claude Code's `crossSessionInbound`
++* **Messages to other agents are Claude Code's own.** `SendMessage`, `ListAgents` and the
++  agent-teams tools older CLIs have behind `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`
++  (`TeamCreate`, `TeamDelete`) are offered as the CLI has them; your `disallowed_tools`
++  turns any of them off. Each call is governed and recorded as any built-in's:
++  `ListAgents` reads and runs; `SendMessage` is a write, run announced, a person answering
++  where Claude Code's own permission check asks (a catalog risk or `approve_when` asks
++  always); `TeamCreate` and `TeamDelete` (removed names in the bundled CLI) say nothing of
++  what they do, so a person approves each call. Two
++  caveats: every Claude Code a worker starts is one OS user's, so `ListAgents` lists, and
++  `SendMessage` can reach, that user's other Claude sessions, another tenant's runs among
++  them on a shared worker (isolate tenants by worker); and a finished background subagent
++  `SendMessage` resumes is a new task carrying the call that first started it, whose work
++  is not known to reach the right child run. Messages
++  other Claude sessions send in are refused (Claude Code's `crossSessionInbound`
+   setting is sent as `refuse`, over your `settings`' own word: every Claude Code a worker
+   starts is one OS user's, another tenant's among them); the rest of your `settings` reach
+   the CLI as given.
+diff --git a/docs/research/native-features.md b/docs/research/native-features.md
+index b9018560..734417a0 100644
+--- a/docs/research/native-features.md
++++ b/docs/research/native-features.md
+@@ -34,7 +34,7 @@ Human in the loop, every arm: `hitl-approve`, `hitl-reject`, `hitl-edit`, `hitl-
+ 
+ | family | arms | items | case | matrix | test | design | replaced | memory | type | gap |
+ |---|---|---|---|---|---|---|---|---|---|---|
+-| claude | claude | 294 | 18 | 0 | 111 | 27 | 6 | 0 | 132 | 0 |
++| claude | claude | 292 | 18 | 0 | 113 | 23 | 6 | 0 | 132 | 0 |
+ | kimi | kimi | 36 | 8 | 0 | 21 | 3 | 3 | 0 | 0 | 1 |
+ | openai | openai | 305 | 24 | 9 | 61 | 132 | 0 | 0 | 79 | 0 |
+ | langchain | langgraph, graph | 99 | 16 | 26 | 34 | 6 | 0 | 1 | 14 | 2 |
+@@ -46,7 +46,7 @@ Human in the loop, every arm: `hitl-approve`, `hitl-reject`, `hitl-edit`, `hitl-
+ 
+ | family | case | matrix | test | design | replaced | memory | type | gap |
+ |---|---|---|---|---|---|---|---|---|
+-| claude | 18 -> 18 | 0 -> 0 | 31 -> 111 | 33 -> 27 | 0 -> 6 | 0 -> 0 | 132 -> 132 | 80 -> 0 |
++| claude | 18 -> 18 | 0 -> 0 | 31 -> 113 | 33 -> 23 | 0 -> 6 | 0 -> 0 | 132 -> 132 | 80 -> 0 |
+ | kimi | 10 -> 8 | 0 -> 0 | 10 -> 21 | 6 -> 3 | 0 -> 3 | 0 -> 0 | 0 -> 0 | 10 -> 1 |
+ | openai | 24 -> 24 | 9 -> 9 | 20 -> 61 | 132 -> 132 | 0 -> 0 | 0 -> 0 | 79 -> 79 | 41 -> 0 |
+ | langchain | 16 -> 16 | 26 -> 26 | 11 -> 34 | 0 -> 6 | 0 -> 0 | 1 -> 1 | 12 -> 14 | 33 -> 2 |
+@@ -60,7 +60,7 @@ Human in the loop, every arm: `hitl-approve`, `hitl-reject`, `hitl-edit`, `hitl-
+ - **N2** Deep Agents' `interrupt_on` edit: the edited call is asked again by governance (a second approval) before it runs.
+ - **N3** A framework's own pending interrupt (LangChain's and Deep Agents' approval middleware) on the arm's `InMemorySaver` (memory off) is lost with its process: resuming it elsewhere ends ERROR (pipeline.py:1610, 'give every process a shared checkpointer'). OpenAI's pending approval (its `RunState`) survives. `hitl-native-restart` gives these arms the run's `RunCheckpointer`, a durable one (native.py `durable_approval`).
+ - **N4** Deep Agents' state tools (`write_todos`, `ls`, `read_file`, `write_file`, `edit_file`, `delete`, `glob`, `grep`; middleware.py:248) on a state backend change only the graph's state: neither governed nor passed to the hooks (middleware.py:675), traced as scratch, so they are absent from a row's calls (the detector reads the requests).
+-- **N5** Claude Code: `AskUserQuestion` disallowed in an unattended run (adapters/claude.py:1902); Cron/ScheduleWakeup/RemoteTrigger (adapters/claude.py:320) and agent teams (adapters/claude.py:339) always disallowed; `WebFetch`/`WebSearch` and Kimi's `FetchURL`/`WebSearch` not offered until the catalog gives them a risk or an `approve_when` (tools/bridge.py `offline`).
++- **N5** Claude Code: `AskUserQuestion` disallowed in an unattended run (adapters/claude.py:1902); Cron/ScheduleWakeup/RemoteTrigger (adapters/claude.py:320) always disallowed; `WebFetch`/`WebSearch` and Kimi's `FetchURL`/`WebSearch` not offered until the catalog gives them a risk or an `approve_when` (tools/bridge.py `offline`).
+ - **N6** Claude Code and Kimi Code: a write in the working folder and the host shell run unasked (announced), so their own permission request reaches a person only for a write outside the folder (hitl-cli-approve): the harness answers it, it does not pass it through (scripted CLIs only).
+ - **N7** Kimi Code: a turn cancelled while it waits is not resumed: the next turn is a new ACP session told the run was cancelled (scripted ACP agent).
+ - **N8** Rule A: a cost budget never stops an OpenAI or a Kimi run: their usage is accounted without a cost (hooks/openai_agents.py `counted`; adapters/acp.py:2019 `_answered_usage`; bridges/acp_live.py `accounted`), so `max_cost` is never reached (tests/unit/test_native_layers.py).
+@@ -84,7 +84,7 @@ Every arm's offered tools (a case declaring its own ask_user) are scanned for a
+ | large results | the harness keeps a large result on every arm (layers-large); on react-deep and deepagents Deep Agents' own read_file reads it (no second read_file) | D1 (claude, kimi: their own Read opens it; read_file kept for earlier runs and other chats' files, query_result beside Read) |
+ | sandbox / shell | claude and kimi: their own shell, no sandbox_exec; react, react-deep, deepagents: Deep Agents' execute, no sandbox_exec; a graph with LangChain's ShellToolMiddleware: no sandbox_exec (adapters/langgraph.py:253) | none |
+ | skills | claude: its plugin; kimi: its skills folder; deep_agent(skills=): Deep Agents' own; else list_skills/load_skill (tests/integration/test_skills_given_once.py) | none |
+-| sub-agents / background tasks | every framework's own (Agent, task, handoffs); agent teams off on claude (owner's call, adapters/claude.py:339) | none |
++| sub-agents / background tasks | every framework's own (Agent, task, handoffs, Claude Code's SendMessage and agent teams) | none |
+ | compaction / summarisation | Deep Agents' and LangChain's own where the team gives them; FitWindow elsewhere (react main); Claude Code and Kimi Code their own | none |
+ | tool search | claude: its own ToolSearch, no tool_search (rule B); FitWindow's tool_search only with the harness's middleware (middleware.py:3439) | none |
+ 
+@@ -283,7 +283,7 @@ NOT COVERED (tools):
+ | `tool:Glob` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
+ | `tool:Grep` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
+ | `tool:LSP` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
+-| `tool:ListAgents` | design | disallowed: agents no run can hold (adapters/claude.py:339) |
++| `tool:ListAgents` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
+ | `tool:ListConnectors` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
+ | `tool:ListMcpResourcesTool` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
+ | `tool:ListPlugins` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
+@@ -308,7 +308,7 @@ NOT COVERED (tools):
+ | `tool:SearchPlugins` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
+ | `tool:SearchSkills` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
+ | `tool:SendFeedback` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
+-| `tool:SendMessage` | design | disallowed: agents no run can hold (adapters/claude.py:339) |
++| `tool:SendMessage` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
+ | `tool:SendUserFile` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
+ | `tool:SendUserMessage` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
+ | `tool:ShareOnboardingGuide` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
+@@ -325,8 +325,6 @@ NOT COVERED (tools):
+ | `tool:TaskList` | case | native-plan |
+ | `tool:TaskStop` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
+ | `tool:TaskUpdate` | case | native-plan |
+-| `tool:TeamCreate` | design | disallowed: agents no run can hold (adapters/claude.py:339) |
+-| `tool:TeamDelete` | design | disallowed: agents no run can hold (adapters/claude.py:339) |
+ | `tool:TodoWrite` | case | native-plan |
+ | `tool:ToolSearch` | test | tests/unit/test_native_builtins.py (runs unasked; Claude Code's own: the harness's tool_search is not offered, rule B) |
+ | `tool:WaitForMcpServers` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
+diff --git a/docs/testing/TEST_PLAN.md b/docs/testing/TEST_PLAN.md
+index e2197132..f777c638 100644
+--- a/docs/testing/TEST_PLAN.md
++++ b/docs/testing/TEST_PLAN.md
+@@ -260,7 +260,7 @@ real; cost/usage accuracy vs provider bills.
+ | L4 | Deep Agents async tasks need a user-hosted Agent Protocol server | library | harness-native tasks being built (react-background) |
+ | L5 | Kimi background work lost at process exit | harness acp | being fixed (bg-kimi) |
+ | L6 | Claude Workflows: agents not attributable per agent | Claude CLI | one run per workflow being tried, else disabled |
+-| L7 | Claude SendMessage / teams disabled (resumes agents unattributably, reaches other sessions) | Claude CLI | disabled by design |
++| L7 | Claude SendMessage / teams offered: a resumed agent's work not known to reach its run; reaches the OS user's other sessions | Claude CLI | owner's call: offered; isolate tenants by worker |
+ | L8 | Two identical concurrent calls from two Claude background subagents can be credited to the wrong run | SDK hides tool-use id from sdk tools | open; needs own MCP server |
+ | L9 | After a crash the real Claude CLI finishes a background subagent's model calls (~30 s), runs no tools | Claude CLI | documented |
+ | L10 | OpenAI 0.23+ hides tool error details from the model by default | library | kept as library default; user decision pending |
+diff --git a/src/trellis/harness/adapters/claude.py b/src/trellis/harness/adapters/claude.py
+index ca8daf68..efbc057f 100644
+--- a/src/trellis/harness/adapters/claude.py
++++ b/src/trellis/harness/adapters/claude.py
+@@ -183,7 +183,8 @@ if TYPE_CHECKING:
+ #: Claude Code's built-in tools — every one the bundled CLI (2.1.325) has, those its ``init``
+ #: message lists and those it offers where it is set up for them — and what each does as
+ #: governance sees it (the tool catalog's word overrides it). Reads run: looking things up,
+-#: listing, loading a deferred tool (``ToolSearch``), waiting for MCP servers to connect
++#: listing (``ListAgents``: the agents and Claude sessions ``SendMessage`` reaches), loading a
++#: deferred tool (``ToolSearch``), waiting for MCP servers to connect
+ #: (``WaitForMcpServers``), code intelligence (``LSP``), a card shown to the user (a
+ #: suggestion, ``OfferChromeSetup``, ``propose_skills``: nothing is written), the tools Claude
+ #: keeps its own work with (its task list, plan mode, a structured answer, a subagent's
+@@ -192,17 +193,20 @@ if TYPE_CHECKING:
+ #: on — its agents' calls are governed one by one. Writes run and are announced, Claude Code's
+ #: own permission check asking first where it would: a file changed, a shell (``Bash``,
+ #: ``PowerShell``, ``REPL``, ``Monitor``'s command), a worktree entered or left, a task
+-#: stopped, a page published, a notification, a file or feedback sent, the session ended, a
+-#: claude.ai design or project changed (``ClaudeDesign``, ``Projects``), a goal that keeps
+-#: the session working (``ProposeGoal``).
++#: stopped, a page published, a notification, a file or feedback sent, a message to another
++#: agent or Claude session (``SendMessage``), the session ended, a claude.ai design or project
++#: changed (``ClaudeDesign``, ``Projects``), a goal that keeps the session working
++#: (``ProposeGoal``).
+ #: A team that wants every shell command approved gives ``Bash`` the risk ``irreversible``,
+ #: or an ``approve_when``, in the tool catalog. ``WebFetch`` and ``WebSearch`` are listed here
+ #: but decided by the catalog alone (:data:`CLAUDE_NETWORK`). What Claude Code asks its user
+ #: about although it only reads — leaving plan mode with a plan, a skill (:data:`CLAUDE_ASKS`)
+ #: — a person answers. Any other tool says nothing of what it does: a person approves its
+-#: calls (its risk in the catalog says more). A person asked about a call Claude runs picks
+-#: as for a harness tool's — once, for this conversation, always (with a memory service), deny;
+-#: once or deny for an irreversible one: Claude Code's own "don't ask again", kept by the run.
++#: calls (its risk in the catalog says more), an older CLI's agent-teams tools among them
++#: (``TeamCreate``, ``TeamDelete``: names 2.1.325 has as removed). A person asked about a
++#: call Claude runs picks as for a harness tool's — once, for this conversation, always (with
++#: a memory service), deny; once or deny for an irreversible one: Claude Code's own "don't ask
++#: again", kept by the run.
+ BUILTIN_SIDE_EFFECTS: Final[dict[str, SideEffects]] = {
+     **dict.fromkeys(
+         (
+@@ -246,6 +250,7 @@ BUILTIN_SIDE_EFFECTS: Final[dict[str, SideEffects]] = {
+             "WaitForMcpServers",
+             "SubagentHandback",
+             "SendUserMessage",
++            "ListAgents",
+         ),
+         "read",
+     ),
+@@ -271,6 +276,7 @@ BUILTIN_SIDE_EFFECTS: Final[dict[str, SideEffects]] = {
+             "ClaudeDesign",
+             "Projects",
+             "ProposeGoal",
++            "SendMessage",
+         ),
+         "write",
+     ),
+@@ -335,16 +341,6 @@ OUTLIVES_THE_QUERY: Final = (
+ #: Claude Code's skills slot: the tool a skill source's plugin (``skills.for_run``) and its own
+ #: skill folders reach the model through.
+ SKILLS_SLOT: Final = "Skill"
+-#: Claude Code's built-in tools that start agents no run of the harness can hold, disallowed
+-#: too. ``SendMessage`` resumes a finished background subagent as a new task, whose messages
+-#: carry the call that first started it (the bundled CLI, 2.1.283, driven against a scripted
+-#: model), or reaches another Claude session on the machine or in the cloud. The agent-teams
+-#: tools older CLIs have behind ``CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`` (``TeamCreate``,
+-#: ``TeamDelete``; 2.1.283 has none, its named agents are background subagents) are left out
+-#: with it, whatever the team's own environment says, and ``ListAgents`` — the agents
+-#: ``SendMessage`` reaches: the other Claude sessions of the worker's user, other tenants' runs
+-#: among them.
+-UNHELD_AGENTS: Final = ("SendMessage", "ListAgents", "TeamCreate", "TeamDelete")
+ #: The name of a dynamic workflow's child run (its script names it, which the call does not).
+ WORKFLOW: Final = "workflow"
+ #: What the record of a workflow agent's call keeps of who made it (its hook's input).
+@@ -1929,15 +1925,14 @@ def _disallowed(
+     runtime: Runtime, denied: Sequence[str] | None, offline: Sequence[str] = ()
+ ) -> list[str]:
+     """The options' ``disallowed_tools`` with the framework's own tools the run does not offer:
+-    those whose work outlives the query (:data:`OUTLIVES_THE_QUERY`), those that start agents
+-    no run holds (:data:`UNHELD_AGENTS`), its question to its user where it is not the run's
+-    one ask (``Runtime.asks_natively``; :data:`QUESTION_TOOL`: a process kept for the
+-    conversation is started anew, its options differing), the network the tool catalog refuses
+-    every call of (``offline``: ``bridge.offline``). Memory's tool hints take none away: they
+-    are context (``Runtime.fitting``)."""
++    those whose work outlives the query (:data:`OUTLIVES_THE_QUERY`), its question to its user
++    where it is not the run's one ask (``Runtime.asks_natively``; :data:`QUESTION_TOOL`: a
++    process kept for the conversation is started anew, its options differing), the network the
++    tool catalog refuses every call of (``offline``: ``bridge.offline``). Memory's tool hints
++    take none away: they are context (``Runtime.fitting``)."""
+     given = list(denied or ())
+     unasked = () if runtime.asks_natively else (QUESTION_TOOL,)
+-    unheld = (*OUTLIVES_THE_QUERY, *UNHELD_AGENTS, *unasked, *offline)
++    unheld = (*OUTLIVES_THE_QUERY, *unasked, *offline)
+     hidden = [n for n in unheld if n not in given]
+     return [*given, *dict.fromkeys(hidden)]
+ 
+diff --git a/tests/contract/test_native_claude.py b/tests/contract/test_native_claude.py
+index 2e34aafe..e16c2528 100644
+--- a/tests/contract/test_native_claude.py
++++ b/tests/contract/test_native_claude.py
+@@ -118,7 +118,6 @@ FORCED_SETTINGS = {"crossSessionInbound": "refuse"}
+ #: The tools the harness may turn off.
+ TURNED_OFF = frozenset({
+     "CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger",  # outlive the query
+-    "SendMessage", "ListAgents", "TeamCreate", "TeamDelete",  # reach agents no run holds
+     "AskUserQuestion",  # where it is not the run's one ask: unattended, or ask_user declared
+     "WebFetch", "WebSearch",  # where the run's commands reach no network: offered, then refused
+ })  # fmt: skip
+diff --git a/tests/integration/test_claude.py b/tests/integration/test_claude.py
+index b5f29d48..93e84951 100644
+--- a/tests/integration/test_claude.py
++++ b/tests/integration/test_claude.py
+@@ -1570,22 +1570,27 @@ async def test_tools_whose_work_needs_the_cli_after_the_query_are_not_offered(
+     assert not {"Read", "Bash", "Task", "mcp__trellis__refund"} & set(disallowed)
+ 
+ 
+-async def test_messages_to_other_agents_are_not_offered_and_workflows_are(
++async def test_messages_to_other_agents_and_agent_teams_are_offered_unless_the_team_says(
+     harness: Harness, tmp_path: Path
+ ) -> None:
+-    """Claude Code's ``SendMessage`` resumes a finished background subagent as a task of the
+-    call that first started it, or reaches another Claude session: no run of the harness can
+-    hold that work, so it is disallowed — with the agent-teams tools older CLIs have,
+-    whatever the team's own ``CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`` says (the harness sets no
+-    such switch). A dynamic workflow (``Workflow``) is offered: it is one child run
++    """Claude Code's own agent tools are offered as it has them: ``SendMessage``, the agents it
++    reaches (``ListAgents``) and the agent-teams tools older CLIs have behind
++    ``CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`` (``TeamCreate``, ``TeamDelete``): the harness
++    adds none of them to ``disallowed_tools`` (their calls are governed as any built-in's:
++    ``test_claude_sdk_features``). A team's own ``disallowed_tools`` naming one still wins, kept
++    first. A dynamic workflow (``Workflow``) is offered too: it is one child run
+     (``test_claude_background_session``)."""
++    agents = ("SendMessage", "ListAgents", "TeamCreate", "TeamDelete")
+     target = options(tmp_path, [{"text": "ok"}])
+     target.env["CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"] = "1"
+-    await harness.wrap(target, id="no-teams").run("fan this out to agents", user="u1")
++    await harness.wrap(target, id="teams").run("fan this out to agents", user="u1")
+     disallowed = set(started_with(tmp_path)["disallowed_tools"].split(","))
+-    assert {"SendMessage", "TeamCreate", "TeamDelete"} <= disallowed
+-    assert "ListAgents" in disallowed  # the sessions SendMessage would reach
+-    assert not {"Workflow", "Agent", "Task", "TaskStop"} & disallowed
++    assert not {*agents, "Workflow", "Agent", "Task", "TaskStop"} & disallowed
++    theirs = options(tmp_path, [{"text": "ok"}], disallowed_tools=["SendMessage", "TeamCreate"])
++    await harness.wrap(theirs, id="no-teams").run("fan this out to agents", user="u1")
++    disallowed_list = started_with(tmp_path)["disallowed_tools"].split(",")
++    assert disallowed_list[:2] == ["SendMessage", "TeamCreate"]
++    assert not {"ListAgents", "TeamDelete"} & set(disallowed_list)
+ 
+ 
+ async def test_a_users_text_is_delivered_as_written_no_file_read_no_command(
+diff --git a/tests/integration/test_claude_background_session.py b/tests/integration/test_claude_background_session.py
+index ca57661b..b0a8efe2 100644
+--- a/tests/integration/test_claude_background_session.py
++++ b/tests/integration/test_claude_background_session.py
+@@ -50,7 +50,6 @@ from trellis.harness.adapters.claude import (
+     BUILTIN_SIDE_EFFECTS,
+     OUTLIVES_THE_QUERY,
+     SKILLS_CHANGED,
+-    UNHELD_AGENTS,
+     ClaudeAdapter,
+ )
+ from trellis.harness.agent import Agent
+@@ -2697,23 +2696,23 @@ CLI_TOOLS = (
+ 
+ def test_every_tool_of_the_bundled_cli_has_a_declared_risk_or_is_not_offered() -> None:
+     """Each tool the bundled CLI has is declared by what it does — or is not offered (work
+-    that outlives the run, agents no run holds) — and no name it does not have is: a tool
+-    with no word asks a person on every call, and one listed but gone is a ghost in the
+-    agent's tool set. Loading a deferred tool or waiting for MCP servers only reads; a
+-    shell, a worktree, a published page or a notification writes; ``ListAgents``, which lists
+-    the other sessions of the worker's user (other tenants' runs), and ``RemoteTrigger``,
+-    whose scheduled task outlives the run as a schedule does, are not offered."""
++    that outlives the run) — and no name it does not have is: a tool with no word asks a
++    person on every call, and one listed but gone is a ghost in the agent's tool set. Loading
++    a deferred tool, waiting for MCP servers or listing the agents ``SendMessage`` reaches
++    (``ListAgents``) only reads; a shell, a worktree, a published page, a notification, a
++    message to another agent writes; ``RemoteTrigger``, whose scheduled task outlives the run
++    as a schedule does, is not offered."""
+     offered = set(BUILTIN_SIDE_EFFECTS)
+-    off = {*OUTLIVES_THE_QUERY, *UNHELD_AGENTS}
++    off = set(OUTLIVES_THE_QUERY)
+     assert set(CLI_TOOLS) - offered - off == set()
+     assert not {"LS", "KillShell", "BashOutput", "SlashCommand", "TaskOutput"} & offered
+-    assert {"RemoteTrigger", "CronCreate"} <= set(OUTLIVES_THE_QUERY)
+-    assert {"ListAgents", "SendMessage"} <= set(UNHELD_AGENTS) and not off & offered
++    assert not {"TeamCreate", "TeamDelete"} & offered  # removed names: an older CLI's teams
++    assert {"RemoteTrigger", "CronCreate"} <= off and not off & offered
+     reads = ("ToolSearch", "WaitForMcpServers", "LSP", "SubagentHandback", "ReportFindings")
+-    reads = (*reads, "OfferChromeSetup", "propose_skills", "ReadMcpResourceDirTool")
++    reads = (*reads, "OfferChromeSetup", "propose_skills", "ReadMcpResourceDirTool", "ListAgents")
+     assert {BUILTIN_SIDE_EFFECTS[name] for name in reads} == {"read"}
+     writes = ("TaskStop", "PowerShell", "Monitor", "EnterWorktree", "Artifact", "REPL")
+-    writes = (*writes, "ClaudeDesign", "Projects", "ProposeGoal")
++    writes = (*writes, "ClaudeDesign", "Projects", "ProposeGoal", "SendMessage")
+     assert {BUILTIN_SIDE_EFFECTS[name] for name in writes} == {"write"}
+     # the placeholder that keeps deferred tools loading is never to be called: no word of it
+     assert "DeferredToolPlaceholder" not in offered | off
+diff --git a/tests/integration/test_claude_sdk_features.py b/tests/integration/test_claude_sdk_features.py
+index 406d22fa..351fbcf1 100644
+--- a/tests/integration/test_claude_sdk_features.py
++++ b/tests/integration/test_claude_sdk_features.py
+@@ -45,7 +45,6 @@ from trellis.harness.adapters.claude import (
+     BUILTIN_SIDE_EFFECTS,
+     OUTLIVES_THE_QUERY,
+     QUESTION_TOOL,
+-    UNHELD_AGENTS,
+     ClaudeAdapter,
+ )
+ from trellis.harness.bridges.helpers import HELPER
+@@ -198,7 +197,7 @@ async def test_the_options_reach_the_cli_as_the_sdk_sends_them(
+     # the team's, then the tools whose work outlives a query, the question tool of a run
+     # nobody is known to read, and the network no catalog allows
+     assert flag(argv, "--disallowedTools") == ",".join(
+-        ["WebFetch", *OUTLIVES_THE_QUERY, *UNHELD_AGENTS, QUESTION_TOOL, "WebSearch"]
++        ["WebFetch", *OUTLIVES_THE_QUERY, QUESTION_TOOL, "WebSearch"]
+     )
+     servers = json.loads(cli["mcp_config"])["mcpServers"]
+     assert servers["erp"] == {"type": "http", "url": "http://127.0.0.1:9/mcp"}
+@@ -764,6 +763,58 @@ async def test_a_tool_that_says_nothing_of_what_it_does_asks_a_person_once(
+     assert [(a["tool"], a["answer"]["behavior"]) for a in asked] == [(name, "allow")]
+ 
+ 
++#: Claude Code's own agent tools, and who answers a call of one: none (a read), a person when
++#: Claude Code asks (a write, announced: its own permission check), a person asked by
++#: governance (a tool that says nothing of what it does: an older CLI's agent teams).
++AGENT_TOOLS = {
++    "ListAgents": None,
++    "SendMessage": "Claude Code asks",
++    "TeamCreate": "has not declared its side effects",
++    "TeamDelete": "has not declared its side effects",
++}
++
++
++@pytest.mark.parametrize("path", PATHS)
++@pytest.mark.parametrize("name", list(AGENT_TOOLS))
++async def test_claude_codes_agent_tools_are_offered_and_governed_as_any_built_in(
++    harness: Harness, tmp_path: Path, path: str, name: str
++) -> None:
++    """``SendMessage``, ``ListAgents``, ``TeamCreate`` and ``TeamDelete`` are offered (not in
++    the CLI's ``disallowed_tools``), and a call of one goes through the governance hook and is
++    recorded as any built-in's, on either path: listing the agents reads and runs; a message
++    is a write, run announced once a person answers Claude Code's own question; the agent
++    teams say nothing of what they do, so a person approves them before they run. Approved,
++    each runs once, with no second question."""
++    script = [{"builtin": name, "args": {"to": "researcher", "message": "go on"}}]
++    agent = harness.wrap(options(tmp_path, [*script, {"text": "{last}"}]), id="agents")
++    events = [e async for e in agent.stream("go on", user="u1", thread=conversation(path))]
++    assert name not in started_with(tmp_path)["disallowed_tools"].split(",")
++    asked_in = [e for e in events if e.type is RunEventType.INTERRUPT]
++    asked = [e.data["question"] for e in asked_in]
++    why = AGENT_TOOLS[name]
++    if why is not None:
++        [question] = asked
++        assert why in question and lines(tmp_path / "builtins.jsonl") == []
++        events = []
++
++        async def watch() -> None:
++            async for event in agent.events(run_id):
++                events.append(event)
++
++        run_id = asked_in[0].run_id
++        watcher = asyncio.create_task(watch())
++        await asyncio.sleep(0)  # following the run before it goes on
++        done = await agent.resume(run_id, "approve", reviewer="u1")
++        await watcher
++        assert done.status is RunStatus.SUCCESS, done.interrupt  # no second question
++    else:
++        assert asked == []
++    assert events[-1].type is RunEventType.RUN_FINISHED
++    assert events[-1].data["result"] == f"{name} ran"
++    assert [c["tool"] for c in lines(tmp_path / "builtins.jsonl")] == [name]  # once
++    assert tool_results(events) == [name]  # recorded as any built-in's call
++
++
+ @pytest.mark.parametrize("path", PATHS)
+ async def test_loading_a_deferred_tool_asks_nobody(
+     harness: Harness, tmp_path: Path, path: str
+diff --git a/tests/integration/test_native_tools.py b/tests/integration/test_native_tools.py
+index 172e0a88..63c697b6 100644
+--- a/tests/integration/test_native_tools.py
++++ b/tests/integration/test_native_tools.py
+@@ -472,12 +472,11 @@ async def test_the_hints_disallow_none_of_claudes_own_tools(
+ ) -> None:
+     """The hints are context on top of Claude Code's own tools: the query's ``disallowed_tools``
+     are the options' own first, then only those no run can serve (the work outliving the
+-    query, the agents no run holds, the network the catalog refuses), whatever the hints
+-    name."""
++    query, the network the catalog refuses), whatever the hints name."""
+     from claude_agent_sdk import ClaudeAgentOptions
+ 
+     from tests.integration.test_claude import CLI
+-    from trellis.harness.adapters.claude import OUTLIVES_THE_QUERY, UNHELD_AGENTS
++    from trellis.harness.adapters.claude import OUTLIVES_THE_QUERY
+ 
+     memory_service.candidates = ["Read", "Grep", "Bash", "Write", "Edit"]
+     memory_service.catalog["WebSearch"] = {"name": "WebSearch", "side_effects": "read"}
+@@ -490,7 +489,7 @@ async def test_the_hints_disallow_none_of_claudes_own_tools(
+     await memory_harness.wrap(options, id="claude-hinted").run("read it", user="u1")
+     disallowed = json.loads(record.read_text())["disallowed_tools"].split(",")
+     assert disallowed[0] == "WebFetch"  # theirs first, kept
+-    assert set(disallowed[1:]) <= {*OUTLIVES_THE_QUERY, *UNHELD_AGENTS, "AskUserQuestion"}
++    assert set(disallowed[1:]) <= {*OUTLIVES_THE_QUERY, "AskUserQuestion"}
+     assert not {"Glob", "Read", "WebSearch", "Agent", "Task"} & set(disallowed)
+ 
+ 
+diff --git a/tests/unit/test_adapters.py b/tests/unit/test_adapters.py
+index 18cbd85b..1803d093 100644
+--- a/tests/unit/test_adapters.py
++++ b/tests/unit/test_adapters.py
+@@ -39,7 +39,6 @@ from trellis.harness.adapters.claude import (
+     MCP_OUTPUT_TOKENS,
+     OUTLIVES_THE_QUERY,
+     QUESTION_TOOL,
+-    UNHELD_AGENTS,
+     ClaudeAdapter,
+     ClaudeRunError,
+     config_folder,
+@@ -265,7 +264,7 @@ async def test_the_stream_yields_only_the_assistant_text(monkeypatch: pytest.Mon
+     # nothing narrowed; nobody reads the run, so its question tool is not offered, nor the
+     # network no tool catalog allows
+     network = ["WebFetch", "WebSearch"]
+-    assert sent.disallowed_tools == [*OUTLIVES_THE_QUERY, *UNHELD_AGENTS, QUESTION_TOOL, *network]
++    assert sent.disallowed_tools == [*OUTLIVES_THE_QUERY, QUESTION_TOOL, *network]
+     # the harness keeps large results; the user's own Claude folder, no auto memory
+     assert sent.env == {
+         MCP_OUTPUT_ENV: str(MCP_OUTPUT_TOKENS),
+-- 
+2.43.0
+

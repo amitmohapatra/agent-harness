@@ -1,0 +1,187 @@
+From a35f06ba1b76d010528539014c99567fcff7fe08 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 17 Dec 2026 00:06:07 +0000
+Subject: [PATCH 06/15] Tests (Claude): a write outside the folder asks under
+ the catalog's rule
+
+Each test whose point is an approval flow of Claude Code's own write keeps its
+example and gives Edit/Write the administrator's approve_when that asks. Only
+two assertions change: the question is governance's under that rule ("Approve
+Edit? true.") where it was Claude Code's own ("Claude Code asks").
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/integration/test_claude.py              |  9 ++++++--
+ .../test_claude_background_session.py         | 14 +++++++++++-
+ tests/integration/test_claude_sdk_features.py | 22 +++++++++++++------
+ 3 files changed, 35 insertions(+), 10 deletions(-)
+
+diff --git a/tests/integration/test_claude.py b/tests/integration/test_claude.py
+index 6d37ec3e..e0684ab7 100644
+--- a/tests/integration/test_claude.py
++++ b/tests/integration/test_claude.py
+@@ -64,6 +64,9 @@ pytestmark = [pytest.mark.usefixtures("writes_unasked"), pytest.mark.host_execut
+ 
+ #: the deployment of the tests that make their own harness
+ HOST_ALLOWED = Settings(host_execution="allow")
++#: The administrator's catalog rule that has a person asked about a file write of Claude
++#: Code's own outside its folder (refused by default: ``bridge.asked``'s ``outside``).
++OUTSIDE_ASKS = Rule(risk="write", approve_when="true")
+ CLI = str(Path(__file__).resolve().parents[1] / "support" / "fake_claude_cli.py")
+ refunds: list[str] = []
+ 
+@@ -1362,7 +1365,8 @@ async def test_a_read_is_not_replayed_across_a_write_of_the_run(
+     read = {"builtin": "Read", "args": {"file_path": "notes.txt"}}
+     write = {"builtin": "Write", "args": {"file_path": "/srv/notes.txt", "content": "new"}}
+     deploy = {"builtin": "Edit", "args": {"file_path": "/srv/deploy.txt"}}
+-    ran = await _rerun_from_its_prompt(harness, tmp_path, [read, write, deploy, {"text": "ok"}])
++    asking = declaring(harness, Write=OUTSIDE_ASKS, Edit=OUTSIDE_ASKS)
++    ran = await _rerun_from_its_prompt(asking, tmp_path, [read, write, deploy, {"text": "ok"}])
+     # the first attempts: Read, Write; the query again: Read anew (Write ran since), then Edit
+     assert ran == ["Read", "Write", "Read", "Edit"]
+ 
+@@ -1374,7 +1378,8 @@ async def test_a_read_no_write_followed_is_answered_from_the_journal(
+     returned (it is not run twice), and so is a second, different read."""
+     reads = [{"builtin": "Read", "args": {"file_path": name}} for name in ("a.txt", "b.txt")]
+     deploy = {"builtin": "Edit", "args": {"file_path": "/srv/deploy.txt"}}
+-    ran = await _rerun_from_its_prompt(harness, tmp_path, [*reads, deploy, {"text": "ok"}])
++    asking = declaring(harness, Edit=OUTSIDE_ASKS)
++    ran = await _rerun_from_its_prompt(asking, tmp_path, [*reads, deploy, {"text": "ok"}])
+     assert ran == ["Read", "Read", "Edit"]
+ 
+ 
+diff --git a/tests/integration/test_claude_background_session.py b/tests/integration/test_claude_background_session.py
+index ca57661b..d0c0db27 100644
+--- a/tests/integration/test_claude_background_session.py
++++ b/tests/integration/test_claude_background_session.py
+@@ -77,6 +77,14 @@ pytestmark = pytest.mark.host_execution
+ #: the deployment of the tests that make their own harness
+ HOST_ALLOWED = Settings(host_execution="allow")
+ 
++
++def edit_asks[H: Harness](harness: H) -> H:
++    """``harness`` with the administrator's catalog rule that has a person asked about
++    ``Edit`` outside Claude's folder (refused by default: ``bridge.asked``'s ``outside``)."""
++    rules = {"Edit": Rule(risk="write", approve_when="true")}
++    return with_governance(harness, Governance(FakeCatalog(rules)))
++
++
+ CLI = str(Path(__file__).resolve().parents[1] / "support" / "fake_claude_cli.py")
+ #: A subagent started in the background: its ``Agent`` call returns at once, task ``t1`` runs.
+ BACKGROUND = {"background": {"id": "t1", "agent": "researcher", "prompt": "research the market"}}
+@@ -1651,6 +1659,7 @@ async def test_a_rejected_call_of_a_background_subagent_is_told_to_it(
+     """Claude Code asks before a shell command that writes: the harness answers it for the
+     subagent's run (``can_use_tool``), a person decides in the next turn, and the subagent
+     reads the rejection."""
++    edit_asks(harness)
+     scripts = [[BACKGROUND, {"text": "started it"}], [{"text": "ok"}]]
+     agent = harness.wrap(options(tmp_path, scripts), id="rejects")
+     first = await agent.run("research the market", user="u1", thread="t1")
+@@ -1903,6 +1912,7 @@ async def test_a_question_nobody_answers_ends_the_background_run_and_stops_its_t
+     """The call waits in Claude Code's hook, which the CLI is told to wait for longer than the
+     harness waits for a person: unanswered, the run is cancelled and the task stopped —
+     never left to the CLI's own timeout."""
++    edit_asks(harness)
+     monkeypatch.setattr(shared, "ANSWER_SECONDS", 0.2)
+     monkeypatch.setattr(shared, "WAITS_SECONDS", 0.1)
+     scripts = [[BACKGROUND, {"text": "started it"}]]
+@@ -1991,6 +2001,7 @@ async def test_cancelling_a_background_run_that_waits_for_a_person_stops_its_tas
+ ) -> None:
+     """A paused run is cancelled at once, wherever it is cancelled from; the session, which
+     looks every few seconds, then stops the task and answers the call that waited."""
++    edit_asks(harness)
+     monkeypatch.setattr(shared, "WAITS_SECONDS", 0.1)
+     scripts = [[BACKGROUND, {"text": "started it"}], [{"text": "ok"}]]
+     agent = harness.wrap(options(tmp_path, scripts), id="cancel-paused")
+@@ -2271,6 +2282,7 @@ async def test_another_users_thread_of_the_same_name_sees_nothing_of_a_backgroun
+ ) -> None:
+     """Ada's subagent waits for a person: Bob's thread of the same name has its own session
+     and its own subagent's run, and is asked nothing of hers."""
++    edit_asks(harness)
+     scripts = [[BACKGROUND, {"text": "started it"}], [{"text": "ok"}]]
+     agent = harness.wrap(options(tmp_path, scripts), id="two-users-bg")
+     hers = await agent.run("research the market", user="ada", thread="t1")
+@@ -2377,7 +2389,7 @@ async def test_closing_the_harness_ends_every_process_and_part_even_when_the_run
+     from trellis.harness import telemetry
+ 
+     store = LocalRuns()
+-    harness = Harness(config=HOST_ALLOWED, runs=store)
++    harness = edit_asks(Harness(config=HOST_ALLOWED, runs=store))
+     scripts = [[BACKGROUND, {"text": "started it"}]]
+     agent = harness.wrap(options(tmp_path, scripts), id="closing")
+     first = await agent.run("research the market", user="u1", thread="t1")
+diff --git a/tests/integration/test_claude_sdk_features.py b/tests/integration/test_claude_sdk_features.py
+index 406d22fa..6f0fb71d 100644
+--- a/tests/integration/test_claude_sdk_features.py
++++ b/tests/integration/test_claude_sdk_features.py
+@@ -17,7 +17,7 @@ import os
+ import pwd
+ import uuid
+ from pathlib import Path
+-from typing import Any
++from typing import Any, Final
+ 
+ import pytest
+ from claude_agent_sdk import (
+@@ -58,6 +58,9 @@ from trellis.harness.sandbox import DELIVERS_HERE
+ pytestmark = pytest.mark.host_execution
+ #: the deployment of the tests that make their own harness
+ HOST_ALLOWED = Settings(host_execution="allow")
++#: The administrator's catalog rule that has a person asked about ``Edit`` outside Claude's
++#: folder (a file write of its own there is refused by default: ``bridge.asked``'s ``outside``).
++EDIT_ASKS: Final = {"Edit": Rule(risk="write", approve_when="true")}
+ 
+ CLI = str(Path(__file__).resolve().parents[1] / "support" / "fake_claude_cli.py")
+ #: The adapter's two paths: a query in a process of its own, and a conversation's live session.
+@@ -816,11 +819,13 @@ async def test_a_write_claude_code_asks_about_is_one_question_and_the_same_call_
+     """A write governance lets run is asked about when Claude Code asks (its question): once
+     a call. The same command made again is another call, asked about again."""
+     again = {"builtin": "Edit", "args": {"file_path": "/srv/deploy.txt"}}
+-    agent = harness.wrap(options(tmp_path, [again, again, {"text": "{last}"}]), id="twice")
++    asking = with_governance(harness, Governance(FakeCatalog(EDIT_ASKS)))
++    agent = asking.wrap(options(tmp_path, [again, again, {"text": "{last}"}]), id="twice")
+     paused = await agent.run("deploy twice", user="u1", thread=conversation(path))
+     for _ in range(2):
+         assert paused.status is RunStatus.PAUSED and paused.interrupt is not None
+-        assert "Claude Code asks" in paused.interrupt.question
++        # outside Claude's folder the write is asked under the catalog's rule (its words)
++        assert paused.interrupt.question.startswith("Approve Edit? true.")
+         paused = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="u1")
+     assert paused.status is RunStatus.SUCCESS and paused.answer == "Edit ran"
+     assert len(lines(tmp_path / "builtins.jsonl")) == 2
+@@ -884,7 +889,8 @@ async def test_an_approval_is_carried_for_the_call_it_answered_and_no_other(
+ 
+     target = options(tmp_path, [*script, {"text": "{last}"}])
+     target.env["FAKE_CLAUDE_NO_CALL_IDS"] = "1"
+-    agent = harness.wrap(target, id="carries", hooks=[Asking()])
++    asking = with_governance(harness, Governance(FakeCatalog(EDIT_ASKS)))
++    agent = asking.wrap(target, id="carries", hooks=[Asking()])
+     asked = await agent.run("deploy, then clean", user="u1")
+     for _ in range(2):  # the hook's question, then Claude Code's own about the same call
+         assert asked.status is RunStatus.PAUSED and asked.interrupt is not None, asked.error
+@@ -914,8 +920,9 @@ async def test_a_question_a_hook_asks_while_a_call_is_decided_is_no_approval_of_
+                 await runtime.ask("Which ticket is this change for?")
+ 
+     touch = {"builtin": "Edit", "args": {"file_path": "/srv/notes.txt"}}
+-    agent = harness.wrap(options(tmp_path, [touch, {"text": "{last}"}]), id="ticketed",
+-                         hooks=[Ticket()])  # fmt: skip
++    asking = with_governance(harness, Governance(FakeCatalog(EDIT_ASKS)))
++    agent = asking.wrap(options(tmp_path, [touch, {"text": "{last}"}]), id="ticketed",
++                        hooks=[Ticket()])  # fmt: skip
+     asked = await agent.run("touch it", user="u1", thread=conversation(path))
+     assert asked.status is RunStatus.PAUSED and asked.interrupt is not None
+     assert asked.interrupt.tool_call is None  # the hook's question
+@@ -923,7 +930,8 @@ async def test_a_question_a_hook_asks_while_a_call_is_decided_is_no_approval_of_
+                                   reviewer="u1")  # fmt: skip
+     assert lines(tmp_path / "builtins.jsonl") == [], "Edit ran without anyone approving it"
+     assert approval.status is RunStatus.PAUSED and approval.interrupt is not None
+-    assert "Claude Code asks" in approval.interrupt.question  # its own question, asked
++    # the approval of the call itself, asked under the catalog's rule (outside Claude's folder)
++    assert approval.interrupt.question.startswith("Approve Edit? true.")
+     done = await agent.resume(approval.interrupt.interrupt_id, "approve", reviewer="u1")
+     assert done.status is RunStatus.SUCCESS and done.answer == "Edit ran"
+     assert [c["args"] for c in lines(tmp_path / "builtins.jsonl")] == [touch["args"]]
+-- 
+2.43.0
+

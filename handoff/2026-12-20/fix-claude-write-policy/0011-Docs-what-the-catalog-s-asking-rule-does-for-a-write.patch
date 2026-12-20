@@ -1,0 +1,56 @@
+From 80a4bb1a4712692806eb9879aa3bc44745eb4235 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 17 Dec 2026 00:12:53 +0000
+Subject: [PATCH 11/15] Docs: what the catalog's asking rule does for a write
+ outside the folder
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ docs/frameworks/claude-agent-sdk.md | 2 +-
+ docs/frameworks/kimi.md             | 2 +-
+ docs/governance.md                  | 2 +-
+ 3 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/docs/frameworks/claude-agent-sdk.md b/docs/frameworks/claude-agent-sdk.md
+index b2afecd8..604e6ead 100644
+--- a/docs/frameworks/claude-agent-sdk.md
++++ b/docs/frameworks/claude-agent-sdk.md
+@@ -288,7 +288,7 @@ The run's user decides only the actions taken in their name; the rest is the dep
+ |---|---|---|
+ | `Read`, `Grep`, `Glob` in the workspace | nobody | they run, recorded |
+ | `Write`, `Edit`, `MultiEdit`, `NotebookEdit` of a file in the folder Claude Code works in (`cwd`, else the service's own) | the deployment | runs unasked, announced (`tool_notice`) and recorded, as a command of its shell there does; the catalog can have it asked (`irreversible`, an `approve_when`) |
+-| `Write`, `Edit`, `MultiEdit`, `NotebookEdit` of any other file (a path that leaves the folder, its `..` and links followed) | the administrator, in the catalog | **refused at once by default**, never a person's question: the model reads that it writes files only in its working folder (named) and that a file in its `outputs/` is given to the user, and the run goes on — the refusal is a `decision` event (`outside: true`, no arguments), a call that ended `rejected` on the stream, its span and the tool records (`error_class` `OutsideFolder`). With an administrator's word on the tool in the catalog — a risk of their own, or an `approve_when` — governance decides it by that word, as any call (`read`, or an `approve_when` that does not hold: it runs unasked). A `before_tool` hook's `Ask` still asks whom it names |
++| `Write`, `Edit`, `MultiEdit`, `NotebookEdit` of any other file (a path that leaves the folder, its `..` and links followed) | the administrator, in the catalog | **refused at once by default**, never a person's question: the model reads that it writes files only in its working folder (named) and that a file in its `outputs/` is given to the user, and the run goes on — the refusal is a `decision` event (`outside: true`, no arguments), a call that ended `rejected` on the stream, its span and the tool records (`error_class` `OutsideFolder`). With an administrator's word on the tool in the catalog — a risk of their own, or an `approve_when` — governance decides it by that word, as any call (`read`, or an `approve_when` that does not hold: it runs unasked; an `approve_when` that holds: a person is asked, allow once, for this conversation or deny — no Always allow where a rule decides the call — in the rule's words). A `before_tool` hook's `Ask` still asks whom it names |
+ | its shell in its sandbox | the deployment | runs unasked, announced (`tool_notice`) and recorded |
+ | its shell on the host (no sandbox, or one that lets a command out) | the deployment | runs as the service's user, **without the harness's isolation**, unasked and announced; `TRELLIS_HOST_EXECUTION=deny` refuses it at `h.wrap`. To isolate it, give Claude Code its own sandbox (below) |
+ | `WebFetch`, `WebSearch` | the administrator, in the tool catalog | not offered (`disallowed_tools`) until the catalog gives the tool a risk or an `approve_when`; a call made anyway is refused |
+diff --git a/docs/frameworks/kimi.md b/docs/frameworks/kimi.md
+index 9295e546..f5a4c570 100644
+--- a/docs/frameworks/kimi.md
++++ b/docs/frameworks/kimi.md
+@@ -139,7 +139,7 @@ The run's user decides only the actions taken in their name; the rest is the dep
+ |---|---|---|
+ | `Read`, `Glob`, `Grep` in the workspace | nobody | they run, recorded |
+ | `Write`, `Edit` of a file in the folder Kimi works in (the run's sandbox, or `cwd`) | the deployment | runs unasked, announced (`tool_notice`) and recorded, as `Bash` there does: Kimi's question is answered by the harness; the catalog can have it asked (`irreversible`, an `approve_when`), except inside a git working tree, where Kimi approves it itself (below) |
+-| `Write`, `Edit` of any other file (a path that leaves the folder, its `..` and links followed) | the administrator, in the catalog | **refused at once by default**, never a person's question: the model reads that it writes files only in its working folder (named) and that a file in its `outputs/` is given to the user, and the run goes on (Kimi is told in its next prompt, as for any refused call) — the refusal is a `decision` event (`outside: true`, no arguments), a call that ended `rejected` on the stream, its span and the tool records (`error_class` `OutsideFolder`). With an administrator's word on the tool in the catalog — a risk of their own, or an `approve_when` — governance decides it by that word, as any call (`read`, or an `approve_when` that does not hold: it runs unasked). A `before_tool` hook's `Ask` still asks whom it names |
++| `Write`, `Edit` of any other file (a path that leaves the folder, its `..` and links followed) | the administrator, in the catalog | **refused at once by default**, never a person's question: the model reads that it writes files only in its working folder (named) and that a file in its `outputs/` is given to the user, and the run goes on (Kimi is told in its next prompt, as for any refused call) — the refusal is a `decision` event (`outside: true`, no arguments), a call that ended `rejected` on the stream, its span and the tool records (`error_class` `OutsideFolder`). With an administrator's word on the tool in the catalog — a risk of their own, or an `approve_when` — governance decides it by that word, as any call (`read`, or an `approve_when` that does not hold: it runs unasked; an `approve_when` that holds: a person is asked, allow once, for this conversation or deny — no Always allow where a rule decides the call — in the rule's words). A `before_tool` hook's `Ask` still asks whom it names |
+ | `Bash` in the run's sandbox (`kimi(sandbox=sandbox())`) | the deployment | runs unasked, announced (`tool_notice`) and recorded |
+ | `Bash` on the host (no sandbox) | the deployment | runs as the service's user, **without the harness's isolation**, unasked and announced; `TRELLIS_HOST_EXECUTION=deny` refuses it at `h.wrap`. To isolate it: `kimi(sandbox=sandbox())` |
+ | `FetchURL`, `WebSearch` | the administrator, in the tool catalog | Kimi's own policy runs them unasked, so a run's Kimi is configured to ask about them (an `ask` rule in its `config.toml`, as for `Skill`) and the catalog decides. While the catalog has no risk and no `approve_when` for one (with memory off there is no catalog), it refuses every call, so the tool is not offered: it is taken off Kimi's model's list with the schedule tools (`[tools] disabled` of the run's config, where the team's config has no `[tools]` of its own: `acp.hidden_for`). Given a risk or an `approve_when`, it is offered again and each call decided as the catalog says. A call made anyway (a team's own `[tools]`, a process started before the catalog changed) is refused, Kimi told why. A sandboxed run's Kimi has no config of the team's: its own holds the same `ask` rules, so the catalog decides there too (Kimi fetches from this machine's network either way). A sub-agent's, in the foreground or the background, is decided as the main agent's |
+diff --git a/docs/governance.md b/docs/governance.md
+index cf2f5094..cbd84bdb 100644
+--- a/docs/governance.md
++++ b/docs/governance.md
+@@ -32,7 +32,7 @@ tool records, and traced.
+ |---|---|---|
+ | `Read`, `Grep`, `Glob` (Kimi's reads) in the workspace | nobody | run unasked, recorded |
+ | `Write`, `Edit` of a file in the folder the run works in (its sandbox, or the agent's `cwd`) | the deployment | runs unasked, announced and recorded, as a command of its shell there does: the framework's own permission question is not the user's. The catalog can have it asked (`irreversible`, an `approve_when`) |
+-| `Write`, `Edit` of any other file | the administrator, in the catalog | **refused at once by default**, never a person's question: the model reads that it writes files only in its working folder (named) and that a file in its `outputs/` is given to the user, and the run goes on — the refusal is a `decision` event (`outside: true`, no arguments), a call that ended `rejected` on the stream, its span and the tool records (`error_class` `OutsideFolder`). With an administrator's word on the tool in the catalog — a risk of their own, or an `approve_when` — governance decides it by that word, as any call (`read`, or an `approve_when` that does not hold: it runs unasked). A `before_tool` hook's `Ask` still asks whom it names |
++| `Write`, `Edit` of any other file | the administrator, in the catalog | **refused at once by default**, never a person's question: the model reads that it writes files only in its working folder (named) and that a file in its `outputs/` is given to the user, and the run goes on — the refusal is a `decision` event (`outside: true`, no arguments), a call that ended `rejected` on the stream, its span and the tool records (`error_class` `OutsideFolder`). With an administrator's word on the tool in the catalog — a risk of their own, or an `approve_when` — governance decides it by that word, as any call (`read`, or an `approve_when` that does not hold: it runs unasked; an `approve_when` that holds: a person is asked, allow once, for this conversation or deny — no Always allow where a rule decides the call — in the rule's words). A `before_tool` hook's `Ask` still asks whom it names |
+ | the shell (`Bash`) in the sandbox | the deployment | runs unasked, announced and recorded: the framework's own permission question is not the user's |
+ | the shell on the host | the administrator | runs as Claude Code or Kimi runs it — as the service's user, without the harness's isolation — unasked and announced; `TRELLIS_HOST_EXECUTION=deny` switches it off ([below](#commands-on-the-host)) |
+ | the network out: Claude's `WebFetch`, `WebSearch`, and a command in Claude Code's sandbox connecting to a host outside the sandbox's `network.allowedDomains` (`SandboxNetworkAccess`, asked for each connection); Kimi's `FetchURL`, `WebSearch` | the administrator, in the catalog | **refused by default**: until the catalog gives the tool a risk (`read`: runs unasked) or an `approve_when` (asks when it holds); with memory off there is no catalog, and they are refused. Claude's `WebFetch`, `WebSearch` and Kimi's `FetchURL`, `WebSearch` the catalog refuses every call of are not offered to the model (Claude's `disallowed_tools`, Kimi's `[tools] disabled`); a call made anyway is refused. An approval for the conversation covers the tool's later calls, whatever host or URL they name: hosts a team opens for Claude Code's sandbox go in its `network.allowedDomains` |
+-- 
+2.43.0
+

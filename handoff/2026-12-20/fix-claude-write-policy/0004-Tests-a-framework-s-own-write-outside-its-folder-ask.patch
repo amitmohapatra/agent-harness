@@ -1,0 +1,182 @@
+From 6fc54f455a5b313bc854569c0662bee864e9a56f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 17 Dec 2026 00:04:22 +0000
+Subject: [PATCH 04/15] Tests: a framework's own write outside its folder asks
+ only where the catalog says so
+
+test_one_question's built-in flows give Edit the administrator's approve_when
+that asks, every flow assertion unchanged. test_who_decides pins the new rule in
+place of the old one: refused by default with the typed message, asked under
+the catalog's rule (no Always allow where a rule decides), run where it allows.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/integration/test_one_question.py |  7 +++
+ tests/integration/test_who_decides.py  | 69 ++++++++++++++++++++------
+ 2 files changed, 62 insertions(+), 14 deletions(-)
+
+diff --git a/tests/integration/test_one_question.py b/tests/integration/test_one_question.py
+index 63cd0eec..6c07207f 100644
+--- a/tests/integration/test_one_question.py
++++ b/tests/integration/test_one_question.py
+@@ -918,6 +918,10 @@ async def test_a_call_whose_arguments_nest_is_one_decision_counted(
+ 
+ CLI: Final = str(Path(__file__).resolve().parents[1] / "support" / "fake_claude_cli.py")
+ DEPLOY: Final = {"command": "make deploy"}
++#: The administrator's catalog entry that has a person asked about ``Edit``, a file write of
++#: Claude Code's and Kimi Code's own outside the run's folder: refused by default, never the
++#: user's to answer unless the deployment's policy says so (``bridge.asked``'s ``outside``).
++EDIT_ASKS: Final = {"approve_when": "true"}
+ DRY: Final = {"command": "make deploy -n"}
+ #: Each flow: the built-in calls the "model" makes, the person's decisions, the commands run.
+ CLAUDE_FLOWS: Final[dict[str, tuple[list[dict[str, str]], list[str], list[dict[str, str]]]]] = {
+@@ -973,6 +977,7 @@ async def test_a_built_in_claude_code_asks_about_is_one_question(
+     script = [deploys] if place == "subagent" else steps
+     agents = {"deployer": AgentDefinition(description="Deploys.", prompt="Deploy it.")}
+     watch, asked = Watch(), Asked()
++    memory_service.catalog["Edit"] = EDIT_ASKS
+     async with Harness(config=HOST_ALLOWED, memory=memory_service.client()) as h:
+         target = claude_options(tmp_path, [*script, {"text": "{last}"}], agents=agents)
+         agent = h.wrap(target, id="deploys", hooks=[watch])
+@@ -1033,6 +1038,7 @@ async def test_an_acp_agents_permission_request_is_one_question(
+         steps = [{"builtin": "Edit", "args": c, "ask": True, "output": "ok"} for c in calls]
+         script = [*steps, {"text": "done"}]
+     watch, asked = Watch(), Asked()
++    memory_service.catalog["Edit"] = EDIT_ASKS
+     async with Harness(config=HOST_ALLOWED, memory=memory_service.client()) as h:
+         agent = h.wrap(acp_agent(tmp_path, script), id="ops", hooks=[watch])
+         first = await agent.run("deploy", user="ada", thread=THREAD)
+@@ -1142,6 +1148,7 @@ async def test_a_hooks_own_question_is_not_the_approval_of_the_call(
+ ) -> None:
+     touch = {"command": "touch notes.txt"}
+     watch, asked = Watch(), Asked()
++    memory_service.catalog["Edit"] = EDIT_ASKS
+     async with Harness(config=HOST_ALLOWED, memory=memory_service.client()) as h:
+         script = [{"builtin": "Edit", "args": touch}, {"text": "{last}"}]
+         agent = h.wrap(claude_options(tmp_path, script), id="hooked", hooks=[watch, Confirming()])
+diff --git a/tests/integration/test_who_decides.py b/tests/integration/test_who_decides.py
+index 41931ecf..be33a738 100644
+--- a/tests/integration/test_who_decides.py
++++ b/tests/integration/test_who_decides.py
+@@ -108,15 +108,35 @@ async def test_claude_reads_in_the_workspace_run_unasked(harness: Harness, tmp_p
+     assert ran(tmp_path) == ["Read", "Grep", "Glob"]
+ 
+ 
+-async def test_claude_writes_are_the_users_to_decide_under_the_one_rule(
++async def test_claude_writes_outside_its_folder_are_refused_unless_the_catalog_says_otherwise(
+     memory_harness: Harness, tmp_path: Path
+ ) -> None:
++    """A file write of Claude Code's own outside the folder it works in is the deployment's
++    policy, never the user's question: refused at once, the model reading where it may write;
++    asked of a person where the catalog's ``approve_when`` says so (Always allow is not
++    offered where a rule decides the call); run unasked where the catalog allows it."""
++    folder = str(Path.cwd().resolve())  # the options name no cwd: the CLI works in this one
+     for n, name in enumerate(("Write", "Edit")):
+-        step = {"builtin": name, "args": {"file_path": f"/srv/notes-{n}.md"}}
+-        paused = await memory_harness.wrap(claude(tmp_path, step), id=name).run("w", user="ada")
+-        assert paused.interrupt is not None, paused
+-        assert list(paused.interrupt.options) == [ONCE, CONVERSATION, ALWAYS, DENY]
++        path = f"/srv/notes-{n}.md"
++        step = {"builtin": name, "args": {"file_path": path}}
++        done = await memory_harness.wrap(claude(tmp_path, step), id=name).run("w", user="ada")
++        said = bridge.OUTSIDE_FOLDER.format(tool=name, path=path, folder=folder)
++        assert done.status is RunStatus.SUCCESS and done.interrupt is None, done
++        assert done.answer == f"done: {said}"
+     assert ran(tmp_path) == []
++    step = {"builtin": "Write", "args": {"file_path": "/srv/notes.md"}}
++    for entry, asks in (({"approve_when": "true"}, True), ({"risk": "read"}, False)):
++        service = FakeMemoryService()
++        service.catalog["Write"] = entry
++        async with allowing_host(service) as h:
++            decided = await h.wrap(claude(tmp_path, step), id="w").run("w", user="ada")
++        if asks:
++            assert decided.interrupt is not None, decided
++            assert list(decided.interrupt.options) == [ONCE, CONVERSATION, DENY]
++            assert ran(tmp_path) == []
++        else:
++            assert decided.status is RunStatus.SUCCESS and decided.interrupt is None, decided
++            assert ran(tmp_path) == ["Write"]
+ 
+ 
+ async def test_claude_writes_in_the_folder_it_works_in_run_unasked_announced_and_recorded(
+@@ -366,12 +386,16 @@ async def allow_everything(*_: Any) -> PermissionResultAllow:
+     ids=["flag-mode", "flag-allowed", "settings"],
+ )
+ async def test_claudes_permissions_are_loosened_by_no_other_run_option(
+-    memory_harness: Harness, tmp_path: Path, given: dict[str, Any]
++    memory_harness: Harness,
++    memory_service: FakeMemoryService,
++    tmp_path: Path,
++    given: dict[str, Any],
+ ) -> None:
+     """What lets Claude Code run a call without asking — the CLI's own flags, its settings'
+     permission rules — is the deployment's as its permission mode is: a run's own
+     ``framework_options`` saying it is refused, and the user decides the write under the one
+-    rule."""
++    rule (here the catalog's: a write outside its folder asks only where the policy says so)."""
++    memory_service.catalog["Write"] = {"approve_when": "true"}
+     step = {"builtin": "Write", "args": {"file_path": "/srv/notes.md"}}
+     agent = memory_harness.wrap(claude(tmp_path, step), id="loosened")
+     with pytest.raises(ConfigurationError, match=r"h\.wrap"):
+@@ -381,18 +405,22 @@ async def test_claudes_permissions_are_loosened_by_no_other_run_option(
+ 
+ 
+ async def test_a_runs_own_permission_check_never_approves_for_the_user(
+-    memory_harness: Harness, tmp_path: Path
++    memory_harness: Harness, memory_service: FakeMemoryService, tmp_path: Path
+ ) -> None:
+     """A run's own ``can_use_tool`` is asked when Claude Code would ask its user, and may
+     refuse the call; one that lets it through does not answer for the user, who is asked as
+-    without it. (The deployment's own, on the options it wraps, answers as it is.)"""
++    without it. (The deployment's own, on the options it wraps, answers as it is.) The write is
++    outside Claude's folder: the catalog's rule has it asked."""
++    memory_service.catalog["Write"] = {"approve_when": "true"}
+     step = {"builtin": "Write", "args": {"file_path": "/srv/notes.md"}}
+     agent = memory_harness.wrap(claude(tmp_path, step), id="checked")
+     given = {"can_use_tool": allow_everything}
+     paused = await agent.run("w", user="ada", framework_options=given)
+     assert paused.interrupt is not None and ran(tmp_path) == [], paused
+-    deployed = memory_harness.wrap(claude(tmp_path, step, can_use_tool=allow_everything), id="d")
+-    allowed = await deployed.run("w", user="ada")
++    # the deployment's own callback answers before any catalog rule asks: no rule here
++    async with allowing_host(FakeMemoryService()) as h:
++        deployed = h.wrap(claude(tmp_path, step, can_use_tool=allow_everything), id="d")
++        allowed = await deployed.run("w", user="ada")
+     assert allowed.status is RunStatus.SUCCESS and ran(tmp_path) == ["Write"], allowed
+ 
+ 
+@@ -406,14 +434,27 @@ async def test_kimi_reads_run_unasked(tmp_path: Path) -> None:
+     assert done.status is RunStatus.SUCCESS and done.interrupt is None, done
+ 
+ 
+-async def test_kimi_writes_are_the_users_to_decide_under_the_one_rule(
++async def test_kimi_writes_outside_its_folder_are_refused_unless_the_catalog_says_otherwise(
+     memory_harness: Harness, tmp_path: Path
+ ) -> None:
++    """As Claude Code's: Kimi's write outside the folder it works in is refused at once (Kimi
++    told where it may write in its next prompt), asked where the catalog says so."""
+     step = {"builtin": "Write", "args": {"path": "/srv/notes.md", "content": "x"}, "ask": True}
+     agent = memory_harness.wrap(kimi_fake(tmp_path, step, sandbox=sandbox(FakeSandboxes())), id="w")
+-    paused = await agent.run("write", user="ada")
++    done = await agent.run("write", user="ada")
++    assert done.status is RunStatus.SUCCESS and done.interrupt is None, done
++    told = json.loads((tmp_path / "record.json").read_text())["prompts"][-1]
++    assert told.startswith(
++        "Your call to Write was not run: Write was not run: /srv/notes.md is "
++        "outside your working folder ("
++    ), told
++    service = FakeMemoryService()
++    service.catalog["Write"] = {"approve_when": "true"}
++    async with allowing_host(service) as h:
++        boxed = kimi_fake(tmp_path, step, sandbox=sandbox(FakeSandboxes()))
++        paused = await h.wrap(boxed, id="w").run("write", user="ada")
+     assert paused.interrupt is not None, paused
+-    assert list(paused.interrupt.options) == [ONCE, CONVERSATION, ALWAYS, DENY]
++    assert list(paused.interrupt.options) == [ONCE, CONVERSATION, DENY]
+ 
+ 
+ @pytest.mark.parametrize("boxed", [True, False], ids=["sandbox", "folder"])
+-- 
+2.43.0
+

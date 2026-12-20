@@ -1,0 +1,28 @@
+From 016747140c898882493fd3367fc7dcf39e27ea4a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 17 Dec 2026 00:04:26 +0000
+Subject: [PATCH 05/15] Tests: drop the import the rewritten who-decides tests
+ orphaned
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/integration/test_who_decides.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/tests/integration/test_who_decides.py b/tests/integration/test_who_decides.py
+index be33a738..0b72050d 100644
+--- a/tests/integration/test_who_decides.py
++++ b/tests/integration/test_who_decides.py
+@@ -34,7 +34,7 @@ from trellis.harness.adapters.acp import KIMI, ACPAgent
+ from trellis.harness.adapters.claude import SANDBOX_NETWORK
+ from trellis.harness.budget import SPENT, Budget
+ from trellis.harness.events import DECISION, NOTICE
+-from trellis.harness.governance.decision import ALWAYS, CONVERSATION, DENY, ONCE
++from trellis.harness.governance.decision import CONVERSATION, DENY, ONCE
+ from trellis.harness.tools import bridge
+ 
+ FAKE_ACP = str(Path(__file__).resolve().parents[1] / "support" / "fake_acp_agent.py")
+-- 
+2.43.0
+

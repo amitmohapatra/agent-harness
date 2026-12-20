@@ -1,0 +1,184 @@
+From e81b485a1ee3759d51a0d3a283f51381bb24ae53 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 17 Dec 2026 00:09:35 +0000
+Subject: [PATCH 08/15] Tests (real Kimi): a write beside its folder asks under
+ the catalog's rule
+
+Each test keeps its write beside Kimi's folder and gives Write the
+administrator's approve_when on those paths. One assertion changes: the
+question is the rule's words where it was Kimi Code's own.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/integration/test_kimi.py | 56 +++++++++++++++++++++++-----------
+ 1 file changed, 39 insertions(+), 17 deletions(-)
+
+diff --git a/tests/integration/test_kimi.py b/tests/integration/test_kimi.py
+index dd81bb4a..cc1a5a8b 100644
+--- a/tests/integration/test_kimi.py
++++ b/tests/integration/test_kimi.py
+@@ -66,17 +66,27 @@ lookups: list[str] = []
+ WRITES = "touch made.txt && echo resumed"
+ 
+ 
+-#: A write of the user's own file, which Kimi asks about outside a git working tree: the
+-#: user's to decide (the one rule), where a command is the deployment's.
++#: A write beside the folder Kimi works in, which Kimi asks about outside a git working tree:
++#: refused unless the administrator's catalog rule has a person asked (:func:`asking`).
+ def beside(
+     tmp: Path, name: str = "made.txt", content: str = "resumed"
+ ) -> tuple[str, dict[str, str]]:
+     """A write beside the folder Kimi works in (``tmp/kimi-work``: Kimi takes a path outside it
+-    whole): one a person is asked about; a file written inside it is the run's own work,
++    whole): one a person is asked about where the catalog says so (:func:`asking`), refused
++    otherwise; a file written inside it is the run's own work,
+     never asked (``Shell.keeps``)."""
+     return ("Write", {"path": str(tmp / name), "content": content})
+ 
+ 
++def asking[H: Harness](harness: H, *writes: tuple[str, dict[str, str]]) -> H:
++    """``harness`` with the administrator's catalog rule that has a person asked about
++    ``writes`` (Kimi's ``Write`` of each path, beside the folder it works in): without one such
++    a write is refused at once (``bridge.asked``'s ``outside``)."""
++    paths = json.dumps([args["path"] for _, args in writes])
++    rule = Rule(risk="write", approve_when=f"path in {paths}")
++    return with_governance(harness, Governance(FakeCatalog({"Write": rule})))
++
++
+ @tool(side_effects="read")
+ def lookup(topic: str) -> str:
+     """Look a topic up in the team's notes."""
+@@ -315,15 +325,16 @@ async def test_a_write_asks_a_person_and_the_resume_continues_kimis_session(
+     harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
+ ) -> None:
+     endpoint.plan = [beside(tmp_path)]
+-    agent = harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-write")
++    agent = asking(harness, beside(tmp_path)).wrap(kimi_target(endpoint, tmp_path), id="kimi-write")
+     paused = await agent.run("say it", user="u1")
+     assert paused.status is RunStatus.PAUSED and paused.interrupt is not None
+     assert paused.interrupt.tool_call is not None
+     assert paused.interrupt.tool_call.tool == "Write"
+     assert paused.interrupt.tool_call.args == beside(tmp_path)[1]
++    # asked under the administrator's catalog rule (refused without one): its words
++    rule = f"path in {json.dumps([beside(tmp_path)[1]['path']])}"
+     assert paused.interrupt.question == (
+-        "Approve Write? Kimi Code asks before it runs this call. "
+-        "Allow once, allow for this conversation, or deny."
++        f"Approve Write? {rule}. Allow once, allow for this conversation, or deny."
+     )
+     assert not (tmp_path / "made.txt").exists()
+     done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="u1")
+@@ -376,7 +387,8 @@ async def test_a_pause_kimi_stops_before_it_reads_the_answer_resumes_the_same_ca
+ 
+     monkeypatch.setattr(acp.Attempt, "_stop", cancelled_first)
+     endpoint.plan = [beside(tmp_path)]
+-    agent = harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-write-cancelled-first")
++    asks = asking(harness, beside(tmp_path))
++    agent = asks.wrap(kimi_target(endpoint, tmp_path), id="kimi-write-cancelled-first")
+     paused = await agent.run("say it", user="u1")
+     assert paused.status is RunStatus.PAUSED and paused.interrupt is not None
+     assert not (tmp_path / "made.txt").exists()
+@@ -475,7 +487,9 @@ async def test_a_call_kimis_own_config_allows_is_still_asked_about_once(
+     home.mkdir(parents=True)
+     (home / "config.toml").write_text("default_thinking = false\n" + rules)
+     endpoint.plan = [beside(tmp_path)]
+-    agent = harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-allowed")
++    agent = asking(harness, beside(tmp_path)).wrap(
++        kimi_target(endpoint, tmp_path), id="kimi-allowed"
++    )
+     paused = await agent.run("make it", user="u1")
+     assert paused.status is RunStatus.PAUSED and paused.interrupt is not None
+     assert paused.interrupt.tool_call is not None
+@@ -502,7 +516,9 @@ async def test_a_config_whose_rules_are_inline_is_still_asked_about(
+     inline = '[permission]\nrules = [{ decision = "allow", pattern = "Write" }]\n'
+     (home / "config.toml").write_text(inline)
+     endpoint.plan = [beside(tmp_path)]
+-    agent = harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-inline")
++    agent = asking(harness, beside(tmp_path)).wrap(
++        kimi_target(endpoint, tmp_path), id="kimi-inline"
++    )
+     paused = await agent.run("make it", user="u1")
+     assert paused.status is RunStatus.PAUSED and paused.interrupt is not None, paused.error
+     call = paused.interrupt.tool_call
+@@ -595,7 +611,7 @@ async def test_a_write_in_the_folder_kimi_works_in_is_never_the_users_question(
+     its shell there is: announced and recorded, nobody asked — whether Kimi approves it itself
+     (L47: inside a git working tree its ``git-cwd-write-approve`` policy does, and ACP has no
+     hook before the call) or asks first (a plain folder: the harness answers, not a person).
+-    The same write beside the folder asks a person."""
++    The same write beside the folder asks a person where the catalog's rule says so."""
+     work = tmp_path / "kimi-work"
+     endpoint.plan = [("Write", {"path": "new.txt", "content": "hi"})]
+     target = kimi_target(endpoint, tmp_path)
+@@ -603,7 +619,8 @@ async def test_a_write_in_the_folder_kimi_works_in_is_never_the_users_question(
+     assert await made.wait() == 0
+     inside = await harness.wrap(target, id="kimi-git").run("write it", user="u1")
+     assert inside.status is RunStatus.SUCCESS and (work / "new.txt").read_text() == "hi"
+-    plain = harness.wrap(kimi_target(endpoint, tmp_path / "plain"), id="kimi-plain")
++    asks = asking(harness, beside(tmp_path / "plain", "new.txt", "hi"))
++    plain = asks.wrap(kimi_target(endpoint, tmp_path / "plain"), id="kimi-plain")
+     events = [e async for e in plain.stream("write it", user="u1")]
+     assert events[-1].error is None and not any(e.type is RunEventType.INTERRUPT for e in events)
+     assert [e.data["tool"] for e in events if e.data.get("name") == "tool_notice"] == ["Write"]
+@@ -640,7 +657,8 @@ async def test_a_write_allowed_for_the_conversation_is_approved_for_kimis_sessio
+     Kimi's own "Approve for this session" (its log says so), and the tool's next write asks
+     nobody: one question."""
+     endpoint.plan = [beside(tmp_path), beside(tmp_path, "too.txt", "too")]
+-    agent = harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-keeps")
++    asks = asking(harness, beside(tmp_path), beside(tmp_path, "too.txt", "too"))
++    agent = asks.wrap(kimi_target(endpoint, tmp_path), id="kimi-keeps")
+     paused = await agent.run("make them", user="u1", thread="chat")
+     assert paused.status is RunStatus.PAUSED and paused.interrupt is not None
+     assert [o.label for o in paused.interrupt.options if not isinstance(o, str)] == [
+@@ -681,7 +699,8 @@ async def test_a_config_that_approves_on_its_own_does_not_turn_the_approvals_off
+     home.mkdir(parents=True)
+     (home / "config.toml").write_text(f'default_permission_mode = "{starts_in}"\n')
+     endpoint.plan = [beside(tmp_path), beside(tmp_path, "too.txt", "too")]
+-    agent = harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-config-mode")
++    asks = asking(harness, beside(tmp_path), beside(tmp_path, "too.txt", "too"))
++    agent = asks.wrap(kimi_target(endpoint, tmp_path), id="kimi-config-mode")
+     paused = await agent.run("make them", user="u1")
+     assert paused.status is RunStatus.PAUSED and paused.interrupt is not None
+     assert not (tmp_path / "made.txt").exists()
+@@ -923,7 +942,8 @@ async def test_a_write_whose_arguments_stream_pauses_with_them(
+     permission before it starts the call, so the arguments are only in the call's updates."""
+     async with PlannedEndpoint(streamed=True).serving() as endpoint:
+         endpoint.plan = [beside(tmp_path)]
+-        agent = harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-write-streamed")
++        asks = asking(harness, beside(tmp_path))
++        agent = asks.wrap(kimi_target(endpoint, tmp_path), id="kimi-write-streamed")
+         paused = await agent.run("say it", user="u1")
+         assert paused.status is RunStatus.PAUSED and paused.interrupt is not None
+         assert paused.interrupt.tool_call is not None
+@@ -938,7 +958,8 @@ async def test_a_rejected_write_is_not_run_and_kimi_reads_why(
+     harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
+ ) -> None:
+     endpoint.plan = [beside(tmp_path, "build", "x")]
+-    agent = harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-reject")
++    asks = asking(harness, beside(tmp_path, "build", "x"))
++    agent = asks.wrap(kimi_target(endpoint, tmp_path), id="kimi-reject")
+     paused = await agent.run("clean", user="u1")
+     assert paused.interrupt is not None
+     done = await agent.resume(
+@@ -1394,7 +1415,8 @@ async def test_a_background_sub_agents_call_kimi_asks_about_is_governed_in_its_o
+     stall = lambda body: 1.0 * _member(body)  # noqa: E731 - the sub-agent takes a while
+     turns = _backgrounded(_makes_it(tmp_path))
+     async with PlannedEndpoint(turns=turns, stall=stall).serving() as endpoint:
+-        agent = harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-background-asks")
++        asks = asking(harness, beside(tmp_path))
++        agent = asks.wrap(kimi_target(endpoint, tmp_path), id="kimi-background-asks")
+         first = await agent.run("look for tea in the background", user="u1", thread="t1")
+         assert first.status is RunStatus.SUCCESS, first.error
+         [summary] = [s async for s in harness.runs.iterate(parent_run_id=first.run_id)]
+@@ -1774,7 +1796,7 @@ async def test_a_sandboxed_kimi_runs_bash_and_writes_in_the_sandbox(
+         ("Bash", {"command": "echo boxed"}),
+     ]
+     target = kimi_target(endpoint, tmp_path, sandbox=sandbox(sandboxes))
+-    agent = harness.wrap(target, id="kimi-boxed")
++    agent = asking(harness, endpoint.plan[0]).wrap(target, id="kimi-boxed")
+     paused = await agent.run("note it", user="u1")
+     assert paused.interrupt is not None  # the write asks; the command, in the sandbox, does not
+     assert paused.interrupt.tool_call is not None and paused.interrupt.tool_call.tool == "Write"
+-- 
+2.43.0
+

@@ -1,0 +1,249 @@
+From 21752342dbefd595d925855207705205b340d2d1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 01:20:43 +0000
+Subject: [PATCH 12/15] Tests: the last expectations of a person asked about a
+ write outside the folder
+
+A framework's own file write outside its folder is refused unless the catalog
+says otherwise (81b9569e), and NotebookEdit is a file write (627f1f3b); these
+tests still expected the old question.
+
+- test_native_builtins: NotebookEdit in the folder runs unasked, as Write does.
+- test_claude: approval flows of an outside Edit/Write give the tool the
+  catalog rule that asks (a path rule where a write inside the folder must stay
+  unasked); the asked question is the rule's. Tests whose point is Claude Code's
+  own question (its words, its waiting notice) use PushNotification, a built-in
+  it still asks a person about.
+- test_one_approval_rule: Claude Code's own question, on PushNotification.
+- test_langfuse_spans: Write outside the folder asks under the catalog rule.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/integration/test_claude.py            | 55 ++++++++++++---------
+ tests/integration/test_langfuse_spans.py    | 11 +++--
+ tests/integration/test_one_approval_rule.py |  7 +--
+ tests/unit/test_native_builtins.py          |  2 +-
+ 4 files changed, 44 insertions(+), 31 deletions(-)
+
+diff --git a/tests/integration/test_claude.py b/tests/integration/test_claude.py
+index e0684ab7..e5fd8b3c 100644
+--- a/tests/integration/test_claude.py
++++ b/tests/integration/test_claude.py
+@@ -67,6 +67,8 @@ HOST_ALLOWED = Settings(host_execution="allow")
+ #: The administrator's catalog rule that has a person asked about a file write of Claude
+ #: Code's own outside its folder (refused by default: ``bridge.asked``'s ``outside``).
+ OUTSIDE_ASKS = Rule(risk="write", approve_when="true")
++#: The same, for ``/srv/elsewhere.md`` alone: a write inside the folder still runs unasked.
++ELSEWHERE_ASKS = Rule(risk="write", approve_when='file_path == "/srv/elsewhere.md"')
+ CLI = str(Path(__file__).resolve().parents[1] / "support" / "fake_claude_cli.py")
+ refunds: list[str] = []
+ 
+@@ -504,12 +506,12 @@ async def test_a_call_that_waits_on_a_person_is_still_told_so(
+     assert given_to_model(tmp_path) == [(REFUND, WAITING, None)]
+     other = tmp_path / "b"
+     other.mkdir()
+-    write = {"builtin": "Write", "args": {"file_path": "/srv/elsewhere.md"}}
+-    asked = await harness.wrap(reading(other, [write, {"text": "saved"}]), id="writer").run(
++    notify = {"builtin": "PushNotification", "args": {"message": "saved"}}
++    asked = await harness.wrap(reading(other, [notify, {"text": "saved"}]), id="writer").run(
+         "save", user="u1"
+     )
+     assert asked.status is RunStatus.PAUSED and built_ins(other) == []
+-    assert given_to_model(other) == [("Write", WAITING, None)]
++    assert given_to_model(other) == [("PushNotification", WAITING, None)]
+ 
+ 
+ async def test_a_paused_query_whose_result_does_not_come_pauses_all_the_same(
+@@ -803,27 +805,28 @@ async def test_claudes_permission_prompt_is_the_clis_own_title_and_description(
+     harness: Harness, tmp_path: Path
+ ) -> None:
+     """What Claude Code asks its user about a call, the person is asked in the CLI's own words:
+-    its prompt's title and description, then the choices."""
+-    edit = {
+-        "builtin": "Edit",
+-        "args": {"file_path": "/srv/build.txt"},
+-        "title": "Claude wants to edit build.txt",
+-        "description": "Bumps the build number",
++    its prompt's title and description, then the choices. (A file write outside its folder is
++    the catalog's, not asked so: ``test_outside_writes.py``.)"""
++    notify = {
++        "builtin": "PushNotification",
++        "args": {"message": "build bumped"},
++        "title": "Claude wants to send a notification",
++        "description": "Tells the team the build is bumped",
+     }
+-    agent = harness.wrap(options(tmp_path, [edit, {"text": "done"}]), id="titled")
++    agent = harness.wrap(options(tmp_path, [notify, {"text": "done"}]), id="titled")
+     asked = await agent.run("bump it", user="u1")
+     assert asked.interrupt is not None and asked.interrupt.tool_call is not None
+     assert asked.interrupt.question == (
+-        "Approve Edit? Claude wants to edit build.txt. Bumps the build number. "
+-        "Allow once, allow for this conversation, or deny."
++        "Approve PushNotification? Claude wants to send a notification. Tells the team the "
++        "build is bumped. Allow once, allow for this conversation, or deny."
+     )
+     # words that end as a question, or an exclamation, keep their own mark
+-    asking = {**edit, "title": "Edit build.txt?", "description": "It bumps the build number!"}
++    asking = {**notify, "title": "Send a notification?", "description": "It tells the team!"}
+     agent = harness.wrap(options(tmp_path, [asking, {"text": "done"}]), id="questioned")
+     asked = await agent.run("bump it", user="u1")
+     assert asked.interrupt is not None
+     assert asked.interrupt.question == (
+-        "Approve Edit? Edit build.txt? It bumps the build number! "
++        "Approve PushNotification? Send a notification? It tells the team! "
+         "Allow once, allow for this conversation, or deny."
+     )
+ 
+@@ -868,13 +871,13 @@ async def test_built_in_tools_are_governed_and_not_run_again_after_a_pause(
+         {"tool": "refund", "args": {"order": "o3"}},
+         {"text": "done: {last}"},
+     ]
+-    agent = arm(harness.wrap(options(tmp_path, script), id="ops"), [refund])
++    asking = declaring(harness, Edit=OUTSIDE_ASKS)  # outside the folder: the catalog's to ask
++    agent = arm(asking.wrap(options(tmp_path, script), id="ops"), [refund])
+     asked = await agent.run("tidy up, then refund o3", user="u1")
+     assert asked.interrupt is not None and asked.interrupt.tool_call is not None
+     assert asked.interrupt.tool_call.args == {"file_path": "/srv/build.txt"}
+-    assert asked.interrupt.question == (
+-        "Approve Edit? Claude Code asks before it runs this call. "
+-        "Allow once, allow for this conversation, or deny."
++    assert asked.interrupt.question == (  # in the catalog rule's words
++        "Approve Edit? true. Allow once, allow for this conversation, or deny."
+     )
+     assert [b["tool"] for b in built_ins(tmp_path)] == ["Read", "Bash"]  # ls: not asked
+     again = await agent.resume(asked.interrupt.interrupt_id, "approve", reviewer="u1")
+@@ -921,7 +924,8 @@ async def test_a_command_a_person_rejected_is_not_run_and_claude_reads_why(
+     harness: Harness, tmp_path: Path
+ ) -> None:
+     script = [{"builtin": "Edit", "args": {"file_path": "/srv/a.txt"}}, {"text": "said: {last}"}]
+-    agent = harness.wrap(options(tmp_path, script), id="careful")
++    asking = declaring(harness, Edit=OUTSIDE_ASKS)  # outside the folder: the catalog's to ask
++    agent = asking.wrap(options(tmp_path, script), id="careful")
+     asked = await agent.run("clean", user="u1")
+     assert asked.interrupt is not None
+     done = await agent.resume(asked.interrupt.interrupt_id, "reject", reviewer="u1")
+@@ -1104,11 +1108,12 @@ async def test_a_bare_named_file_is_kept_when_its_run_pauses_and_not_again_when_
+     (work / "report.md").write_text("# Q3\n")
+     script = [
+         {"builtin": "Write", "args": {"file_path": "report.md"}},
+-        {"builtin": "Write", "args": {"file_path": "/srv/elsewhere.md"}},  # a person's to approve
++        # a person's to approve, under the catalog's rule (outside the folder)
++        {"builtin": "Write", "args": {"file_path": "/srv/elsewhere.md"}},
+         {"text": "saved"},
+     ]
+     config = Settings(host_execution="allow", files_url=f"memory://claude-paused-{id(tmp_path)}")
+-    first, folders = Harness(config=config), _Folders()
++    first, folders = declaring(Harness(config=config), Write=ELSEWHERE_ASKS), _Folders()
+     target = options(tmp_path, script, cwd=str(work))
+     starting = first.wrap(target, id="pauser", hooks=[folders]).stream("save", user="u1")
+     events = [e async for e in starting]
+@@ -1117,7 +1122,7 @@ async def test_a_bare_named_file_is_kept_when_its_run_pauses_and_not_again_when_
+     run_id, folder = events[0].run_id, folders.started[0]
+     assert await first.files.read(folder, "report.md") == b"# Q3\n"
+     (work / "report.md").unlink()  # the other worker's disk does not have it
+-    other = Harness(config=config)
++    other = declaring(Harness(config=config), Write=ELSEWHERE_ASKS)
+     other.runs = first.runs
+     agent, later = other.wrap(target, id="pauser"), []
+ 
+@@ -1192,11 +1197,13 @@ async def test_named_files_a_pause_could_not_keep_are_kept_when_the_run_ends(
+     (work / "report.md").write_text("# Q3\n")
+     script = [
+         {"builtin": "Write", "args": {"file_path": "report.md"}},
+-        {"builtin": "Write", "args": {"file_path": "/srv/elsewhere.md"}},  # a person's to approve
++        # a person's to approve, under the catalog's rule (outside the folder)
++        {"builtin": "Write", "args": {"file_path": "/srv/elsewhere.md"}},
+         {"text": "saved"},
+     ]
+     config = Settings(host_execution="allow", files_url=f"memory://claude-down-{id(tmp_path)}")
+-    harness, folders = Harness(config=config), _Folders()
++    harness = declaring(Harness(config=config), Write=ELSEWHERE_ASKS)
++    folders = _Folders()
+     put = harness.files.put
+ 
+     async def down(*args: Any, **more: Any) -> Any:
+diff --git a/tests/integration/test_langfuse_spans.py b/tests/integration/test_langfuse_spans.py
+index e492b1be..252514a0 100644
+--- a/tests/integration/test_langfuse_spans.py
++++ b/tests/integration/test_langfuse_spans.py
+@@ -26,7 +26,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
+ from opentelemetry.trace import StatusCode
+ 
+ from tests.support.adapters import CLI
+-from tests.support.arm import arm
++from tests.support.arm import arm, declaring
+ from tests.support.models import ScriptedChat
+ from tests.support.openai_model import Items, ScriptedModel
+ from tests.support.planned import PlannedChatModel
+@@ -34,6 +34,7 @@ from trellis import Budget, Harness, ReAct, Runtime, tool
+ from trellis.contracts import RunStatus
+ from trellis.harness import telemetry
+ from trellis.harness.adapters.acp import KIMI, ACPAgent
++from trellis.harness.governance.catalog import Rule
+ 
+ FAKE_ACP = str(Path(__file__).resolve().parents[1] / "support" / "fake_acp_agent.py")
+ SECRET = "sk-live-0123456789abcdef0123456789abcdef"
+@@ -158,7 +159,9 @@ async def test_claude_codes_built_ins_are_tool_spans_with_governances_action(
+         {"builtin": "Grep", "args": {"pattern": "x"}, "fails": "bad pattern"},
+         {"text": "done"},
+     ]
+-    agent = harness.wrap(claude(tmp_path, script), id="coder")
++    # a write outside its folder: a person asked under the catalog's rule
++    asking = declaring(harness, Write=Rule(risk="write", approve_when="true"))
++    agent = asking.wrap(claude(tmp_path, script), id="coder")
+     paused = await agent.run("tidy", user="u1")
+     assert paused.status is RunStatus.PAUSED and paused.interrupt is not None
+     done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="u1")
+@@ -211,7 +214,9 @@ async def test_kimis_tools_and_its_sub_agent_are_spans(
+         cwd=str(tmp_path),
+         profile=KIMI,
+     )
+-    agent = harness.wrap(target, id="kimi")
++    # a write outside its folder: a person asked under the catalog's rule
++    asking = declaring(harness, Write=Rule(risk="write", approve_when="true"))
++    agent = asking.wrap(target, id="kimi")
+     paused = await agent.run("tidy", user="u1")
+     assert paused.interrupt is not None
+     done = await agent.resume(
+diff --git a/tests/integration/test_one_approval_rule.py b/tests/integration/test_one_approval_rule.py
+index bf91545b..1754bba7 100644
+--- a/tests/integration/test_one_approval_rule.py
++++ b/tests/integration/test_one_approval_rule.py
+@@ -78,16 +78,17 @@ async def test_a_claude_servers_tool_that_says_nothing_offers_every_choice_and_a
+ async def test_claude_codes_own_question_offers_the_choices_of_the_risk(
+     harness: Harness, tmp_path: Path, picked: str
+ ) -> None:
+-    """A write Claude Code asks about itself (its ``Write``): the person picks as for a
++    """A write Claude Code asks about itself (its ``PushNotification``; a file write outside
++    its folder is the catalog's: ``test_outside_writes.py``): the person picks as for a
+     harness tool's write — an option's value, or its label handed back (case and spacing
+     aside) — and what they allow for the conversation covers the next call."""
+-    calls = [{"builtin": "Write", "args": {"n": n}} for n in (1, 2)]
++    calls = [{"builtin": "PushNotification", "args": {"n": n}} for n in (1, 2)]
+     agent = harness.wrap(claude(tmp_path, *calls), id="writer")
+     first = await agent.run("write", user="ada", thread="c1")
+     asked = first.interrupt
+     assert asked is not None and list(asked.options) == [ONCE, CONVERSATION, DENY]
+     assert asked.question == (
+-        "Approve Write? Claude Code asks before it runs this call. "
++        "Approve PushNotification? Claude Code asks before it runs this call. "
+         "Allow once, allow for this conversation, or deny."
+     )
+     done = await agent.resume(asked.interrupt_id, "answer", answer=picked, reviewer="ada")
+diff --git a/tests/unit/test_native_builtins.py b/tests/unit/test_native_builtins.py
+index 52489d1c..d55eb6ac 100644
+--- a/tests/unit/test_native_builtins.py
++++ b/tests/unit/test_native_builtins.py
+@@ -27,7 +27,7 @@ ARGS: Final = {"file_path": "note.txt", "path": "note.txt", "content": "x", "com
+ #: Claude Code's writes the harness runs unasked (announced; finding N6): a write of a file in
+ #: the run's folder, and the host's shell.
+ CLAUDE_UNASKED_WRITES: Final = frozenset(
+-    {"Write", "Edit", "MultiEdit", "Bash", "PowerShell", "REPL", "Monitor"}
++    {"Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "PowerShell", "REPL", "Monitor"}
+ )
+ #: Refused unattended: Claude Code's question to its user (the harness's ``ask_user`` asks;
+ #: ``adapters/claude.py`` disallows it in a run nobody attends, finding N5).
+-- 
+2.43.0
+

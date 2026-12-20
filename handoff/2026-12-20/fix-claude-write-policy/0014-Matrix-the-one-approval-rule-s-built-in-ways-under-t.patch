@@ -1,0 +1,179 @@
+From 2dc700e33d2fc297c0c78c3bbf24f624db13f056 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 03:10:53 +0000
+Subject: [PATCH 14/15] Matrix: the one approval rule's built-in ways under the
+ outside-folder policy
+
+Claude Code's built-in write is now a notification (PushNotification), a call
+Claude Code still asks its user about: a file it writes outside its folder is
+the administrator's, refused unless the tool catalog has a word on it. Kimi's
+write beside its folder is asked under the administrator's approval rule in
+the catalog (Way.asks_when): offered every answer but always allow, as a rule
+decides the call, walked by its own script (RULED).
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/matrix/test_approval_rule.py | 55 ++++++++++++++++++++++++------
+ 1 file changed, 45 insertions(+), 10 deletions(-)
+
+diff --git a/tests/matrix/test_approval_rule.py b/tests/matrix/test_approval_rule.py
+index d1240601..aaf2ee76 100644
+--- a/tests/matrix/test_approval_rule.py
++++ b/tests/matrix/test_approval_rule.py
+@@ -56,6 +56,7 @@ from trellis.harness.adapters.claude import CLAUDE_CODE
+ from trellis.harness.governance import catalog as catalog_module
+ from trellis.harness.governance.decision import (
+     ALWAYS,
++    CHOICES,
+     CONVERSATION,
+     DENY,
+     EVERY_TIME,
+@@ -144,6 +145,15 @@ OVERRIDDEN: Final[Script] = [
+     ("c1", [("write", 1, DENY.value), ("undeclared", 1, None), ("write", 2, ONCE.value)]),
+     ("c2", [("undeclared", 2, None), ("write", 3, ONCE.value)]),
+ ]
++#: A write an administrator's approval rule has a person asked about (:attr:`Way.asks_when`):
++#: offered every answer but always allow — no approval outlives the rule
++#: (``decision.choices``) — so the user's next conversation is asked again.
++RULED: Final[Script] = [
++    ("c0", [("write", 1, DENY.value), ("write", 2, ONCE.value)]),
++    ("c1", [("write", 3, CONVERSATION.value), ("write", 4, None)]),
++    (LATER, [("write", 5, None)]),
++    ("c2", [("write", 6, ONCE.value)]),
++]
+ 
+ 
+ @dataclass
+@@ -152,6 +162,8 @@ class Rule:
+     choices, and whether its body runs — from what was allowed so far."""
+ 
+     risks: dict[str, str]
++    #: the kinds an administrator's approval rule governs: always allow is not offered
++    ruled: set[str] = field(default_factory=set)
+     conversation: dict[str, set[str]] = field(default_factory=dict)
+     always: set[str] = field(default_factory=set)
+ 
+@@ -164,7 +176,7 @@ class Rule:
+             kind in self.always or kind in self.conversation.get(scope, set())
+         ):
+             return (), True
+-        offered = EVERY_TIME if risk == "irreversible" else KEPT
++        offered = EVERY_TIME if risk == "irreversible" else CHOICES if kind in self.ruled else KEPT
+         assert answer is not None, f"{kind} is asked: the script names no answer"
+         if answer == CONVERSATION.value:
+             self.conversation.setdefault(scope, set()).add(kind)
+@@ -340,9 +352,13 @@ class Way:
+     reads_ran: bool = True
+     #: whether the catalog reaches its calls (the graph's scratch is no call of the run)
+     catalogued: bool = True
+-    #: whether its file is written beside the folder the agent works in (a person's to
+-    #: approve), not inside it (the run's own work there, as a command of its shell is)
++    #: whether its file is written beside the folder the agent works in (the administrator's:
++    #: refused unless the tool catalog has a word on the tool — ``bridge.asked``'s
++    #: ``outside``), not inside it (the run's own work there, as a command of its shell is)
+     beside: bool = False
++    #: the administrator's approval rule on its tool (``approve_when``), in the catalog of
++    #: every run: what has a person asked about its write beside the folder, and why
++    asks_when: str | None = None
+ 
+     def call(self, d: Deployment, kind: str, n: int) -> dict[str, Any]:
+         """The arguments of its ``n``-th call of ``kind`` in the deployment ``d``."""
+@@ -376,11 +392,12 @@ WAYS: Final[dict[str, Way]] = {
+     # the OpenAI Agents SDK's own
+     "openai_mcp_server": Way(),
+     "openai_function_tool": Way(kinds=("undeclared",)),
+-    # the Claude Agent SDK's own
++    # the Claude Agent SDK's own (its write a notification: a file written outside its folder
++    # is the administrator's, never Claude Code's question — ``bridge.asked``'s ``outside``)
+     "claude_mcp_server": Way(named=lambda kind: f"mcp__ledger__{TOOLS[kind]}", asker=CLAUDE_CODE),
+     "claude_builtin": Way(
+         kinds=("read", "write"),
+-        named=lambda kind: {"read": "Read", "write": "Write"}[kind],
++        named=lambda kind: {"read": "Read", "write": "PushNotification"}[kind],
+         ran=_claude_builtins_ran,
+         asker=CLAUDE_CODE,
+     ),
+@@ -405,6 +422,7 @@ WAYS: Final[dict[str, Way]] = {
+         ran=_kimi_builtins_ran,
+         asker=KIMI_CODE,
+         beside=True,
++        asks_when='path != ""',
+     ),
+     "kimi_builtin_here": Way(
+         kinds=("write",),
+@@ -729,7 +747,14 @@ async def _kimi(d: Deployment, row: Row, plan: list[Call]) -> Any:
+ 
+ 
+ def _rule(row: Row, overrides: dict[str, str] | None) -> Rule:
+-    return Rule({kind: kind for kind in ALL_KINDS} | dict(WAYS[row.way].risks) | (overrides or {}))
++    way = WAYS[row.way]
++    ruled = set(way.kinds) - set(overrides or {}) if way.asks_when else set()
++    return Rule({kind: kind for kind in ALL_KINDS} | dict(way.risks) | (overrides or {}), ruled)
++
++
++def _script(row: Row) -> Script:
++    """What the row's runs call and answer: :data:`RULED` where an approval rule asks."""
++    return RULED if WAYS[row.way].asks_when else SCRIPT
+ 
+ 
+ def _runs(row: Row, script: Script) -> list[tuple[int, str, str, list[Step]]]:
+@@ -777,6 +802,10 @@ async def walked(
+     way = WAYS[row.way]
+     rule = _rule(row, overrides)
+     async with deployed(row, tmp) as d:
++        if way.asks_when is not None:
++            for kind in way.kinds:
++                name = way.named(kind)
++                d.memory.catalog[name] = {"name": name, "approve_when": way.asks_when}
+         for kind, risk in (overrides or {}).items():
+             if kind in way.kinds:
+                 name = way.named(kind)
+@@ -823,7 +852,10 @@ async def _ran(
+         offered, runs = rule.call(kind, scope, answer)
+         name = way.named(kind)
+         if offered:
+-            _asked(result, name, rule.risks[kind], way.call(d, kind, n), offered, asker=way.asker)
++            args = way.call(d, kind, n)
++            _asked(
++                result, name, rule.risks[kind], args, offered, asker=way.asker, when=way.asks_when
++            )
+             assert result.interrupt is not None
+             result = await agent.resume(
+                 result.interrupt.interrupt_id, "answer", answer=answer, reviewer="ada"
+@@ -847,9 +879,11 @@ def _asked(
+     offered: tuple[Any, ...],
+     *,
+     asker: str | None,
++    when: str | None = None,
+ ) -> None:
+     """``result`` paused for a person on this call of ``name``, offered ``offered``: asked
+-    because of its risk, or — a framework's own tool — because its framework asks (``asker``)."""
++    because of its risk, or — a framework's own tool — because its framework asks (``asker``),
++    or because the administrator's approval rule holds on it (``when``)."""
+     interrupt = result.interrupt
+     found = interrupt and (
+         interrupt.reason,
+@@ -858,6 +892,7 @@ def _asked(
+         interrupt.question,
+     )
+     why = [f"{name} {WHY[risk]}"] + ([FRAMEWORK_ASKS.format(framework=asker)] if asker else [])
++    why += [f"{when}."] if when else []
+     questions = [f"Approve {name}? {reason} {SAID[offered]}" for reason in why]
+     expected = (InterruptReason.APPROVAL, (name, args), [o.value for o in offered])
+     assert found is not None and found[:3] == expected and found[3] in questions, (
+@@ -866,9 +901,9 @@ def _asked(
+     )
+ 
+ 
+-@pytest.mark.parametrize("row", [_limited(row, SCRIPT) for row in ROWS])
++@pytest.mark.parametrize("row", [_limited(row, _script(row)) for row in ROWS])
+ async def test_one_rule(row: Row, tmp_path: Path) -> None:
+-    await walked(row, tmp_path, SCRIPT)
++    await walked(row, tmp_path, _script(row))
+ 
+ 
+ @pytest.mark.parametrize("row", [_limited(row, OVERRIDDEN, OVERRIDES) for row in CATALOGUED])
+-- 
+2.43.0
+
