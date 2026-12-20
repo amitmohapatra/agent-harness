@@ -679,8 +679,9 @@ class Journal(BaseModel):
     _segments: tuple[PayloadRef, ...] = PrivateAttr(default=())
     #: what the run keeps of its steps past its end, in this process only (:class:`Seen`)
     _seen: Seen | None = PrivateAttr(default=None)
-    #: the cut wholes not stored yet (:attr:`cut_stored`), by path
-    _cut_wholes: dict[str, str] = PrivateAttr(default_factory=dict)
+    #: the cut wholes not stored yet (:attr:`cut_stored`), by path (an empty dict, which
+    #: pydantic copies for each journal: a default factory costs it a signature look-up)
+    _cut_wholes: dict[str, str] = PrivateAttr(default={})
     _saved: dict[str, Any] | None = PrivateAttr(default=None)
     #: the segments and journal of the last whole save while a spending save's segment
     #: follows them (:meth:`save_spending`), which the next spending save replaces

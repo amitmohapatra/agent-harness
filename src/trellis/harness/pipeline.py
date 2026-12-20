@@ -582,8 +582,10 @@ async def _to_its_end(runtime: Runtime, closing: Coroutine[Any, Any, Result]) ->
     refused, and the claim loop cancels the attempt. That cancellation, or any other then,
     does not cut short what follows the end (its transcript, its outcome, its children's, its
     hooks): it is finished, for :data:`DRAIN_SECONDS` at most, before the cancellation goes
-    on. Before the end is written, a cancellation stops the closing as it always did."""
-    task = asyncio.ensure_future(closing)
+    on. Before the end is written, a cancellation stops the closing as it always did. The task
+    starts at once (``eager_task_factory``): a closing that never waits is done without a turn
+    of the event loop, as when it ran in the attempt's own task."""
+    task = asyncio.eager_task_factory(asyncio.get_running_loop(), closing)
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError as exc:
