@@ -52,7 +52,6 @@ from trellis.harness.adapters.claude import (
     BUILTIN_SIDE_EFFECTS,
     OUTLIVES_THE_QUERY,
     SKILLS_CHANGED,
-    UNHELD_AGENTS,
     ClaudeAdapter,
 )
 from trellis.harness.agent import Agent
@@ -2982,23 +2981,23 @@ CLI_TOOLS = (
 
 def test_every_tool_of_the_bundled_cli_has_a_declared_risk_or_is_not_offered() -> None:
     """Each tool the bundled CLI has is declared by what it does — or is not offered (work
-    that outlives the run, agents no run holds) — and no name it does not have is: a tool
-    with no word asks a person on every call, and one listed but gone is a ghost in the
-    agent's tool set. Loading a deferred tool or waiting for MCP servers only reads; a
-    shell, a worktree, a published page or a notification writes; ``ListAgents``, which lists
-    the other sessions of the worker's user (other tenants' runs), and ``RemoteTrigger``,
-    whose scheduled task outlives the run as a schedule does, are not offered."""
+    that outlives the run) — and no name it does not have is: a tool with no word asks a
+    person on every call, and one listed but gone is a ghost in the agent's tool set. Loading
+    a deferred tool, waiting for MCP servers or listing the agents ``SendMessage`` reaches
+    (``ListAgents``) only reads; a shell, a worktree, a published page, a notification, a
+    message to another agent writes; ``RemoteTrigger``, whose scheduled task outlives the run
+    as a schedule does, is not offered."""
     offered = set(BUILTIN_SIDE_EFFECTS)
-    off = {*OUTLIVES_THE_QUERY, *UNHELD_AGENTS}
+    off = set(OUTLIVES_THE_QUERY)
     assert set(CLI_TOOLS) - offered - off == set()
     assert not {"LS", "KillShell", "BashOutput", "SlashCommand", "TaskOutput"} & offered
-    assert {"RemoteTrigger", "CronCreate"} <= set(OUTLIVES_THE_QUERY)
-    assert {"ListAgents", "SendMessage"} <= set(UNHELD_AGENTS) and not off & offered
+    assert not {"TeamCreate", "TeamDelete"} & offered  # removed names: an older CLI's teams
+    assert {"RemoteTrigger", "CronCreate"} <= off and not off & offered
     reads = ("ToolSearch", "WaitForMcpServers", "LSP", "SubagentHandback", "ReportFindings")
-    reads = (*reads, "OfferChromeSetup", "propose_skills", "ReadMcpResourceDirTool")
+    reads = (*reads, "OfferChromeSetup", "propose_skills", "ReadMcpResourceDirTool", "ListAgents")
     assert {BUILTIN_SIDE_EFFECTS[name] for name in reads} == {"read"}
     writes = ("TaskStop", "PowerShell", "Monitor", "EnterWorktree", "Artifact", "REPL")
-    writes = (*writes, "ClaudeDesign", "Projects", "ProposeGoal")
+    writes = (*writes, "ClaudeDesign", "Projects", "ProposeGoal", "SendMessage")
     assert {BUILTIN_SIDE_EFFECTS[name] for name in writes} == {"write"}
     # the placeholder that keeps deferred tools loading is never to be called: no word of it
     assert "DeferredToolPlaceholder" not in offered | off

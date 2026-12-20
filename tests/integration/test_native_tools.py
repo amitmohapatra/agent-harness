@@ -472,12 +472,11 @@ async def test_the_hints_disallow_none_of_claudes_own_tools(
 ) -> None:
     """The hints are context on top of Claude Code's own tools: the query's ``disallowed_tools``
     are the options' own first, then only those no run can serve (the work outliving the
-    query, the agents no run holds, the network the catalog refuses), whatever the hints
-    name."""
+    query, the network the catalog refuses), whatever the hints name."""
     from claude_agent_sdk import ClaudeAgentOptions
 
     from tests.integration.test_claude import CLI
-    from trellis.harness.adapters.claude import OUTLIVES_THE_QUERY, UNHELD_AGENTS
+    from trellis.harness.adapters.claude import OUTLIVES_THE_QUERY
 
     memory_service.candidates = ["Read", "Grep", "Bash", "Write", "Edit"]
     memory_service.catalog["WebSearch"] = {"name": "WebSearch", "side_effects": "read"}
@@ -490,7 +489,7 @@ async def test_the_hints_disallow_none_of_claudes_own_tools(
     await memory_harness.wrap(options, id="claude-hinted").run("read it", user="u1")
     disallowed = json.loads(record.read_text())["disallowed_tools"].split(",")
     assert disallowed[0] == "WebFetch"  # theirs first, kept
-    assert set(disallowed[1:]) <= {*OUTLIVES_THE_QUERY, *UNHELD_AGENTS, "AskUserQuestion"}
+    assert set(disallowed[1:]) <= {*OUTLIVES_THE_QUERY, "AskUserQuestion"}
     assert not {"Glob", "Read", "WebSearch", "Agent", "Task"} & set(disallowed)
 
 

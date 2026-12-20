@@ -34,7 +34,7 @@ Human in the loop, every arm: `hitl-approve`, `hitl-reject`, `hitl-edit`, `hitl-
 
 | family | arms | items | case | matrix | test | design | replaced | memory | type | gap |
 |---|---|---|---|---|---|---|---|---|---|---|
-| claude | claude | 294 | 18 | 0 | 111 | 27 | 6 | 0 | 132 | 0 |
+| claude | claude | 292 | 18 | 0 | 113 | 23 | 6 | 0 | 132 | 0 |
 | kimi | kimi | 36 | 8 | 0 | 21 | 3 | 3 | 0 | 0 | 1 |
 | openai | openai | 305 | 24 | 9 | 61 | 132 | 0 | 0 | 79 | 0 |
 | langchain | langgraph, graph | 99 | 16 | 26 | 34 | 6 | 0 | 1 | 14 | 2 |
@@ -46,7 +46,7 @@ Human in the loop, every arm: `hitl-approve`, `hitl-reject`, `hitl-edit`, `hitl-
 
 | family | case | matrix | test | design | replaced | memory | type | gap |
 |---|---|---|---|---|---|---|---|---|
-| claude | 18 -> 18 | 0 -> 0 | 31 -> 111 | 33 -> 27 | 0 -> 6 | 0 -> 0 | 132 -> 132 | 80 -> 0 |
+| claude | 18 -> 18 | 0 -> 0 | 31 -> 113 | 33 -> 23 | 0 -> 6 | 0 -> 0 | 132 -> 132 | 80 -> 0 |
 | kimi | 10 -> 8 | 0 -> 0 | 10 -> 21 | 6 -> 3 | 0 -> 3 | 0 -> 0 | 0 -> 0 | 10 -> 1 |
 | openai | 24 -> 24 | 9 -> 9 | 20 -> 61 | 132 -> 132 | 0 -> 0 | 0 -> 0 | 79 -> 79 | 41 -> 0 |
 | langchain | 16 -> 16 | 26 -> 26 | 11 -> 34 | 0 -> 6 | 0 -> 0 | 1 -> 1 | 12 -> 14 | 33 -> 2 |
@@ -60,7 +60,7 @@ Human in the loop, every arm: `hitl-approve`, `hitl-reject`, `hitl-edit`, `hitl-
 - **N2** Deep Agents' `interrupt_on` edit: the edited call is asked again by governance (a second approval) before it runs.
 - **N3** A framework's own pending interrupt (LangChain's and Deep Agents' approval middleware) on the arm's `InMemorySaver` (memory off) is lost with its process: resuming it elsewhere ends ERROR (pipeline.py:1610, 'give every process a shared checkpointer'). OpenAI's pending approval (its `RunState`) survives. `hitl-native-restart` gives these arms the run's `RunCheckpointer`, a durable one (native.py `durable_approval`).
 - **N4** Deep Agents' state tools (`write_todos`, `ls`, `read_file`, `write_file`, `edit_file`, `delete`, `glob`, `grep`; middleware.py:248) on a state backend change only the graph's state: neither governed nor passed to the hooks (middleware.py:675), traced as scratch, so they are absent from a row's calls (the detector reads the requests).
-- **N5** Claude Code: `AskUserQuestion` disallowed in an unattended run (adapters/claude.py:1902); Cron/ScheduleWakeup/RemoteTrigger (adapters/claude.py:320) and agent teams (adapters/claude.py:339) always disallowed; `WebFetch`/`WebSearch` and Kimi's `FetchURL`/`WebSearch` not offered until the catalog gives them a risk or an `approve_when` (tools/bridge.py `offline`).
+- **N5** Claude Code: `AskUserQuestion` disallowed in an unattended run (adapters/claude.py:1902); Cron/ScheduleWakeup/RemoteTrigger (adapters/claude.py:320) always disallowed; `WebFetch`/`WebSearch` and Kimi's `FetchURL`/`WebSearch` not offered until the catalog gives them a risk or an `approve_when` (tools/bridge.py `offline`).
 - **N6** Claude Code and Kimi Code: a write in the working folder and the host shell run unasked (announced), so their own permission request reaches a person only for a write outside the folder (hitl-cli-approve): the harness answers it, it does not pass it through (scripted CLIs only).
 - **N7** Kimi Code: a turn cancelled while it waits is not resumed: the next turn is a new ACP session told the run was cancelled (scripted ACP agent).
 - **N8** Rule A: a cost budget never stops an OpenAI or a Kimi run: their usage is accounted without a cost (hooks/openai_agents.py `counted`; adapters/acp.py:2019 `_answered_usage`; bridges/acp_live.py `accounted`), so `max_cost` is never reached (tests/unit/test_native_layers.py).
@@ -84,7 +84,7 @@ Every arm's offered tools (a case declaring its own ask_user) are scanned for a 
 | large results | the harness keeps a large result on every arm (layers-large); on react-deep and deepagents Deep Agents' own read_file reads it (no second read_file) | D1 (claude, kimi: their own Read opens it; read_file kept for earlier runs and other chats' files, query_result beside Read) |
 | sandbox / shell | claude and kimi: their own shell, no sandbox_exec; react, react-deep, deepagents: Deep Agents' execute, no sandbox_exec; a graph with LangChain's ShellToolMiddleware: no sandbox_exec (adapters/langgraph.py:253) | none |
 | skills | claude: its plugin; kimi: its skills folder; deep_agent(skills=): Deep Agents' own; else list_skills/load_skill (tests/integration/test_skills_given_once.py) | none |
-| sub-agents / background tasks | every framework's own (Agent, task, handoffs); agent teams off on claude (owner's call, adapters/claude.py:339) | none |
+| sub-agents / background tasks | every framework's own (Agent, task, handoffs, Claude Code's SendMessage and agent teams) | none |
 | compaction / summarisation | Deep Agents' and LangChain's own where the team gives them; FitWindow elsewhere (react main); Claude Code and Kimi Code their own | none |
 | tool search | claude: its own ToolSearch, no tool_search (rule B); FitWindow's tool_search only with the harness's middleware (middleware.py:3439) | none |
 
@@ -283,7 +283,7 @@ NOT COVERED (tools):
 | `tool:Glob` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
 | `tool:Grep` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
 | `tool:LSP` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
-| `tool:ListAgents` | design | disallowed: agents no run can hold (adapters/claude.py:339) |
+| `tool:ListAgents` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
 | `tool:ListConnectors` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
 | `tool:ListMcpResourcesTool` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
 | `tool:ListPlugins` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
@@ -308,7 +308,7 @@ NOT COVERED (tools):
 | `tool:SearchPlugins` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
 | `tool:SearchSkills` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
 | `tool:SendFeedback` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
-| `tool:SendMessage` | design | disallowed: agents no run can hold (adapters/claude.py:339) |
+| `tool:SendMessage` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
 | `tool:SendUserFile` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
 | `tool:SendUserMessage` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
 | `tool:ShareOnboardingGuide` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
@@ -325,8 +325,6 @@ NOT COVERED (tools):
 | `tool:TaskList` | case | native-plan |
 | `tool:TaskStop` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
 | `tool:TaskUpdate` | case | native-plan |
-| `tool:TeamCreate` | design | disallowed: agents no run can hold (adapters/claude.py:339) |
-| `tool:TeamDelete` | design | disallowed: agents no run can hold (adapters/claude.py:339) |
 | `tool:TodoWrite` | case | native-plan |
 | `tool:ToolSearch` | test | tests/unit/test_native_builtins.py (runs unasked; Claude Code's own: the harness's tool_search is not offered, rule B) |
 | `tool:WaitForMcpServers` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |

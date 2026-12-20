@@ -183,7 +183,8 @@ if TYPE_CHECKING:
 #: Claude Code's built-in tools — every one the bundled CLI (2.1.325) has, those its ``init``
 #: message lists and those it offers where it is set up for them — and what each does as
 #: governance sees it (the tool catalog's word overrides it). Reads run: looking things up,
-#: listing, loading a deferred tool (``ToolSearch``), waiting for MCP servers to connect
+#: listing (``ListAgents``: the agents and Claude sessions ``SendMessage`` reaches), loading a
+#: deferred tool (``ToolSearch``), waiting for MCP servers to connect
 #: (``WaitForMcpServers``), code intelligence (``LSP``), a card shown to the user (a
 #: suggestion, ``OfferChromeSetup``, ``propose_skills``: nothing is written), the tools Claude
 #: keeps its own work with (its task list, plan mode, a structured answer, a subagent's
@@ -192,17 +193,20 @@ if TYPE_CHECKING:
 #: on — its agents' calls are governed one by one. Writes run and are announced, Claude Code's
 #: own permission check asking first where it would: a file changed, a shell (``Bash``,
 #: ``PowerShell``, ``REPL``, ``Monitor``'s command), a worktree entered or left, a task
-#: stopped, a page published, a notification, a file or feedback sent, the session ended, a
-#: claude.ai design or project changed (``ClaudeDesign``, ``Projects``), a goal that keeps
-#: the session working (``ProposeGoal``).
+#: stopped, a page published, a notification, a file or feedback sent, a message to another
+#: agent or Claude session (``SendMessage``), the session ended, a claude.ai design or project
+#: changed (``ClaudeDesign``, ``Projects``), a goal that keeps the session working
+#: (``ProposeGoal``).
 #: A team that wants every shell command approved gives ``Bash`` the risk ``irreversible``,
 #: or an ``approve_when``, in the tool catalog. ``WebFetch`` and ``WebSearch`` are listed here
 #: but decided by the catalog alone (:data:`CLAUDE_NETWORK`). What Claude Code asks its user
 #: about although it only reads — leaving plan mode with a plan, a skill (:data:`CLAUDE_ASKS`)
 #: — a person answers. Any other tool says nothing of what it does: a person approves its
-#: calls (its risk in the catalog says more). A person asked about a call Claude runs picks
-#: as for a harness tool's — once, for this conversation, always (with a memory service), deny;
-#: once or deny for an irreversible one: Claude Code's own "don't ask again", kept by the run.
+#: calls (its risk in the catalog says more), an older CLI's agent-teams tools among them
+#: (``TeamCreate``, ``TeamDelete``: names 2.1.325 has as removed). A person asked about a
+#: call Claude runs picks as for a harness tool's — once, for this conversation, always (with
+#: a memory service), deny; once or deny for an irreversible one: Claude Code's own "don't ask
+#: again", kept by the run.
 BUILTIN_SIDE_EFFECTS: Final[dict[str, SideEffects]] = {
     **dict.fromkeys(
         (
@@ -246,6 +250,7 @@ BUILTIN_SIDE_EFFECTS: Final[dict[str, SideEffects]] = {
             "WaitForMcpServers",
             "SubagentHandback",
             "SendUserMessage",
+            "ListAgents",
         ),
         "read",
     ),
@@ -271,6 +276,7 @@ BUILTIN_SIDE_EFFECTS: Final[dict[str, SideEffects]] = {
             "ClaudeDesign",
             "Projects",
             "ProposeGoal",
+            "SendMessage",
         ),
         "write",
     ),
@@ -335,16 +341,6 @@ OUTLIVES_THE_QUERY: Final = (
 #: Claude Code's skills slot: the tool a skill source's plugin (``skills.for_run``) and its own
 #: skill folders reach the model through.
 SKILLS_SLOT: Final = "Skill"
-#: Claude Code's built-in tools that start agents no run of the harness can hold, disallowed
-#: too. ``SendMessage`` resumes a finished background subagent as a new task, whose messages
-#: carry the call that first started it (the bundled CLI, 2.1.283, driven against a scripted
-#: model), or reaches another Claude session on the machine or in the cloud. The agent-teams
-#: tools older CLIs have behind ``CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`` (``TeamCreate``,
-#: ``TeamDelete``; 2.1.283 has none, its named agents are background subagents) are left out
-#: with it, whatever the team's own environment says, and ``ListAgents`` — the agents
-#: ``SendMessage`` reaches: the other Claude sessions of the worker's user, other tenants' runs
-#: among them.
-UNHELD_AGENTS: Final = ("SendMessage", "ListAgents", "TeamCreate", "TeamDelete")
 #: The name of a dynamic workflow's child run (its script names it, which the call does not).
 WORKFLOW: Final = "workflow"
 #: What the record of a workflow agent's call keeps of who made it (its hook's input).
@@ -1942,15 +1938,14 @@ def _disallowed(
     runtime: Runtime, denied: Sequence[str] | None, offline: Sequence[str] = ()
 ) -> list[str]:
     """The options' ``disallowed_tools`` with the framework's own tools the run does not offer:
-    those whose work outlives the query (:data:`OUTLIVES_THE_QUERY`), those that start agents
-    no run holds (:data:`UNHELD_AGENTS`), its question to its user where it is not the run's
-    one ask (``Runtime.asks_natively``; :data:`QUESTION_TOOL`: a process kept for the
-    conversation is started anew, its options differing), the network the tool catalog refuses
-    every call of (``offline``: ``bridge.offline``). Memory's tool hints take none away: they
-    are context (``Runtime.fitting``)."""
+    those whose work outlives the query (:data:`OUTLIVES_THE_QUERY`), its question to its user
+    where it is not the run's one ask (``Runtime.asks_natively``; :data:`QUESTION_TOOL`: a
+    process kept for the conversation is started anew, its options differing), the network the
+    tool catalog refuses every call of (``offline``: ``bridge.offline``). Memory's tool hints
+    take none away: they are context (``Runtime.fitting``)."""
     given = list(denied or ())
     unasked = () if runtime.asks_natively else (QUESTION_TOOL,)
-    unheld = (*OUTLIVES_THE_QUERY, *UNHELD_AGENTS, *unasked, *offline)
+    unheld = (*OUTLIVES_THE_QUERY, *unasked, *offline)
     hidden = [n for n in unheld if n not in given]
     return [*given, *dict.fromkeys(hidden)]
 

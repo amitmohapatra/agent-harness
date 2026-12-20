@@ -77,8 +77,7 @@ def surface() -> dict[str, list[str]]:
     out = {
         "claude": [
             *(f"option:{n}" for n in _fields(claude.ClaudeAgentOptions)),
-            *(f"tool:{n}" for n in sorted({*ours.BUILTIN_SIDE_EFFECTS, *ours.OUTLIVES_THE_QUERY,
-                                           *ours.UNHELD_AGENTS})),
+            *(f"tool:{n}" for n in sorted({*ours.BUILTIN_SIDE_EFFECTS, *ours.OUTLIVES_THE_QUERY})),
             *(f"mode:{n}" for n in typing.get_args(claude.PermissionMode)),
             *(f"hook:{n}" for n in hooks if n and n != "Base"),
             *(f"export:{n}" for n in claude.__all__),
@@ -165,11 +164,6 @@ RULES: Final[dict[str, tuple[Rule, ...]]] = {
             "replaced",
             "by the harness's schedules (matrix F95): disallowed, as it dies with the query "
             "(adapters/claude.py:320; " + _OPTIONS + ")",
-        ),
-        _r(
-            "tool:(SendMessage|ListAgents|TeamCreate|TeamDelete)",
-            "design",
-            "disallowed: agents no run can hold (adapters/claude.py:339)",
         ),
         _r(
             "tool:(WebSearch|WebFetch)",
@@ -934,8 +928,8 @@ FINDINGS: Final = (
      "the graph's state: neither governed nor passed to the hooks (middleware.py:675), traced "
      "as scratch, so they are absent from a row's calls (the detector reads the requests)."),
     ("N5", "Claude Code: `AskUserQuestion` disallowed in an unattended run "
-     "(adapters/claude.py:1902); Cron/ScheduleWakeup/RemoteTrigger (adapters/claude.py:320) and "
-     "agent teams (adapters/claude.py:339) always disallowed; `WebFetch`/`WebSearch` and Kimi's "
+     "(adapters/claude.py:1902); Cron/ScheduleWakeup/RemoteTrigger (adapters/claude.py:320) "
+     "always disallowed; `WebFetch`/`WebSearch` and Kimi's "
      "`FetchURL`/`WebSearch` not offered until the catalog gives them a risk or an "
      "`approve_when` (tools/bridge.py `offline`)."),
     ("N6", "Claude Code and Kimi Code: a write in the working folder and the host shell run "
@@ -1084,8 +1078,8 @@ REPLACED: Final = (
      "ShellToolMiddleware: no sandbox_exec (adapters/langgraph.py:253)", "none"),
     ("skills", "claude: its plugin; kimi: its skills folder; deep_agent(skills=): Deep Agents' "
      "own; else list_skills/load_skill (tests/integration/test_skills_given_once.py)", "none"),
-    ("sub-agents / background tasks", "every framework's own (Agent, task, handoffs); agent "
-     "teams off on claude (owner's call, adapters/claude.py:339)", "none"),
+    ("sub-agents / background tasks", "every framework's own (Agent, task, handoffs, Claude "
+     "Code's SendMessage and agent teams)", "none"),
     ("compaction / summarisation", "Deep Agents' and LangChain's own where the team gives "
      "them; FitWindow elsewhere (react main); Claude Code and Kimi Code their own", "none"),
     ("tool search", "claude: its own ToolSearch, no tool_search (rule B); FitWindow's "

@@ -260,7 +260,7 @@ real; cost/usage accuracy vs provider bills.
 | L4 | Deep Agents async tasks need a user-hosted Agent Protocol server | library | harness-native tasks being built (react-background) |
 | L5 | Kimi background work lost at process exit | harness acp | being fixed (bg-kimi) |
 | L6 | Claude Workflows: agents not attributable per agent | Claude CLI | one run per workflow being tried, else disabled |
-| L7 | Claude SendMessage / teams disabled (resumes agents unattributably, reaches other sessions) | Claude CLI | disabled by design |
+| L7 | Claude SendMessage / teams offered: a resumed agent's work not known to reach its run; reaches the OS user's other sessions | Claude CLI | owner's call: offered; isolate tenants by worker |
 | L8 | Two identical concurrent calls from two Claude background subagents can be credited to the wrong run | SDK hides tool-use id from sdk tools | open; needs own MCP server |
 | L9 | After a crash the real Claude CLI finishes a background subagent's model calls (~30 s), runs no tools | Claude CLI | documented |
 | L10 | OpenAI 0.23+ hides tool error details from the model by default | library | kept as library default; user decision pending |

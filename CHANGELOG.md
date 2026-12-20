@@ -98,6 +98,20 @@ cleared result's placeholder), and a call of one is refused as a tool the run do
 (`ToolNotFoundError`). The chat surface's results routes serve a cut result by its call as
 before. Without the name nothing changes.
 
+### Changed: Claude Code's messages to other agents and agent teams are offered
+
+`SendMessage`, `ListAgents`, `TeamCreate` and `TeamDelete` were added to every query's
+`disallowed_tools` (`UNHELD_AGENTS`), whatever the team's own `env` said. They are now
+offered as Claude Code has them (the owner's call); a team's own `disallowed_tools` naming one
+still turns it off. Each call goes through the governance hook and is recorded as any
+built-in's: `ListAgents` reads and runs unasked, `SendMessage` is a write (run announced, a
+person answering where Claude Code's own permission check asks), and `TeamCreate`/`TeamDelete` — removed names in the bundled CLI, an older
+CLI's agent-teams tools — say nothing of what they do, so a person approves each call. Every
+Claude Code a worker starts is one OS user's: `ListAgents` lists, and `SendMessage` can reach,
+that user's other Claude sessions, another tenant's runs among them on a shared worker;
+isolate tenants by worker. Messages other sessions send in stay refused
+(`crossSessionInbound: refuse`).
+
 ### Changed: on Claude the team's tools are left to Claude Code's tool search
 
 Every tool the harness's server listed but the gateway's MCP tools was listed loaded

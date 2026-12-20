@@ -187,8 +187,8 @@ is a failure. **Fix** marks an addition that changes the framework's own behavio
   days unless yours say. `sandbox`: Claude told to refuse to start rather than run unsandboxed
   where every command must be sandboxed.
 * `verbatim_prompts=True`: the user's text reads no `@file` and runs no `/command`.
-* `mcp_servers`: the harness's server beside yours; `disallowed_tools`: the scheduling tools,
-  the tools that reach other sessions, and those the run does not offer.
+* `mcp_servers`: the harness's server beside yours; `disallowed_tools`: the scheduling tools
+  and those the run does not offer.
 * `session_store`: each step mirrored to the run's journal; `resume`: the run's own session.
   `max_buffer_size`: a result as large as a run keeps fits one message from the CLI.
   (`permission_prompt_tool_name` is the SDK's own, set wherever `can_use_tool` is.)
@@ -196,8 +196,8 @@ is a failure. **Fix** marks an addition that changes the framework's own behavio
 
 Claude Code answers two of these itself, changing the tools it offers — **decide**: given
 `can_use_tool` (the harness's, to answer Claude's own questions and approvals) it offers its
-plan tools (`EnterPlanMode`, `ExitPlanMode`), which a team that gave none does not see alone;
-with `SendMessage` off, its `Agent` tool's text no longer names it. The harness's own tools
+plan tools (`EnterPlanMode`, `ExitPlanMode`), which a team that gave none does not see alone.
+The harness's own tools
 are added to its tools, listed loaded (its MCP server, above; the team's tools on it deferred).
 
 Checked by [test_native_claude.py](../../tests/contract/test_native_claude.py): the same

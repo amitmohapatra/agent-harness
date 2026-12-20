@@ -39,7 +39,6 @@ from trellis.harness.adapters.claude import (
     MCP_OUTPUT_TOKENS,
     OUTLIVES_THE_QUERY,
     QUESTION_TOOL,
-    UNHELD_AGENTS,
     ClaudeAdapter,
     ClaudeRunError,
     config_folder,
@@ -265,7 +264,7 @@ async def test_the_stream_yields_only_the_assistant_text(monkeypatch: pytest.Mon
     # nothing narrowed; nobody reads the run, so its question tool is not offered, nor the
     # network no tool catalog allows
     network = ["WebFetch", "WebSearch"]
-    assert sent.disallowed_tools == [*OUTLIVES_THE_QUERY, *UNHELD_AGENTS, QUESTION_TOOL, *network]
+    assert sent.disallowed_tools == [*OUTLIVES_THE_QUERY, QUESTION_TOOL, *network]
     # the harness keeps large results; the user's own Claude folder, no auto memory
     assert sent.env == {
         MCP_OUTPUT_ENV: str(MCP_OUTPUT_TOKENS),

@@ -45,7 +45,6 @@ from trellis.harness.adapters.claude import (
     BUILTIN_SIDE_EFFECTS,
     OUTLIVES_THE_QUERY,
     QUESTION_TOOL,
-    UNHELD_AGENTS,
     ClaudeAdapter,
 )
 from trellis.harness.bridges.helpers import HELPER
@@ -198,7 +197,7 @@ async def test_the_options_reach_the_cli_as_the_sdk_sends_them(
     # the team's, then the tools whose work outlives a query, the question tool of a run
     # nobody is known to read, and the network no catalog allows
     assert flag(argv, "--disallowedTools") == ",".join(
-        ["WebFetch", *OUTLIVES_THE_QUERY, *UNHELD_AGENTS, QUESTION_TOOL, "WebSearch"]
+        ["WebFetch", *OUTLIVES_THE_QUERY, QUESTION_TOOL, "WebSearch"]
     )
     servers = json.loads(cli["mcp_config"])["mcpServers"]
     assert servers["erp"] == {"type": "http", "url": "http://127.0.0.1:9/mcp"}
@@ -762,6 +761,58 @@ async def test_a_tool_that_says_nothing_of_what_it_does_asks_a_person_once(
     # Claude Code did ask (its own check), and was answered without a person
     asked = lines(tmp_path / "cli.json.permissions")
     assert [(a["tool"], a["answer"]["behavior"]) for a in asked] == [(name, "allow")]
+
+
+#: Claude Code's own agent tools, and who answers a call of one: none (a read), a person when
+#: Claude Code asks (a write, announced: its own permission check), a person asked by
+#: governance (a tool that says nothing of what it does: an older CLI's agent teams).
+AGENT_TOOLS = {
+    "ListAgents": None,
+    "SendMessage": "Claude Code asks",
+    "TeamCreate": "has not declared its side effects",
+    "TeamDelete": "has not declared its side effects",
+}
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("name", list(AGENT_TOOLS))
+async def test_claude_codes_agent_tools_are_offered_and_governed_as_any_built_in(
+    harness: Harness, tmp_path: Path, path: str, name: str
+) -> None:
+    """``SendMessage``, ``ListAgents``, ``TeamCreate`` and ``TeamDelete`` are offered (not in
+    the CLI's ``disallowed_tools``), and a call of one goes through the governance hook and is
+    recorded as any built-in's, on either path: listing the agents reads and runs; a message
+    is a write, run announced once a person answers Claude Code's own question; the agent
+    teams say nothing of what they do, so a person approves them before they run. Approved,
+    each runs once, with no second question."""
+    script = [{"builtin": name, "args": {"to": "researcher", "message": "go on"}}]
+    agent = harness.wrap(options(tmp_path, [*script, {"text": "{last}"}]), id="agents")
+    events = [e async for e in agent.stream("go on", user="u1", thread=conversation(path))]
+    assert name not in started_with(tmp_path)["disallowed_tools"].split(",")
+    asked_in = [e for e in events if e.type is RunEventType.INTERRUPT]
+    asked = [e.data["question"] for e in asked_in]
+    why = AGENT_TOOLS[name]
+    if why is not None:
+        [question] = asked
+        assert why in question and lines(tmp_path / "builtins.jsonl") == []
+        events = []
+
+        async def watch() -> None:
+            async for event in agent.events(run_id):
+                events.append(event)
+
+        run_id = asked_in[0].run_id
+        watcher = asyncio.create_task(watch())
+        await asyncio.sleep(0)  # following the run before it goes on
+        done = await agent.resume(run_id, "approve", reviewer="u1")
+        await watcher
+        assert done.status is RunStatus.SUCCESS, done.interrupt  # no second question
+    else:
+        assert asked == []
+    assert events[-1].type is RunEventType.RUN_FINISHED
+    assert events[-1].data["result"] == f"{name} ran"
+    assert [c["tool"] for c in lines(tmp_path / "builtins.jsonl")] == [name]  # once
+    assert tool_results(events) == [name]  # recorded as any built-in's call
 
 
 @pytest.mark.parametrize("path", PATHS)

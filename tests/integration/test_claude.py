@@ -1570,22 +1570,27 @@ async def test_tools_whose_work_needs_the_cli_after_the_query_are_not_offered(
     assert not {"Read", "Bash", "Task", "mcp__trellis__refund"} & set(disallowed)
 
 
-async def test_messages_to_other_agents_are_not_offered_and_workflows_are(
+async def test_messages_to_other_agents_and_agent_teams_are_offered_unless_the_team_says(
     harness: Harness, tmp_path: Path
 ) -> None:
-    """Claude Code's ``SendMessage`` resumes a finished background subagent as a task of the
-    call that first started it, or reaches another Claude session: no run of the harness can
-    hold that work, so it is disallowed — with the agent-teams tools older CLIs have,
-    whatever the team's own ``CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`` says (the harness sets no
-    such switch). A dynamic workflow (``Workflow``) is offered: it is one child run
+    """Claude Code's own agent tools are offered as it has them: ``SendMessage``, the agents it
+    reaches (``ListAgents``) and the agent-teams tools older CLIs have behind
+    ``CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`` (``TeamCreate``, ``TeamDelete``): the harness
+    adds none of them to ``disallowed_tools`` (their calls are governed as any built-in's:
+    ``test_claude_sdk_features``). A team's own ``disallowed_tools`` naming one still wins, kept
+    first. A dynamic workflow (``Workflow``) is offered too: it is one child run
     (``test_claude_background_session``)."""
+    agents = ("SendMessage", "ListAgents", "TeamCreate", "TeamDelete")
     target = options(tmp_path, [{"text": "ok"}])
     target.env["CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"] = "1"
-    await harness.wrap(target, id="no-teams").run("fan this out to agents", user="u1")
+    await harness.wrap(target, id="teams").run("fan this out to agents", user="u1")
     disallowed = set(started_with(tmp_path)["disallowed_tools"].split(","))
-    assert {"SendMessage", "TeamCreate", "TeamDelete"} <= disallowed
-    assert "ListAgents" in disallowed  # the sessions SendMessage would reach
-    assert not {"Workflow", "Agent", "Task", "TaskStop"} & disallowed
+    assert not {*agents, "Workflow", "Agent", "Task", "TaskStop"} & disallowed
+    theirs = options(tmp_path, [{"text": "ok"}], disallowed_tools=["SendMessage", "TeamCreate"])
+    await harness.wrap(theirs, id="no-teams").run("fan this out to agents", user="u1")
+    disallowed_list = started_with(tmp_path)["disallowed_tools"].split(",")
+    assert disallowed_list[:2] == ["SendMessage", "TeamCreate"]
+    assert not {"ListAgents", "TeamDelete"} & set(disallowed_list)
 
 
 async def test_a_users_text_is_delivered_as_written_no_file_read_no_command(

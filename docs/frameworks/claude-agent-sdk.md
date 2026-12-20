@@ -74,8 +74,7 @@ own servers in `mcp_servers` and Claude Code's own tools are not touched: their 
 Claude Code's. Memory's tool
 hints disallow none: the query's `disallowed_tools` are the options' own, then only the
 built-ins no run can serve (those whose work outlives the query, `OUTLIVES_THE_QUERY`:
-`CronCreate`, `CronDelete`, `CronList`, `ScheduleWakeup`, ...; the agents no run holds,
-`UNHELD_AGENTS`: `SendMessage`, `ListAgents`, `TeamCreate`, `TeamDelete`; `AskUserQuestion`
+`CronCreate`, `CronDelete`, `CronList`, `ScheduleWakeup`, ...; `AskUserQuestion`
 where it is not the run's one ask: nobody reads the run, or its agent declares `ask_user`; and
 `WebFetch`, `WebSearch` while the tool catalog has no word on them, below). `Skill` is
 never disallowed by the hints: it is how the run's skills
@@ -231,13 +230,20 @@ the user Claude Code would ask:
   What the workflows' agents spend is in no reply the stream carries: the process's cost
   grows by it, and it is charged to the turn (below), not to a workflow's run. The tool
   catalog's risk for `Workflow` still decides its launch.
-* **Not offered: messages to other agents.** `SendMessage` resumes a finished background
-  subagent as a new task whose messages carry the call that first started it, or reaches
-  another Claude session on the machine or in the cloud. No run holds that work, so it, `ListAgents` (the sessions it reaches: on a shared
-  worker, other tenants' runs) and the agent-teams tools older CLIs have (`TeamCreate`, `TeamDelete`) are added to
-  `disallowed_tools`, whatever `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` your `env` sets (the
-  bundled CLI's named agents are background subagents, each a child run: below). Messages
-  other Claude sessions send in are refused too (Claude Code's `crossSessionInbound`
+* **Messages to other agents are Claude Code's own.** `SendMessage`, `ListAgents` and the
+  agent-teams tools older CLIs have behind `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS`
+  (`TeamCreate`, `TeamDelete`) are offered as the CLI has them; your `disallowed_tools`
+  turns any of them off. Each call is governed and recorded as any built-in's:
+  `ListAgents` reads and runs; `SendMessage` is a write, run announced, a person answering
+  where Claude Code's own permission check asks (a catalog risk or `approve_when` asks
+  always); `TeamCreate` and `TeamDelete` (removed names in the bundled CLI) say nothing of
+  what they do, so a person approves each call. Two
+  caveats: every Claude Code a worker starts is one OS user's, so `ListAgents` lists, and
+  `SendMessage` can reach, that user's other Claude sessions, another tenant's runs among
+  them on a shared worker (isolate tenants by worker); and a finished background subagent
+  `SendMessage` resumes is a new task carrying the call that first started it, whose work
+  is not known to reach the right child run. Messages
+  other Claude sessions send in are refused (Claude Code's `crossSessionInbound`
   setting is sent as `refuse`, over your `settings`' own word: every Claude Code a worker
   starts is one OS user's, another tenant's among them); the rest of your `settings` reach
   the CLI as given.
