@@ -158,7 +158,7 @@ from trellis.harness.adapters.langgraph import (
     notified,
     screened,
 )
-from trellis.harness.bounded import LRU, SAID_ONCE, LRUSet
+from trellis.harness.bounded import LRU, SAID_ONCE, Attached, LRUSet
 from trellis.harness.bridges.helpers import Kind, inside
 from trellis.harness.clients.memory import TOOL_SEARCH
 from trellis.harness.conversation import question_id
@@ -2141,8 +2141,9 @@ def _made_in(state: Any, call: Mapping[str, Any]) -> tuple[int, AIMessage]:
 
 #: Each run's model steps as their calls run (:func:`_step_called`), by the step's key: every
 #: caller numbering a call of a step — ``HarnessTools``, a tool node's (:func:`govern_tool_nodes`)
-#: — reads the one block of numbers it was given.
-_STEPS: weakref.WeakKeyDictionary[Runtime, dict[str, _Step]] = weakref.WeakKeyDictionary()
+#: — reads the one block of numbers it was given. Kept on the run's attempt: a step holds the
+#: exception a call stopped on, whose traceback reaches the attempt (:class:`Attached`).
+_STEPS: Attached[Runtime, dict[str, _Step]] = Attached("steps")
 
 
 def _step_called(runtime: Runtime, state: Any, call: Mapping[str, Any]) -> tuple[_Step, int]:

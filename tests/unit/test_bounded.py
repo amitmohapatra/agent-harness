@@ -7,7 +7,9 @@ again)."""
 
 from __future__ import annotations
 
+import gc
 import logging
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +19,7 @@ from tests.support.gateway import FakeGateway
 from trellis import Harness, Settings
 from trellis.contracts import ToolSpec
 from trellis.harness import budget, react, writes
-from trellis.harness.bounded import LRU, SAID_ONCE, LRUSet
+from trellis.harness.bounded import LRU, SAID_ONCE, Attached, LRUSet
 from trellis.harness.governance import Governance
 from trellis.harness.governance.catalog import Published, Rule, Rules
 from trellis.harness.middleware import RunCheckpointer
@@ -56,6 +58,35 @@ def test_an_lru_tells_of_each_entry_it_lets_go_of() -> None:
     lru.discard("b")
     lru.discard("zz")
     assert gone == [("a", 1), ("b", 4)] and list(lru) == ["d"]
+
+
+class _Owner:
+    pass
+
+
+def test_a_value_attached_to_an_object_goes_with_it_though_it_holds_the_object() -> None:
+    """What ``Attached`` keeps per object lives on the object itself: a value that reaches its
+    object (a closure over it, an exception's traceback through its frames) keeps it alive no
+    longer than the object's own references do — a process-wide ``WeakKeyDictionary`` holding
+    the same value keeps both for good."""
+    attached: Attached[_Owner, list[Any]] = Attached("test")
+    owner = _Owner()
+    assert attached.get(owner) is None and attached.setdefault(owner, [owner]) == [owner]
+    assert attached.setdefault(owner, []) == [owner] and attached[owner] == [owner]
+    attached[owner] = [owner, 1]
+    assert attached.pop(owner) == [owner, 1] and attached.pop(owner) is None
+    attached[owner] = [owner]
+    gone = weakref.ref(owner)
+    del owner
+    gc.collect()
+    assert gone() is None
+    table: weakref.WeakKeyDictionary[_Owner, list[Any]] = weakref.WeakKeyDictionary()
+    kept = _Owner()
+    table[kept] = [kept]
+    held = weakref.ref(kept)
+    del kept
+    gc.collect()
+    assert held() is not None  # what Attached is for
 
 
 async def test_per_tenant_state_is_bounded() -> None:

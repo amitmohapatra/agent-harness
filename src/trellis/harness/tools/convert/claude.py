@@ -51,6 +51,7 @@ from claude_agent_sdk import McpSdkServerConfig, create_sdk_mcp_server
 from claude_agent_sdk import tool as sdk_tool
 from mcp.server.context import ServerMiddleware
 
+from trellis.harness.bounded import Attached
 from trellis.harness.runtime import Paused, current
 from trellis.harness.tools import bridge, results
 from trellis.harness.tools.base import Tool
@@ -106,9 +107,10 @@ def call_id() -> str | None:
 
 #: A tool's handler, as the SDK calls it: its arguments in, an MCP tool result out.
 Handler = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
-#: The SDK tools each server made here serves, by the server's instance (the config itself
-#: goes to the CLI as JSON, less the instance: it carries nothing else).
-_SERVED: weakref.WeakKeyDictionary[Any, list[Any]] = weakref.WeakKeyDictionary()
+#: The SDK tools each server made here serves, kept on the server's instance (the config itself
+#: goes to the CLI as JSON, less the instance: it carries nothing else): a relayed tool holds a
+#: live session, which holds the server (:class:`Attached`).
+_SERVED: Attached[Any, list[Any]] = Attached("served")
 #: The tools each server made here leaves to the tool search (:func:`loading`), by its instance.
 _DEFERRED: weakref.WeakKeyDictionary[Any, frozenset[str]] = weakref.WeakKeyDictionary()
 

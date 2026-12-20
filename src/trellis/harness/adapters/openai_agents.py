@@ -94,7 +94,7 @@ from trellis.harness.adapters.base import (
     helper,
     unique,
 )
-from trellis.harness.bounded import LRU, SAID_ONCE
+from trellis.harness.bounded import LRU, SAID_ONCE, Attached
 from trellis.harness.bridges.helpers import Helpers, helping
 from trellis.harness.bridges.resumed import resumed_call
 from trellis.harness.bridges.session import MemorySession, input_items
@@ -883,8 +883,9 @@ class _Sessions:
     kept: list[Any] = field(default_factory=list)
 
 
-#: Each attempt's sandbox sessions (:class:`_Sessions`), until its outputs are read.
-_LEFT: weakref.WeakKeyDictionary[Runtime, _Sessions] = weakref.WeakKeyDictionary()
+#: Each attempt's sandbox sessions (:class:`_Sessions`), until its outputs are read. Kept on the
+#: attempt: a session's hooks hold the attempt (:class:`Attached`).
+_LEFT: Attached[Runtime, _Sessions] = Attached("sandbox_sessions")
 
 
 def _watched(runtime: Runtime, session: Any) -> None:

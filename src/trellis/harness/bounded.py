@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator
-from typing import Final
+from typing import Final, cast
 
 #: The default bound: generous for any one deployment's tenants, tools or prompts.
 MAXSIZE: Final = 1024
@@ -107,3 +107,31 @@ class LRUSet[K]:
 #: How many names a "said once" warning remembers (a model name, a model type): past it the
 #: least recently said may be said again.
 SAID_ONCE: Final = 256
+
+
+class Attached[K, V]:
+    """A value for each object, kept on the object itself (an attribute named after ``name``):
+    state that lives exactly as long as its object — a run's attempt (``Runtime``), a server a
+    framework made. A process-wide ``WeakKeyDictionary`` holding it keeps both for good once the
+    value reaches its key (a closure over it, an exception's traceback through the frames that
+    held it): the table holds the value, the value the key. On the object, the two are one
+    cycle, collected with it."""
+
+    def __init__(self, name: str) -> None:
+        self._name = f"_trellis_{name}"
+
+    def get(self, owner: K, default: V | None = None) -> V | None:
+        return vars(owner).get(self._name, default)
+
+    def __getitem__(self, owner: K) -> V:
+        return cast("V", vars(owner)[self._name])
+
+    def __setitem__(self, owner: K, value: V) -> None:
+        vars(owner)[self._name] = value
+
+    def setdefault(self, owner: K, value: V) -> V:
+        """``owner``'s value, ``value`` kept as it when it has none."""
+        return cast("V", vars(owner).setdefault(self._name, value))
+
+    def pop(self, owner: K, default: V | None = None) -> V | None:
+        return vars(owner).pop(self._name, default)

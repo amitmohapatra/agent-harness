@@ -18,6 +18,19 @@ search, as a team's own MCP servers' tools are. The harness's own (`list_runs`, 
 tools, `read_file`, `query_result`, memory's) and the app's front-end tools stay listed loaded,
 up front. A builder-declared `ask_user` is the team's too. No wording changes.
 
+### Fixed: a long-lived process no longer keeps every approved run's attempt
+
+Three process-wide tables keyed weakly by an object kept a value that reached that object, so
+neither was ever freed: a LangGraph model step's calls (`middleware._STEPS`) holding the
+exception a write's approval paused on, whose traceback held the attempt; a `SandboxAgent`'s
+sessions (`openai_agents._LEFT`), whose hooks held the attempt; a Claude server's tools
+(`convert.claude._SERVED`), whose live session held the server. A run whose write was
+approved, on `ReAct`, `middleware()`, a `SandboxAgent` or in a Claude conversation,
+kept its attempt, its agent and everything they reached for the life of the
+process (one `Harness` serving 250 approved `ReAct` runs: 250 attempts kept, RSS +133 MB; now
+none kept, RSS +27 MB). The three now keep their values on the object itself (`bounded.Attached`),
+freed with it.
+
 ### Fixed: a sandboxed Kimi's files reach the user with a sandbox that shares this disk
 
 A sandboxed ACP agent (Kimi) works at a path of this machine, linked in the sandbox to the
