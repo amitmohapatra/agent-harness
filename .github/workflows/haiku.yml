@@ -2,7 +2,7 @@ name: haiku
 
 # Paid checks against the real model (Haiku only), run outside the cloud session. Started by a
 # push to the hand-off branch that touches handoff/haiku/; one push runs the one stage that
-# handoff/haiku/trigger.txt names (a line "stage: 1", 2, 2b, 3 or 4; handoff/haiku/README.md).
+# handoff/haiku/trigger.txt names (a line "stage: 1", 1b, 2, 2b, 3 or 4; handoff/haiku/README.md).
 # Needs the repository secret ANTHROPIC_API_KEY, given to the stage's step alone.
 on:
   push:
@@ -32,7 +32,7 @@ jobs:
         id: which
         run: |
           stage=$(sed -n 's/^stage:[[:space:]]*\([0-9a-z]*\).*/\1/p' handoff/handoff/haiku/trigger.txt | head -1)
-          case "$stage" in 1|2|2b|3|4) ;; *) echo "::error::trigger.txt names no stage (a line 'stage: 1', 2, 2b, 3 or 4)"; exit 1;; esac
+          case "$stage" in 1|1b|2|2b|3|4) ;; *) echo "::error::trigger.txt names no stage (a line 'stage: 1', 1b, 2, 2b, 3 or 4)"; exit 1;; esac
           echo "stage=$stage" >> "$GITHUB_OUTPUT"
           echo "Stage $stage"
       - name: Main at the commit under test

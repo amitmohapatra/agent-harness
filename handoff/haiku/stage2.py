@@ -174,15 +174,18 @@ def patch_models() -> None:
 
 async def build(
     name: str, h: Any, tools: list[Any], tmp: Path, *, tool: str = "sales_table",
-    answer: str = ANSWER, system: str = SYSTEM,
+    answer: str = ANSWER, system: str = SYSTEM, plan: list[Any] | None = None,
+    skills: Any = None, claude_script: list[Any] | None = None,
 ) -> tuple[Any, list[Any]]:  # fmt: skip
     """Arm ``name`` built as the test suite builds it, its model swapped (``patch_models``);
-    ``tool``: the tool a DRY plan calls, ``answer`` what it says last; ``system``: its prompt."""
+    ``tool``: the tool a DRY plan calls (``plan``: the DRY plan instead; ``claude_script`` the
+    fake CLI's), ``answer`` what it says last; ``system``: its prompt; ``skills``: given where
+    the arm's framework takes them (the builder's own slot)."""
     from tests.support.adapters import ARMS, allow_host
 
     global SAID
     SAID = answer
-    plan = [(tool, {})]
+    plan = [(tool, {})] if plan is None else plan
     if name == "function":
         return function_target(tool, answer, system), tools
     if name == "kimi" and not lib.dry():
@@ -190,19 +193,20 @@ async def build(
 
         os.environ["KIMI_RUN_ROOT"] = str(tmp / "kimi")
         allow_host(h)
-        return cx.kimi_target(lib.MODEL, tools, system=system), tools
+        return cx.kimi_target(lib.MODEL, tools, system=system, skills=skills), tools
     if name == "kimi":  # the planned endpoint, its last word the exact answer
         from tests.support.kimi import PlannedEndpoint, kimi_target
 
         allow_host(h)
         endpoint = await PlannedEndpoint(plan, final=answer).attached()
-        return kimi_target(endpoint, tmp / f"kimi-{uuid.uuid4().hex[:6]}"), tools
-    target, tools = await ARMS[name](h, tools, tmp, plan, system=system)
+        return kimi_target(endpoint, tmp / f"kimi-{uuid.uuid4().hex[:6]}", skills=skills), tools
+    target, tools = await ARMS[name](h, tools, tmp, plan, system=system, skills=skills)
     if name == "claude_agent_sdk":
         if lib.dry():
             env = dict(target.env)
-            env["FAKE_CLAUDE_SCRIPT"] = json.dumps([{"tool": tool, "args": {}},
-                                                    {"text": answer}])  # fmt: skip
+            env["FAKE_CLAUDE_SCRIPT"] = json.dumps(
+                claude_script or [{"tool": tool, "args": {}}, {"text": answer}]
+            )
             target = dataclasses.replace(target, env=env)
         else:
             cwd = tmp / "claude-cwd"

@@ -1,5 +1,5 @@
 #!/bin/bash
-# usage: run.sh <stage: 1, 2, 2b, 3 or 4> <main checkout> <without-results checkout> <agent-tools checkout> <out>
+# usage: run.sh <stage: 1, 1b, 2, 2b, 3 or 4> <main checkout> <without-results checkout> <agent-tools checkout> <out>
 # Runs one stage: 1, 2, 3 or 4 (trigger.txt's "stage: N" line, read by the workflow), each
 # from the checkout its code is (main bddc290e, or main with a branch's patches applied), with
 # the shared venv's python. Writes <out>/ (records stageN.jsonl, tables stageN.md).
@@ -19,9 +19,10 @@ case "$stage" in
      inside "$MAIN" "$H/stage1.py" --out "$out/main" --runs 10 --cap 1
      left=$(python3 -c "import sys; print(max(0.0, 1 - float(sys.argv[1])))" "$(spent "$out/main/stage1.jsonl")")
      inside "$WR" "$H/stage1.py" --out "$out/without-results" --runs 5 --without-runs 5 --without --cap "$left" ;;
+  1b) inside "$MAIN" "$H/stage1b.py" --out "$out" --runs 5 --cap 2 ;;
   2) inside "$WR" "$H/stage2.py" --out "$out" --runs 3 --cap 4 ;;
   2b) inside "$WR" "$H/stage2b.py" --out "$out" --runs 2 --cap 4 ;;
   3) inside "$AGENTS" "$H/stage3.py" --out "$out" --runs 2 --cap 1 ;;
   4) inside "$MAIN" "$H/stage4.py" --out "$out" --cap 4 ;;
-  *) echo "no stage '$stage': trigger.txt holds a line 'stage: 1' (2, 2b, 3 or 4)"; exit 2 ;;
+  *) echo "no stage '$stage': trigger.txt holds a line 'stage: 1' (1b, 2, 2b, 3 or 4)"; exit 2 ;;
 esac
