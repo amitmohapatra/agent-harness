@@ -15,6 +15,7 @@ test shows the suite failing a provider that breaks the contract."""
 from __future__ import annotations
 
 import asyncio
+import functools
 import shutil
 import subprocess
 import uuid
@@ -126,7 +127,10 @@ async def under(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncIterator
     elif kind == "docker":
         yield Under(DockerSandbox(), DockerSandbox, _rm_container)
     else:
-        yield Under(SharedDockerSandbox(), SharedDockerSandbox)
+        # a stock host's AppArmor denies the layer's mounts: the deployment's choice
+        # (docs/sandbox.md, the shared sandbox's AppArmor profile)
+        unconfined = functools.partial(SharedDockerSandbox, apparmor="unconfined")
+        yield Under(unconfined(), unconfined)
 
 
 def ref() -> SandboxRef:
@@ -295,8 +299,8 @@ async def test_the_shared_providers_listing_survives_a_stopped_pool_container(
 ) -> None:
     if not docker_answers():
         pytest.skip("no Docker daemon answers")
-    provider = SharedDockerSandbox()
-    named, _ = await created(Under(provider, SharedDockerSandbox))
+    provider = SharedDockerSandbox(apparmor="unconfined")
+    named, _ = await created(Under(provider, lambda: SharedDockerSandbox(apparmor="unconfined")))
     pool = provider.pool_of(TENANT_ID, SandboxSpec())
     await asyncio.to_thread(_docker, "stop", "-t", "1", pool.id)
     try:

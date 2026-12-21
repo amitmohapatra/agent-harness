@@ -50,7 +50,8 @@ async def provider(request: pytest.FixtureRequest) -> AsyncIterator[tuple[Any, s
     """A container of the run's own, or the tenant's shared one — each tenant the test's own,
     its containers removed afterwards (by the label naming the tenant)."""
     tenant = f"live-files-{uuid.uuid4().hex[:6]}"
-    made = DockerSandbox() if request.param == "docker" else SharedDockerSandbox()
+    shared = SharedDockerSandbox(apparmor="unconfined")  # docs/sandbox.md: a stock host's AppArmor
+    made = DockerSandbox() if request.param == "docker" else shared
     label = TENANT if request.param == "docker" else POOL
     yield made, tenant
     subprocess.run(  # noqa: ASYNC221 - the test's end

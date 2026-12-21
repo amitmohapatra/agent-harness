@@ -259,6 +259,31 @@ capabilities make a user namespace: a run's command can make one of its own (it 
 over another run's files or processes, but it is kernel surface) — for code nobody reviewed,
 run the daemon with gVisor (`runsc`).
 
+**The shared sandbox's AppArmor profile.** Each command gets a mount namespace and mounts of
+its own (`unshare --mount-proc`, the workspace bound, every other filesystem made read-only).
+Docker's default AppArmor profile (`docker-default`, on Ubuntu and Debian hosts such as
+GitHub's runners) denies `mount` even with `SYS_ADMIN`, so there every command would fail with
+`unshare: cannot change root filesystem propagation: Permission denied`. The provider probes
+each tenant container once, when a process first uses it (the same `unshare`, mounts and
+`setpriv` a command needs, with nothing of a run's): a container that cannot launch a command
+refuses the run at its creation (`ConfigurationError`, quoting the error and the remedy)
+instead of every command failing later. The profile is the deployment's explicit choice,
+`SharedDockerSandbox(apparmor=...)` (default: the daemon's own):
+
+* `apparmor="unconfined"` — the tenant's container runs without AppArmor. The trade-off: the
+  layer's own root commands (and anything that gained root in the container) are no longer
+  held back by the profile's rules on `mount`, `/proc` and `/sys`; a run's command still has no
+  capability and no new privileges (`setpriv`), its own uid, read-only filesystems but its
+  workspace and the seccomp profile. Use it where the container's root is trusted to the
+  harness alone.
+* the name of a profile of the deployment's own, loaded on every Docker host
+  (`apparmor_parser -r`): `docker-default` plus `mount` and `umount`, which keeps the rest of
+  AppArmor's confinement.
+
+Hosts without AppArmor (Docker Desktop, SELinux hosts whose policy allows the mounts) need
+neither; the probe says so by passing. `tests/live/test_live_shared_sandbox.py` proves a host:
+`pytest -m live tests/live/test_live_shared_sandbox.py`.
+
 **Not kept from a container of its own:** a pause or snapshot (a workspace lost with its
 container is `SandboxLost`), and a background process across commands.
 

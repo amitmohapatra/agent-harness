@@ -2,7 +2,10 @@
 their own; inside one, a run cannot read, list or write another run's workspace, see its
 processes or signal them, nor find a secret of the service's or the network; a runaway command
 is stopped at its limit while another run works; a run's end leaves no workspace, process or
-uid behind; the tenant's containers are removed afterwards."""
+uid behind; the tenant's containers are removed afterwards. With the daemon's default AppArmor
+profile, a host whose profile denies the layer's mounts (Ubuntu's, GitHub's runners) refuses a
+run once at its creation, saying why and what to set; ``apparmor="unconfined"`` (the deployment's
+explicit choice, docs/sandbox.md) lets it launch commands there."""
 
 from __future__ import annotations
 
@@ -17,6 +20,7 @@ import pytest
 
 from tests.live.conftest import needs_docker
 from tests.live.test_live_sandbox import engine
+from trellis.contracts import ConfigurationError
 from trellis.harness.sandbox import Limits, SandboxRef, SandboxSpec
 from trellis.harness.sandbox.base import RUN, TENANT
 from trellis.harness.sandbox.shared import POOL, POOL_OF, SharedDockerSandbox
@@ -32,7 +36,7 @@ PROCESSES: Final = (
 
 @pytest.fixture
 async def provider() -> AsyncIterator[SharedDockerSandbox]:
-    shared = SharedDockerSandbox(limits=Limits(cpu_seconds=2))
+    shared = SharedDockerSandbox(limits=Limits(cpu_seconds=2), apparmor="unconfined")
     yield shared
     found = await engine("GET", "/containers/json", params={"all": "true"})
     for container in found.json():
@@ -40,6 +44,22 @@ async def provider() -> AsyncIterator[SharedDockerSandbox]:
             "live-"
         ):
             await engine("DELETE", f"/containers/{container['Id']}", params={"force": "true"})
+
+
+async def test_the_daemons_default_profile_launches_commands_or_refuses_once_saying_why(
+    provider: SharedDockerSandbox,
+) -> None:
+    default = SharedDockerSandbox()  # the daemon's own AppArmor profile
+    tenant = f"live-default-{uuid.uuid4().hex[:6]}"
+    try:
+        box = await default.create(ref("l0", tenant), SandboxSpec())
+    except ConfigurationError as exc:  # a stock Ubuntu host: docker-default denies mount
+        assert "AppArmor" in str(exc) and 'apparmor="unconfined"' in str(exc), exc
+        print(f"refused once at creation: {exc}")
+        return
+    said = await box.exec("echo launched")
+    assert (said.exit_code, said.stdout) == (0, "launched\n"), said
+    await default.delete(box.ref)
 
 
 def ref(run_id: str, tenant: str) -> SandboxRef:

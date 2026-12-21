@@ -21,12 +21,13 @@ from tests.integration.test_progress import Crash, crash_once
 from tests.support.arm import arm
 from tests.support.isolation import as_root, fresh_root, processes_of, root_helper
 from tests.support.journals import journal_of
-from tests.support.local_engine import LocalEngine
+from tests.support.local_engine import DENIED, LocalEngine
 from trellis import Harness, Runtime, Settings
 from trellis.contracts import ConfigurationError, RunEventType, RunStatus
 from trellis.harness.runs import LocalRuns
 from trellis.harness.sandbox import SandboxLost, SandboxRef, SandboxSpec, sandbox
 from trellis.harness.sandbox.base import RUN, TENANT
+from trellis.harness.sandbox.isolation import PROBE
 from trellis.harness.sandbox.shared import POOL, POOL_CAPS, POOL_OF, SharedDockerSandbox
 from trellis.harness.tools import results
 
@@ -96,6 +97,44 @@ async def test_two_tenants_never_share_a_container_and_a_tenants_runs_share_its_
         await provider.attach(three.ref)
     with pytest.raises(ConfigurationError, match="cannot limit it to some hosts"):
         await provider.create(ref("r4"), SandboxSpec(network=("api.example.com",)))
+
+
+async def test_a_container_that_cannot_make_mounts_fails_once_at_creation_saying_why(
+    provider: SharedDockerSandbox, engine: LocalEngine
+) -> None:
+    engine.mounts_denied = True  # Docker's default AppArmor profile on a stock host
+    for run in ("r1", "r2"):  # each run is refused at its creation, not command by command
+        with pytest.raises(ConfigurationError) as refused:
+            await provider.create(ref(run), SandboxSpec())
+        said = str(refused.value)
+        assert DENIED in said and "AppArmor" in said and 'apparmor="unconfined"' in said
+    probes = [c for c in engine.execs.values() if c["Cmd"][2] == PROBE]
+    assert len(probes) == len(engine.execs) == 2  # no workspace was made
+    engine.mounts_denied = False
+    one = await provider.create(ref("r3"), SandboxSpec())
+    await provider.create(ref("r4"), SandboxSpec())
+    assert (await one.exec("echo hi")).stdout == "hi\n"
+    probes = [c for c in engine.execs.values() if c["Cmd"][2] == PROBE]
+    assert len(probes) == 3  # once for the container that works, not once a run
+
+
+async def test_the_apparmor_profile_is_the_deployments_explicit_choice(
+    engine: LocalEngine, root: str
+) -> None:
+    await SharedDockerSandbox(root=root).create(ref("r1", "acme"), SandboxSpec())
+    await SharedDockerSandbox(root=root, apparmor="unconfined").create(
+        ref("r2", "globex"), SandboxSpec()
+    )
+    held = {c.config["Labels"][POOL]: c.config["HostConfig"] for c in engine.containers.values()}
+    assert held["acme"]["SecurityOpt"] == ["no-new-privileges"]  # the daemon's default profile
+    assert held["globex"]["SecurityOpt"] == ["no-new-privileges", "apparmor=unconfined"]
+    # a tenant whose container was made with the refused profile gets one of the new profile's:
+    # the old one, found by its name, would refuse every run all the same
+    await SharedDockerSandbox(root=root, apparmor="unconfined").create(
+        ref("r3", "acme"), SandboxSpec()
+    )
+    acme = [c.config for c in engine.containers.values() if c.config["Labels"][POOL] == "acme"]
+    assert ["apparmor=unconfined" in c["HostConfig"]["SecurityOpt"] for c in acme] == [False, True]
 
 
 async def test_a_sandbox_of_no_tenant_is_a_container_of_its_own(

@@ -22,6 +22,9 @@ import respx
 from trellis.harness.sandbox.docker import API_VERSION
 from trellis.harness.sandbox.isolation import ROOT_ENV
 
+#: What ``unshare`` says where AppArmor denies it a mount (a stock Docker host, seen in CI).
+DENIED = "unshare: cannot change root filesystem propagation: Permission denied"
+
 
 def frame(stream: int, data: bytes) -> bytes:
     return bytes([stream, 0, 0, 0]) + len(data).to_bytes(4, "big") + data
@@ -41,6 +44,9 @@ class LocalEngine:
         self.execs: dict[str, dict[str, Any]] = {}
         self.codes: dict[str, int] = {}
         self.requests: list[str] = []
+        #: as Docker's default AppArmor profile (``deny mount``) does: a command that makes a
+        #: mount namespace fails as ``unshare`` says it there
+        self.mounts_denied = False
 
     @contextmanager
     def running(self) -> Iterator[LocalEngine]:
@@ -135,6 +141,10 @@ class LocalEngine:
     async def _ran(self, exec_id: str) -> AsyncIterator[bytes]:
         config = self.execs[exec_id]
         assert config.get("User") == "0:0"  # the layer's commands run as root
+        if self.mounts_denied and any("unshare" in arg for arg in config["Cmd"]):
+            self.codes[exec_id] = 1
+            yield frame(2, f"{DENIED}\n".encode())
+            return
         proc = await asyncio.create_subprocess_exec(
             *self.helper,
             *config["Cmd"],

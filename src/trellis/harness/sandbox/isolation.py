@@ -277,6 +277,17 @@ prlimit --cpu="$cpu:$cpuhard" --as="$mem" --nproc="$nproc" --fsize="$fsize" --no
   --core=0 -- setpriv --reuid="$u" --regid="$u" --clear-groups --inh-caps=-all \
   --bounding-set=-all --no-new-privs -- env -i "$@"
 """
+#: What every command needs of the machine, done once with nothing of a run's: a process and
+#: mount namespace of its own (``unshare``), a tmpfs and a bind mount made read-only in it,
+#: and the switch to an unprivileged uid with no capability (``prlimit``, ``setpriv``). Where
+#: a security profile denies a mount (Docker's default AppArmor profile), it fails here.
+PROBE: Final = r"""d=$(mktemp -d) || exit 1
+unshare --pid --fork --mount-proc --kill-child -- sh -c '
+  mount -t tmpfs -o size=4k trellis-probe "$0" && mount --bind "$0" "$0" &&
+  mount -o remount,bind,ro "$0" && prlimit --nofile=64 -- setpriv --reuid=65534 \
+  --regid=65534 --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs -- true' "$d"
+s=$?; rmdir "$d"; exit $s
+"""
 #: A file of the run's, as the run's uid (``path max``): exit 3, no such file; 4, not a file;
 #: 5, past ``max`` bytes.
 READ: Final = (
@@ -434,6 +445,14 @@ class Isolation:
             raise SandboxLost(f"the sandbox {name} is gone", source="tools")
         uid, home = ran.out.text().split()
         return int(uid), home
+
+    async def cannot_launch(self) -> str | None:
+        """What stops a command from being launched here (:data:`PROBE`, its error), else
+        ``None``."""
+        ran = await self.runner.run(["sh", "-c", PROBE])
+        if ran.code == 0:
+            return None
+        return ran.err.text().strip() or f"exit {ran.code}"
 
     async def release(self, name: str) -> None:
         """The run ended: its uid's processes killed, its workspace deleted, its uid freed."""

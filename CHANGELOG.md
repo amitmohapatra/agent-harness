@@ -31,6 +31,18 @@ search, as a team's own MCP servers' tools are. The harness's own (`list_runs`, 
 tools, `read_file`, `query_result`, memory's) and the app's front-end tools stay listed loaded,
 up front. A builder-declared `ask_user` is the team's too. No wording changes.
 
+### Fixed: the shared Docker sandbox says once why it cannot launch a command
+
+On a stock Docker host (Ubuntu's, GitHub's runners) Docker's default AppArmor profile denies
+the mounts the isolation layer makes for each command, so every command, read and write of
+`sandbox()`'s default provider failed with `unshare: cannot change root filesystem
+propagation: Permission denied` (27 of 27 real runs). A tenant's container is now probed once
+when a process first uses it, with the same `unshare`, mounts and `setpriv` a command needs;
+one that cannot launch a command refuses the run at its creation (`ConfigurationError`, the
+error quoted, the remedy named). The profile is the deployment's explicit choice:
+`SharedDockerSandbox(apparmor="unconfined")` or a profile of its own (default: the daemon's;
+the trade-off is in docs/sandbox.md).
+
 ### Fixed: a graph built by hand is told where the user's files go, and a file written outside the folder is named
 
 A graph built by hand (no `middleware()`, not a `create_agent` graph) binding the harness's

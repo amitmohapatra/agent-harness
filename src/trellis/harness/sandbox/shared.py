@@ -68,14 +68,34 @@ POOL_CAPS: Final = (
 STAGED: Final = '"$@" < "$0"; s=$?; rm -f "$0"; exit $s'
 
 
+#: Why a tenant's container cannot launch a command, and what a deployment does about it.
+CANNOT_LAUNCH: Final = (
+    "the shared sandbox's container {pool} cannot launch a command: {said}. Its isolation "
+    "layer makes a mount namespace and mounts for each command, which the host's security "
+    'profile denies ("Permission denied" from unshare or mount is Docker\'s default AppArmor '
+    "profile, docker-default). Give the containers a profile that allows mounts: "
+    'SharedDockerSandbox(apparmor="unconfined"), or the name of a profile of your own loaded '
+    "on the host (docs/sandbox.md, the shared sandbox's AppArmor profile)"
+)
+
+
 class _Pools(DockerSandbox):
     """The tenants' containers: a Docker sandbox with the layer's capabilities and more
-    processes."""
+    processes, and the AppArmor profile ``apparmor`` (else the daemon's default)."""
+
+    def __init__(self, image: str | None, *, host: str, apparmor: str | None) -> None:
+        super().__init__(image, host=host)
+        self.apparmor = apparmor
 
     def _config(self, ref: SandboxRef, spec: SandboxSpec) -> dict[str, Any]:
         config = super()._config(ref, spec)
         config["WorkingDir"] = "/"
         config["HostConfig"] |= {"CapAdd": list(POOL_CAPS), "PidsLimit": POOL_PIDS}
+        if self.apparmor is not None:
+            config["HostConfig"]["SecurityOpt"] = [
+                *config["HostConfig"]["SecurityOpt"],
+                f"apparmor={self.apparmor}",
+            ]
         return config
 
 
@@ -117,7 +137,11 @@ class SharedDockerSandbox:
     ``image`` (else the spec's, else ``python:3.12-slim``), the daemon at ``host`` or
     ``socket`` (else ``DOCKER_HOST``, the docker context, the local socket), ``limits`` each
     command's (:class:`~trellis.harness.sandbox.isolation.Limits`), ``root`` where the
-    workspaces are in the container."""
+    workspaces are in the container, ``apparmor`` the AppArmor profile of the tenants'
+    containers (else the daemon's default, which denies the mounts each command needs:
+    ``"unconfined"`` or a profile of the deployment's own, docs/sandbox.md). A container is
+    probed once, when a process first uses it: one that cannot launch a command refuses the
+    run that wanted it (``ConfigurationError``), saying why."""
 
     name = "docker-shared"
 
@@ -129,11 +153,14 @@ class SharedDockerSandbox:
         socket: str | None = None,
         limits: Limits | None = None,
         root: str = ROOT,
+        apparmor: str | None = None,
     ) -> None:
         self.docker = DockerSandbox(image, host=host, socket=socket)
-        self.pools = _Pools(image, host=self.docker.host)
+        self.pools = _Pools(image, host=self.docker.host, apparmor=apparmor)
         self.limits = limits or Limits()
         self.root = root
+        #: the containers found to launch a command (:meth:`Isolation.cannot_launch`)
+        self._launching: set[str] = set()
 
     @property
     def image(self) -> str:
@@ -141,8 +168,11 @@ class SharedDockerSandbox:
 
     def pool_of(self, tenant: str, spec: SandboxSpec) -> SandboxRef:
         """The container of ``tenant``'s that a sandbox of ``spec`` works in: one per tenant
-        and what it is made of (image, network, CPU, memory), never another tenant's."""
+        and what it is made of (image, network, CPU, memory, a given AppArmor profile), never
+        another tenant's."""
         made = (spec.image or self.image, spec.network, spec.cpu, spec.memory)
+        if self.pools.apparmor is not None:
+            made += (self.pools.apparmor,)
         name = f"trellis-pool-{stable_id(tenant, *map(str, made))}"
         return SandboxRef(provider=self.name, id=name, labels={POOL: tenant})
 
@@ -169,6 +199,11 @@ class SharedDockerSandbox:
         pool = self.pool_of(tenant, spec)
         await self.pools.create(pool, spec.model_copy(update={"files": {}}))
         layer = self.isolation(pool)
+        if pool.id not in self._launching:
+            said = await layer.cannot_launch()
+            if said is not None:
+                raise ConfigurationError(CANNOT_LAUNCH.format(pool=pool.id, said=said))
+            self._launching.add(pool.id)
         labels = {**ref.labels, POOL_OF: pool.id}
         uid, home, made = await layer.open(tenant, ref.id, labels)
         box = self._box(layer, ref.model_copy(update={"labels": labels}), uid, home)
