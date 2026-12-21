@@ -11,8 +11,9 @@ on:
     branches: [claude/cool-maxwell-w5avo8]
     paths: ["handoff/services/**", ".github/workflows/services.yml"]
 
+# one run per pushed commit: a later push (a diag run) does not wait for an earlier suite
 concurrency:
-  group: services
+  group: services-${{ github.sha }}
   cancel-in-progress: false
 
 env:
@@ -119,6 +120,9 @@ jobs:
         run: |
           set +x
           suite=${{ steps.w.outputs.suite }}
+          # diag: the stack of the suite its tests come from (live or features), and every
+          # model request's body kept for diag_plugin.py
+          if [ "$suite" = diag ]; then suite=${{ steps.w.outputs.shard }}; export SVC_METER_DUMP=1; fi
           if [ "$suite" = stack ] || [ "$suite" = live ]; then
             [ -n "${ANTHROPIC_API_KEY:-}" ] || { echo "::error::the secret ANTHROPIC_API_KEY is not set"; exit 1; }
           else

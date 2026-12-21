@@ -27,6 +27,7 @@ PATTERNS = [
     re.compile(r"(?i)(x-api-key[\"']?\s*[:=]\s*[\"']?)[A-Za-z0-9._\-]{8,}"),
     re.compile(r"(?i)(x-bf-vk[\"']?\s*[:=]\s*[\"']?)[A-Za-z0-9._\-]{8,}"),
     re.compile(r"scen-bootstrap-[0-9a-f]{8,}"),
+    re.compile(r"mk_[A-Za-z0-9_\-]{8,}"),
 ]
 FAIL_CHARS = 600
 #: terminal colours in the services' logs

@@ -2,7 +2,7 @@
 # trigger.sh [trigger.txt]: what one push runs, checked; prints key=value lines for
 # $GITHUB_OUTPUT (suite, k, args, shards, jobs: the matrix, cap) or fails naming the bad line.
 #
-#   suite: stack | live | features | scenarios | all     (required)
+#   suite: stack | live | features | scenarios | all | diag   (required; diag: run.sh's list)
 #   k: <expression>        pytest -k, one argument (letters, digits, _ - . [ ] ( ) and spaces)
 #   args: <flags>          more pytest flags, split on spaces (letters, digits, _ - . , = : / [ ])
 #   shards: <1-8>          the live suite's shards, each a job (default 6)
@@ -12,8 +12,8 @@ f=${1:-handoff/services/trigger.txt}
 [ -f "$f" ] || { echo "::error::no $f"; exit 1; }
 val() { sed -n "s/^$1:[[:space:]]*//p" "$f" | head -1 | sed 's/[[:space:]]*$//'; }
 suite=$(val suite); k=$(val k); args=$(val args); shards=$(val shards); cap=$(val cap)
-case "$suite" in stack|live|features|scenarios|all) ;; *)
-  echo "::error::trigger.txt: a line 'suite: stack|live|features|scenarios|all' (got '${suite}')"; exit 1;; esac
+case "$suite" in stack|live|features|scenarios|all|diag) ;; *)
+  echo "::error::trigger.txt: a line 'suite: stack|live|features|scenarios|all|diag' (got '${suite}')"; exit 1;; esac
 k_re='^[][A-Za-z0-9_. ()-]+$' args_re='^[][A-Za-z0-9_.,=:/ -]+$'
 if [ -n "$k" ] && ! [[ "$k" =~ $k_re ]]; then
   echo "::error::trigger.txt k: letters, digits, _ - . [ ] ( ) and spaces only"; exit 1; fi
@@ -29,6 +29,7 @@ shards=${shards:-6}; cap=${cap:-5}
 live=$(for i in $(seq 1 "$shards"); do printf '{"suite":"live","shard":"%s/%s"},' "$i" "$shards"; done)
 case $suite in
   live) jobs="[${live%,}]" ;;
+  diag) jobs='[{"suite":"diag","shard":"live"},{"suite":"diag","shard":"features"}]' ;;
   all) jobs="[${live}{\"suite\":\"features\",\"shard\":\"\"},{\"suite\":\"scenarios\",\"shard\":\"\"}]" ;;
   *) jobs="[{\"suite\":\"$suite\",\"shard\":\"\"}]" ;;
 esac

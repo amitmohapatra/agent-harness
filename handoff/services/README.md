@@ -11,7 +11,7 @@ Edit `handoff/services/trigger.txt` and push the branch. A push that touches `ha
 or the workflow runs what the file names:
 
 ```
-suite: stack            # stack | live | features | scenarios | all   (required)
+suite: stack            # stack | live | features | scenarios | all | diag   (required)
 k: memory and not kimi  # optional: pytest -k, passed as one argument
 args: -x --maxfail=5    # optional: more pytest flags, split on spaces
 shards: 6               # optional: the live suite's shards, one job each (1-8, default 6)
@@ -27,6 +27,13 @@ Push `suite: stack` first. It brings everything up and runs the health checks an
 a run stored and read back from agent-runs, a memory written and recalled by meaning, the
 gateway's MCP clients, a call without a key refused, and one Haiku call of up to 16 tokens
 through Bifrost and the meter. Only after that passes, push `live`, `features` or `scenarios`.
+
+`suite: diag` runs only the failures of the first full run that its logs could not classify
+(`run.sh diag`: one live job, one features job), with `diag_plugin.py` printing what each
+needs: the calls with their arguments, each run's interrupt, the journal's trajectory, the
+transcript's roles, every model request's tools and skill/hint lines (the meter keeps the
+request bodies: `SVC_METER_DUMP=1`), the memory service's log lines for the test, and the
+beliefs' rows. Nothing in the harness or its tests is changed.
 
 ## What runs, and where it comes from
 

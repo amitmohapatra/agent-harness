@@ -78,7 +78,9 @@ postgres() {
 
 gateway() {  # the MCP fixture servers, the meter, Bifrost
   launch mcp env -C "$HARNESS" "$PY" -m tests.live.mcp_fixture "http://127.0.0.1:$MCP_PORT/mcp"
-  launch meter "$PY" "$HERE/meter.py" --port "$METER_PORT" --ledger "$SVC_HOME/meter.jsonl" --cap "$SVC_CAP"
+  local dump=()  # SVC_METER_DUMP=1 (the diag suite): every model request's body kept for diag_plugin.py
+  [ "${SVC_METER_DUMP:-0}" = 1 ] && { mkdir -p "$SVC_HOME/requests"; dump=(--dump "$SVC_HOME/requests"); }
+  launch meter "$PY" "$HERE/meter.py" --port "$METER_PORT" --ledger "$SVC_HOME/meter.jsonl" --cap "$SVC_CAP" "${dump[@]}"
   sleep 2
   local g=$SVC_HOME/gateway
   "$PY" "$HERE/gateway.py" config "$g" --meter-port "$METER_PORT" --mcp-url "http://127.0.0.1:$MCP_PORT/mcp" ||

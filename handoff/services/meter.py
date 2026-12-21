@@ -89,8 +89,9 @@ def usage_of_stream(lines: list[bytes]) -> dict[str, int]:
     return usage
 
 
-def make_handler(upstream: str, ledger: Ledger, allow: set[str]):
+def make_handler(upstream: str, ledger: Ledger, allow: set[str], dump: str | None = None):
     up = urlsplit(upstream)
+    counter = iter(range(1, 10**9))
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -121,6 +122,9 @@ def make_handler(upstream: str, ledger: Ledger, allow: set[str]):
                 except ValueError:
                     model = None
             charged = self.command == "POST" and path.endswith("/messages")
+            if dump and charged:  # the diagnostic suite: each model request's body, kept
+                with open(f"{dump}/{time.time():.6f}-{next(counter):06d}.json", "wb") as kept:
+                    kept.write(body)
             if charged and model not in allow:
                 return self.refuse(400, f"model {model!r} is not allowed (only "
                                    f"{', '.join(sorted(allow))})", model)
@@ -185,10 +189,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--cap", type=float, required=True, help="US dollars for the whole job")
     p.add_argument("--upstream", default="https://api.anthropic.com")
     p.add_argument("--allow", default="claude-haiku-5-5", help="comma-separated model names")
+    p.add_argument("--dump", help="a folder each model request's body is written to (diag)")
     a = p.parse_args(argv)
     ledger = Ledger(a.ledger, a.cap)
     server = ThreadingHTTPServer(("127.0.0.1", a.port),
-                                 make_handler(a.upstream, ledger, set(a.allow.split(","))))
+                                 make_handler(a.upstream, ledger, set(a.allow.split(",")), a.dump))
     server.daemon_threads = True
     sys.stdout.write(f"meter on 127.0.0.1:{a.port} -> {a.upstream}, cap ${a.cap:g}\n")
     sys.stdout.flush()
