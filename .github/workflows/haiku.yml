@@ -1,31 +1,72 @@
 name: haiku
 
-# Paid checks against the real model, run outside the cloud session. Started by a push to the
-# hand-off branch that touches handoff/haiku/. Needs the repository secret ANTHROPIC_API_KEY.
+# Paid checks against the real model (Haiku only), run outside the cloud session. Started by a
+# push to the hand-off branch that touches handoff/haiku/; one push runs the one stage that
+# handoff/haiku/trigger.txt names (a line "stage: 1", 2, 2b, 3 or 4; handoff/haiku/README.md).
+# Needs the repository secret ANTHROPIC_API_KEY, given to the stage's step alone.
 on:
   push:
     branches: [claude/cool-maxwell-w5avo8]
     paths: ["handoff/haiku/**", ".github/workflows/haiku.yml"]
 
+# one paid run at a time
+concurrency:
+  group: haiku
+  cancel-in-progress: false
+
+env:
+  MAIN_SHA: bddc290e665118a7a6c20a7ec96ebb8b106a6ed5
+  KIMI_DISABLE_TELEMETRY: "1"
+  KIMI_CODE_NO_AUTO_UPDATE: "1"
+
 jobs:
-  smoke:
+  stage:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    env:
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    timeout-minutes: 180
     steps:
-      - name: The key is set
+      - name: The hand-off branch (the stage scripts and the patches)
+        uses: actions/checkout@v4
+        with:
+          path: handoff
+      - name: Which stage
+        id: which
         run: |
-          if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
-            echo "::error::The repository secret ANTHROPIC_API_KEY is not set."
-            exit 1
-          fi
-      - name: One Haiku call
+          stage=$(sed -n 's/^stage:[[:space:]]*\([0-9a-z]*\).*/\1/p' handoff/handoff/haiku/trigger.txt | head -1)
+          case "$stage" in 1|2|2b|3|4) ;; *) echo "::error::trigger.txt names no stage (a line 'stage: 1', 2, 2b, 3 or 4)"; exit 1;; esac
+          echo "stage=$stage" >> "$GITHUB_OUTPUT"
+          echo "Stage $stage"
+      - name: Main at the commit under test
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.MAIN_SHA }}
+          path: agent-harness
+          fetch-depth: 0
+      # main's own setup: the sibling repositories, the venv, Kimi Code 2.8.1, bubblewrap and
+      # socat for Claude Code's sandbox (the action of the checked-out main, not this branch's)
+      - uses: ./agent-harness/.github/actions/setup
+        with:
+          python-version: "3.13"
+          kimi: "true"
+      - name: The two branches, as their patches on main
         run: |
-          code=$(curl -sS -o reply.json -w '%{http_code}' https://api.anthropic.com/v1/messages \
-            -H "x-api-key: $ANTHROPIC_API_KEY" -H "anthropic-version: 2023-06-01" \
-            -H "content-type: application/json" \
-            -d '{"model":"claude-haiku-5-5","max_tokens":16,"messages":[{"role":"user","content":"Reply with the word ready."}]}')
-          echo "HTTP $code"
-          python3 -c "import json;d=json.load(open('reply.json'));print(d.get('type'),d.get('model'),d.get('usage'),(d.get('error') or {}).get('message'),[b.get('text') for b in d.get('content',[])])"
-          [ "$code" = 200 ]
+          git config --global user.name "haiku-check"
+          git config --global user.email "haiku-check@users.noreply.github.com"
+          for b in without-results claude-agent-tools; do
+            git -C agent-harness worktree add --detach "$PWD/$b" "$MAIN_SHA"
+            git -C "$b" am handoff/handoff/2026-12-20/$b/*.patch
+            git -C "$b" log --oneline -3
+          done
+      - name: Stage ${{ steps.which.outputs.stage }}
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          set +x
+          [ -n "${ANTHROPIC_API_KEY:-}" ] || { echo "::error::the secret ANTHROPIC_API_KEY is not set"; exit 1; }
+          bash handoff/handoff/haiku/run.sh "${{ steps.which.outputs.stage }}" \
+            agent-harness without-results claude-agent-tools build/haiku
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: haiku-stage-${{ steps.which.outputs.stage }}
+          path: build/haiku/
+          if-no-files-found: warn

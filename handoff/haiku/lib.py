@@ -1,0 +1,167 @@
+"""What every stage shares: the spend ledger with its hard cap, the per-run JSONL records, and the
+result table (job log and ``$GITHUB_STEP_SUMMARY``).
+
+Spend: every model reply the harness accounts (``trellis.harness.budget.account``, the one path
+every adapter's usage takes: LangChain's callback, Claude Code's and Kimi Code's reports, the
+OpenAI Agents SDK's) is priced with the repository's own table, ``benchmark.cost.prices``
+(``claude-haiku-5-5``: $0.10 input, $0.01 cache read, $0.125 cache write (5 min), $0.20 cache
+write (1 h), $0.50 output per million tokens; a request whose prompt is over 100,000 tokens on
+the long card, five times that). Source: the table's own note, Anthropic's pricing page read
+2026-10-21 / 2026-12-06. Those prices were not re-read for this script (no network here).
+
+The cap: a run is not started once what was spent plus the dearest run so far reaches the cap,
+so the last run started cannot carry the total far past it. The model is fixed: ``MODEL``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Final
+
+MODEL: Final = "claude-haiku-5-5"
+
+
+@dataclass
+class Ledger:
+    stage: str
+    cap: float
+    out: Path
+    usd: float = 0.0
+    tokens_in: int = 0
+    tokens_out: int = 0
+    dearest: float = 0.0
+    calls: int = 0
+    stopped: str = ""
+    records: list[dict[str, Any]] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        from benchmark.cost import prices
+        from trellis.harness import budget
+
+        self.price = prices.PRICES[MODEL]
+        self.out.mkdir(parents=True, exist_ok=True)
+        self.path = self.out / f"{self.stage}.jsonl"
+        self.path.write_text("")
+        original = budget.account
+        ledger = self
+
+        def account(runtime: Any, **kw: Any) -> None:
+            original(runtime, **kw)
+            ledger.add(kw)
+
+        budget.account = account  # type: ignore[assignment]
+
+    def add(self, kw: dict[str, Any]) -> None:
+        from benchmark.cost import prices
+
+        tin, tout = int(kw.get("input_tokens") or 0), int(kw.get("output_tokens") or 0)
+        calls = max(int(kw.get("calls", 1) or 1), 1)
+        card = self.price.card(tin / calls)
+        self.calls += calls
+        self.tokens_in += tin
+        self.tokens_out += tout
+        self.usd += prices.dollars(
+            card,
+            input_tokens=tin,
+            output_tokens=tout,
+            cached=int(kw.get("cached") or 0),
+            written=int(kw.get("written") or 0),
+            written_1h=int(kw.get("written_1h") or 0),
+        )
+
+    def may_start(self, estimate: float | None = None) -> bool:
+        """Whether one more run fits under the cap, estimated at the dearest run so far, or at
+        ``estimate`` where the caller gives one (its own estimate for the run's kind)."""
+        guess = self.dearest if estimate is None else estimate
+        if self.usd + guess >= self.cap:
+            self.stopped = (
+                f"cap ${self.cap:.6g} reached: spent ${self.usd:.6f}, next run estimated "
+                f"${guess:.6f}; no further run started"
+            )
+            print(self.stopped, flush=True)
+            return False
+        return True
+
+    def mark(self) -> tuple[float, int, int, float, int]:
+        return self.usd, self.tokens_in, self.tokens_out, time.monotonic(), self.calls
+
+    def record(self, mark: tuple[float, int, int, float, int], **row: Any) -> dict[str, Any]:
+        usd, tin, tout, began, calls = mark
+        spent = self.usd - usd
+        self.dearest = max(self.dearest, spent)
+        row |= {
+            "tokens_in": self.tokens_in - tin,
+            "tokens_out": self.tokens_out - tout,
+            "model_calls": self.calls - calls,
+            "usd": round(spent, 6),
+            "seconds": round(time.monotonic() - began, 1),
+        }
+        self.records.append(row)
+        with self.path.open("a") as f:
+            f.write(json.dumps(row, default=str) + "\n")
+        brief = {k: row[k] for k in ("case", "adapter", "variant", "outcome", "usd") if k in row}
+        print(f"run {len(self.records)}: {json.dumps(brief)} {row.get('failure') or ''}", flush=True)
+        return row
+
+    def report(self, title: str, columns: list[str], rows: list[list[Any]], notes: list[str]) -> str:
+        """The result table as Markdown: printed, written beside the records and appended to the
+        job's summary."""
+        lines = [f"## {title}", ""]
+        lines += ["| " + " | ".join(columns) + " |", "|" + "---|" * len(columns)]
+        lines += ["| " + " | ".join(str(c) for c in r) + " |" for r in rows]
+        lines += ["", f"Spent ${self.usd:.4f} of the ${self.cap:g} cap "
+                  f"({self.tokens_in:,} tokens in, {self.tokens_out:,} out, "
+                  f"{len(self.records)} runs; prices: benchmark/cost/prices.py, {MODEL})."]  # fmt: skip
+        if self.stopped:
+            lines.append(f"**Stopped early:** {self.stopped}")
+        lines += [f"- {n}" for n in notes]
+        text = "\n".join(lines) + "\n"
+        print(text, flush=True)
+        (self.out / f"{self.stage}.md").write_text(text)
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a") as f:
+                f.write(text)
+        return text
+
+
+def count(rows: list[dict[str, Any]], key: str) -> str:
+    """``n/m``: of the ``m`` rows where ``key`` was checked (not ``None``), ``n`` true."""
+    checked = [r for r in rows if r.get(key) is not None]
+    return f"{sum(1 for r in checked if r[key] is True)}/{len(checked)}"
+
+
+def cli_stderr(line: str) -> None:
+    """A CLI's stderr line in the job log, cut short; a line that looks like it holds a key is
+    not shown."""
+    if "sk-ant" not in line and "api_key" not in line.lower():
+        print(f"cli: {line[:300]}", flush=True)
+
+
+def dry() -> bool:
+    return os.environ.get("DRY") == "1"
+
+
+def need_key() -> None:
+    """A paid run refuses to start without the key, and is routed as the earlier paid rounds
+    were (common.sh route_env): the ``LLM_*`` route to Anthropic's own API, and Claude Code with
+    the one model in every slot (its background and sub-agent calls too) and no other traffic.
+    The key is only copied between variables of this process, never printed."""
+    if dry():
+        return
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if not key:
+        sys.exit("ANTHROPIC_API_KEY is not set (and DRY=1 is not set)")
+    os.environ["LLM_BASE_URL"] = "https://api.anthropic.com/v1"
+    os.environ["LLM_API_KEY"] = key
+    for name in ("ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                 "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL"):  # fmt: skip
+        os.environ[name] = MODEL
+    for name in ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY",
+                 "DISABLE_AUTOUPDATER", "DISABLE_ERROR_REPORTING"):  # fmt: skip
+        os.environ[name] = "1"

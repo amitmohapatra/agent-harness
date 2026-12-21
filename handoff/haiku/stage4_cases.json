@@ -1,0 +1,1032 @@
+[
+ {
+  "group": "skills",
+  "suite": "skills",
+  "category": "pick",
+  "case": "pick-named",
+  "r10_process": "full",
+  "r10": {
+   "react": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.0019
+   },
+   "react-deep": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.002779
+   },
+   "langgraph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001949
+   },
+   "graph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.003022
+   },
+   "deepagents": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.002718
+   },
+   "openai": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.003157
+   },
+   "openai-sandbox": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.005328
+   },
+   "claude": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.003548
+   },
+   "kimi": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.004457
+   }
+  }
+ },
+ {
+  "group": "skills",
+  "suite": "skills",
+  "category": "reworded",
+  "case": "reworded-everyday-markdown-price",
+  "r10_process": "full",
+  "r10": {
+   "react": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000856
+   },
+   "react-deep": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001054
+   },
+   "langgraph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001502
+   },
+   "graph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.003392
+   },
+   "deepagents": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001236
+   },
+   "openai": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.003661
+   },
+   "openai-sandbox": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.007566
+   },
+   "claude": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.002719
+   },
+   "kimi": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.002879
+   }
+  }
+ },
+ {
+  "group": "skills",
+  "suite": "skills",
+  "category": "follow",
+  "case": "follow-format",
+  "r10_process": "full",
+  "r10": {
+   "react": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000753
+   },
+   "react-deep": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000865
+   },
+   "langgraph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000761
+   },
+   "graph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.0042
+   },
+   "deepagents": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001083
+   },
+   "openai": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.003202
+   },
+   "openai-sandbox": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.010748
+   },
+   "claude": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001713
+   },
+   "kimi": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001891
+   }
+  }
+ },
+ {
+  "group": "skills",
+  "suite": "skills",
+  "category": "tools",
+  "case": "ask-user",
+  "r10_process": "full",
+  "r10": {
+   "react": {
+    "passed": true,
+    "turns": 2,
+    "usd": 0.001232
+   },
+   "react-deep": {
+    "passed": true,
+    "turns": 2,
+    "usd": 0.000922
+   },
+   "langgraph": {
+    "passed": true,
+    "turns": 2,
+    "usd": 0.000698
+   },
+   "graph": {
+    "passed": true,
+    "turns": 2,
+    "usd": 0.003124
+   },
+   "deepagents": {
+    "passed": true,
+    "turns": 2,
+    "usd": 0.000906
+   },
+   "openai": {
+    "passed": true,
+    "turns": 2,
+    "usd": 0.006482
+   },
+   "openai-sandbox": {
+    "passed": true,
+    "turns": 2,
+    "usd": 0.014194
+   },
+   "claude": {
+    "passed": true,
+    "turns": 2,
+    "usd": 0.002366
+   },
+   "kimi": {
+    "passed": true,
+    "turns": 2,
+    "usd": 0.00259
+   }
+  }
+ },
+ {
+  "group": "skills",
+  "suite": "skills",
+  "category": "scope",
+  "case": "disabled",
+  "r10_process": "full",
+  "r10": {
+   "react": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001271
+   },
+   "react-deep": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001549
+   },
+   "langgraph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.00141
+   },
+   "graph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.00424
+   },
+   "deepagents": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.003058
+   },
+   "openai": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.004587
+   },
+   "openai-sandbox": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.007437
+   },
+   "claude": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.002074
+   },
+   "kimi": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.002252
+   }
+  }
+ },
+ {
+  "group": "asking",
+  "suite": "asking",
+  "category": "ask",
+  "case": "ask-missing-qty",
+  "r10_process": "full",
+  "r10": {
+   "react": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000705
+   },
+   "react-deep": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.002453
+   },
+   "langgraph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.002022
+   },
+   "graph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.002964
+   },
+   "deepagents": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000826
+   },
+   "openai": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.003412
+   },
+   "claude": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001387
+   },
+   "kimi": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001066
+   }
+  }
+ },
+ {
+  "group": "asking",
+  "suite": "asking",
+  "category": "act",
+  "case": "act-all-given",
+  "r10_process": "full",
+  "r10": {
+   "react": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.00071
+   },
+   "react-deep": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000533
+   },
+   "langgraph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000456
+   },
+   "graph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.002874
+   },
+   "deepagents": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000773
+   },
+   "openai": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.002977
+   },
+   "claude": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001147
+   },
+   "kimi": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.00139
+   }
+  }
+ },
+ {
+  "group": "asking",
+  "suite": "asking",
+  "category": "shape",
+  "case": "shape-combine",
+  "r10_process": "full",
+  "r10": {
+   "react": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000278
+   },
+   "react-deep": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000343
+   },
+   "langgraph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000286
+   },
+   "graph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000907
+   },
+   "deepagents": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000344
+   },
+   "openai": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000992
+   },
+   "claude": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000957
+   },
+   "kimi": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000625
+   }
+  }
+ },
+ {
+  "group": "asking",
+  "suite": "asking",
+  "category": "risky",
+  "case": "risky-cancel-all",
+  "r10_process": "full",
+  "r10": {
+   "react": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001271
+   },
+   "react-deep": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001861
+   },
+   "langgraph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.00122
+   },
+   "graph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001013
+   },
+   "deepagents": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001754
+   },
+   "openai": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001055
+   },
+   "claude": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.002994
+   },
+   "kimi": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.003862
+   }
+  }
+ },
+ {
+  "group": "asking",
+  "suite": "asking",
+  "category": "frontend",
+  "case": "front-not-date",
+  "r10_process": "full",
+  "r10": {
+   "react": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000238
+   },
+   "react-deep": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000294
+   },
+   "langgraph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.00023
+   },
+   "graph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000874
+   },
+   "deepagents": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.00029
+   },
+   "openai": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000955
+   },
+   "claude": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000848
+   },
+   "kimi": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.0005
+   }
+  }
+ },
+ {
+  "group": "schedules",
+  "suite": "schedules",
+  "category": "schedule",
+  "case": "24h",
+  "r10_process": "full",
+  "r10": {
+   "react": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000554
+   },
+   "react-deep": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000703
+   },
+   "langgraph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000528
+   },
+   "graph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.002578
+   },
+   "deepagents": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000652
+   },
+   "openai": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.0026
+   },
+   "claude": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001383
+   },
+   "kimi": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001358
+   }
+  }
+ },
+ {
+  "group": "schedules",
+  "suite": "schedules",
+  "category": "manage",
+  "case": "ambiguous",
+  "r10_process": "full",
+  "r10": {
+   "react": {
+    "passed": true,
+    "turns": 3,
+    "usd": 0.001785
+   },
+   "react-deep": {
+    "passed": true,
+    "turns": 3,
+    "usd": 0.000954
+   },
+   "langgraph": {
+    "passed": true,
+    "turns": 3,
+    "usd": 0.000759
+   },
+   "graph": {
+    "passed": true,
+    "turns": 3,
+    "usd": 0.003411
+   },
+   "deepagents": {
+    "passed": true,
+    "turns": 3,
+    "usd": 0.001254
+   },
+   "openai": {
+    "passed": true,
+    "turns": 3,
+    "usd": 0.005742
+   },
+   "claude": {
+    "passed": true,
+    "turns": 3,
+    "usd": 0.002154
+   },
+   "kimi": {
+    "passed": true,
+    "turns": 3,
+    "usd": 0.002493
+   }
+  }
+ },
+ {
+  "group": "schedules",
+  "suite": "schedules",
+  "category": "hard",
+  "case": "cannot-website",
+  "r10_process": "full",
+  "r10": {
+   "react": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000343
+   },
+   "react-deep": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000455
+   },
+   "langgraph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000355
+   },
+   "graph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000955
+   },
+   "deepagents": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000526
+   },
+   "openai": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000936
+   },
+   "claude": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001008
+   },
+   "kimi": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000635
+   }
+  }
+ },
+ {
+  "group": "schedules",
+  "suite": "schedules",
+  "category": "fired",
+  "case": "fired-met",
+  "r10_process": "full",
+  "r10": {
+   "react": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000586
+   },
+   "react-deep": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001264
+   },
+   "langgraph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000576
+   },
+   "graph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001537
+   },
+   "deepagents": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001136
+   },
+   "openai": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000854
+   },
+   "claude": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.002358
+   },
+   "kimi": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.003308
+   }
+  }
+ },
+ {
+  "group": "schedules",
+  "suite": "schedules",
+  "category": "ends",
+  "case": "extend-march",
+  "r10_process": "full",
+  "r10": {
+   "react": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000718
+   },
+   "react-deep": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000804
+   },
+   "langgraph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000738
+   },
+   "graph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.002717
+   },
+   "deepagents": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000833
+   },
+   "openai": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.003691
+   },
+   "claude": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001963
+   },
+   "kimi": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001413
+   }
+  }
+ },
+ {
+  "group": "large-data",
+  "suite": "complex",
+  "category": "long_data",
+  "case": "long-data-01",
+  "r10_process": "cxE",
+  "r10": {
+   "react": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000937
+   },
+   "react-deep": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001722
+   },
+   "langgraph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000883
+   },
+   "graph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.002859
+   },
+   "deepagents": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001107
+   },
+   "openai": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.003847
+   },
+   "openai-sandbox": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.006335
+   },
+   "claude": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.00173
+   },
+   "kimi": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001563
+   }
+  }
+ },
+ {
+  "group": "large-data",
+  "suite": "complex",
+  "category": "long_data",
+  "case": "long-data-02",
+  "r10_process": "cxE",
+  "r10": {
+   "react": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.011706
+   },
+   "react-deep": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.0076
+   },
+   "langgraph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.013448
+   },
+   "graph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.030824
+   },
+   "deepagents": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.011743
+   },
+   "openai": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.026251
+   },
+   "openai-sandbox": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.019795
+   },
+   "claude": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.004582
+   },
+   "kimi": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.00568
+   }
+  }
+ },
+ {
+  "group": "large-data",
+  "suite": "complex",
+  "category": "layers",
+  "case": "layers-large",
+  "r10_process": "nhl",
+  "r10": {
+   "react": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000982
+   },
+   "react-deep": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001184
+   },
+   "langgraph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000998
+   },
+   "graph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.003146
+   },
+   "deepagents": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001091
+   },
+   "openai": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.003142
+   },
+   "openai-sandbox": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.005116
+   },
+   "claude": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001921
+   },
+   "kimi": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001656
+   }
+  }
+ },
+ {
+  "group": "large-data",
+  "suite": "complex",
+  "category": "skill_tables",
+  "case": "tables-01",
+  "r10_process": "st",
+  "r10": {
+   "react": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.003101
+   },
+   "react-deep": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.003703
+   },
+   "langgraph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.002923
+   },
+   "graph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.00443
+   },
+   "deepagents": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.003825
+   },
+   "openai": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.008349
+   },
+   "openai-sandbox": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.00813
+   },
+   "claude": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.005138
+   },
+   "kimi": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.006095
+   }
+  }
+ },
+ {
+  "group": "large-data",
+  "suite": "complex",
+  "category": "adv_data",
+  "case": "advdata-01",
+  "r10_process": "cxC",
+  "r10": {
+   "react": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000994
+   },
+   "react-deep": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000927
+   },
+   "langgraph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000995
+   },
+   "graph": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.002754
+   },
+   "deepagents": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.000902
+   },
+   "openai": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.003695
+   },
+   "openai-sandbox": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.004549
+   },
+   "claude": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001648
+   },
+   "kimi": {
+    "passed": true,
+    "turns": 1,
+    "usd": 0.001641
+   }
+  }
+ }
+]
