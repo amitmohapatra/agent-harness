@@ -242,7 +242,8 @@ def block(i: int, r: dict[str, Any]) -> str:
     for key in ("writers", "html_written_in_run_folders", "files_announced", "outputs_notes",
                 "shell_offered", "skill_opened", "skill_tools_offered", "readers_offered",
                 "offered_first", "prompt_skills", "prompt_outputs", "asked", "how", "ui_failed",
-                "ui_other_results"):  # fmt: skip
+                "ui_other_results", "own", "harness", "stream_warnings", "request_chars",
+                "last_request", "notes", "file_lines", "tools_after", "window_said"):  # fmt: skip
         if r.get(key) not in (None, [], ""):
             out.append(f"  {key}: {cut(json.dumps(r[key], default=str), 600)}")
     out.append(f"  model_calls={r.get('model_calls')} tokens={r.get('tokens_in')}/"

@@ -402,6 +402,8 @@ class Chat:
             "files": files,
             "ui": ui,
             "stream_tools": [e.get("toolCallName") for e in events if e.get("type") == "TOOL_CALL_START"],
+            # the run's warnings as the UI gets them (a context fitted, a session compacted)
+            "warnings": [e.get("value") for e in events if e.get("type") == "CUSTOM" and e.get("name") == "warning"],
             "first": stage2.first_request(),
         }  # fmt: skip
 

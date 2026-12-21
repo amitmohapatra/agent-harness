@@ -82,6 +82,9 @@ case "$stage" in
        --cap "$(left 5 "$(spent "$out/main/stage8.jsonl")")" ;;
   7b) # one skill from every source, run in every place commands run (Docker: the runner's daemon)
       inside "$MAIN" "$H/stage7b.py" --out "$out" --cap 3 ;;
+  10) # who manages a long conversation's context on each arm, limits made small by each one's
+      # own setting
+      inside "$MAIN" "$H/stage10.py" --out "$out" --cap 2 ;;
   9) inside "$MAIN" "$H/stage9.py" --out "$out" --runs 2 --cap 2 ;;
-  *) echo "no stage '$stage': trigger.txt holds a line 'stage: 1' (1b, 2, 2b, 3 to 9, 7b)"; exit 2 ;;
+  *) echo "no stage '$stage': trigger.txt holds a line 'stage: 1' (1b, 2, 2b, 3 to 10, 7b)"; exit 2 ;;
 esac
