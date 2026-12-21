@@ -6,7 +6,7 @@
 | trigger.txt | what | code | cap |
 |---|---|---|---|
 | `stage: 1` | HTML file from a skill, Claude adapter, real CLI: variants A and B x10, then x5 results on + x5 `without={"results"}` | main | 1 USD (both parts) |
-| `stage: 1b` | an HTML file for the user on every arm (11): case P (figures in the message, no skill) and case S (skill variant A), x5, with what each arm has to write files | main, or `--code graph-fix` | 2 USD |
+| `stage: 1b` | an HTML file for the user on every arm (11): case P (figures in the message, no skill) and case S (skill variant A), x5, with what each arm has to write files | main | 2 USD |
 | `stage: 2` | every arm (11), a 5,000-row table, results on and off, x3 | main | 4 USD |
 | `stage: 2b` | every arm, a nested JSON result of 0.3 MB (every arm), 0.5 and 2 MB (claude, react), 4 questions and an HTML report, results on and off | main | 4 USD |
 | `stage: 3` | Claude Code's SendMessage / ListAgents on the real CLI, and two users on one worker | main + claude-agent-tools | 1 USD |
