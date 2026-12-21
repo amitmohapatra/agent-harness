@@ -1,4 +1,4 @@
-From e19fc5f73f9e633558760a61cc9a071fcc4404fc Mon Sep 17 00:00:00 2001
+From 747b6b826d9e7b73535f37616884466a81cbe326 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 20 Dec 2026 07:29:09 +0000
 Subject: [PATCH 1/2] Add without={"results"}: the framework's own handling of
@@ -32,7 +32,7 @@ Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
  create mode 100644 tests/unit/test_without_results.py
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 4c098bdd..9afb0d64 100644
+index daa54963..1fd331d8 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -5,6 +5,19 @@ tested with are in [docs/versioning.md](docs/versioning.md).
@@ -121,7 +121,7 @@ index ca8daf68..312f0b6d 100644
      if results.fits(text, results.MAX_CHARS):
          results.keep(text, tool=name)
 diff --git a/src/trellis/harness/adapters/openai_agents.py b/src/trellis/harness/adapters/openai_agents.py
-index 3b7725e9..2a811bfa 100644
+index 26e06414..2068201e 100644
 --- a/src/trellis/harness/adapters/openai_agents.py
 +++ b/src/trellis/harness/adapters/openai_agents.py
 @@ -105,7 +105,7 @@ from trellis.harness.history import MEMORY_THREAD, Called, Said, Speaker, answer
@@ -199,7 +199,7 @@ index d8086ae5..52462f1e 100644
  #: The parts of the memory service's agent tools (``Harness.pull_tools``): its pull tools and
  #: ``tool_search``.
 diff --git a/src/trellis/harness/middleware.py b/src/trellis/harness/middleware.py
-index 43b3bc3e..b4b09981 100644
+index 60c54895..937f43f4 100644
 --- a/src/trellis/harness/middleware.py
 +++ b/src/trellis/harness/middleware.py
 @@ -1234,8 +1234,12 @@ async def _kept_read(runtime: Runtime, request: ToolCallRequest) -> ToolMessage
@@ -269,7 +269,7 @@ index 43b3bc3e..b4b09981 100644
          return request
      said = READ_SAID if query.QUERY_RESULT in {_named(t) for t in request.tools} else KEPT_SAID
      if system is not None and said in system.text:
-@@ -2321,9 +2330,9 @@ def _read_now(tools: Sequence[BaseTool | dict[str, Any]]) -> dict[str, BaseTool]
+@@ -2322,9 +2331,9 @@ def _read_now(tools: Sequence[BaseTool | dict[str, Any]]) -> dict[str, BaseTool]
      the run offers them now, by name, where they differ: the run's (``results.readers()``,
      as :func:`_readers` offers them), ``query_result`` saving its result as a file in a run
      with no tool that runs code."""
@@ -281,7 +281,7 @@ index 43b3bc3e..b4b09981 100644
  
  
  def _offers(runtime: Runtime, tool: BaseTool | dict[str, Any]) -> bool:
-@@ -2373,7 +2382,10 @@ def _stubs_tabled(runtime: Runtime, request: ModelRequest[Any]) -> ModelRequest[
+@@ -2374,7 +2383,10 @@ def _stubs_tabled(runtime: Runtime, request: ModelRequest[Any]) -> ModelRequest[
      (``results.readable``): ``query_result`` reads it as that table (:func:`_kept_read`), and a
      model not told its name took ``result`` for it in another file's query (the priced pilot's
      ``long-data-02`` on ``ReAct`` with a backend: a failed query, one step more over 80,000
@@ -293,7 +293,7 @@ index 43b3bc3e..b4b09981 100644
      files, tools = _graph_results(request.state, runtime)
      # a copy of a result the run keeps (:func:`_kept_copy`) is that result's table
      whole = _graph_results(request.state)[0]
-@@ -3854,6 +3866,10 @@ class ContextTooLarge(ModelError):
+@@ -3855,6 +3867,10 @@ class ContextTooLarge(ModelError):
      code = "CONTEXT_TOO_LARGE"
  
  
@@ -304,7 +304,7 @@ index 43b3bc3e..b4b09981 100644
  @dataclass(slots=True)
  class ThisTurnsResults(ClearToolUsesEdit):
      """LangChain's ``ClearToolUsesEdit`` for the turn under way: past its ``trigger`` (counted
-@@ -3866,7 +3882,8 @@ class ThisTurnsResults(ClearToolUsesEdit):
+@@ -3867,7 +3883,8 @@ class ThisTurnsResults(ClearToolUsesEdit):
      ``placeholder`` names where it is read again (``{path}``: Deep Agents' path for its call,
      ``/large_tool_results/<call id>``, which :func:`_cleared_result` reads) — a model is not
      shown the ids of its calls, so a placeholder that left the id to it sent it to fetch the
@@ -314,7 +314,7 @@ index 43b3bc3e..b4b09981 100644
  
      def apply(self, messages: list[AnyMessage], *, count_tokens: TokenCounter) -> None:
          start = next(
-@@ -3879,8 +3896,11 @@ class ThisTurnsResults(ClearToolUsesEdit):
+@@ -3880,8 +3897,11 @@ class ThisTurnsResults(ClearToolUsesEdit):
          ClearToolUsesEdit.apply(
              replace(self, trigger=self.trigger - earlier), turn, count_tokens=count_tokens
          )

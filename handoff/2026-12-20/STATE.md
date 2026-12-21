@@ -1,4 +1,6 @@
-# State on 2026-12-20 (for the next session)
+# State on 2026-12-21 (for the next session)
+
+Update 21 December 06:30 UTC: patches for `without-results` (479646ce) and `claude-agent-tools` (465f00ff) are now against main `bddc290e`; both passed the full local CI, neither is pushed. GitHub run 50719813399 on `bddc290e`: 20 jobs green; matrix 3.12 finished with 3 cells timed out, matrix 3.13 cancelled at the 120-minute limit; each part took 1h49-1h56 against 1h00-1h05 on 16 December (same tests), no runner lost. Owner asked: split the matrix into smaller jobs, make the repo public, or larger runners. No answer yet.
 
 agent-harness main is `bddc290e` since 21 December (the memory fix, one commit on `02226cf7`; local CI all passed, GitHub run 50719813399 started). Each folder beside this file holds one local branch as patches
 against that main: apply with `git am handoff/2026-12-20/<branch>/*.patch` on a branch cut from

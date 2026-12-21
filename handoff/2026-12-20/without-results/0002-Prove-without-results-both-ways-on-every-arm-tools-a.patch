@@ -1,4 +1,4 @@
-From 7a1c192f1a316f5735e0f338088fe53a89ecbcc0 Mon Sep 17 00:00:00 2001
+From 479646ce4719c9f63279a2bf30ec3db476b35b01 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 20 Dec 2026 09:40:31 +0000
 Subject: [PATCH 2/2] Prove without={"results"} both ways on every arm: tools,
