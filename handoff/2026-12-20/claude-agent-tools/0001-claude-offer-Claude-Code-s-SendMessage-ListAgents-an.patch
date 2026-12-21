@@ -1,4 +1,4 @@
-From 465f00ffe4bdf1b26668ab9bbc9ac0d05b9d86de Mon Sep 17 00:00:00 2001
+From 8020990b1360e1afb4d6bd9c1531c317826ddb5e Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 20 Dec 2026 09:02:41 +0000
 Subject: [PATCH] claude: offer Claude Code's SendMessage, ListAgents and agent
@@ -31,12 +31,12 @@ Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
  13 files changed, 147 insertions(+), 88 deletions(-)
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index daa54963..17ff6c4b 100644
+index 1fd331d8..6e394427 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -5,6 +5,20 @@ tested with are in [docs/versioning.md](docs/versioning.md).
- 
- ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
+@@ -18,6 +18,20 @@ cleared result's placeholder), and a call of one is refused as a tool the run do
+ (`ToolNotFoundError`). The chat surface's results routes serve a cut result by its call as
+ before. Without the name nothing changes.
  
 +### Changed: Claude Code's messages to other agents and agent teams are offered
 +
@@ -104,10 +104,10 @@ index aed275a0..7f613361 100644
       "them; FitWindow elsewhere (react main); Claude Code and Kimi Code their own", "none"),
      ("tool search", "claude: its own ToolSearch, no tool_search (rule B); FitWindow's "
 diff --git a/docs/frameworks/capabilities.md b/docs/frameworks/capabilities.md
-index 7bc3322e..c76c67e2 100644
+index 9bbfd4d1..e4e2731d 100644
 --- a/docs/frameworks/capabilities.md
 +++ b/docs/frameworks/capabilities.md
-@@ -183,8 +183,8 @@ is a failure. **Fix** marks an addition that changes the framework's own behavio
+@@ -187,8 +187,8 @@ is a failure. **Fix** marks an addition that changes the framework's own behavio
    days unless yours say. `sandbox`: Claude told to refuse to start rather than run unsandboxed
    where every command must be sandboxed.
  * `verbatim_prompts=True`: the user's text reads no `@file` and runs no `/command`.
@@ -118,7 +118,7 @@ index 7bc3322e..c76c67e2 100644
  * `session_store`: each step mirrored to the run's journal; `resume`: the run's own session.
    `max_buffer_size`: a result as large as a run keeps fits one message from the CLI.
    (`permission_prompt_tool_name` is the SDK's own, set wherever `can_use_tool` is.)
-@@ -192,8 +192,8 @@ is a failure. **Fix** marks an addition that changes the framework's own behavio
+@@ -196,8 +196,8 @@ is a failure. **Fix** marks an addition that changes the framework's own behavio
  
  Claude Code answers two of these itself, changing the tools it offers — **decide**: given
  `can_use_tool` (the harness's, to answer Claude's own questions and approvals) it offers its
@@ -252,7 +252,7 @@ index e2197132..f777c638 100644
  | L9 | After a crash the real Claude CLI finishes a background subagent's model calls (~30 s), runs no tools | Claude CLI | documented |
  | L10 | OpenAI 0.23+ hides tool error details from the model by default | library | kept as library default; user decision pending |
 diff --git a/src/trellis/harness/adapters/claude.py b/src/trellis/harness/adapters/claude.py
-index ca8daf68..efbc057f 100644
+index 312f0b6d..a69528bc 100644
 --- a/src/trellis/harness/adapters/claude.py
 +++ b/src/trellis/harness/adapters/claude.py
 @@ -183,7 +183,8 @@ if TYPE_CHECKING:
@@ -325,7 +325,7 @@ index ca8daf68..efbc057f 100644
  #: The name of a dynamic workflow's child run (its script names it, which the call does not).
  WORKFLOW: Final = "workflow"
  #: What the record of a workflow agent's call keeps of who made it (its hook's input).
-@@ -1929,15 +1925,14 @@ def _disallowed(
+@@ -1930,15 +1926,14 @@ def _disallowed(
      runtime: Runtime, denied: Sequence[str] | None, offline: Sequence[str] = ()
  ) -> list[str]:
      """The options' ``disallowed_tools`` with the framework's own tools the run does not offer:

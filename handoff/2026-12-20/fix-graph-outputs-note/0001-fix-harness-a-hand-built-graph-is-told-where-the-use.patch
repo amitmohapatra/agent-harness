@@ -1,0 +1,481 @@
+From f6d2ec5ceb090a3e6e4935f1222b130b90a08cb6 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 12:26:45 +0000
+Subject: [PATCH] fix(harness): a hand-built graph is told where the user's
+ files go; a file written outside the folder is named
+
+A graph built by hand binding the harness's shell (h.harness_tools()) was never told the
+outputs/ rule: the harness adds nothing to its instructions, where every other arm gets
+sandbox.worked_in via schedules.dated. The run's note now carries the same sentence where the
+target's tools are fixed and bind sandbox_exec (Agent._folder_said); Claude, Kimi and OpenAI
+are untouched (their adapters never have fixed_tools).
+
+The harness's shell named only files left under the working directory. A command naming a
+path outside it (/tmp/..., ~/...) that is now a recently changed file is told that file is
+not the user's, once (SandboxSource._outside: one look at the named paths, only when named).
+
+Docs: the hand-built graph's note and readers (capabilities.md), the new note (sandbox.md);
+claude-agent-sdk.md on a built-in's journal record and a run's own can_use_tool; N9 in the
+generated native-features.md (a token cap does stop a Claude query).
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                            | 21 +++++++
+ benchmark/cost/native_surface.py        | 20 ++++---
+ docs/frameworks/capabilities.md         |  7 ++-
+ docs/frameworks/claude-agent-sdk.md     | 18 ++++--
+ docs/research/native-features.md        |  4 +-
+ docs/sandbox.md                         | 16 +++++-
+ src/trellis/harness/agent.py            | 12 ++++
+ src/trellis/harness/sandbox/__init__.py | 53 +++++++++++++++++-
+ tests/integration/test_code_default.py  | 22 ++++++++
+ tests/integration/test_sandbox.py       | 74 +++++++++++++++++++++++++
+ 10 files changed, 225 insertions(+), 22 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 1fd331d8..5b80515a 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -31,6 +31,27 @@ search, as a team's own MCP servers' tools are. The harness's own (`list_runs`,
+ tools, `read_file`, `query_result`, memory's) and the app's front-end tools stay listed loaded,
+ up front. A builder-declared `ask_user` is the team's too. No wording changes.
+ 
++### Fixed: a graph built by hand is told where the user's files go, and a file written outside the folder is named
++
++A graph built by hand (no `middleware()`, not a `create_agent` graph) binding the harness's
++shell from `await h.harness_tools()` was never told that the files it writes directly in
++`outputs/` are given to the user: the harness adds nothing to such a graph's instructions,
++where every other arm is told it (`schedules.dated`). Asked for a report as an HTML file, a
++real model wrote it to `/tmp` or `~/reports/` and gave the user that path; no file was
++delivered (4 of 11). The run's note before the question now carries the same sentence
++(`sandbox.worked_in`) wherever the target's tools are fixed and bind the harness's shell
++(`Agent._folder_said`); a graph that binds no shell is told nothing of one. Claude Code,
++Kimi Code and the OpenAI Agents SDK keep what they were told.
++
++The harness's shell, on every arm that runs it (`sandbox_exec`, `ReAct`'s and Deep Agents'
++`execute`, the OpenAI SDK's `ShellTool` on the run's folder), named only a file a command left
++under the working directory. A command that names a path outside it (`/tmp/...`, `~/...`)
++that is now a file changed lately is told with its result that the file is not the user's,
++once per file (`SandboxSource._outside`: one look at the named paths only, only when the
++command names one). A command that names none (`ls`, a calculation) is told nothing, as
++before. Claude Code's and Kimi Code's own `Bash` and `Write` are not the harness's shell and
++are unchanged.
++
+ ### Fixed: a long-lived process no longer keeps every approved run's attempt
+ 
+ Three process-wide tables keyed weakly by an object kept a value that reached that object, so
+diff --git a/benchmark/cost/native_surface.py b/benchmark/cost/native_surface.py
+index aed275a0..a46f6997 100644
+--- a/benchmark/cost/native_surface.py
++++ b/benchmark/cost/native_surface.py
+@@ -823,9 +823,9 @@ LAYERS: Final = (
+     Layer("governance", "budget: tokens (max_tokens)", "test",
+           _LAYERS + " (every in-process arm); tests/integration/test_react_spending.py, "
+           "test_hot_paths.py (a graph), test_openai_agents.py, test_acp.py (kimi)",
+-          per=(("claude", "test", "finding N9 (rule A): a query is never stopped at the cap, "
+-                "only a background subagent (test_claude_background_session.py); "
+-                + _LAYERS),)),
++          per=(("claude", "test", "finding N9 (rule A): each reply's tokens are noted as it "
++                "comes, the query's next call past the cap refused; a background subagent "
++                "stopped (test_claude_background_session.py); " + _LAYERS),)),
+     Layer("governance", "budget: cost (max_cost)", "test",
+           _LAYERS + " (a gateway's cost on every LangChain arm); "
+           "tests/integration/test_react_spending.py",
+@@ -948,11 +948,13 @@ FINDINGS: Final = (
+      "without a cost (hooks/openai_agents.py `counted`; adapters/acp.py:2019 `_answered_usage`; "
+      "bridges/acp_live.py `accounted`), so `max_cost` is never reached (tests/unit/"
+      "test_native_layers.py)."),
+-    ("N9", "Rule A: a budget never stops a Claude Code query: its replies are noted as they come "
+-     "and charged only at its result (adapters/claude.py:1470-1492 `replied`/`ended`), never "
+-     "checked against the cap nor handed to the CLI as `max_budget_usd`: a process of its own "
+-     "or a conversation's, a cost or a token cap, the run ends SUCCESS past it. Only a "
+-     "background subagent is stopped (bridges/claude_live.py `_charge`)."),
++    ("N9", "Rule A: a cost budget never stops a Claude Code query: its cost is known only at its "
++     "result (adapters/claude.py `ended`) and is never handed to the CLI as `max_budget_usd`, so "
++     "a run of one query ends SUCCESS past a `max_cost`. A token cap stops it: each reply's "
++     "tokens are noted on the budget as it comes (adapters/claude.py `replied`, "
++     "`budget.noted`), and the query's next call is refused (`BUDGET_EXCEEDED`; tests/unit/"
++     "test_native_layers.py). A background subagent is stopped (bridges/claude_live.py "
++     "`_charge`)."),
+     ("N10", "Closed: the graph arm (a graph built by hand binding `h.harness_tools()`) listed "
+      "the harness's readers (`read_file`, `query_result`) as the graph's own; they are known "
+      "by identity now (middleware.py `own_reader`), never listed or published as native "
+@@ -1105,7 +1107,7 @@ ABC: Final = (
+     ("deepagents", "held, but N4 (pending wt-deepfix), N3; hooks: H1", "held", "N2"),
+     ("openai", "N8 (a cost budget never stops it); hooks: H1, H2, H4", "held", "held (tests/unit/"
+      "test_native_options.py)"),
+-    ("claude", "N9 (a budget never stops a query); hooks: H1, H2; its permission mode is "
++    ("claude", "N9 (a cost budget never stops a query); hooks: H1, H2; its permission mode is "
+      "its own question (tests/unit/test_native_builtins.py)", "D1",
+      "N5, N6 (the options the harness adds to: tests/unit/test_native_options.py)"),
+     ("kimi", "N8 (a cost budget never stops it); hooks: H1, H2, H3", "D1, D2", "N5, N6, N7"),
+diff --git a/docs/frameworks/capabilities.md b/docs/frameworks/capabilities.md
+index 9bbfd4d1..63ea1880 100644
+--- a/docs/frameworks/capabilities.md
++++ b/docs/frameworks/capabilities.md
+@@ -297,7 +297,12 @@ a sandbox agent.
+   checkpointer keeps the conversation as it does alone. A note an older checkpoint kept (a
+   system message of id `trellis-memory-context`) is left out, never sent. A rewound run sends
+   none: it continues its checkpoint as LangGraph's time travel does. A graph built by hand
+-  (no `middleware()`, not a `create_agent` graph) still gets the note in its input.
++  (no `middleware()`, not a `create_agent` graph) still gets the note in its input; where it
++  binds the harness's shell (`sandbox_exec`, from `await h.harness_tools()`), the note says
++  which files the user is given (`sandbox.worked_in`: the `outputs/` line), as the other
++  graphs are told after their instructions. It has the readers (`read_file`, `query_result`)
++  only where its author binds `await h.harness_tools()`, which holds them: the harness adds
++  no tool to a graph built by hand.
+ * The system prompt: yours, then the day, a part of its own after a blank line.
+ * A tool result of an earlier turn is marked as current when fetched, and a later question is
+   followed by the note that such values may have changed — **decide**: the freshness the
+diff --git a/docs/frameworks/claude-agent-sdk.md b/docs/frameworks/claude-agent-sdk.md
+index fbf794ea..aae346be 100644
+--- a/docs/frameworks/claude-agent-sdk.md
++++ b/docs/frameworks/claude-agent-sdk.md
+@@ -267,16 +267,21 @@ the user Claude Code would ask:
+ * **Your own `can_use_tool`** answers what Claude Code asks, as without the harness: it is
+   asked when Claude Code would ask its user, after your hooks and governance, with the
+   arguments as they were decided (a call a hook rewrote is asked about as rewritten) and
+-  what Claude Code gives with them (the call's id, the subagent's, its suggestions); what
+-  it answers stands, its `updated_input`, `updated_permissions` and `interrupt` included.
++  what Claude Code gives with them (the call's id, the subagent's, its suggestions). The
++  one given on `h.wrap` (the deployment's) is answered as it says, its `updated_input`,
++  `updated_permissions` and `interrupt` included; one a run gives in its own
++  `framework_options` may refuse a call, never let one through: a call it allows is
++  answered as with none (`adapters/claude.py` `_asked`).
+ * **Your own hooks**, for every event the SDK has (`PreToolUse`, `PostToolUse`,
+   `PostToolUseFailure`, `UserPromptSubmit`, `Stop`, `SubagentStart`, `SubagentStop`,
+   `PreCompact`, `Notification`, `PermissionRequest`), are registered and called as without
+   the harness, before the harness's own, inside the run (`trellis.current()`). A `permission_prompt_tool_name` of your own is refused: give your check as
+   `can_use_tool`.
+-* **Recorded, not journaled.** A built-in call that ran is on the run's stream and in its
+-  records, with its result or its error; it is not in the journal (the CLI keeps its result
+-  in its session, below).
++* **Recorded, and journaled when it ends well.** A built-in call that ran is on the run's
++  stream and in its records, with its result or its error. One that ended well is in the
++  journal too, so made again it is not run twice: whole while a subagent works in the
++  foreground, else as the stream previews it (`tools/bridge.py` `observed`; the CLI keeps
++  its whole result in its session, below). A failed one is not journaled.
+ 
+ ## Who decides what
+ 
+@@ -633,7 +638,8 @@ its folder, on its machine: such options keep their session there, not in the ru
+   tools are Claude Code's names and its `mcp_servers`. Add them as the run starts with
+   `trellis.current().tools.use(...)` in a hook's `on_run_start`: they are served on the
+   harness's server with the rest of the run's tools.
+-* A built-in that ran is not journaled (above).
++* A built-in that failed is not journaled; one that ended well is, as the stream previews
++  it (above).
+ * `ClaudeSDKClient`'s own controls (`set_permission_mode`, `set_model`, `rewind_files`,
+   `get_mcp_status`, `reconnect_mcp_server`, `toggle_mcp_server`, `get_context_usage`,
+   `get_server_info`) are not reachable: the harness holds a conversation's client and uses
+diff --git a/docs/research/native-features.md b/docs/research/native-features.md
+index b9018560..1c658339 100644
+--- a/docs/research/native-features.md
++++ b/docs/research/native-features.md
+@@ -64,7 +64,7 @@ Human in the loop, every arm: `hitl-approve`, `hitl-reject`, `hitl-edit`, `hitl-
+ - **N6** Claude Code and Kimi Code: a write in the working folder and the host shell run unasked (announced), so their own permission request reaches a person only for a write outside the folder (hitl-cli-approve): the harness answers it, it does not pass it through (scripted CLIs only).
+ - **N7** Kimi Code: a turn cancelled while it waits is not resumed: the next turn is a new ACP session told the run was cancelled (scripted ACP agent).
+ - **N8** Rule A: a cost budget never stops an OpenAI or a Kimi run: their usage is accounted without a cost (hooks/openai_agents.py `counted`; adapters/acp.py:2019 `_answered_usage`; bridges/acp_live.py `accounted`), so `max_cost` is never reached (tests/unit/test_native_layers.py).
+-- **N9** Rule A: a budget never stops a Claude Code query: its replies are noted as they come and charged only at its result (adapters/claude.py:1470-1492 `replied`/`ended`), never checked against the cap nor handed to the CLI as `max_budget_usd`: a process of its own or a conversation's, a cost or a token cap, the run ends SUCCESS past it. Only a background subagent is stopped (bridges/claude_live.py `_charge`).
++- **N9** Rule A: a cost budget never stops a Claude Code query: its cost is known only at its result (adapters/claude.py `ended`) and is never handed to the CLI as `max_budget_usd`, so a run of one query ends SUCCESS past a `max_cost`. A token cap stops it: each reply's tokens are noted on the budget as it comes (adapters/claude.py `replied`, `budget.noted`), and the query's next call is refused (`BUDGET_EXCEEDED`; tests/unit/test_native_layers.py). A background subagent is stopped (bridges/claude_live.py `_charge`).
+ - **N10** Closed: the graph arm (a graph built by hand binding `h.harness_tools()`) listed the harness's readers (`read_file`, `query_result`) as the graph's own; they are known by identity now (middleware.py `own_reader`), never listed or published as native (tests/unit/test_native_layers.py).
+ - **D1** Narrowed (rule B): on Claude Code and Kimi Code (in a folder of this machine) a kept result and the chat's kept files are files there, and the stub, the notes and the files note name them for their own Read, never `read_file`. `read_file` is still offered beside Read for what Read cannot open (tools/results.py `READ_FILE_OWN_DESCRIPTION`): an earlier run's addresses (`/runs/...`), the `/files` listing and other chats' files, a result or file not placed in the folder, a workbook as rows; the CLIs list a server's tools once a session, and `list_runs` can give a run's address in any run. `query_result` stays (no CLI computes over rows). Claude Code's own MCP result limit stays raised (adapters/claude.py:349-350) and Kimi's set (adapters/acp.py:444) so the harness keeps a large result first (every arm's offered tools scanned: tests/unit/test_native_offered.py; tests/integration/test_cli_own_read.py).
+ - **D2** Closed: a team's declared `ask_user` on Claude Code and Kimi Code asks with their own AskUserQuestion, never offered beside it (agent.py `_one_ask`): one ask tool on every arm (tests/unit/test_native_offered.py, tests/integration/test_one_ask.py).
+@@ -102,7 +102,7 @@ B on every arm: tests/unit/test_native_offered.py.
+ | graph | held (a hand-built StateGraph: no state tool of its own); hooks: H1 | held (N10 closed) | held (tests/unit/test_native_options.py) |
+ | deepagents | held, but N4 (pending wt-deepfix), N3; hooks: H1 | held | N2 |
+ | openai | N8 (a cost budget never stops it); hooks: H1, H2, H4 | held | held (tests/unit/test_native_options.py) |
+-| claude | N9 (a budget never stops a query); hooks: H1, H2; its permission mode is its own question (tests/unit/test_native_builtins.py) | D1 | N5, N6 (the options the harness adds to: tests/unit/test_native_options.py) |
++| claude | N9 (a cost budget never stops a query); hooks: H1, H2; its permission mode is its own question (tests/unit/test_native_builtins.py) | D1 | N5, N6 (the options the harness adds to: tests/unit/test_native_options.py) |
+ | kimi | N8 (a cost budget never stops it); hooks: H1, H2, H3 | D1, D2 | N5, N6, N7 |
+ 
+ ## Hooks
+diff --git a/docs/sandbox.md b/docs/sandbox.md
+index 47820506..172d0abc 100644
+--- a/docs/sandbox.md
++++ b/docs/sandbox.md
+@@ -345,8 +345,9 @@ explained by its hint (see [On failure](#on-failure)).
+ 
+ A run whose commands run in a sandbox of the harness's is told, once, after its instructions
+ (whichever shell it has; never in a tool's description, which a fitted window cuts to its first
+-sentence: `sandbox.worked_in`), that the files it writes directly in `outputs/` (in the working
+-directory) are given to the user, and that the folder is deleted when the turn ends. When the run succeeds, each file directly in `outputs/` is kept
++sentence: `sandbox.worked_in`; a graph built by hand binding the harness's shell, whose
++instructions the harness never adds to, in the run's note before the question), that the
++files it writes directly in `outputs/` (in the working directory) are given to the user, and that the folder is deleted when the turn ends. When the run succeeds, each file directly in `outputs/` is kept
+ in the file store (`TRELLIS_FILES_URL`, [configuration.md](configuration.md)) before the sandbox
+ is deleted. The file is named in the run's journal and announced with the `file` event, whose
+ `url` is where `serve_chat` serves it to the run's user — a picture shown where it is, any other
+@@ -427,13 +428,22 @@ says it was saved:
+   /workspace/outputs/, so not given to the user: /mnt/outputs/chart.svg.").
+ - A command that left a new file directly in the working directory, beside the kept folder, is
+   told so, once per file ("Not in /workspace/outputs/, so not given to the user: chart.png.").
++- A command that names a path outside the working directory, from the root or the home
++  folder, that is a file changed within the longest a command takes (one it may have
++  written: `echo ... > /tmp/sales-report.html`), is told so, once per file, as the command
++  named it ("Not in /workspace/outputs/, so not given to the user: /tmp/sales-report.html.").
++  Nothing it does not name is looked at; a file it only reads that nothing changed lately, a
++  folder, a path that is no file, and `/outputs`, `/skills`, `/files` and
++  `/large_tool_results` (the run's own) are not named. A command that names no such path
++  (`ls`, a calculation) is told nothing.
+ - A file directly in the kept folder past 50 MiB is told so, once ("Past the 50 MiB a file may
+   be, so not given to the user: big.bin."), and is not among the files listed as the user's.
+   A file the sandbox started with is not named, nor one already told of when it was written
+   by its path.
+ 
+ It costs one listing in the sandbox after each command of the model's (and one before its
+-first), and one after a file written into the kept folder.
++first), one more after a command that names a path outside the working directory, and one
++after a file written into the kept folder.
+ 
+ **The run's data, the query and the sandbox.** A tool result too large to show whole is kept
+ by the run, as without a sandbox: the model is shown a preview with the result's file path and,
+diff --git a/src/trellis/harness/agent.py b/src/trellis/harness/agent.py
+index 3e7f8f5f..4eb99a3a 100644
+--- a/src/trellis/harness/agent.py
++++ b/src/trellis/harness/agent.py
+@@ -1488,8 +1488,20 @@ class Agent:
+         if asking not in (runtime.pushed_context or "") and self.offers_a_question(runtime):
+             # when to ask reaches the model wherever it has a question tool, memory or none
+             runtime.context = "\n\n".join(p for p in (runtime.pushed_context, asking) if p)
++        folder = self._folder_said(runtime)
++        if folder is not None and folder not in (runtime.pushed_context or ""):
++            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, folder) if p)
+         return pushed
+ 
++    def _folder_said(self, runtime: Runtime) -> str | None:
++        """What the run's note says of the folder its commands work in (``sandbox.worked_in``)
++        where its target's tools are fixed when it is built and bind the harness's shell
++        (``Adapter.binds``: ``h.harness_tools()`` in a graph built by hand): the harness adds
++        nothing to such a target's instructions, where every other run is told it
++        (``schedules.dated``). ``None`` for any other run."""
++        bound = self.adapter.fixed_tools and self.adapter.binds(self.target, {sandbox.EXEC})
++        return sandbox.worked_in(runtime) if bound else None
++
+     async def earlier_stale(self, runtime: Runtime) -> list[str]:
+         """Where the harness sees none of the model's requests to mark an earlier turn's result
+         in (OpenAI Agents, Claude's and Kimi's own sessions, a graph built by hand: not
+diff --git a/src/trellis/harness/sandbox/__init__.py b/src/trellis/harness/sandbox/__init__.py
+index 43872cc7..fb128ae9 100644
+--- a/src/trellis/harness/sandbox/__init__.py
++++ b/src/trellis/harness/sandbox/__init__.py
+@@ -59,6 +59,7 @@ import functools
+ import hashlib
+ import itertools
+ import logging
++import math
+ import posixpath
+ import re
+ import shlex
+@@ -85,8 +86,10 @@ from trellis.harness.files import unfollowed
+ from trellis.harness.runtime import Runtime, current
+ from trellis.harness.sandbox.base import (
+     AGENT,
++    FILES_PATH,
+     IDLE_DAYS,
+     OUTPUTS,
++    OUTPUTS_PATH,
+     RUN,
+     SKILLS_PATH,
+     TENANT,
+@@ -107,6 +110,7 @@ from trellis.harness.sandbox.base import (
+ )
+ from trellis.harness.sandbox.docker import DockerSandbox, docker_host
+ from trellis.harness.sandbox.isolation import (
++    RESULTS_PATH,
+     HostSandbox,
+     Limits,
+     isolated_end,
+@@ -210,6 +214,24 @@ OUTPUTS_EMPTY: Final = (
+ OUTPUTS_BESIDE: Final = "Not in {folder}/, so not given to the user: {files}."
+ #: The most new files beside the folder named at once; the rest are counted.
+ BESIDE_NAMED: Final = 20
++#: A path a command's text names outside its working directory, as written: from the root or
++#: from the home folder (``/tmp/report.html``, ``~/reports/q3.html``), a word or the end of
++#: one (``>/tmp/a``, ``of=/tmp/a``), never inside another (``a/b``, ``http://x/y``).
++NAMED_OUTSIDE: Final = re.compile(
++    r"(?:^|[\s'\"=>(:,])((?:~/|/)[^\s'\"<>|;&()`$\\,*?]*[^\s'\"<>|;&()`$\\,*?/.])"
++)
++#: Which of the paths a command named outside its working directory (``{paths}``: each a sh
++#: word) is a file changed in the last ``{minutes}`` minutes — one the command may have
++#: written: its place among them, one a line (POSIX ``sh`` and ``find``). Nothing else
++#: outside the working directory is looked at.
++CHANGED_OUTSIDE: Final = (
++    "n=0; for f in {paths}; do "
++    '[ -n "$(find "$f" -maxdepth 0 -type f -mmin -{minutes} 2>/dev/null)" ] && echo "$n"; '
++    "n=$((n + 1)); done; true"
++)
++#: The roots a provider maps into the run's own folder (its kept folder, skills, files and
++#: kept results): never outside it.
++MAPPED: Final = (OUTPUTS_PATH, SKILLS_PATH, FILES_PATH, RESULTS_PATH)
+ #: The largest output file kept; a larger one is left, said in a warning (and to the model, as
+ #: it is left: :data:`OUTPUTS_OVER`).
+ OUTPUT_MAX_BYTES: Final = 50 * 1024 * 1024
+@@ -588,8 +610,10 @@ class SandboxSource:
+         folder where the provider maps it (:data:`.base.OUTPUTS_PATH`); another ``outputs``
+         (another folder's, an image's own ``/outputs``) is not. One that left a new file under
+         the working directory, at any depth, that is not directly in the kept folder: that
+-        file, by its path, named once. ``None`` for neither."""
++        file, by its path, named once; and one it names outside the working directory that is
++        a file changed lately (:meth:`_outside`), as it names it, once. ``None`` for none."""
+         folder, kept, new, over = await self._now(runtime, box)
++        new = [*new, *await self._outside(runtime, box, named)]
+         said = []
+         if OUTPUTS in named and (kept or not over):
+             said.append((OUTPUTS_HOLD if kept else OUTPUTS_EMPTY).format(folder=folder, files=kept))
+@@ -601,6 +625,33 @@ class SandboxSource:
+             said.append(OUTPUTS_BESIDE.format(folder=folder, files=files))
+         return " ".join(said) or None
+ 
++    async def _outside(self, runtime: Runtime, box: Sandbox, command: str) -> list[str]:
++        """The paths ``command`` names outside the working directory (:data:`NAMED_OUTSIDE`;
++        not one a provider maps into the run's folder: :data:`MAPPED`) that are a file changed
++        since the longest a command takes, not named before — what it may have written where
++        the user is given nothing: one look (:data:`CHANGED_OUTSIDE`), only when it names one.
++        A file it reads that nothing changed lately, a folder, a path that is no file are
++        none; nothing it does not name is looked at."""
++        where, known = self._beside[runtime]
++        inside = (where.rstrip("/"), *MAPPED)
++        named = [
++            path
++            for path in dict.fromkeys(NAMED_OUTSIDE.findall(command))
++            if path not in known
++            and not any(path == root or path.startswith(f"{root}/") for root in inside)
++        ][:BESIDE_NAMED]
++        if not named:
++            return []
++        words = [
++            f'"$HOME"{shlex.quote(p[1:])}' if p.startswith("~") else shlex.quote(p) for p in named
++        ]
++        minutes = math.ceil(self.call_timeout / 60) + 1
++        look = CHANGED_OUTSIDE.format(paths=" ".join(words), minutes=minutes)
++        found = (await box.exec(look, timeout=self.call_timeout)).stdout.split()
++        changed = [named[int(n)] for n in found if n.isdigit() and int(n) < len(named)]
++        known.update(changed)
++        return changed
++
+     async def written_said(self, runtime: Runtime, box: Sandbox, path: str) -> str | None:
+         """What a file the model wrote by its path is told, whichever path: what the kept
+         folder holds when the file is directly in it, else that the file is not the user's —
+diff --git a/tests/integration/test_code_default.py b/tests/integration/test_code_default.py
+index d21ce9a6..1a4b587b 100644
+--- a/tests/integration/test_code_default.py
++++ b/tests/integration/test_code_default.py
+@@ -471,6 +471,28 @@ async def test_a_deep_agent_of_your_own_is_told_where_the_users_files_go(
+     assert sandbox_module.GIVEN not in sandbox_module.CODE  # nor ReAct's shell's
+ 
+ 
++@pytest.mark.parametrize("bound", [True, False], ids=["its-shell", "no-shell"])
++async def test_a_graph_built_by_hand_is_told_where_the_users_files_go(
++    harness: Harness, folders: LocalFolders, tmp_path: Path, bound: bool
++) -> None:
++    """A graph built by hand binding the harness's shell (``h.harness_tools()``) has no
++    instructions the harness adds to: it is told which files the user is given
++    (``sandbox.DELIVERED``) once, in the run's note before the question — as every other arm
++    is after its instructions. Told nothing, a model wrote the report it was asked for in
++    ``/tmp`` and gave the user that path. A graph that binds no shell is told nothing of one."""
++    from tests.support.adapters import _graph
++    from tests.support.arm import arm
++
++    seen: list[Any] = []
++    unbound = [] if bound else ["code"]
++    target, tools = await _graph(harness, [], tmp_path, [], seen=seen, unbound=unbound)
++    agent = arm(harness.wrap(target, id=f"graph-told-{bound}"), tools)
++    done = await agent.run("give me the sales report as an HTML file", user="ada")
++    assert done.status is RunStatus.SUCCESS, done.error
++    said = "\n".join(str(m.content) for m in seen[0].seen[0])
++    assert said.count(sandbox_module.DELIVERED) == (1 if bound else 0), said
++
++
+ async def test_a_deep_agents_sub_agents_run_its_own_execute_too(
+     harness: Harness, folders: LocalFolders
+ ) -> None:
+diff --git a/tests/integration/test_sandbox.py b/tests/integration/test_sandbox.py
+index 5769e00e..70aaed61 100644
+--- a/tests/integration/test_sandbox.py
++++ b/tests/integration/test_sandbox.py
+@@ -109,6 +109,80 @@ async def test_every_adapter_works_in_its_runs_sandbox_governed_and_deleted_at_t
+     assert provider.commands == ["echo hi"] and provider.boxes == {}
+ 
+ 
++@pytest.mark.host_execution
++@pytest.mark.parametrize("framework", [*BUILDERS, *MORE_ARMS])
++async def test_a_file_a_command_writes_outside_its_folder_is_said_not_to_be_the_users(
++    harness: Harness, framework: str, tmp_path: Path
++) -> None:
++    """The harness's shell, on every arm: a command that writes a file by a path outside its
++    working directory (``/tmp/sales-report.html``) is told with its result that the file is
++    not the user's, once — a model told nothing gave the user that path, and no file was
++    delivered. A command that only reads that file again, lists a folder or calculates is
++    told nothing."""
++    from trellis.harness.sandbox import OUTPUTS_BESIDE
++    from trellis.harness.sandbox.local import LocalFolders
++
++    report = tmp_path / "elsewhere" / "sales-report.html"
++    report.parent.mkdir()
++    plan: list[Call] = [
++        ("sandbox_exec", {"command": f"echo '<p>sales</p>' > {report}"}),
++        ("sandbox_exec", {"command": f"cat {report}; ls /; echo $((6 * 7))"}),
++    ]
++    provider = LocalFolders(tmp_path / "runs")
++    target, tools = await ARMS[framework](harness, [sandbox(provider).tools()], tmp_path, plan)
++    agent = arm(
++        harness.wrap(target, id=f"outside-{framework}", framework_options=options_of(target)),
++        tools,
++    )
++    events = [e async for e in agent.stream("give me the sales report as HTML", user="u")]
++    assert events[-1].outcome is not None and events[-1].outcome.value == "success", events[-1]
++    wrote, read = [str(output) for tool, output in results(events) if tool == "sandbox_exec"]
++    assert "not given to the user: " + str(report) in wrote, wrote
++    assert wrote.count(OUTPUTS_BESIDE.split("{")[0]) == 1, wrote
++    assert "not given to the user" not in read and "42" in read, read
++
++
++@pytest.mark.host_execution
++async def test_only_a_file_a_command_names_and_changed_outside_its_folder_is_said(
++    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """What a command names outside its working directory is looked at, nothing else: a file
++    it wrote by its home path is said once, as written; a file it reads that was not changed
++    lately, a folder, a path that is no file, the kept folder by its whole path and a file in
++    the working directory named by its whole path (said as the listing says it) are not."""
++    import os
++
++    from langchain_core.messages import ToolMessage
++
++    from tests.support.chat_model import ScriptedChatModel
++    from trellis.harness.sandbox import OUTPUTS_BESIDE
++    from trellis.harness.sandbox.local import LocalFolders
++
++    home = tmp_path / "home"
++    (home / "reports").mkdir(parents=True)
++    old = tmp_path / "old.csv"
++    old.write_text("a,b\n")
++    os.utime(old, (0, 0))
++    monkeypatch.setenv("HOME", str(home))
++    steps = [
++        ("execute", {"command": "echo first"}),
++        ("execute", {"command": "echo '<p/>' > ~/reports/q3.html && cat ~/reports/q3.html"}),
++        ("execute", {"command": f"cat {old} ~/reports/q3.html; ls {tmp_path} /nowhere/x.txt"}),
++        ("execute", {"command": 'echo x > "$PWD"/here.txt; echo y > "$PWD/outputs/r.txt"'}),
++        "done",
++    ]
++    model = ScriptedChatModel(turns=steps)
++    provider = LocalFolders(tmp_path / "runs")
++    agent = arm(harness.wrap(ReAct("s", model, backend=sandbox(provider)), id="outside"), [])
++    assert (await agent.run("make the report", user="u")).answer == "done"
++    told = [m.text for m in model.seen[-1] if isinstance(m, ToolMessage)]
++    beside = OUTPUTS_BESIDE.split("{")[0]
++    assert "not given to the user" not in told[0], told[0]
++    assert told[1].count(beside) == 1 and "the user: ~/reports/q3.html." in told[1], told[1]
++    assert "not given to the user" not in told[2], told[2]
++    assert told[3].count(beside) == 1 and "the user: here.txt." in told[3], told[3]
++
++
+ @pytest.mark.parametrize(
+     "path",
+     [
+-- 
+2.43.0
+
