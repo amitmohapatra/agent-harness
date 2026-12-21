@@ -58,7 +58,7 @@ case "$stage" in
       b=$(spent "$out/small/stage2b.jsonl")
       inside "$MAIN" "$H/stage2b.py" --out "$out/large" --runs 1 --sizes large --arms claude_agent_sdk,react --questions lookup,sum --cap "$(left 4 "$a" "$b")" ;;
   3) inside "$AGENTS" "$H/stage3.py" --out "$out" --runs 2 --cap 1 ;;
-  4) inside "$MAIN" "$H/stage4.py" --out "$out" --cap 4 ;;
+  4) inside "$MAIN" "$H/stage4.py" --out "$out" --cap 6 ;;
   5) inside "$MAIN" "$H/stage5.py" --out "$out" --runs 2 --cap 3 ;;
   6) # path robustness, 3 USD for the stage: round by round on main (earlier runs' records name
      # their code: main or graph-fix), each part given what the cap has left

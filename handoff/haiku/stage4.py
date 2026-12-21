@@ -103,7 +103,10 @@ def main() -> None:
     p.add_argument("--timeout", type=int, default=1800, help="seconds per runner process")
     a = p.parse_args()
     lib.need_key()
-    chosen = json.loads((HERE / "stage4_cases.json").read_text())
+    # part A (the 20-case slice) first, then part B (20 complex cases of the A/B round)
+    parts = [json.loads((HERE / "stage4_cases.json").read_text()),
+             json.loads((HERE / "stage4_cases_b.json").read_text())]  # fmt: skip
+    chosen = [c for part in parts for c in part]
     ledger = lib.Ledger("stage4", a.cap, a.out)
     raw = a.out / "stage4-runs"
     endpoint, server = None, None
@@ -117,13 +120,13 @@ def main() -> None:
         time.sleep(1)
     dearest = 0.0  # the dearest case so far: a process of n cases is estimated at n times it
     try:
-        for arm in [x for x in a.arms.split(",") if x]:
+        for part, arm in [(p, x) for p in parts for x in a.arms.split(",") if x]:
             adapter, variant = ARMS[arm]
             if lib.dry() and adapter == "claude":
                 print("dry: claude not rehearsed (its runners start the bundled CLI)", flush=True)
                 continue
             for suite in SUITES:
-                mine = [c for c in chosen if c["suite"] == suite and arm in c["r10"]]
+                mine = [c for c in part if c["suite"] == suite and arm in c["r10"]]
                 groups: dict[str, list[dict[str, Any]]] = {}
                 for c in mine:
                     groups.setdefault(c["r10_process"], []).append(c)
@@ -199,8 +202,10 @@ def run_unit(
         ledger.record(
             mark, case=c["case"], adapter=arm, variant=variant, suite=suite, group=c["group"],
             category=c["category"], r10_passed=was, outcome="ran" if r is not None else "missing",
-            passed=now, regression=bool(was and now is not True), exit=code,
-            r10_usd=c["r10"][arm]["usd"],
+            passed=now, exit=code, r10_usd=c["r10"][arm]["usd"],
+            # a row r10's judging called a TEST fault (a known-bad scorer) is no regression
+            test_fault=bool(c["r10"][arm].get("test_fault")),
+            regression=bool(was and now is not True and not c["r10"][arm].get("test_fault")),
             failure="" if now else ("no row: " + tail if r is None else
                                     "; ".join(str(x) for x in (r.get("problems") or [])[:3])[:300]),
         )  # fmt: skip
@@ -210,12 +215,13 @@ def run_unit(
 
 def report(ledger: lib.Ledger, chosen: list[dict[str, Any]]) -> None:
     rows = []
-    for arm in ARMS:
-        mine = [r for r in ledger.records if r["adapter"] == arm]
+    for arm, group in [(a, g) for g in ("A", "B") for a in ARMS]:
+        mine = [r for r in ledger.records if r["adapter"] == arm
+                and (r["group"] == "complex-b") == (group == "B")]  # fmt: skip
         if not mine:
             continue
         rows.append([
-            arm, len(mine), sum(1 for r in mine if r["r10_passed"]),
+            group, arm, len(mine), sum(1 for r in mine if r["r10_passed"]),
             sum(1 for r in mine if r["passed"] is True),
             sum(1 for r in mine if r["regression"]),
             ", ".join(r["case"] for r in mine if r["regression"])[:200] or "-",
@@ -223,11 +229,14 @@ def report(ledger: lib.Ledger, chosen: list[dict[str, Any]]) -> None:
         ])  # fmt: skip
     ledger.report(
         "Stage 4: regression slice of main against r10" + (" [DRY]" if lib.dry() else ""),
-        ["arm", "cases run", "passed in r10", "passed now", "r10 pass -> now fail",
+        ["part", "arm", "cases run", "passed in r10", "passed now", "r10 pass -> now fail",
          "those cases", "usd", "r10 usd"],
         rows,
         [f"{len(chosen)} cases (stage4_cases.json): 5 skills, 5 asking, 5 schedules, 5 large-data; "
-         "openai-sandbox ran no asking or schedules in r10, so it has 10.",
+         "openai-sandbox ran no asking or schedules in r10, so it has 10. Part B: 20 complex "
+         "cases (stage4_cases_b.json: whatif, long multi-step, data, edge, multihop, stats, "
+         "formula), every arm that ran them in r10; r10 TEST faults are marked (test_fault) and "
+         "not counted (none among these).",
          "One run each: a pass -> fail is where to look, not a verdict. Each runner's own output "
          "(rows, answers, log) is in stage4-runs/."],
     )  # fmt: skip
