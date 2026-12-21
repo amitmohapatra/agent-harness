@@ -31,6 +31,15 @@ search, as a team's own MCP servers' tools are. The harness's own (`list_runs`, 
 tools, `read_file`, `query_result`, memory's) and the app's front-end tools stay listed loaded,
 up front. A builder-declared `ask_user` is the team's too. No wording changes.
 
+### Fixed: `~` in the harness's own host shell is the run's folder, not the service's home
+
+A command of the harness's own shell on this machine (`sandbox.code_for`'s folder) kept the
+service's `HOME` and `TMPDIR`, so a model's `cd ~` or `~/review.json` left files in the
+worker's home (seen: `~/review.json`, `~/Desktop/report.html`). A command's `HOME` is now the
+run's folder and `TMPDIR` its `.tmp`; Python's user packages, the caches and git's identity
+still point at the service's own unless its environment names them. Claude Code's and Kimi
+Code's own shells, and the isolation layer (which already did), are unchanged.
+
 ### Fixed: a child table of a nested JSON result joins its parent on a column it shows
 
 A child table's `parent` held its parent's row number, which the parent table did not show,

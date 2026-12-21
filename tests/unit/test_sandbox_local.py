@@ -6,6 +6,7 @@ harness gives an agent that has no shell of its own (``sandbox.local``). A comma
 from __future__ import annotations
 
 import os
+import site
 from pathlib import Path
 
 import pytest
@@ -45,6 +46,36 @@ async def test_a_command_runs_in_the_runs_own_folder_as_the_service(folders: Loc
     assert await box.read("b.bin") == b"\x00"
     assert (await box.exec("exit 3")).exit_code == 3
     assert (await box.exec("kill -9 $$")).exit_code == 137  # 128 + the signal, as a shell says it
+
+
+async def test_home_and_the_temporary_folder_are_the_runs_own(
+    folders: LocalFolders, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``~`` and ``TMPDIR`` of a command are folders of the run's: a model's ``cd ~`` or
+    ``~/review.json`` stays in the run's folder, never the service's home. What reads the
+    service's own (Python's user packages, the caches, git's identity) still finds it."""
+    real = tmp_path / "service-home"
+    (real / ".cache").mkdir(parents=True)
+    (real / ".gitconfig").write_text("[user]\n\tname = Service\n")
+    monkeypatch.setenv("HOME", str(real))
+    for name in ("XDG_CACHE_HOME", "PYTHONUSERBASE", "GIT_CONFIG_GLOBAL"):
+        monkeypatch.delenv(name, raising=False)
+    box = await folders.create(ref())
+    ran = await box.exec(
+        'cd ~ && pwd && echo x > ~/review.json && mktemp && printf "%s\n" "$XDG_CACHE_HOME" '
+        '"$GIT_CONFIG_GLOBAL" && python3 -c "import site; print(site.getuserbase())"'
+    )
+    assert ran.exit_code == 0, ran.stderr
+    home, made, cache, git, base = ran.stdout.splitlines()
+    assert home == str(box.home) and (box.home / "review.json").is_file()
+    assert Path(made).parent == box.home / ".tmp"
+    assert (cache, git) == (str(real / ".cache"), str(real / ".gitconfig"))
+    assert base == site.getuserbase()  # the service's own
+    assert sorted(p.name for p in real.iterdir()) == [".cache", ".gitconfig"]  # nothing left
+    (real / ".gitconfig").unlink()  # a service with no git identity: none is named
+    assert (await box.exec('printf "%s" "${GIT_CONFIG_GLOBAL-unset}"')).stdout == "unset"
+    given = await box.exec('printf "%s" "$HOME"', env={"HOME": "/given"})
+    assert given.stdout == "/given"  # a caller's own environment stands
 
 
 async def test_a_folder_made_again_keeps_its_files_and_takes_no_new_ones(

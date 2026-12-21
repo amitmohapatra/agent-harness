@@ -1,7 +1,8 @@
 """A run's working folder on this machine, with no isolation: what the harness gives an agent
 that has no shell of its own (``sandbox.code_for``), as Claude Code's ``Bash`` and Kimi Code's
 shell run — a command with ``sh -c`` as the service's own user, with its environment, in a
-folder made for the run. Nothing confines it: ``sandbox()`` (Docker, the isolation layer the
+folder made for the run, which is its ``HOME`` too (``TMPDIR`` its ``.tmp``: :meth:`Folder.
+_own`). Nothing confines it: ``sandbox()`` (Docker, the isolation layer the
 deployment installed, a provider of yours) is the isolated one, and works in this folder where
 there is none of them; ``TRELLIS_HOST_EXECUTION=deny`` is the switch that turns this one off
 (``host``).
@@ -30,6 +31,7 @@ import os
 import re
 import shutil
 import signal
+import site
 import tempfile
 import time
 from collections.abc import Callable, Mapping
@@ -166,7 +168,7 @@ class Folder:
             "-c",
             self.placed(command),
             cwd=self._live(),
-            env={**os.environ, **(env or {})},
+            env={**os.environ, **self._own(), **(env or {})},
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -220,6 +222,23 @@ class Folder:
         """``path`` as a file of this machine: a relative one in the folder, an absolute one as
         it is (a kept result's in the folder: :meth:`placed`)."""
         return Path(self._live()) / self.placed(path)
+
+    def _own(self) -> dict[str, str]:
+        """A command's ``HOME`` and ``TMPDIR``: the folder and its ``.tmp`` (made), so ``~``
+        is the run's, never the service's home; what reads the service's own there — Python's
+        user packages, the caches (pip, uv), git's identity — pointed at it, unless the
+        service's environment names its own."""
+        tmp = self.home / ".tmp"
+        tmp.mkdir(exist_ok=True)
+        real = Path.home()
+        kept = {"PYTHONUSERBASE": site.getuserbase(), "XDG_CACHE_HOME": str(real / ".cache")}
+        if (real / ".gitconfig").is_file():
+            kept["GIT_CONFIG_GLOBAL"] = str(real / ".gitconfig")
+        return {
+            **{k: v for k, v in kept.items() if k not in os.environ},
+            "HOME": str(self.home),
+            "TMPDIR": str(tmp),
+        }
 
     def _live(self) -> str:
         if not self.home.is_dir():

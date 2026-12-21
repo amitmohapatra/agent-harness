@@ -52,8 +52,12 @@ have their own:
 The harness's shell runs where Claude Code's and Kimi Code's do: **on this machine, as the
 service's own user, with no isolation** — in a working folder made for the run under the
 system's temporary folder at its first command, and removed with the run (a run that never
-calls it makes none). `sandbox()` given to an agent is the isolated one where a Docker daemon
-answers. The tool is one command, described in a few words (`sandbox.CODE`: 93 tokens for
+calls it makes none). A command's `HOME` is that folder and its `TMPDIR` the folder's `.tmp`,
+so `cd ~` or `~/report.html` stays in the run's folder, never the service's home; Python's
+user packages (`PYTHONUSERBASE`), the caches (`XDG_CACHE_HOME`) and git's identity
+(`GIT_CONFIG_GLOBAL`) still point at the service's own, unless its environment names its own.
+Only these two are changed: a script that builds an absolute path elsewhere is not confined.
+`sandbox()` given to an agent is the isolated one where a Docker daemon answers. The tool is one command, described in a few words (`sandbox.CODE`: 93 tokens for
 `sandbox_exec` with its schema, 139 for ReAct's `execute`). The files a command writes in
 `outputs/` are given to the user, and the run's kept results are files it reads there, as in
 any sandbox of the harness's — a result a Deep Agents graph saved in its state

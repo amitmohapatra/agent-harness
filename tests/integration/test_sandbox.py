@@ -144,10 +144,10 @@ async def test_a_file_a_command_writes_outside_its_folder_is_said_not_to_be_the_
 
 @pytest.mark.host_execution
 async def test_only_a_file_a_command_names_and_changed_outside_its_folder_is_said(
-    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    harness: Harness, tmp_path: Path
 ) -> None:
     """What a command names outside its working directory is looked at, nothing else: a file
-    it wrote by its home path is said once, as written; a file it reads that was not changed
+    it wrote by its whole path is said once, as written; a file it reads that was not changed
     lately, a folder, a path that is no file, the kept folder by its whole path and a file in
     the working directory named by its whole path (said as the listing says it) are not."""
     import os
@@ -163,11 +163,11 @@ async def test_only_a_file_a_command_names_and_changed_outside_its_folder_is_sai
     old = tmp_path / "old.csv"
     old.write_text("a,b\n")
     os.utime(old, (0, 0))
-    monkeypatch.setenv("HOME", str(home))
+    report = f"{home}/reports/q3.html"  # ``~`` is the run's folder: this one is outside it
     steps = [
         ("execute", {"command": "echo first"}),
-        ("execute", {"command": "echo '<p/>' > ~/reports/q3.html && cat ~/reports/q3.html"}),
-        ("execute", {"command": f"cat {old} ~/reports/q3.html; ls {tmp_path} /nowhere/x.txt"}),
+        ("execute", {"command": f"echo '<p/>' > {report} && cat {report}"}),
+        ("execute", {"command": f"cat {old} {report}; ls {tmp_path} /nowhere/x.txt"}),
         ("execute", {"command": 'echo x > "$PWD"/here.txt; echo y > "$PWD/outputs/r.txt"'}),
         "done",
     ]
@@ -178,7 +178,7 @@ async def test_only_a_file_a_command_names_and_changed_outside_its_folder_is_sai
     told = [m.text for m in model.seen[-1] if isinstance(m, ToolMessage)]
     beside = OUTPUTS_BESIDE.split("{")[0]
     assert "not given to the user" not in told[0], told[0]
-    assert told[1].count(beside) == 1 and "the user: ~/reports/q3.html." in told[1], told[1]
+    assert told[1].count(beside) == 1 and f"the user: {report}." in told[1], told[1]
     assert "not given to the user" not in told[2], told[2]
     assert told[3].count(beside) == 1 and "the user: here.txt." in told[3], told[3]
 
