@@ -1,2 +1,2 @@
 stage: 7
-args: --arms kimi
+args: --cases K1,K3 --runs 1
