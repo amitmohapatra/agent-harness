@@ -1,29 +1,7 @@
-parallel: 10
-stage: 4
-args: --parts A --arms claude --cases ask-missing-qty,shape-combine,extend-march --runs 2
-stage: 4
-args: --parts B --b-part 1of12
-stage: 4
-args: --parts B --b-part 2of12
-stage: 4
-args: --parts B --b-part 3of12
-stage: 4
-args: --parts B --b-part 4of12
-stage: 4
-args: --parts B --b-part 5of12
-stage: 4
-args: --parts B --b-part 6of12
-stage: 4
-args: --parts B --b-part 7of12
-stage: 4
-args: --parts B --b-part 8of12
-stage: 4
-args: --parts B --b-part 9of12
-stage: 4
-args: --parts B --b-part 10of12
-stage: 4
-args: --parts B --b-part 11of12
-stage: 4
-args: --parts B --b-part 12of12
-stage: 10
-args: --cases M1,M2,M3,M4,M5 --arms react,react-deep,middleware
+parallel: 4
+stage: 6
+args: --arms claude_agent_sdk,react,react-deep,langgraph,middleware --code fix-undelivered-files
+stage: 6
+args: --arms kimi,graph,deepagents,openai_agents,openai-sandbox,function --code fix-undelivered-files
+stage: 1b
+args: --code fix-undelivered-files
