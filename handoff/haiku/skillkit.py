@@ -274,20 +274,27 @@ class Chat:
                        hooks=[Decided()], **(wrap or {}))  # fmt: skip
         if tools:
             agent = stage5.armed(agent, tools)
+        self.h, self.agent = h, agent
         self.app = FastAPI()
         agent.serve_chat(self.app, identity=lambda request: request.headers.get("x-user", "owner"))
 
-    async def turn(self, text: str, *, answer: str | None = None) -> dict[str, Any]:
+    async def turn(self, text: str, *, answer: str | None = None, zone: str | None = None,
+                   at_pause: Any = None) -> dict[str, Any]:  # fmt: skip
         """One user message; the turn as a UI saw it. ``answer``: a question the run ends on is
-        answered once with it (the front end's resume)."""
+        answered once with it (the front end's resume); ``zone``: the user's time zone as their
+        app sends it (``forwardedProps.timezone``); ``at_pause``: called before a pause is
+        answered (what stands then)."""
         import httpx
 
         from trellis.harness.agui.sse import decode
 
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),
                                      base_url="http://agui", timeout=1500) as client:  # fmt: skip
-            body = {"threadId": self.thread,
-                    "messages": [{"id": uuid.uuid4().hex[:8], "role": "user", "content": text}]}
+            body: dict[str, Any] = {
+                "threadId": self.thread,
+                "messages": [{"id": uuid.uuid4().hex[:8], "role": "user", "content": text}]}
+            if zone:
+                body["forwardedProps"] = {"timezone": zone}
             events = [e for _, e in decode((await client.post("/agui/run", json=body)).text)]
             asked: list[dict[str, Any]] = []
             for _ in range(3):  # a pause answered as a front end does: a question once, approvals
@@ -302,9 +309,13 @@ class Chat:
                     break  # a question this case does not answer, or answered once already
                 asked.append({"reason": entry.get("reason"), "message": str(entry.get("message"))[:300],
                               "question": question})  # fmt: skip
+                if at_pause is not None:
+                    at_pause()
                 resume = {"threadId": self.thread, "messages": [],
                           "resume": [{"interruptId": entry["id"],
                                       "payload": answer if question else True}]}  # fmt: skip
+                if zone:
+                    resume["forwardedProps"] = {"timezone": zone}
                 events += [e for _, e in decode((await client.post("/agui/run", json=resume)).text)]
             return await self._read(client, events, asked)
 

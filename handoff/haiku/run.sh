@@ -75,5 +75,6 @@ case "$stage" in
      done
      (cd "$MAIN" && "$PY" "$H/stage6.py" --summary "$out") ;;
   7) inside "$MAIN" "$H/stage7.py" --out "$out" --runs 2 --cap 5 ;;
+  9) inside "$MAIN" "$H/stage9.py" --out "$out" --runs 2 --cap 2 ;;
   *) echo "no stage '$stage': trigger.txt holds a line 'stage: 1' (1b, 2, 2b, 3 to 9)"; exit 2 ;;
 esac
