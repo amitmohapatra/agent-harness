@@ -31,6 +31,7 @@ from trellis.harness.journal import call_key
 from trellis.harness.own_runs import runs_tools
 from trellis.harness.sandbox import code_for, given_code
 from trellis.harness.schedules import schedule_tools
+from trellis.harness.skills import SkillTools
 from trellis.harness.tools.sources import as_source
 
 #: The native tool format each framework's agents are built with.
@@ -46,8 +47,10 @@ FORMATS: Final = {
 def arm(agent: Agent, tools: Sequence[Any]) -> Agent:
     """``agent`` with ``tools`` as the tools the harness runs for it, and the shell the harness
     gives it by itself chosen again (``sandbox.code_for``), as for tools its builder declares:
-    none where ``tools`` bring a sandbox of their own (``sandbox().tools()``)."""
-    agent.sources = [as_source(t) for t in tools]
+    none where ``tools`` bring a sandbox of their own (``sandbox().tools()``). The skill tools
+    ``h.wrap`` gave it for the skills it carries (``skills.give``) are kept."""
+    given = [s for s in agent.sources if isinstance(s, SkillTools)]
+    agent.sources = [*(as_source(t) for t in tools), *given]
     # chosen as at construction: the shell given then is not a sandbox the agent brings
     agent.code, agent._code_tools = None, []
     agent.code, agent._code_tools = code_for(agent)

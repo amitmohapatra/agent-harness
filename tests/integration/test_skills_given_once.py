@@ -19,9 +19,9 @@ from typing import Any
 import pytest
 
 from tests.support.adapters import BUILDERS
-from tests.support.arm import declaring
+from tests.support.arm import arm, declaring
 from tests.support.skills import SkillStore
-from trellis import Harness, Runtime, skills
+from trellis import Harness, Runtime, skills, tool
 from trellis.contracts import ConfigurationError, RunEventType, RunStatus
 from trellis.harness.adapters.claude import SKILLS_BUDGET, SKILLS_BUDGET_ENV, SKILLS_FRACTION
 from trellis.harness.skills import LISTING_CHARS, NOTE_CHARS, SkillSet, SkillTools, combine
@@ -100,6 +100,29 @@ async def test_a_source_given_to_the_framework_is_told_loaded_and_read_on_every_
         for offer in offers:
             names = [tool_name(t) for t in offer]
             assert names.count("list_skills") == names.count("load_skill") == 1, names
+
+
+@pytest.mark.parametrize("framework", TOOLS_ROUTE)
+async def test_an_agent_armed_with_its_tools_keeps_its_skills_on_every_adapter(
+    harness: Harness, tmp_path: Path, framework: str
+) -> None:
+    """Armed as the live suite arms each engine (``tests.live.engines.made``): the tools given
+    after ``h.wrap`` (``arm``) are beside the skill tools ``h.wrap`` gave, never in their
+    place."""
+
+    @tool(name="open_orders", side_effects="read")
+    def open_orders(month: str) -> str:
+        """The open orders of a month."""
+        return "none"
+
+    target, tools = await BUILDERS[framework](
+        harness, [open_orders], tmp_path, LOAD, skills=source()
+    )
+    agent = arm(harness.wrap(target, id=f"armed-{framework}"), tools)
+    events = [e async for e in agent.stream("review my SQL", user="ada")]
+    assert events[-1].error is None, events[-1].error
+    loaded, file = results_of(events)
+    assert "Check every JOIN." in loaded and file == "No SELECT *."
 
 
 async def test_a_function_given_skills_is_told_them(tmp_path: Path) -> None:
