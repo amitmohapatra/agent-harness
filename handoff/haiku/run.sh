@@ -24,7 +24,8 @@ case "$stage" in
   2b) # narrowed to the one 4 USD cap, most informative first: 0.3 MB on every arm; then 0.5 MB
       # and 2 MB on claude and react alone (a prompt over 100k tokens is charged 5 times)
       left() { python3 -c "import sys; print(max(0.0, 4 - sum(float(x) for x in sys.argv[1:])))" "$@"; }
-      inside "$WR" "$H/stage2b.py" --out "$out/medium" --runs 1 --sizes medium --cap 4
+      inside "$WR" "$H/stage2b.py" --out "$out/medium" --runs 1 --sizes medium --cap 4 \
+        --questions lookup,count,sum,top3,report
       a=$(spent "$out/medium/stage2b.jsonl")
       inside "$WR" "$H/stage2b.py" --out "$out/small" --runs 1 --sizes small --arms claude_agent_sdk,react --cap "$(left "$a")"
       b=$(spent "$out/small/stage2b.jsonl")

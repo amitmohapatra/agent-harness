@@ -56,24 +56,34 @@ NONE_BY_DESIGN: Final = {
 }
 #: the DRY plans: each arm writes outputs/sales-report.html with what it has
 HTML: Final = "<!doctype html><html><body><table><tr><td>1157010</td></tr></table></body></html>"
+
+
+def write_plan(name: str, html: str) -> list[Any]:
+    """The DRY plan that writes ``html`` (no single quote in it) to outputs/sales-report.html
+    with what arm ``name`` has (none for a function; Claude's is :func:`claude_script`)."""
+    command = f"mkdir -p outputs && printf '%s' '{html}' > outputs/sales-report.html"
+    write = ("write_file", {"file_path": "/outputs/sales-report.html", "content": html})
+    return {
+        "react": [write], "react-deep": [write], "deepagents": [write],
+        "langgraph": [("sandbox_exec", {"command": command})],
+        "middleware": [("sandbox_exec", {"command": command})],
+        "graph": [("sandbox_exec", {"command": command})],
+        # the scripted model is not the chat completions model: the run offers it the SDK's
+        # hosted ShellTool, whose call it cannot make (a paid run's model is: sandbox_exec)
+        "openai_agents": [],
+        "openai-sandbox": [("exec_command", {"cmd": command})],
+        "kimi": [("Bash", {"command": command})],
+    }.get(name, [])  # fmt: skip
+
+
+def claude_script(html: str, before: list[Any] = ()) -> list[Any]:  # type: ignore[assignment]
+    command = f"mkdir -p outputs && printf '%s' '{html}' > outputs/sales-report.html"
+    return [*before, {"builtin": "Bash", "args": {"command": command}, "run": True},
+            {"text": "The report is ready."}]  # fmt: skip
+
+
 COMMAND: Final = f"mkdir -p outputs && printf '%s' '{HTML}' > outputs/sales-report.html"
-DRY_PLANS: Final = {
-    "react": [("write_file", {"file_path": "/outputs/sales-report.html", "content": HTML})],
-    "react-deep": [("write_file", {"file_path": "/outputs/sales-report.html", "content": HTML})],
-    "deepagents": [("write_file", {"file_path": "/outputs/sales-report.html", "content": HTML})],
-    "langgraph": [("sandbox_exec", {"command": COMMAND})],
-    "middleware": [("sandbox_exec", {"command": COMMAND})],
-    # the scripted model is not the chat completions model: the run offers it the SDK's hosted
-    # ShellTool, whose call it cannot make (a paid run's model is: the harness's sandbox_exec)
-    "openai_agents": [],
-    "openai-sandbox": [("exec_command", {"cmd": COMMAND})],
-    "kimi": [("Bash", {"command": COMMAND})],
-    "graph": [("sandbox_exec", {"command": COMMAND})],
-    "function": [],
-    "claude_agent_sdk": [],  # the fake CLI's script: DRY_CLAUDE
-}
-DRY_CLAUDE: Final = [{"builtin": "Bash", "args": {"command": COMMAND}, "run": True},
-                     {"text": "The report is ready."}]  # fmt: skip
+DRY_CLAUDE: Final = claude_script(HTML)
 
 
 def function_target(skills: Any) -> Any:
@@ -133,7 +143,7 @@ async def one_run(ledger: lib.Ledger, name: str, case: str, tmp: Path) -> dict[s
         else:
             target, tools = await stage2.build(
                 name, h, [], work, answer="The report is ready.", system=SYSTEM,
-                plan=DRY_PLANS[name], skills=skills, claude_script=DRY_CLAUDE,
+                plan=write_plan(name, HTML), skills=skills, claude_script=DRY_CLAUDE,
             )  # fmt: skip
         agent = arm(h.wrap(target, id=f"haiku-s1b-{name}", framework_options=options_of(target)),
                     tools)  # fmt: skip

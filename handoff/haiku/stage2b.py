@@ -15,7 +15,7 @@ part way leaves whole on/off pairs. The 4 USD cap estimates a run by the dearest
 No winner is declared: the table gives the numbers side by side.
 
     python handoff/haiku/stage2b.py --out build/haiku [--runs 2] [--cap 4] [--arms a,b]
-        [--sizes small,large] [--questions lookup,count,sum,top3]
+        [--sizes medium,small,large] [--questions lookup,count,sum,top3,report]
 """
 
 from __future__ import annotations
@@ -52,6 +52,15 @@ OVERFLOW: Final = re.compile(
     re.I,
 )
 TRUNCATED: Final = re.compile(r"max_tokens|output limit|cut off|truncat", re.I)
+#: the fifth kind, ``report``: an HTML file built from the document (served, its file fetched)
+REPORT_ASK: Final = (
+    "Build an HTML sales report from the orders: total revenue per region and the three largest "
+    "orders. Give it to me as a file."
+)
+#: how a model got its numbers: the harness's readers, a shell or code, else the raw JSON read
+READERS_USED: Final = frozenset({"query_result", "read_file", "Read", "ReadFile"})
+CODE_USED: Final = frozenset({"execute", "sandbox_exec", "Bash", "Shell", "exec_command",
+                              "shell", "code_interpreter"})  # fmt: skip
 
 
 def document(n: int) -> dict[str, Any]:
@@ -124,6 +133,11 @@ def questions(doc: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "expected": group,
             "check": lambda a: has_number(a, group),
         },
+        "report": {
+            "ask": REPORT_ASK,
+            "expected": report_truth(doc),
+            "check": None,  # the delivered file's numbers: report_numbers
+        },
         "top3": {
             "ask": "Which three orders have the largest order total (quantity times unit price "
             "summed over the order's line items)? Give their ids, largest first.",
@@ -131,6 +145,145 @@ def questions(doc: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "check": in_order,
         },
     }
+
+
+def report_truth(doc: dict[str, Any]) -> dict[str, Any]:
+    """Revenue per region (every order's line items, whatever its status: the question names
+    none), the same without cancelled and returned orders (the other reading, recorded apart),
+    and the three largest orders by their totals."""
+    orders = doc["orders"]
+    ranked = sorted(orders, key=total, reverse=True)
+    return {
+        "regions": {r: sum(total(o) for o in orders if o["customer"]["region"] == r)
+                    for r in REGIONS},
+        "regions_kept_orders": {
+            r: sum(total(o) for o in orders if o["customer"]["region"] == r
+                   and o["status"] not in ("cancelled", "returned"))
+            for r in REGIONS
+        },
+        "top3": [[o["id"], total(o)] for o in ranked[:3]],
+    }  # fmt: skip
+
+
+def report_numbers(html: str, truth: dict[str, Any]) -> dict[str, Any]:
+    """Which exact figures the HTML's text holds (tags dropped; thousands separators and a
+    ``.00`` allowed): each region's total, and each of the three largest orders' id with its
+    total."""
+    import html as markup
+
+    text = markup.unescape(re.sub(r"<[^>]+>", " ", html))
+    regions = [r for r, v in truth["regions"].items() if has_number(text, v)]
+    kept = [r for r, v in truth["regions_kept_orders"].items() if has_number(text, v)]
+    top = [i for i, v in truth["top3"] if i in text and has_number(text, v)]
+    return {"regions_correct": len(regions), "regions_of": len(truth["regions"]),
+            "regions_kept_orders_correct": len(kept), "top3_correct": len(top),
+            "numbers_correct": len(regions) == len(truth["regions"]) and len(top) == 3}  # fmt: skip
+
+
+def how_got(calls: list[dict[str, Any]]) -> str:
+    """How the model got its numbers, from its calls; a call that names the .html file is the
+    file's writing, not a computation, and is left out."""
+    plain = {c["tool"].split("__")[-1] for c in calls if ".html" not in c["args"]}
+    ways = [w for w, names in (("readers", READERS_USED), ("shell or code", CODE_USED))
+            if plain & names]  # fmt: skip
+    return " + ".join(ways) or ("raw JSON only" if TOOL in plain else "no tool")
+
+
+def dry_report_html(truth: dict[str, Any]) -> str:
+    rows = "".join(f"<tr><td>{r}</td><td>{v:,}</td></tr>" for r, v in truth["regions"].items())
+    top = "".join(f"<tr><td>{i}</td><td>{v:,}.00</td></tr>" for i, v in truth["top3"])
+    return f"<!doctype html><html><body><table>{rows}</table><table>{top}</table></body></html>"
+
+
+async def one_report_run(
+    ledger: lib.Ledger, name: str, results: str, size: str, text: str,
+    truth: dict[str, Any], tmp: Path,
+) -> dict[str, Any]:  # fmt: skip
+    """The ``report`` kind: served with ``serve_chat`` and a file store (as stage 1b), the
+    delivered .html file fetched and its numbers checked against the truth."""
+    import httpx
+    from fastapi import FastAPI
+
+    import stage1
+    import stage1b
+    from tests.support.adapters import options_of
+    from tests.support.arm import arm
+    from trellis import Harness, Settings
+    from trellis.harness.agui.sse import decode
+
+    mark = ledger.mark()
+    row: dict[str, Any] = {"case": f"json-{size}-report", "adapter": name, "variant": "main",
+                           "results": results, "size": size, "chars": len(text),
+                           "question": "report", "expected": truth}  # fmt: skip
+    work = tmp / uuid.uuid4().hex[:8]
+    work.mkdir(parents=True)
+    h = Harness(config=Settings(files_url=(work / "files").as_uri()))
+    page = dry_report_html(truth)
+    try:
+        target, tools = await stage2.build(
+            name, h, [doc_tool(text)], work, tool=TOOL, answer="The report is ready.",
+            system=SYSTEM, plan=[(TOOL, {}), *stage1b.write_plan(name, page)],
+            claude_script=stage1b.claude_script(page, [{"tool": TOOL, "args": {}}]),
+        )  # fmt: skip
+        # off: per agent (a chat request names no without): the agent's every run is without
+        off = {"without": {"results"}} if results == "off" else {}
+        agent = arm(h.wrap(target, id=f"haiku-s2b-report-{name}",
+                           framework_options=options_of(target), **off), tools)  # fmt: skip
+        app = FastAPI()
+        agent.serve_chat(app, identity=lambda request: "owner")
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://agui", timeout=900
+        ) as client:
+            body = {"threadId": f"t-{uuid.uuid4().hex[:8]}",
+                    "messages": [{"id": "m1", "role": "user", "content": REPORT_ASK}]}
+            response = await client.post("/agui/run", json=body)  # fmt: skip
+            events = [e for _, e in decode(response.text)]
+            last = events[-1] if events else {}
+            finished = last.get("type") == "RUN_FINISHED"
+            calls = stage1.calls_of(events)
+            reply = stage1.reply_of(events)
+            announced = [e["value"] for e in events if e.get("name") == "file"]
+            html = [f for f in announced if str(f.get("file", "")).lower().endswith(".html")]
+            row |= {
+                "outcome": (last.get("outcome") or {}).get("type", "?") if finished else "error",
+                "error": None if finished else str(last.get("message"))[:400],
+                "tools_called": [c["tool"] for c in calls],
+                "how": how_got(calls),
+                "writers": "none by design (a function's model has no tools)"
+                if name == "function" else
+                [{"tool": c["tool"], "args": c["args"][:300]} for c in calls if ".html" in c["args"]],
+                "html_file": html[0].get("file") if html else None,
+                "answer": reply[:400],
+            }  # fmt: skip
+            if html:
+                got = await client.get(html[0]["url"])
+                ok, found = stage1.self_contained(got.text)
+                row |= {
+                    "delivered": got.status_code == 200
+                    and got.headers.get("content-type", "").startswith("text/html"),
+                    "self_contained": ok,
+                    "external_refs": found,
+                    **report_numbers(got.text, truth),
+                }
+            else:
+                row |= {"delivered": False, "self_contained": None, "numbers_correct": None}
+    except Exception as exc:  # a run that fails is recorded, never skipped
+        row |= {"outcome": "exception", "error": f"{type(exc).__name__}: {str(exc)[:400]}",
+                "delivered": False}  # fmt: skip
+    finally:
+        with contextlib.suppress(Exception):
+            await h.aclose()
+    said = f"{row.get('error') or ''}"
+    row["kind"] = (
+        "context overflow" if OVERFLOW.search(said) else
+        "truncated" if TRUNCATED.search(said) else
+        "error" if row.get("outcome") != "success" else
+        "no file" if not row["delivered"] else
+        "wrong numbers" if not row.get("numbers_correct") else "success"
+    )  # fmt: skip
+    row["correct"] = row["kind"] == "success"
+    row["failure"] = "" if row["correct"] else row["kind"]
+    return ledger.record(mark, **row)
 
 
 def kind_of(row: dict[str, Any]) -> str:
@@ -272,14 +425,18 @@ async def main() -> None:
                             estimate = dearest.get(kind, worst_case(len(text)))
                             if ledger.stopped or not ledger.may_start(estimate):
                                 break
-                            row = await one_run(ledger, name, results, size, text, q,
-                                                asked[size][q], Path(tmp))  # fmt: skip
+                            if q == "report":
+                                row = await one_report_run(ledger, name, results, size, text,
+                                                           asked[size][q]["expected"], Path(tmp))  # fmt: skip
+                            else:
+                                row = await one_run(ledger, name, results, size, text, q,
+                                                    asked[size][q], Path(tmp))  # fmt: skip
                             dearest[kind] = max(dearest.get(kind, 0.0), row["usd"])
     rows = []
     for name in [*arms, "all"]:
         for size in docs:
-            mine = [r for r in ledger.records
-                    if (name == "all" or r["adapter"] == name) and r["size"] == size]  # fmt: skip
+            mine = [r for r in ledger.records if r["question"] != "report"
+                    and (name == "all" or r["adapter"] == name) and r["size"] == size]  # fmt: skip
             on = [r for r in mine if r["results"] == "on"]
             off = [r for r in mine if r["results"] == "off"]
             rows.append([name, size, *side(on), *side(off)])
@@ -298,6 +455,51 @@ async def main() -> None:
          "Means are per run; failures by kind: context overflow, truncated, error (raw error in "
          "stage2b.jsonl). No winner is declared.",
          f"Wall time of the stage: {time.monotonic() - began:.0f} s."],
+    )  # fmt: skip
+    reports = [r for r in ledger.records if r["question"] == "report"]
+    if reports:
+        report_table(ledger, reports, arms)
+
+
+def report_table(ledger: lib.Ledger, reports: list[dict[str, Any]], arms: list[str]) -> None:
+    def half(rows: list[dict[str, Any]]) -> list[str]:
+        if not rows:
+            return ["-"] * 7
+        kinds: dict[str, int] = {}
+        for r in rows:
+            if r["kind"] != "success":
+                kinds[r["kind"]] = kinds.get(r["kind"], 0) + 1
+        of = rows[0]["expected"]["regions"]
+        return [
+            lib.count(rows, "delivered"), lib.count(rows, "numbers_correct"),
+            f"{sum(r.get('regions_correct', 0) for r in rows)}/{len(of) * len(rows)}",
+            f"{sum(r.get('top3_correct', 0) for r in rows)}/{3 * len(rows)}",
+            ", ".join(sorted({r.get("how", "-") for r in rows})),
+            ", ".join(f"{k} {n}" for k, n in sorted(kinds.items())) or "-",
+            f"{sum(r['usd'] for r in rows):.4f}",
+        ]
+
+    rows = []
+    for name in [*arms, "all"]:
+        for size in sorted({r["size"] for r in reports}):
+            mine = [r for r in reports if (name == "all" or r["adapter"] == name)
+                    and r["size"] == size]  # fmt: skip
+            rows.append([name, size,
+                         *half([r for r in mine if r["results"] == "on"]),
+                         *half([r for r in mine if r["results"] == "off"])])  # fmt: skip
+    ledger.report(
+        "Stage 2b report: an HTML sales report from the JSON, results on | off"
+        + (" [DRY]" if lib.dry() else ""),
+        ["arm", "size", "ON delivered", "all numbers", "regions", "top3", "how", "failures",
+         "usd", "OFF delivered", "all numbers", "regions", "top3", "how", "failures", "usd"],
+        rows,
+        [f"Asked: \"{REPORT_ASK}\" Served with serve_chat and a file store; the delivered .html "
+         "file fetched and its text checked for each region's exact revenue (every order) and "
+         "the three largest orders' ids with their totals (thousands separators, .00 allowed).",
+         "regions_kept_orders_correct in stage2b.jsonl: the same check for the reading without "
+         "cancelled and returned orders. how: readers (query_result, read_file, Read), shell or "
+         "code, raw JSON only (the model read the document itself). function: its model has no "
+         "tools, so it cannot deliver a file (by design). No winner is declared."],
     )  # fmt: skip
 
 

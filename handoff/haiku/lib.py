@@ -38,6 +38,7 @@ class Ledger:
     calls: int = 0
     stopped: str = ""
     records: list[dict[str, Any]] = field(default_factory=list)
+    reported: bool = False
 
     def __post_init__(self) -> None:
         from benchmark.cost import prices
@@ -122,7 +123,9 @@ class Ledger:
         lines += [f"- {n}" for n in notes]
         text = "\n".join(lines) + "\n"
         print(text, flush=True)
-        (self.out / f"{self.stage}.md").write_text(text)
+        md = self.out / f"{self.stage}.md"
+        md.write_text((md.read_text() + "\n" if self.reported else "") + text)
+        self.reported = True
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
             with open(summary, "a") as f:
