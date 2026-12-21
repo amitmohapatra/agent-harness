@@ -1,0 +1,160 @@
+name: services
+
+# agent-harness's three service-backed suites (tests/live, tests/features, tests/scenarios)
+# against REAL services: PostgreSQL, Redis, the memory service and agent-runs from their main,
+# and, for the live suite, the Bifrost gateway with Anthropic's claude-haiku-5-5 behind a spend
+# meter. Started by a push to the hand-off branch that touches handoff/services/; one push runs
+# what handoff/services/trigger.txt names (handoff/services/README.md). Needs the repository
+# secret ANTHROPIC_API_KEY, given to the gateway's container alone.
+on:
+  push:
+    branches: [claude/cool-maxwell-w5avo8]
+    paths: ["handoff/services/**", ".github/workflows/services.yml"]
+
+concurrency:
+  group: services
+  cancel-in-progress: false
+
+env:
+  MAIN_SHA: f6d2ec5ceb090a3e6e4935f1222b130b90a08cb6
+  KIMI_DISABLE_TELEMETRY: "1"
+  KIMI_CODE_NO_AUTO_UPDATE: "1"
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      suite: ${{ steps.t.outputs.suite }}
+      k: ${{ steps.t.outputs.k }}
+      args: ${{ steps.t.outputs.args }}
+      jobs: ${{ steps.t.outputs.jobs }}
+      shards: ${{ steps.t.outputs.shards }}
+      cap: ${{ steps.t.outputs.cap }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: handoff
+      - id: t
+        run: |
+          bash handoff/handoff/services/trigger.sh handoff/handoff/services/trigger.txt | tee -a "$GITHUB_OUTPUT"
+
+  suite:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        # one job per suite asked for; the live suite one per shard (trigger.sh)
+        include: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    name: ${{ matrix.suite }} ${{ matrix.shard }}
+    env:
+      SVC_CAP: ${{ needs.plan.outputs.cap }}
+      K: ${{ needs.plan.outputs.k }}
+      ARGS: ${{ needs.plan.outputs.args }}
+    steps:
+      - name: Which
+        id: w
+        run: |
+          echo "suite=${{ matrix.suite }}" >> "$GITHUB_OUTPUT"
+          echo "shard=${{ matrix.shard }}" >> "$GITHUB_OUTPUT"
+          echo "suite ${{ matrix.suite }} ${{ matrix.shard }}; this job's model spend cap \$${SVC_CAP}"
+      - name: Room on the runner (the models, torch, the images)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h / | tail -1
+      - name: The hand-off branch (this workflow's scripts)
+        uses: actions/checkout@v4
+        with:
+          path: handoff
+      - name: agent-harness at the commit under test
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.MAIN_SHA }}
+          path: agent-harness
+      # main's own setup: the sibling repositories at their main, the venv with every extra,
+      # Kimi Code 2.8.1, ripgrep, bubblewrap and socat (Claude Code's sandbox)
+      - uses: ./agent-harness/.github/actions/setup
+        with:
+          python-version: "3.12"
+          kimi: "true"
+      - name: The siblings' commits
+        run: for r in agent-harness agent-contracts bifrost-sdk agent-memory-service agent-runs; do echo "$r $(git -C $r rev-parse HEAD)"; done
+      - name: Redis and the PostgreSQL client
+        run: |
+          sudo apt-get install -y -q redis-server postgresql-client >/dev/null
+          redis-server --version; psql --version
+      - name: What the live suite's own skips ask for
+        if: matrix.suite == 'live'
+        run: |
+          # test_live_skill_usecases: the data libraries in the python3 on PATH (its skip:
+          # "pip install scikit-learn nltk matplotlib openpyxl"), and gcsfs for the cloud store's case
+          py=$(command -v python3); echo "python3 on PATH: $py"
+          if [ "$(readlink -f "$py")" = "$(readlink -f /usr/bin/python3)" ]; then
+            sudo apt-get install -y -q python3-sklearn python3-nltk python3-matplotlib python3-openpyxl >/dev/null
+          else
+            uv pip install -q --system --break-system-packages --python "$py" scikit-learn nltk matplotlib openpyxl
+          fi
+          "$py" -c "import sklearn, nltk, matplotlib, openpyxl; print('data libraries ok')"
+          uv pip install -q --python agent-harness/.venv/bin/python gcsfs
+      - name: The memory service's models (from the cache)
+        id: models
+        uses: actions/cache/restore@v4
+        with:
+          path: agent-memory-service/models
+          key: memory-models-${{ hashFiles('agent-memory-service/src/memory_service/config/constants.py', 'agent-memory-service/src/memory_service/tools/download_models.py') }}
+      - name: The services' environments and models
+        run: bash handoff/handoff/services/svc.sh prepare
+      # saved at once, not at the job's end: a failed job still leaves the next one the models
+      - if: steps.models.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: agent-memory-service/models
+          key: ${{ steps.models.outputs.cache-primary-key }}
+      - name: Start the stack
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          set +x
+          suite=${{ steps.w.outputs.suite }}
+          if [ "$suite" = stack ] || [ "$suite" = live ]; then
+            [ -n "${ANTHROPIC_API_KEY:-}" ] || { echo "::error::the secret ANTHROPIC_API_KEY is not set"; exit 1; }
+          else
+            unset ANTHROPIC_API_KEY  # features and scenarios script every model
+          fi
+          bash handoff/handoff/services/svc.sh up "$suite"
+      - name: Health
+        run: bash handoff/handoff/services/svc.sh health
+      - name: Smoke (a run stored, a memory recalled, one Haiku call through the gateway)
+        if: steps.w.outputs.suite == 'stack'
+        run: |
+          set -a; . "$RUNNER_TEMP/svc/suite.env"; set +a
+          SVC_HOME=$RUNNER_TEMP/svc agent-harness/.venv/bin/python handoff/handoff/services/smoke.py
+      - name: Run ${{ steps.w.outputs.suite }} ${{ steps.w.outputs.shard }}
+        if: steps.w.outputs.suite != 'stack'
+        timeout-minutes: 100
+        run: bash handoff/handoff/services/run.sh "${{ steps.w.outputs.suite }}" "${{ steps.w.outputs.shard }}"
+      - name: Report
+        if: always()
+        env:
+          SVC_HOME: ${{ runner.temp }}/svc
+        run: |
+          suite=${{ steps.w.outputs.suite }}; shard="${{ steps.w.outputs.shard }}"
+          reports=()
+          if [ "$suite" != stack ]; then reports=("$PWD/build/services/$suite${shard:+-${shard/\//-of-}}.xml"); fi
+          agent-harness/.venv/bin/python handoff/handoff/services/report.py table \
+            "$suite $shard" "${reports[@]}" --meter "$SVC_HOME/meter.jsonl"
+      - name: Services' logs (on failure)
+        if: failure()
+        run: SVC_LOG_LINES=80 bash handoff/handoff/services/svc.sh logs
+      - name: Stop
+        if: always()
+        run: bash handoff/handoff/services/svc.sh down
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: services-${{ matrix.suite }}${{ matrix.shard && format('-{0}', strategy.job-index) || '' }}
+          path: build/services/
+          if-no-files-found: ignore
