@@ -1,2 +1,1 @@
-stage: 1b
-args: --arms graph,middleware,react,react-deep,openai_agents --runs 3
+stage: 2
