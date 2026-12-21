@@ -204,17 +204,36 @@ def verdicts(case: str, turns: list[dict[str, Any]], decided: list[str]) -> dict
         "ui": [u for t in turns for u in t["ui"]],
     }
     ui = v["ui"]
-    v["ui_whole_ok"] = all(u["whole_status"] == 200 and u["matches"] for u in ui) if ui else None
+    # the large data tools' results must be served whole and equal to what the tool returned,
+    # and outlined with the truth's row count; any other result the harness kept (a long shell
+    # output, a long query answer) must be served whole - it is text, with no tables to outline
+    data = [u for u in ui if u["tool"] in kit.TEXTS]
+    other = [u for u in ui if u["tool"] not in kit.TEXTS]
+    v["ui_whole_ok"] = (all(u["whole_status"] == 200 and u["matches"] == u["tool"] for u in data)
+                        and all(u["whole_status"] == 200 for u in other)) if ui else None  # fmt: skip
     v["ui_tables_ok"] = all(
-        u["tables_status"] == 200 and (u["matches"] not in kit.TABLE_ROWS
-                                       or kit.TABLE_ROWS[u["matches"]] in [t["rows"] for t in u["tables"]])
-        and (u["first_page"] or {}).get("status") == 200 for u in ui) if ui else None  # fmt: skip
+        u["tables_status"] == 200 and (u["tool"] not in kit.TABLE_ROWS
+                                       or kit.TABLE_ROWS[u["tool"]] in [t["rows"] for t in u["tables"]])
+        and (u["first_page"] or {}).get("status") == 200 for u in data) if data else None  # fmt: skip
+    v["ui_other_results"] = [f"{u['tool']}: whole {u['whole_status']}, tables {u['tables_status']}" for u in other]
+    v["ui_failed"] = [
+        {k: u.get(k) for k in ("tool", "ref", "route", "whole_status", "whole_body", "tables_status",
+                               "tables_body", "tables", "first_page", "matches")}
+        for u in ui
+        if u["whole_status"] != 200 or (u in data and (u["matches"] != u["tool"] or u["tables_status"] != 200
+                                                       or (u["first_page"] or {}).get("status") != 200
+                                                       or (u["tool"] in kit.TABLE_ROWS and kit.TABLE_ROWS[u["tool"]]
+                                                           not in [t["rows"] for t in u["tables"]])))]  # fmt: skip
     for skill in want:
         if skill in SCRIPTS:
             runs = kit.script_runs(calls, SCRIPTS[skill])
             v[f"{skill}:script"] = runs
-            v[f"{skill}:script_executed"] = any(TOKENS[skill] in c["result"] for c in calls)
-            v[f"{skill}:script_first_try"] = bool(runs) and TOKENS[skill] in runs[0]["result"]
+            v[f"{skill}:script_executed"] = any(TOKENS[skill] in (c.get("whole") or c["result"]) for c in calls)
+            # the first call that names the script, its whole result (``runs`` keeps 400 characters:
+            # a command that lists a folder before it runs the script prints the token later)
+            first = next((c for c in calls if c["tool"].split("__")[-1] in kit.SHELLS
+                          and SCRIPTS[skill] in c["args"]), None)  # fmt: skip
+            v[f"{skill}:script_first_try"] = first is not None and TOKENS[skill] in (first.get("whole") or first["result"])
             f = files.get(FILES[skill])
             v[f"{skill}:delivered"] = bool(f) and f["status"] == 200 and \
                 str(f["type"]).startswith("text/html")  # fmt: skip

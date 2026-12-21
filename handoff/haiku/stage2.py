@@ -242,8 +242,13 @@ async def build(
         allow_host(h)
         endpoint = await PlannedEndpoint(plan, final=answer).attached()
         given = {"sandbox": sandbox} if sandbox is not None else {}
-        return kimi_target(endpoint, tmp / f"kimi-{uuid.uuid4().hex[:6]}", skills=skills,
-                           **given), tools  # fmt: skip
+        from trellis.harness.adapters.base import TOOLS_ATTRIBUTE
+
+        agent = kimi_target(endpoint, tmp / f"kimi-{uuid.uuid4().hex[:6]}", skills=skills, **given)
+        # declared as the paid target declares them (``complex.kimi_target``), so a dry run takes
+        # the paid run's path to the tools
+        object.__setattr__(agent, TOOLS_ATTRIBUTE, list(tools))
+        return agent, tools
     target, tools = await ARMS[name](h, tools, tmp, plan, system=system, skills=skills)
     if name == "claude_agent_sdk":
         if lib.dry():

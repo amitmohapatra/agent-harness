@@ -380,9 +380,15 @@ class Chat:
                 page = await client.get(f"{route}/tables/{tables[0].get('name')}",
                                         headers={"x-user": "owner"})  # fmt: skip
                 first = {"status": page.status_code,
-                         "rows": len(page.json().get("rows", [])) if page.status_code == 200 else None}
+                         "rows": len(page.json().get("rows", [])) if page.status_code == 200 else None,
+                         **({} if page.status_code == 200 else {"body": page.text[:600]})}
             text = whole.json().get("text", "") if whole.status_code == 200 else ""
-            ui.append({"ref": ref, "tool": tool, "whole_status": whole.status_code,
+            for c in calls:  # a result kept and cut for the model: its whole text, for the checks
+                if c.get("id") == e.get("toolCallId"):
+                    c["whole"] = text
+            ui.append({"ref": ref, "tool": tool, "route": route, "whole_status": whole.status_code,
+                       "whole_body": None if whole.status_code == 200 else whole.text[:600],
+                       "tables_body": None if outline.status_code == 200 else outline.text[:600],
                        "whole_bytes": len(text), "tables_status": outline.status_code,
                        "tables": [{"name": t.get("name"), "rows": t.get("rows")} for t in tables],
                        "first_page": first, "matches": next((k for k, v in TEXTS.items() if v == text),

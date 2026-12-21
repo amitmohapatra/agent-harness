@@ -351,7 +351,12 @@ def armed(agent: Any, tools: list[Any]) -> Any:
     from trellis.harness.sandbox import code_for
     from trellis.harness.tools.sources import as_source
 
-    agent.sources = [*agent.sources, *(as_source(t) for t in tools)]
+    # a target that declares its tools (Kimi's ``TOOLS_ATTRIBUTE``, ReAct's ``tools=``) has them
+    # among its sources already: the same tool given twice, the run is refused (``NameClash``)
+    # before any call. Only the very same function is left out: another of the same name still
+    # clashes, as it should
+    held = {id(getattr(s, "fn", s)) for s in agent.sources}
+    agent.sources = [*agent.sources, *(s for s in map(as_source, tools) if id(getattr(s, "fn", s)) not in held)]
     agent.code, agent._code_tools = None, []
     agent.code, agent._code_tools = code_for(agent)
     return agent
