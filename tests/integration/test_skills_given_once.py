@@ -680,3 +680,30 @@ async def test_with_5000_skills_a_run_is_told_the_capped_listing_and_finds_the_r
     assert len(listed) == 5_001  # paging reaches the end, each once
     again = await agent.run(QUESTION, user="ada")
     assert again.status is RunStatus.SUCCESS and store.lists == 1  # unchanged: not listed again
+
+
+@pytest.mark.parametrize("reached", ["handoff", "agent_tool"])
+async def test_skills_on_an_openai_agent_reached_from_the_first_are_the_runs(
+    harness: Harness, reached: str
+) -> None:
+    """Skill tools bound to an agent the run reaches — one handed off to, or one an agent tool
+    runs, a handoff leading back (a cycle) — carry the run's skills as the first agent's do:
+    its ``load_skill`` reads them, never "this run has no skills"."""
+    from agents import Agent
+
+    from tests.support.openai_model import ScriptedModel
+
+    call = ("transfer_to_inventory", {}) if reached == "handoff" else ("ask_inventory", {})
+    inner = {"input": "review"} if reached == "agent_tool" else {}
+    model = ScriptedModel([(call[0], inner), ("load_skill", {"name": "sql-review"}), "done", "ok"])
+    inventory = Agent(name="inventory", model=model, tools=skills.function_tools(source()))
+    desk = Agent(name="desk", model=model)
+    if reached == "handoff":
+        desk.handoffs = [inventory]
+        inventory.handoffs = [desk]  # back to the first: a cycle
+    else:
+        desk.tools = [inventory.as_tool(tool_name="ask_inventory", tool_description="Ask.")]
+    events = [e async for e in harness.wrap(desk, id=f"reached-{reached}").stream("go", user="u")]
+    assert events[-1].error is None, events[-1].error
+    loaded = [r for r in results_of(events) if "JOIN" in r or "no skills" in r]
+    assert loaded and "Check every JOIN." in loaded[0], results_of(events)

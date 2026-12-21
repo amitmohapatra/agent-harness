@@ -259,12 +259,16 @@ class OpenAIAgentsAdapter(Keeps):
 
     def carried_skills(self, target: Any) -> tuple[Any, list[Any]]:
         """A ``SandboxAgent``'s ``Skills`` capability's (``skills.openai``), then the skill
-        tools' (``skills.function_tools``): taken off a copy of the agent, the harness giving
-        each run the two as its own tools are given (``give``)."""
-        capabilities = getattr(target, "capabilities", None) or ()
-        found = [s for c in capabilities if (s := carried(getattr(c, "lazy_from", None)))]
-        bound = [(t, carried_by_tool(getattr(t, "on_invoke_tool", None))) for t in target.tools]
-        found.extend(s for _, s in bound if s is not None)
+        tools' (``skills.function_tools``), of every agent the run can reach
+        (:func:`reachable`: one handed off to, one an agent tool runs): the first agent's
+        skill tools taken off a copy of it, the harness giving each run the two as its own
+        tools are given (``give``); another agent's left on it, reading the run's skills."""
+        found: list[Any] = []
+        for agent in reachable(target):
+            capabilities = getattr(agent, "capabilities", None) or ()
+            found += [s for c in capabilities if (s := carried(getattr(c, "lazy_from", None)))]
+            found += [s for t in agent.tools if (s := carried_by_tool(_invoked(t)))]
+        bound = [(t, carried_by_tool(_invoked(t))) for t in target.tools]
         if any(s is not None for _, s in bound):
             target = target.clone(tools=[t for t, s in bound if s is None])
         return target, found
@@ -1338,6 +1342,11 @@ def _codes(agent: Any) -> bool:
     return getattr(agent, "capabilities", None) is not None or any(
         isinstance(t, shells) for t in agent.tools
     )
+
+
+def _invoked(tool: Any) -> Any:
+    """What a tool runs when it is called (a ``FunctionTool``'s), else ``None``."""
+    return getattr(tool, "on_invoke_tool", None)
 
 
 def reachable(target: Any) -> list[Any]:

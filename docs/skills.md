@@ -31,7 +31,10 @@ agent:
 | a function | `@skills.given(src)` on `async def work(input, agent)` |
 
 An agent takes one set: build the source once (`skills.combine(...)` makes one of several) and
-give that object; two different sets on one agent are refused at `h.wrap`. An agent given none
+give that object; two different sets on one agent are refused at `h.wrap`. An OpenAI agent's
+team is one agent here: skills on an agent it hands off to, or one an agent tool runs, are the
+run's (each finds them with its own `load_skill`; two different sets across the team are
+refused the same way). An agent given none
 is told none, whatever another agent of the harness carries. Each run is told the skills of its
 scope, loads the one a task needs and reads its body and files. `Harness(skills=)` and
 `h.wrap(skills=)` are removed: either raises a `TypeError` naming the place for each framework.
