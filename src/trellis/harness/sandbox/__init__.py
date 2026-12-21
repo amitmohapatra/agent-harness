@@ -58,8 +58,10 @@ import dataclasses
 import functools
 import hashlib
 import itertools
+import json
 import logging
 import math
+import os
 import posixpath
 import re
 import shlex
@@ -81,8 +83,8 @@ from trellis.contracts import (
     stable_id,
 )
 from trellis.harness import host
-from trellis.harness.bounded import LRU
-from trellis.harness.files import unfollowed
+from trellis.harness.bounded import LRU, Attached
+from trellis.harness.files import file_name, unfollowed
 from trellis.harness.runtime import Runtime, current
 from trellis.harness.sandbox.base import (
     AGENT,
@@ -180,10 +182,13 @@ PING_SECONDS: Final = 1.0
 CARD_PACKAGES: Final = 80
 #: The label of a sandbox made only to read the environment card.
 PROBE_LABEL: Final = "trellis.probe"
-#: Each output file's size and name, one per line (POSIX sh: any image's shell).
+#: Each output file's size and its path below the folder, one per line, at any depth (hidden
+#: folders left out; POSIX sh: any image's shell): a file in a folder inside it is the user's
+#: too (:func:`given_name`).
 LIST_OUTPUTS: Final = (
-    f'for f in {OUTPUTS}/* {OUTPUTS}/.[!.]*; do [ -f "$f" ] && '
-    'printf "%s %s\\n" "$(wc -c < "$f")" "${f##*/}"; done; true'
+    f'find -H {OUTPUTS} -type d -name ".?*" -prune -o ! -type d -print 2>/dev/null | '
+    'while IFS= read -r f; do [ -f "$f" ] && '
+    f'printf "%s %s\\n" "$(wc -c < "$f")" "${{f#{OUTPUTS}/}}"; done; true'
 )
 #: The size of the file at ``path``, nothing when it is no file (POSIX sh).
 SIZE_OF: Final = 'f={path}; [ -f "$f" ] && wc -c < "$f"; true'
@@ -191,15 +196,15 @@ SIZE_OF: Final = 'f={path}; [ -f "$f" ] && wc -c < "$f"; true'
 #: here: what is new past it is not named).
 LISTED_MOST: Final = 5_000
 #: The working directory, each output file's size and name, an empty line, then the path of
-#: each file under the working directory, at any depth, that is not directly in the kept
-#: folder (hidden folders left out): what the model's command or file is told with its
-#: result is read from this (:meth:`SandboxSource.outputs_said`). Only the files directly in
-#: the working directory were listed, so one a command wrote a folder down — ``reports/``,
-#: or a folder inside the kept one — was neither said to be the user's nor not.
+#: each file under the working directory, at any depth, that is not in the kept folder
+#: (hidden folders left out): what the model's command or file is told with its result is
+#: read from this (:meth:`SandboxSource.outputs_said`). Only the files directly in the
+#: working directory were listed, so one a command wrote a folder down — ``reports/`` — was
+#: neither said to be the user's nor not.
 OUTPUTS_NOW: Final = (
     f'printf "%s\\n" "$PWD"; {LIST_OUTPUTS}; printf "\\n"; '
     'find . -type d -name ".?*" -prune -o -type f '
-    f'\\( ! -path "./{OUTPUTS}/*" -o -path "./{OUTPUTS}/*/*" \\) -print 2>/dev/null '
+    f'! -path "./{OUTPUTS}/*" -print 2>/dev/null '
     f'| sed "s|^\\./||" | head -n {LISTED_MOST}; true'
 )
 #: What a command or a file that names :data:`OUTPUTS` is told: the files the user gets so
@@ -209,9 +214,12 @@ OUTPUTS_HOLD: Final = "In {folder}/ for the user: {files}."
 OUTPUTS_EMPTY: Final = (
     "No file is in {folder}/ yet: only a file written directly there is given to the user."
 )
-#: What a command that left a new file anywhere but directly in that folder is told, once per
-#: file; and a file written by a path that is not directly in that folder.
+#: What a command that left a new file anywhere but in that folder is told, once per file; and
+#: a file written by a path that is not in that folder.
 OUTPUTS_BESIDE: Final = "Not in {folder}/, so not given to the user: {files}."
+#: What the run's end warns of the files it wrote outside that folder that its answer names
+#: and the user was not given (:func:`delivered`): what a reply told of, nobody can get.
+LEFT_OUT: Final = f"Written outside {OUTPUTS}/, so not given to the user: {{files}}."
 #: The most new files beside the folder named at once; the rest are counted.
 BESIDE_NAMED: Final = 20
 #: A path a command's text names outside its working directory, as written: from the root or
@@ -625,6 +633,7 @@ class SandboxSource:
         if over:
             said.append(OUTPUTS_OVER.format(folder=folder, files=", ".join(over)))
         if new:
+            left_out(runtime, new)
             more = f" and {len(new) - BESIDE_NAMED} more" if len(new) > BESIDE_NAMED else ""
             files = ", ".join(new[:BESIDE_NAMED]) + more
             said.append(OUTPUTS_BESIDE.format(folder=folder, files=files))
@@ -659,14 +668,15 @@ class SandboxSource:
 
     async def written_said(self, runtime: Runtime, box: Sandbox, path: str) -> str | None:
         """What a file the model wrote by its path is told, whichever path: what the kept
-        folder holds when the file is directly in it, else that the file is not the user's —
+        folder holds when the file is in it, else that the file is not the user's —
         by its path, so nothing is left to infer. (Told here, a file beside the kept folder
         is not one its next command left.)"""
         where, known = self._beside[runtime]
         written = posixpath.normpath(posixpath.join(where, in_workdir(path)))
         folder = f"{where.rstrip('/')}/{OUTPUTS}"
-        if posixpath.dirname(written) != folder:
+        if not written.startswith(f"{folder}/"):
             known.add(posixpath.relpath(written, where))
+            left_out(runtime, [path])
             return OUTPUTS_BESIDE.format(folder=folder, files=path)
         _, kept, _, over = await self._now(runtime, box)
         held = OUTPUTS_HOLD.format(folder=folder, files=kept) if kept else None
@@ -872,6 +882,8 @@ async def conversation_folder(runtime: Runtime) -> None:
             await live.close(runtime.conversation, FOLDER_REAPED)
     box = await provider.create(ref, source.spec)
     options["cwd"] = str(getattr(box, "home", ""))
+    # what the turn writes there beside outputs/ is what differs as it ends (``_folder_beside``)
+    _AT_START[runtime] = await asyncio.to_thread(_listed, Path(options["cwd"]))
 
 
 def _conversation_id(runtime: Runtime) -> str:
@@ -1104,44 +1116,138 @@ def _said_once(said: str) -> None:
     log.warning("%s", said)
 
 
-#: What each run was told of its framework's folder's ``outputs/`` (:func:`folder_said`).
+#: What each run was told of its framework's folder (:func:`folder_said`): a file in its
+#: ``outputs/`` past the size kept (``outputs/<path>``), a file beside it (its path there, or
+#: its whole path outside the folder).
 _FOLDER_SAID: weakref.WeakKeyDictionary[Runtime, set[str]] = weakref.WeakKeyDictionary()
+#: Each file of a conversation's own folder as its turn began, with its change time and size
+#: (:func:`conversation_folder`): what the turn wrote there is what differs at its end.
+_AT_START: Attached[Runtime, dict[str, tuple[int, int]]] = Attached("folder_at_start")
+#: What each attempt wrote outside its kept folder, as the model was told it, or as the run's
+#: end finds it (:func:`left_out`): named as the run ends when its answer names it.
+_LEFT_OUT: Attached[Runtime, dict[str, None]] = Attached("left_out")
 
 
-def folder_said(runtime: Runtime) -> str | None:
+def left_out(runtime: Runtime, files: Sequence[str]) -> None:
+    """Noted: ``runtime``'s run wrote ``files`` outside its kept folder, where they are not
+    given to the user (:data:`OUTPUTS_BESIDE`) — named as the run ends when its answer names
+    them (:func:`delivered`)."""
+    _LEFT_OUT.setdefault(runtime, {}).update(dict.fromkeys(files))
+
+
+def folder_said(runtime: Runtime, written: Path | None = None) -> str | None:
     """What a run whose framework works in a folder of its own on this machine
     (``Adapter.workdir``: Claude Code's) is told after a call of its own tools, as a sandbox's
-    command is (:meth:`SandboxSource.outputs_said`): each file in a folder inside its
-    :data:`OUTPUTS` (:data:`OUTPUTS_BESIDE`) and each directly there past the size kept
-    (:data:`OUTPUTS_OVER`) — neither is given to the user (:func:`delivered`) — once each;
-    ``None`` for none."""
+    command is (:meth:`SandboxSource.outputs_said`): each file in its :data:`OUTPUTS` past the
+    size kept (:data:`OUTPUTS_OVER`), and each file it wrote beside that folder
+    (:data:`OUTPUTS_BESIDE`) — in its conversation's own folder, what changed there since the
+    turn began (:func:`_folder_beside`); anywhere, the file a file tool of its wrote
+    (``written``: :func:`written_beside`) — neither given to the user, once each; ``None``
+    for none."""
     agent = runtime.agent
     folder = agent.adapter.workdir(agent.target, runtime.framework_options)
-    if folder is None or not (here := folder / OUTPUTS).is_dir():
+    if folder is None:
         return None
     told = _FOLDER_SAID.setdefault(runtime, set())
-    nested, over = [], []
-    for path in sorted(p for p in here.rglob("*") if p.is_file() and not p.is_symlink()):
-        name = path.relative_to(here).as_posix()
-        if name in told:
-            continue
-        if "/" in name:
-            nested.append(f"{OUTPUTS}/{name}")
-        elif path.lstat().st_size > OUTPUT_MAX_BYTES:
+    here, over = folder / OUTPUTS, []
+    for name, path in _outputs_of(here):
+        if f"{OUTPUTS}/{name}" not in told and path.lstat().st_size > OUTPUT_MAX_BYTES:
             over.append(name)
-        else:
-            continue
-        told.add(name)
+            told.add(f"{OUTPUTS}/{name}")
+    beside = [*_folder_beside(runtime, folder), *written_beside(runtime, written)]
     whole = f"{folder.as_posix()}/{OUTPUTS}"
     said = [
-        OUTPUTS_BESIDE.format(folder=whole, files=", ".join(nested)) if nested else "",
+        OUTPUTS_BESIDE.format(folder=whole, files=", ".join(beside)) if beside else "",
         OUTPUTS_OVER.format(folder=whole, files=", ".join(over)) if over else "",
     ]
     return " ".join(p for p in said if p) or None
 
 
-async def delivered(runtime: Runtime) -> None:
-    """The run succeeded: each file written directly in :data:`OUTPUTS` kept in the file store
+def written_beside(runtime: Runtime, written: Path | None) -> list[str]:
+    """The file a file tool of the run's framework wrote (``written``: its whole path,
+    ``Shell.written``) when it is not the user's — neither in the :data:`OUTPUTS` of the
+    folder the framework works in, nor directly in that folder (a bare name: kept as a copy,
+    ``Runtime.wrote_file``) — by its path there, else its whole path; noted
+    (:func:`left_out`), once. None for any other."""
+    agent = runtime.agent
+    folder = agent.adapter.workdir(agent.target, runtime.framework_options)
+    if written is None or folder is None:
+        return []
+    home = Path(os.path.realpath(folder))
+    if written.parent == home or home / OUTPUTS in written.parents:
+        return []
+    name = written.relative_to(home).as_posix() if home in written.parents else str(written)
+    told = _FOLDER_SAID.setdefault(runtime, set())
+    if name in told:
+        return []
+    told.add(name)
+    left_out(runtime, [name])
+    return [name]
+
+
+def _outputs_of(here: Path) -> list[tuple[str, Path]]:
+    """Each file in the folder ``here`` (an :data:`OUTPUTS`), at any depth, hidden folders
+    left out: its path below it, and where it is."""
+    if not here.is_dir():
+        return []
+    found = []
+    for path in sorted(here.rglob("*")):
+        name = path.relative_to(here)
+        if path.is_file() and not any(p.startswith(".") for p in name.parts[:-1]):
+            found.append((name.as_posix(), path))
+    return found
+
+
+def _listed(folder: Path) -> dict[str, tuple[int, int]]:
+    """Each file under ``folder`` but its :data:`OUTPUTS` (hidden folders left out, at most
+    :data:`LISTED_MOST`): its path there, with its change time and size."""
+    found: dict[str, tuple[int, int]] = {}
+    for root, dirs, names in os.walk(folder):
+        top = Path(root) == folder
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not (top and d == OUTPUTS))
+        for name in sorted(names):
+            path = Path(root, name)
+            try:
+                seen = path.lstat()
+            except OSError:  # gone since it was listed
+                continue
+            found[path.relative_to(folder).as_posix()] = (seen.st_mtime_ns, seen.st_size)
+            if len(found) >= LISTED_MOST:
+                return found
+    return found
+
+
+def _folder_beside(runtime: Runtime, folder: Path) -> list[str]:
+    """The files of the conversation's own folder (:func:`conversation_folder`) beside its
+    :data:`OUTPUTS` that the turn made or changed and that are not the user's — not one a file
+    tool wrote by a bare name (``Journal.written``: kept as a copy) — not told before: noted
+    (:func:`left_out`). None in a folder the harness did not make (a ``cwd`` of yours)."""
+    start = _AT_START.get(runtime)
+    if start is None:
+        return []
+    told = _FOLDER_SAID.setdefault(runtime, set())
+    kept = {Path(p).name for p in runtime.replay.journal.written}
+    new = [
+        name
+        for name, seen in _listed(folder).items()
+        if start.get(name) != seen and name not in told and name not in kept
+    ]
+    told.update(new)
+    left_out(runtime, new)
+    return new
+
+
+def given_name(name: str) -> str:
+    """The name a file of :data:`OUTPUTS` at ``name`` (its path below it) is given to the user
+    by: its path's parts, each a file name (``files.file_name``: no ``..``, nothing hidden,
+    nothing unsafe — refused otherwise), joined by ``-`` (``reports/q3.csv`` is
+    ``reports-q3.csv``)."""
+    return "-".join(file_name(part) for part in name.split("/"))
+
+
+async def delivered(runtime: Runtime, answer: Any = None) -> None:
+    """The run succeeded: each file written in :data:`OUTPUTS`, at any depth, kept in the file
+    store (by :func:`given_name`)
     for its user (``Runtime.save_file``: named in its journal, announced, served over AG-UI) —
     its sandbox's (:func:`_its_box`: whichever attempt worked in it), before the sandbox is
     deleted, and that of the folder its framework works in
@@ -1151,7 +1257,13 @@ async def delivered(runtime: Runtime) -> None:
     And each file directly in :data:`OUTPUTS` of a sandbox its framework made itself
     (``Adapter.outputs``: an OpenAI ``SandboxAgent``'s), taken from it when it outlives the run.
     Then each file the framework's own file tools wrote by a bare name in the folder it works
-    in — a file the user named without a place — that is not kept yet (:func:`_named`)."""
+    in — a file the user named without a place — that is not kept yet (:func:`_named`). Last,
+    the files it wrote outside :data:`OUTPUTS` that its ``answer`` names, and the user was not
+    given, are named in a warning (:func:`_said_left_out`)."""
+    agent = runtime.agent
+    folder = agent.adapter.workdir(agent.target, runtime.framework_options)
+    if folder is not None:  # before the files named by a bare name leave the journal
+        _folder_beside(runtime, folder)
     source = _source(runtime.agent, runtime.added)
     box = await _its_box(runtime, source)
     boxed = (box, source.call_timeout) if box is not None and source is not None else None
@@ -1162,6 +1274,37 @@ async def delivered(runtime: Runtime) -> None:
         + await _framework_outputs(runtime)
     )
     await _named(runtime, boxed, but=given)
+    _said_left_out(runtime, answer)
+
+
+def _said_left_out(runtime: Runtime, answer: Any) -> None:
+    """The files the run wrote outside :data:`OUTPUTS` (:func:`left_out`) that its ``answer``
+    names (:func:`_named_in`) and that the user was not given (none of the run's kept files
+    has its name), named in a warning (:data:`LEFT_OUT`): a reply that tells the user of a
+    file they cannot get is never left unsaid. A file its answer does not name (a script the
+    model wrote for itself) is not: the user was told of nothing they cannot get."""
+    left = _LEFT_OUT.pop(runtime, None) or {}
+    reply = answer if isinstance(answer, str) else json.dumps(answer, default=str)
+    given = [str(f["name"]) for f in runtime.replay.journal.files]
+    named = [path for path in left if _named_in(reply, path) and not _was_given(path, given)]
+    if named:
+        runtime.events.warning(EVENT, LEFT_OUT.format(files=", ".join(named)))
+
+
+def _was_given(path: str, given: Sequence[str]) -> bool:
+    """Whether one of the files the user was ``given`` has the name of the file at ``path``
+    (moved into :data:`OUTPUTS` after it was written: there, or in a folder inside it)."""
+    name = posixpath.basename(path)
+    return any(g == name or g.endswith(f"-{name}") for g in given)
+
+
+def _named_in(reply: str, path: str) -> bool:
+    """Whether ``reply`` names the file at ``path``, or the folder it is in, as a word."""
+    parts = (posixpath.basename(path), posixpath.basename(posixpath.dirname(path)))
+    return any(
+        part and re.search(rf"(?<![\w.-]){re.escape(part)}(?![\w-])", reply, re.IGNORECASE)
+        for part in parts
+    )
 
 
 async def _its_box(runtime: Runtime, source: SandboxSource | None) -> Sandbox | None:
@@ -1179,7 +1322,7 @@ async def _its_box(runtime: Runtime, source: SandboxSource | None) -> Sandbox | 
 
 
 async def _box_outputs(runtime: Runtime, boxed: tuple[Sandbox, float] | None) -> list[str]:
-    """The files directly in the sandbox's :data:`OUTPUTS`, kept; their names."""
+    """The files in the sandbox's :data:`OUTPUTS`, at any depth, kept; their paths there."""
     if boxed is None:
         return []
     box, timeout = boxed
@@ -1196,14 +1339,14 @@ async def _box_outputs(runtime: Runtime, boxed: tuple[Sandbox, float] | None) ->
 
 
 async def _folder_outputs(runtime: Runtime) -> list[str]:
-    """The files directly in :data:`OUTPUTS` of the folder the run's framework works in on
-    this machine, kept and moved out of it; their names."""
+    """The files in :data:`OUTPUTS` of the folder the run's framework works in on this
+    machine, at any depth, kept and moved out of it; their paths there."""
     agent = runtime.agent
     folder = agent.adapter.workdir(agent.target, runtime.framework_options)
-    here = folder / OUTPUTS if folder is not None else None
-    if here is None or not here.is_dir():
+    if folder is None:
         return []
-    files = sorted(f for f in here.iterdir() if f.is_file())
+    here = folder / OUTPUTS
+    files = _outputs_of(here)
 
     async def read(name: str) -> bytes:
         return await asyncio.to_thread(_written, here / name)
@@ -1211,7 +1354,7 @@ async def _folder_outputs(runtime: Runtime) -> list[str]:
     async def moved(name: str) -> None:
         await asyncio.to_thread((here / name).unlink)
 
-    sized = [(f.lstat().st_size, f.name) for f in files]
+    sized = [(path.lstat().st_size, name) for name, path in files]
     await _kept(runtime, sized, read, agent.adapter.name, moved=moved)
     return [name for _, name in sized]
 
@@ -1310,19 +1453,25 @@ async def _kept(
     *,
     moved: Callable[[str], Awaitable[None]] | None = None,
 ) -> None:
-    """Each of ``sized`` (its size and name) read and kept for the run's user, ``source`` what
-    made it, then ``moved`` (taken from where it was), when given. One past
-    :data:`OUTPUT_MAX_BYTES`, or that cannot be kept, is left, said in a warning; one the store
-    does not take is left, and the run fails (:class:`OutputsNotKept`)."""
+    """Each of ``sized`` (its size and name: its path in :data:`OUTPUTS`) read and kept for the
+    run's user by :func:`given_name`, ``source`` what made it, then ``moved`` (taken from where
+    it was), when given. One past :data:`OUTPUT_MAX_BYTES`, one whose name cannot be given
+    (or is another's of them), or that cannot be kept, is left, said in a warning; one the
+    store does not take is left, and the run fails (:class:`OutputsNotKept`)."""
     # a queued run's attempt is made again by agent-runs; nobody makes a direct run's again
     retries = 0 if runtime.worker_id is not None else READ_RETRIES
+    names: set[str] = set()
     for size, name in sized:
         try:
             if size > OUTPUT_MAX_BYTES:
                 raise ToolError(f"{size} bytes, past the {OUTPUT_MAX_BYTES} kept", source="tools")
+            given = given_name(name)
+            if given in names:
+                raise ToolError(f"its name {given} is another output's", source="tools")
+            names.add(given)
             data = await read(name)
             await retried(
-                functools.partial(_saved, runtime, name, data, source),
+                functools.partial(_saved, runtime, given, data, source),
                 retries=retries,
                 unless=lambda exc: not isinstance(exc, OutputsNotKept),
             )

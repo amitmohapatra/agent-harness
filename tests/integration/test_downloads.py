@@ -338,20 +338,23 @@ async def keep_report() -> str:
     return "report.csv kept"
 
 
-@pytest.mark.parametrize("where", ["kept", "sandbox"])
+@pytest.mark.parametrize("where", ["kept", "sandbox", "subfolder"])
 @pytest.mark.parametrize("framework", [*BUILDERS, *MORE_ARMS])
 async def test_a_file_a_run_keeps_is_downloaded_over_agui_on_every_arm(
     tmp_path: Path, framework: str, where: str
 ) -> None:
     """A run keeps a file for its user — a harness tool saving it (no sandbox), or written to
-    ``outputs/`` in a sandbox — on every arm: its ``file`` event names it with its link, and
-    its user downloads it there over AG-UI; another user does not."""
+    ``outputs/`` in a sandbox, or in a folder inside it (named by its path's parts) — on every
+    arm: its ``file`` event names it with its link, and its user downloads it there over
+    AG-UI; another user does not."""
+    name = "stock-report.csv" if where == "subfolder" else "report.csv"
     if where == "kept":
         sources: list[Any] = [keep_report]
         plan: list[Any] = [("keep_report", {})]
     else:
         sources = [sandbox(FakeSandboxes()).tools()]
-        plan = [("sandbox_write", {"path": "outputs/report.csv", "content": REPORT})]
+        path = "outputs/stock/report.csv" if where == "subfolder" else "outputs/report.csv"
+        plan = [("sandbox_write", {"path": path, "content": REPORT})]
     config = Settings(files_url=tmp_path.as_uri(), host_execution="allow")
     async with Harness(config=config) as harness:
         app = FastAPI()
@@ -365,8 +368,8 @@ async def test_a_file_a_run_keeps_is_downloaded_over_agui_on_every_arm(
         ) as client:
             run_id, events = await asked(client, "Keep the stock report for me")
             assert events[-1]["outcome"] == {"type": "success"}, events[-1]
-            [file] = [f for f in announced(events) if f["file"] == "report.csv"]
-            assert file["url"] == f"{PATH}/runs/{run_id}/files/report.csv", file
+            [file] = [f for f in announced(events) if f["file"] == name]
+            assert file["url"] == f"{PATH}/runs/{run_id}/files/{name}", file
             got = await client.get(file["url"])
             other = await client.get(file["url"], headers={"x-user": "u2"})
     assert got.status_code == 200 and got.text == REPORT, got.status_code

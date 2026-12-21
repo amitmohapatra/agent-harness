@@ -647,10 +647,16 @@ class Shell:
         works in — a bare name there, what a user names without a place — by its whole path
         (its ``..`` and links followed); ``None`` for any other call, a file in a folder
         below or outside it, and with no folder known."""
+        where = self.written(tool, args)
+        return where if where is not None and where.parent == self.cwd else None
+
+    def written(self, tool: str, args: Mapping[str, Any]) -> Path | None:
+        """The file a file tool's call (:data:`EDITORS`) wrote, wherever it is, by its whole
+        path (its ``..`` and links followed); ``None`` for any other call, and with no folder
+        known."""
         if tool not in EDITORS or self.cwd is None:
             return None
-        where = _Folders(self.cwd, self.cwd, self.reads, self.env).resolved(file_of(args))
-        return where if where is not None and where.parent == self.cwd else None
+        return _Folders(self.cwd, self.cwd, self.reads, self.env).resolved(file_of(args))
 
     def ran(self, args: Mapping[str, Any]) -> None:
         """A command of this shell ran (``args``: the call's): the folders it may have left it

@@ -61,6 +61,7 @@ import io
 import json
 import logging
 import posixpath
+import shlex
 import types
 import weakref
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
@@ -193,6 +194,7 @@ def sdk_tracing_said() -> bool:
 
 if TYPE_CHECKING:
     from trellis.harness.gateways import Bifrost
+    from trellis.harness.sandbox.base import Sandbox
 
 #: Bifrost's model providers, per event loop, by gateway (:func:`bifrost_provider`).
 _PROVIDERS: weakref.WeakKeyDictionary[Any, LRU[Any, Any]] = weakref.WeakKeyDictionary()
@@ -446,7 +448,7 @@ class OpenAIAgentsAdapter(Keeps):
         return None  # no folder of its own: a sandbox's outputs/ are its outputs
 
     async def outputs(self, runtime: Runtime) -> list[Left]:
-        """The files directly in ``outputs/`` of the sandboxes the run's ``SandboxAgent``\\ s
+        """The files in ``outputs/`` of the sandboxes the run's ``SandboxAgent``\\ s
         worked in (:func:`_watched`): what the SDK's own pre-stop hook read of each sandbox the
         SDK made and deleted, and what a session the app keeps holds now, taken from it once
         kept."""
@@ -818,7 +820,7 @@ def _governing(kind: type) -> type:
     class Governing(kind):  # type: ignore[misc,valid-type]
         def tools(self) -> list[Any]:
             own = super().tools()
-            marked(own, kind, _writer(self.session))
+            marked(own, kind, _writer(self.session), _teller(self.session))
             made = [governed(tool) for tool in own]
             runtime = current()
             # the SDK makes them as it prepares the run's sandbox agent, in ``Runner.run``
@@ -877,6 +879,53 @@ def _writer(session: Any) -> Any:
     return None if session is None else functools.partial(_with_results, session=session)
 
 
+def _teller(session: Any) -> Any:
+    """What a command of the SDK's shell in ``session`` is told after it (:func:`_said_after`);
+    ``None`` for a capability bound to no sandbox."""
+    return None if session is None else functools.partial(_said_after, session=session)
+
+
+class _Box:
+    """The SDK's sandbox ``session`` as the harness reads one of its own after a command
+    (``SandboxSource.outputs_said``): a POSIX command run in its working directory (the run
+    config's ``cwd`` in its workspace), its output as text."""
+
+    def __init__(self, session: Any, cwd: str) -> None:
+        self.session, self.cwd = session, cwd
+
+    async def exec(self, command: str, *, timeout: float | None = None) -> Any:  # noqa: ASYNC109
+        here = f"cd {shlex.quote(self.cwd)} && " if self.cwd else ""
+        found = await self.session.exec(here + command, timeout=timeout)
+        return types.SimpleNamespace(stdout=found.stdout.decode("utf-8", errors="replace"))
+
+
+@functools.cache
+def _look() -> boxes.SandboxSource:
+    """What reads an SDK sandbox as the harness reads its own after a command: no provider of
+    its own, only its readings (:class:`_Box`)."""
+    return boxes.sandbox()
+
+
+def _box_of(runtime: Runtime, session: Any) -> Sandbox:
+    """``session`` as the harness's readings take a sandbox: they only run commands in it."""
+    given = _sandbox_of(runtime.framework_options.get("run_config"))
+    return cast("Sandbox", _Box(session, getattr(given, "cwd", None) or ""))
+
+
+async def _said_after(runtime: Runtime, given: Mapping[str, Any], *, session: Any) -> str | None:
+    """What a command of the SDK's shell in ``session`` (``given``: its arguments) is told with
+    its result, as a command of the harness's own sandbox is (``SandboxSource.outputs_said``):
+    a file it left beside ``outputs/``, or wrote by a path it names outside the workspace, is
+    not the user's — noted for the run's end too (``sandbox.left_out``). A sandbox that cannot
+    be read is said in a warning, the command's result as it was."""
+    try:
+        box, command = _box_of(runtime, session), str(given.get("cmd") or "")
+        return await _look().outputs_said(runtime, box, command)
+    except Exception as exc:  # any failure of the SDK's sandbox is said
+        runtime.events.warning(boxes.EVENT, f"the sandbox was not read after its command: {exc}")
+        return None
+
+
 #: The results written into each SDK sandbox session (:func:`_with_results`), by their path.
 _WRITTEN: weakref.WeakKeyDictionary[Any, set[str]] = weakref.WeakKeyDictionary()
 
@@ -898,6 +947,10 @@ async def _with_results(runtime: Runtime, *, session: Any) -> None:
             await session.write(Path(where), io.BytesIO(kept[path].encode()))
         except Exception as exc:  # any failure of the SDK's sandbox is said
             runtime.events.warning(boxes.EVENT, f"{path} was not written in the sandbox: {exc}")
+    try:  # what its commands leave beside outputs/ is what is new from here (``_said_after``)
+        await _look().seen(runtime, _box_of(runtime, session))
+    except Exception as exc:  # any failure of the SDK's sandbox is said
+        runtime.events.warning(boxes.EVENT, f"the sandbox was not read before its command: {exc}")
 
 
 @dataclass
@@ -943,11 +996,12 @@ def _watched(runtime: Runtime, session: Any) -> None:
 
 
 async def _outputs_in(session: Any, runtime: Runtime, *, now: bool) -> list[Left]:
-    """The files directly in ``outputs/`` of ``session``'s working directory (the run config's
-    ``cwd`` in its workspace): read ``now`` (the session is about to be deleted) or when they
-    are kept, and then taken from it (a session that outlives the run). Never raises — a
-    pre-stop hook that raised would leave the SDK's sandbox running: a listing that fails is
-    said in a warning (no ``outputs/`` is no file), a read that fails when its file is kept."""
+    """The files in ``outputs/`` of ``session``'s working directory (the run config's ``cwd`` in
+    its workspace), at any depth (hidden folders left out), each by its path there: read
+    ``now`` (the session is about to be deleted) or when they are kept, and then taken from it
+    (a session that outlives the run). Never raises — a pre-stop hook that raised would leave
+    the SDK's sandbox running: a listing that fails is said in a warning (no ``outputs/`` is no
+    file), a read that fails when its file is kept."""
     from agents.sandbox.errors import ExecNonZeroError
     from agents.sandbox.files import EntryKind
 
@@ -961,13 +1015,24 @@ async def _outputs_in(session: Any, runtime: Runtime, *, now: bool) -> list[Left
         runtime.events.warning(boxes.EVENT, f"the sandbox's {folder}/ was not read: {exc}")
         return []
     found: list[Left] = []
-    for entry in (e for e in entries if e.kind is EntryKind.FILE):
-        path = posixpath.join(folder, posixpath.basename(entry.path))
+    listed = [(posixpath.basename(e.path), e) for e in entries]
+    while listed:  # at any depth, hidden folders left out: each file by its path below the folder
+        name, entry = listed.pop(0)
+        path = posixpath.join(folder, name)
+        if entry.kind is EntryKind.DIRECTORY and not posixpath.basename(name).startswith("."):
+            try:
+                below = await session.ls(path)
+            except Exception as exc:  # any failure of the SDK's sandbox is said
+                runtime.events.warning(boxes.EVENT, f"the sandbox's {path}/ was not read: {exc}")
+                continue
+            listed += [(posixpath.join(name, posixpath.basename(e.path)), e) for e in below]
+        if entry.kind is not EntryKind.FILE:
+            continue
         read = functools.partial(_read_from, session, path)
         if now:
             read = functools.partial(_given, await _outcome(read))
         taken = None if now else functools.partial(_taken_from, session, path, runtime)
-        found.append(Left(posixpath.basename(path), entry.size, read, taken))
+        found.append(Left(name, entry.size, read, taken))
     return found
 
 

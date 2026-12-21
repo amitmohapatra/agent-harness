@@ -376,14 +376,17 @@ A run whose commands run in a sandbox of the harness's is told, once, after its 
 (whichever shell it has; never in a tool's description, which a fitted window cuts to its first
 sentence: `sandbox.worked_in`; a graph built by hand binding the harness's shell, whose
 instructions the harness never adds to, in the run's note before the question), that the
-files it writes directly in `outputs/` (in the working directory) are given to the user, and that the folder is deleted when the turn ends. When the run succeeds, each file directly in `outputs/` is kept
-in the file store (`TRELLIS_FILES_URL`, [configuration.md](configuration.md)) before the sandbox
+files it writes directly in `outputs/` (in the working directory) are given to the user, and that the folder is deleted when the turn ends. When the run succeeds, each file in `outputs/` is kept
+in the file store — one in a folder inside it too, named by its path's parts joined by `-`
+(`outputs/reports/summary.html` is `reports-summary.html`), so nothing written there is left
+behind for its folder — (`TRELLIS_FILES_URL`, [configuration.md](configuration.md)) before the sandbox
 is deleted. The file is named in the run's journal and announced with the `file` event, whose
 `url` is where `serve_chat` serves it to the run's user — a picture shown where it is, any other
 file a download ([surfaces.md](surfaces.md)). The shell the harness gives by itself (a folder on
 this machine, no sandbox) keeps its `outputs/` the same way. A file the store cannot
-take is left behind and reported in a warning: a name that is not one safe path part, or a file
-over 50 MiB. A run that fails keeps none. A store that does not answer (or refuses the file) fails the run
+take is left behind and reported in a warning: a name (or a part of its path) that is not one
+safe path part (`..`, a hidden or unsafe name), a second path that would have the same name, or
+a file over 50 MiB. A run that fails keeps none. A store that does not answer (or refuses the file) fails the run
 `ERROR` with `OutputsNotKept` (retryable): a queued run that agent-runs runs again keeps its
 sandbox, and the next attempt keeps the file; a run no worker runs again (a direct
 `agent.run`) tries the store's write of each file again, 3 tries in all with a short backoff,
@@ -453,10 +456,11 @@ says it was saved:
   /workspace/outputs/ yet: only a file written directly there is given to the user."). Another
   `outputs` (`/mnt/outputs/`, `~/outputs/`) is not the kept one.
 - A file written by its path (`write_file`, `sandbox_write`) is told the same when it is
-  directly in the kept folder, and otherwise that it is not the user's, by its path ("Not in
+  in the kept folder, and otherwise that it is not the user's, by its path ("Not in
   /workspace/outputs/, so not given to the user: /mnt/outputs/chart.svg.").
-- A command that left a new file directly in the working directory, beside the kept folder, is
-  told so, once per file ("Not in /workspace/outputs/, so not given to the user: chart.png.").
+- A command that left a new file anywhere under the working directory but in the kept folder
+  (`chart.png`, `reports/summary.html`) is told so, once per file ("Not in /workspace/outputs/,
+  so not given to the user: chart.png.").
 - A command that names a path outside the working directory, from the root or the home
   folder, that is a file changed within the longest a command takes (one it may have
   written: `echo ... > /tmp/sales-report.html`), is told so, once per file, as the command
@@ -465,7 +469,7 @@ says it was saved:
   folder, a path that is no file, and `/outputs`, `/skills`, `/files` and
   `/large_tool_results` (the run's own) are not named. A command that names no such path
   (`ls`, a calculation) is told nothing.
-- A file directly in the kept folder past 50 MiB is told so, once ("Past the 50 MiB a file may
+- A file in the kept folder past 50 MiB is told so, once ("Past the 50 MiB a file may
   be, so not given to the user: big.bin."), and is not among the files listed as the user's.
   A file the sandbox started with is not named, nor one already told of when it was written
   by its path.
@@ -501,12 +505,16 @@ so after its system prompt, Kimi in a block before its prompt — "Files you wri
 outputs/ of your working folder are given to the user. Write a file the user names, or gives a
 path or folder for, exactly there (a bare name is in your working folder); use outputs/ for a
 file you make to give the user that they named no place for." — the rule every shell is told
-(`sandbox.GIVEN`); after a call of its own that left a file in a folder inside `outputs/`, or
-one there past 50 MiB, Claude is told which and why, once each (`sandbox.folder_said`; Kimi
-Code's calls pass no seam the harness can answer after, so it is not told) — so a file the
-user names (`hello.txt`: the working folder) is written where they said, as the SDK's own
-`Write` does without the harness; when the run succeeds each file
-directly in that `outputs/` is kept, announced and served as above, then removed from the folder
+(`sandbox.GIVEN`); after a call of its own that left a file past 50 MiB in `outputs/`, or a
+file beside `outputs/` — in its conversation's own folder, any file the turn made or changed
+there (one look at the folder after each call; a `cwd` of yours is not looked at); anywhere,
+the file its `Write`, `Edit` or `MultiEdit` wrote — Claude is told which and why, once each,
+in its `PostToolUse` hook's context (`sandbox.folder_said`: Claude Code's own channel, its
+tools as they are). Kimi Code's calls pass no seam the harness can answer after, so it is not
+told: the run's end names the file (below). A file the user names (`hello.txt`: the working
+folder) is written where they said, as the SDK's own `Write` does without the harness, and is
+not named; when the run succeeds each file
+in that `outputs/`, at any depth, is kept, announced and served as above, then removed from the folder
 (so a later run does not give it again); the rest of the folder is left alone. Runs that share a
 working folder share its `outputs/`: a `cwd` you give is shared by every run given it. A sandboxed
 Kimi run writes in its sandbox instead, and is told the same: the folder it works in is its
@@ -519,8 +527,12 @@ sandbox (text that is not UTF-8 it reads on this machine), so it does not find o
 sandbox has (Kimi's model reads it with `Bash`).
 
 An OpenAI `SandboxAgent` works in a sandbox the SDK makes itself (its client's: Docker,
-Unix-local, hosted), and its `outputs/` (in the run config's `cwd`, else the workspace's root) is
-the user's the same way. Its `Shell` capability's instructions end with "Only files you write
+Unix-local, hosted), and its `outputs/` (in the run config's `cwd`, else the workspace's root),
+at any depth, is the user's the same way. After each command of its `Shell` capability's
+(`exec_command`, `write_stdin`) the harness reads the sandbox as it reads one of its own and
+adds the same note to the command's result: a file left beside `outputs/`, or written by a path
+the command names outside the workspace (`/tmp/report.html`). A file its `apply_patch` writes
+is named only by a later command's look. Its `Shell` capability's instructions end with "Only files you write
 directly in outputs/ are given to the user.", as a library's shell is told. The SDK deletes
 the sandbox it made for a run when the run ends or pauses (keeping its workspace in a snapshot
 to resume from), so the files are read just before, at the session's pre-stop hook (the SDK's
@@ -530,6 +542,19 @@ what was written after a pause. A sandbox session the app keeps for its conversa
 the run succeeds and taken from it, so the next run does not give them again. A file past the
 size kept, or one the sandbox cannot read, is left, said in a warning; the SDK still stops its
 sandbox.
+
+**What the user was told of but cannot get is said as the run ends.** Each file the run wrote
+outside `outputs/` that the model was told of (above), and each file of a conversation's own
+folder the turn made or changed beside `outputs/` (Kimi Code's too), is noted. When the run
+succeeds, those its answer names — by the file's name or the name of the folder it is in, as a
+word — and that the user was not given (no file kept has its name: one moved into `outputs/`
+afterwards is), are named in a `sandbox` warning on the stream and in the run's log, "Written
+outside outputs/, so not given to the user: reports/summary.html.", so a chat shows them as
+written but not delivered. A file the answer does not name (a script the model wrote for
+itself) is not: the user was told of nothing they cannot get, and a run that writes a scratch
+script is not warned of on every turn. What no seam sees is not known: a file a command of a
+framework's own shell on this machine (Claude Code's or Kimi Code's `Bash`) writes outside its
+conversation's folder, or anywhere in a `cwd` of yours, and anything written before a pause, in an attempt before the one that ends the run.
 
 **A file the user names without a place is theirs too.** "Save it as `report.md`" is written
 in the working folder, and the user of a chat cannot reach that folder — nor can the

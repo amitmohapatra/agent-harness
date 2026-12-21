@@ -107,7 +107,7 @@ from trellis.contracts import (
     ToolStatus,
     stable_id,
 )
-from trellis.harness import admission, budget, children, compat
+from trellis.harness import admission, budget, children, compat, sandbox
 from trellis.harness import skills as harness_skills
 from trellis.harness.adapters.base import (
     Extracted,
@@ -1804,8 +1804,12 @@ class _Records:
         """A call the agent ran that wrote a file directly in the folder it works in
         (``Shell.made``: a file the user named without a place): the user's too, kept once
         for them (``Runtime.wrote_file``) — in the run's sandbox, where that folder is at the
-        path the agent names, or on this machine. A call that failed wrote none."""
+        path the agent names, or on this machine. A call that failed wrote none. One it wrote
+        beside its ``outputs/`` on this machine is noted (``sandbox.written_beside``): no seam
+        tells the agent after its call, so the run's end names it."""
         made, boxed = self.shell.made(call.name, call.args), self.boxed
+        if not failed and boxed is None:
+            sandbox.written_beside(self.runtime, self.shell.written(call.name, call.args))
         if failed or made is None:
             return
         there = made if boxed is None else Path(boxed.work) / made.name

@@ -1619,7 +1619,7 @@ async def _concluded(
     else:
         assert extracted is not None
         try:  # what the run's code wrote for its user, kept before its sandbox goes
-            await sandbox.delivered(runtime)
+            await sandbox.delivered(runtime, extracted.answer)
             await sandbox.folder_within_budget(runtime)
         except (sandbox.OutputsNotKept, sandbox.OverBudget) as exc:  # the run fails, said why
             result = await _failed(agent, runtime, AgentError.of(exc), extracted)

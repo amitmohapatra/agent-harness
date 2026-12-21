@@ -971,9 +971,10 @@ async def test_the_teams_own_callback_is_asked_only_what_claude_code_asks(
 async def test_what_claude_saves_in_its_outputs_folder_is_kept_for_its_user(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A file Claude writes in ``outputs/`` of its working folder is the user's, as a
-    sandbox's ``outputs/`` is (``sandbox.delivered``): on success it moves to the file store,
-    named in the journal and announced; the rest of the folder stays; Claude is told so."""
+    """A file Claude writes in ``outputs/`` of its working folder, at any depth, is the user's,
+    as a sandbox's ``outputs/`` is (``sandbox.delivered``): on success it moves to the file
+    store (one in a folder inside it by its path's parts), named in the journal and
+    announced; the rest of the folder stays; Claude is told so."""
     import trellis.harness.sandbox as boxes
     from trellis import Settings
 
@@ -992,13 +993,14 @@ async def test_what_claude_saves_in_its_outputs_folder_is_kept_for_its_user(
     assert events[-1].outcome is RunOutcome.SUCCESS
     files = [e.data for e in events if e.data.get("name") == "file"]
     assert [(f["file"], f["size"], f["source"]) for f in files] == [
-        ("report.csv", 4, "claude_agent_sdk")
+        ("report.csv", 4, "claude_agent_sdk"),
+        ("sub-x.txt", 1, "claude_agent_sdk"),
     ]
     warned = [e.data["message"] for e in events if e.data.get("code") == "sandbox"]
     assert warned == ["the output big.csv was not kept: 9 bytes, past the 8 kept"]
     assert not (work / "outputs" / "report.csv").exists()  # moved to the file store
     assert (work / "outputs" / "big.csv").exists() and (work / "notes.txt").exists()
-    assert (work / "outputs" / "sub" / "x.txt").exists()
+    assert not (work / "outputs" / "sub" / "x.txt").exists()
     # no system prompt of its own stays none (the SDK's default): told with the context (its
     # outputs/ and the hour; a run nobody is known to read gets no note on when to ask)
     started = started_with(tmp_path)
@@ -2444,10 +2446,11 @@ async def test_claudes_question_call_with_no_question_is_its_tool_error(
 async def test_claude_is_told_of_a_file_in_its_outputs_folder_that_will_not_be_given(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """One rule for every adapter (``sandbox.GIVEN``: only a file directly in ``outputs/``,
-    within the size kept): after a call of Claude's own that left a file in a folder inside
-    ``outputs/``, or one past the size kept, Claude is told which, and why — once each — as a
-    sandbox's command is (``SandboxSource.outputs_said``); a file it may give is not named."""
+    """One rule for every adapter (``sandbox.delivered``: a file in ``outputs/``, at any
+    depth, within the size kept): after a call of Claude's own that left a file in
+    ``outputs/`` past the size kept, Claude is told which, and why — once each — as a
+    sandbox's command is (``SandboxSource.outputs_said``); a file it may give is not named,
+    in a folder inside ``outputs/`` too."""
     import trellis.harness.sandbox as boxes
     from trellis import Settings
 
@@ -2467,9 +2470,5 @@ async def test_claude_is_told_of_a_file_in_its_outputs_folder_that_will_not_be_g
     assert (await agent.run("save it", user="u1")).status is RunStatus.SUCCESS
     added = [json.loads(line) for line in (tmp_path / "cli.json.added").read_text().splitlines()]
     folder = f"{work}/{boxes.OUTPUTS}"
-    assert added == [
-        boxes.OUTPUTS_BESIDE.format(folder=folder, files="outputs/sub/x.txt")
-        + " "
-        + boxes.OUTPUTS_OVER.format(files="big.bin")
-    ], added
+    assert added == [boxes.OUTPUTS_OVER.format(folder=folder, files="big.bin")], added
     await harness.aclose()

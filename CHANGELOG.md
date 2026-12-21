@@ -86,6 +86,23 @@ The harness did this itself to a `ReAct`'s Deep Agents sub-agent working in the 
 was given its parent's sources in place of its own, so a compiled sub-agent with skills
 (`ReAct(skills=)`) lost them, and one with none was offered its parent's `load_skill` but told
 "this run has no skills". It now keeps its own skills, else has its parent's (`skills.share`).
+### Changed: no file a run writes for its user is lost without a word, on every adapter
+
+A file in a folder inside `outputs/` (`outputs/reports/summary.html`) is the user's too: kept,
+announced and served under its path's parts joined by `-` (`reports-summary.html`), each part a
+safe file name (a `..`, hidden or unsafe part is left behind with a warning, as an unsafe name
+was; the 50 MiB limit stands; two paths that would share a name keep the first). It was left
+behind silently. A file a run writes anywhere else is still not given to the user, and the
+model is told so after the call where its framework has a channel for a note: the harness's
+shells (as before), Claude Code's own tools (its `PostToolUse` context: a file its call left
+beside `outputs/` in its conversation's folder, or a file its `Write`/`Edit` wrote outside
+`outputs/`) and the OpenAI `SandboxAgent`'s shell (its result, read as a harness sandbox's
+command is: a file left beside `outputs/`, or written by a path the command names outside the
+workspace). Kimi Code's calls have no such channel. As a run succeeds, each such file its
+answer names (the file or its folder), and that the user was not given, is named in a
+`sandbox` warning on the stream and in the run's log ("Written outside outputs/, so not given
+to the user: reports/summary.html."); a scratch file the answer does not name is not.
+Claude's and Kimi's tools, prompts and permissions are unchanged.
 
 ### Added: `without={"results"}`, the framework's own handling of a large result
 

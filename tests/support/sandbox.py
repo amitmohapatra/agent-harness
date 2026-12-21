@@ -177,19 +177,20 @@ class FakeBox:
             self.provider.asked += now
             here = {p.removeprefix(f"{WORKDIR}/"): c for p, c in box.files.items()}
             prefix = f"{OUTPUTS}/"
-            found = {
+            found = {  # at any depth, hidden folders out
                 p.removeprefix(prefix): c
                 for p, c in here.items()
-                if p.startswith(prefix) and "/" not in p.removeprefix(prefix)
+                if p.startswith(prefix)
+                and not any(part.startswith(".") for part in p.split("/")[:-1])
             }
             listed = "".join(f"{len(c)} {n}\n" for n, c in found.items())
             if not now:
                 return ExecResult(exit_code=0, stdout=listed)
-            beside = "".join(  # every file but those directly in outputs/, hidden folders out
+            beside = "".join(  # every file but those in outputs/, hidden folders out
                 f"{p}\n"
                 for p in here
                 if not p.startswith("/")  # under the working directory only
-                and not (p.startswith(prefix) and "/" not in p.removeprefix(prefix))
+                and not p.startswith(prefix)
                 and not any(part.startswith(".") for part in p.split("/")[:-1])
             )
             return ExecResult(exit_code=0, stdout=f"{WORKDIR}\n{listed}\n{beside}")

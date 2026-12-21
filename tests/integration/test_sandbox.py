@@ -197,11 +197,11 @@ async def test_only_a_file_a_command_names_and_changed_outside_its_folder_is_sai
 async def test_a_file_a_command_leaves_at_any_depth_is_known_to_be_the_users_or_not(
     harness: Harness, path: str
 ) -> None:
-    """A command leaves a new file somewhere under the working directory: directly in the
-    kept folder it is the user's, and anywhere else — beside the folder, in a folder of its
-    own, in a folder inside the kept one — the model is told, with the command's result,
-    that it is not given to the user. Only files directly in the working directory were
-    looked at, so one written a folder down was neither: the answer said it was delivered."""
+    """A command leaves a new file somewhere under the working directory: in the kept folder,
+    at any depth, it is the user's, and anywhere else — beside the folder, in a folder of its
+    own — the model is told, with the command's result, that it is not given to the user.
+    Only files directly in the working directory were looked at, so one written a folder
+    down was neither: the answer said it was delivered."""
     from langchain_core.messages import ToolMessage
 
     from tests.support.chat_model import ScriptedChatModel
@@ -220,8 +220,9 @@ async def test_a_file_a_command_leaves_at_any_depth_is_known_to_be_the_users_or_
     told = [m.text for m in model.seen[-1] if isinstance(m, ToolMessage)][-1]
     folder = "/workspace/outputs"
     beside = OUTPUTS_BESIDE.format(folder=folder, files=path)
-    if path == "outputs/q3.csv":  # directly in the kept folder: the user's
-        assert OUTPUTS_HOLD.format(folder=folder, files="q3.csv (0 bytes)") in told, told
+    if path.startswith("outputs/"):  # in the kept folder: the user's
+        below = path.removeprefix("outputs/")
+        assert OUTPUTS_HOLD.format(folder=folder, files=f"{below} (0 bytes)") in told, told
         assert "not given to the user" not in told
     else:
         assert beside in told, told
@@ -1025,9 +1026,9 @@ async def test_outputs_written_before_a_pause_are_kept_by_the_attempt_that_ends_
 async def test_what_the_runs_code_writes_in_outputs_is_kept_for_its_user(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """On success each file directly in outputs/ goes to the file store (named in the journal,
-    announced), one of exactly the most kept too; one it cannot keep is a warning; a run that
-    fails keeps none."""
+    """On success each file in outputs/ goes to the file store (named in the journal,
+    announced) — one in a folder inside it by its path's parts — one of exactly the most kept
+    too; one it cannot keep is a warning; a run that fails keeps none."""
     monkeypatch.setattr(trellis.harness.sandbox, "OUTPUT_MAX_BYTES", 4)  # report.csv's size
     harness = Harness(config=Settings(files_url=f"memory://outputs-{id(object())}"))
     provider = FakeSandboxes()
@@ -1048,10 +1049,12 @@ async def test_what_the_runs_code_writes_in_outputs_is_kept_for_its_user(
     events = [e async for e in agent.stream("go", user="u")]
     runtime = seen["runtime"]
     assert runtime.replay.journal.files == [
-        {"name": "report.csv", "size": 4, "content_type": "text/csv", "source": "sandbox_exec"}
+        {"name": "report.csv", "size": 4, "content_type": "text/csv", "source": "sandbox_exec"},
+        {"name": "sub-x.txt", "size": 4, "content_type": "text/plain", "source": "sandbox_exec"},
     ]
     assert custom(events, "file") == [
-        {"file": "report.csv", "size": 4, "content_type": "text/csv", "source": "sandbox_exec"}
+        {"file": "report.csv", "size": 4, "content_type": "text/csv", "source": "sandbox_exec"},
+        {"file": "sub-x.txt", "size": 4, "content_type": "text/plain", "source": "sandbox_exec"},
     ]
     warned = sorted(w["message"] for w in custom(events, "warning") if w["code"] == "sandbox")
     assert warned[0].startswith("the output a b.csv was not kept: 'a b.csv' is not a file")

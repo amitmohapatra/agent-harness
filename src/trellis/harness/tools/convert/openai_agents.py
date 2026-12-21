@@ -182,6 +182,7 @@ async def _invoked(
         return await original(context, arguments)
 
     into = getattr(tool, RESULTS_INTO, None)
+    after = getattr(tool, SAID_AFTER, None) if shell_of_sandbox(tool) else None
 
     async def run(given: dict[str, Any]) -> Any:
         if into is not None:  # a capability's tool, bound to the SDK's sandbox
@@ -192,6 +193,9 @@ async def _invoked(
             if not _own_time_is_up(runtime, due):
                 raise
             raise PastItsOwnLimit(tool.name) from cut
+        said = await after(runtime, given) if after is not None else None
+        if said and isinstance(answer, str):  # what the user is not given of what it wrote
+            answer = f"{answer}\n{said}"
         if waits_inside(context):
             raise WaitsInside(tool.name, answer)
         return answer
@@ -235,16 +239,21 @@ def reads_kept(tool: Any) -> bool:
 #: The mark of a capability's tool the adapter bound to its SDK sandbox: what writes the run's
 #: kept results there before a call of it runs (``adapters.openai_agents``).
 RESULTS_INTO: Final = "_trellis_results_into"
+#: The mark of the SDK sandbox's shell tool (:func:`shell_of_sandbox`): what its command's
+#: result is told after it of the files the user is not given (``adapters.openai_agents``).
+SAID_AFTER: Final = "_trellis_said_after"
 
 
-def marked(tools: Sequence[Any], kind: type, into: Any) -> None:
+def marked(tools: Sequence[Any], kind: type, into: Any, after: Any = None) -> None:
     """``tools``, made by the sandbox capability ``kind``, marked with it — their risk is the
-    capability's (:data:`CAPABILITY_SIDE_EFFECTS`) — and with ``into``, what writes the run's
-    kept results into the SDK sandbox they are bound to (:data:`RESULTS_INTO`)."""
+    capability's (:data:`CAPABILITY_SIDE_EFFECTS`) — with ``into``, what writes the run's
+    kept results into the SDK sandbox they are bound to (:data:`RESULTS_INTO`), and with
+    ``after``, what a command there is told after it (:data:`SAID_AFTER`)."""
     for tool in tools:
         with contextlib.suppress(AttributeError, TypeError):
             setattr(tool, CAPABILITY_TOOL, kind)  # which capability made it
             setattr(tool, RESULTS_INTO, into)
+            setattr(tool, SAID_AFTER, after)
 
 
 async def _handed_on(
