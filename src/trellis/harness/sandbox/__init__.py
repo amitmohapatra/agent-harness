@@ -288,9 +288,9 @@ CODE: Final = (
     "output."
 )
 #: What the harness's own ``sandbox_exec`` answers in a run whose agent it did not give it
-#: (:func:`gives_exec`): one bound by hand (``h.harness_tools()``) to an agent whose framework
-#: has a shell of its own, or to one its framework allows none (Deep Agents beside file
-#: permissions).
+#: (:func:`gives_exec`) and that has no sandbox of its own to run it in: one bound by hand
+#: (``h.harness_tools()``) to an agent whose framework has a shell of its own, or to one its
+#: framework allows none (Deep Agents beside file permissions).
 NOT_GIVEN: Final = (
     f"{EXEC} is not this agent's: it runs commands with its framework's own shell (Deep Agents' "
     "execute, its sandbox's tools), or has none (its framework allows none)"
@@ -566,13 +566,18 @@ class SandboxSource:
 
     async def _given_exec(self, args: dict[str, Any]) -> dict[str, Any]:
         """The harness's own ``sandbox_exec`` (:meth:`code`): a command run only for an agent
-        the harness gave it (:func:`gives_exec`), never for one it is bound to by hand
-        (``h.harness_tools()``) whose framework has a shell of its own — its commands stay
-        there — or allows none."""
+        the harness gave it (:func:`gives_exec`); bound by hand (``h.harness_tools()``) to a
+        run given a sandbox of its own (``sandbox().tools()``), run in that one — the harness's
+        is the fallback; never for one whose framework has a shell of its own — its commands
+        stay there — or allows none."""
         runtime = _running()
-        if not gives_exec(runtime) or code_of(runtime) is not self:
-            raise ToolError(NOT_GIVEN, source="tools")
-        return await self._exec(args)
+        if gives_exec(runtime) and code_of(runtime) is self:
+            return await self._exec(args)
+        theirs = _source(runtime.agent, runtime.added)
+        shell_less = getattr(runtime.agent, "codes", None) == "none"  # no framework shell
+        if shell_less and theirs is not None and theirs not in (self, code_of(runtime)):
+            return await theirs._exec(args)
+        raise ToolError(NOT_GIVEN, source="tools")
 
     async def _exec(self, args: dict[str, Any]) -> dict[str, Any]:
         runtime = _running()

@@ -31,6 +31,14 @@ search, as a team's own MCP servers' tools are. The harness's own (`list_runs`, 
 tools, `read_file`, `query_result`, memory's) and the app's front-end tools stay listed loaded,
 up front. A builder-declared `ask_user` is the team's too. No wording changes.
 
+### Fixed: a hand-built graph given a sandbox of its own runs its bound shell there
+
+A graph that binds `h.harness_tools()` (the harness's `sandbox_exec`) and whose run is given a
+sandbox of its own (`sandbox(provider).tools()`) had two tools of the name; its `ToolNode` ran
+the harness's, which answered "sandbox_exec is not this agent's", so the given sandbox was never
+used unless host commands were denied. The harness's shell is the fallback: it now runs the
+command in the run's own sandbox (decided once, as the call it is).
+
 ### Fixed: a file is streamed where a recent `gcsfs` cannot sign its link
 
 A GCS store whose credentials cannot sign a URL answered the file route with a `500`: a recent

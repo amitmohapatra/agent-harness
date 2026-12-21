@@ -8,6 +8,7 @@ refused."""
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -350,3 +351,25 @@ async def test_a_deep_agents_helper_binding_them_reads_its_files_as_it_does_alon
         said[bound] = (str(read.content), [d["read_file"] for d in model.described])
     assert "NOTE-SUB" in said[False][0]
     assert said[True] == said[False]
+
+
+async def test_a_graph_given_a_sandbox_of_its_own_runs_the_bound_shell_there(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A hand-built graph binding ``h.harness_tools()`` (the harness's ``sandbox_exec``) whose
+    run is given a sandbox of its own (``sandbox(provider).tools()``): the bound shell is a
+    fallback, so the given sandbox runs its commands — never "not this agent's"."""
+    from tests.support.arm import arm
+    from tests.support.sandbox import FakeSandboxes
+    from trellis.harness import sandbox as sandbox_module
+
+    monkeypatch.setitem(sandbox_module._DEFAULT, "default", sandbox(LocalFolders(tmp_path)))
+    tools = await harness.harness_tools()
+    assert "sandbox_exec" in [t.name for t in tools]
+    model = ScriptedChatModel(turns=[("sandbox_exec", {"command": "echo hi"}), "done"])
+    provider = FakeSandboxes()
+    agent = arm(harness.wrap(by_hand(model, tools), id="boxed"), [sandbox(provider).tools()])
+    result = await agent.run("go", user="u")
+    assert result.status is RunStatus.SUCCESS, result.error
+    assert provider.commands == ["echo hi"], results(model)
+    assert not os.listdir(tmp_path)  # the harness's own folder was never made
