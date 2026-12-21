@@ -1,3 +1,13 @@
+# Update 2026-12-21, 18:10 UTC
+
+- Main is `f6d2ec5c` (graph outputs fix), 22/22 green on GitHub. The repo is PUBLIC again (matrix back to ~63 min; the matrix split in ci-split-matrix is not needed, patch kept).
+- OWNER, 18:08 UTC: "Don't worry about the budget, go ahead and use Haiku." The 145 USD limit no longer stops Haiku runs; keep reporting spend (today so far about 10 USD). Haiku only.
+- Owner's final rules: (1) the framework's own way for reading/searching/computing over data wherever it has one, the harness's `read_file`/`query_result` ONLY where there is none, no `without` name (remove `results`), every text says the native way; (2) no silent loss of anything; everything built keeps working; (3) robustness first: every path a model is told must exist where its shell runs, with no sandbox, Docker sandbox, remote sandbox; (4) run ALL existing tests and ALL Haiku stages on the consolidated code before merging, then keep testing main.
+- In flight: /home/user/ui-files `fix-undelivered-files` (agent: files in outputs/ subfolders delivered, model told via each framework's own channel, end-of-run warning); /home/user/ui-qr `query-result-switch` (agent: one per-run data folder `.trellis/<run>/...`, tool removal on native arms, capabilities kept natively; base c5ec6738); /home/user/ui-agents `claude-agent-tools` 8020990b (ready, needs stage 3).
+- Haiku stages (handoff/haiku): done on main: 1, 1b, 2, 2b(part), 6, 7 (skills: all 10 arms pass; one harness defect: SandboxAgent told `/large_tool_results/<id>` but file is at `.results/<id>`). Running: 8. Built, not run: 9 (schedules), 3 (agent tools, two-user), 5 (complex report), 4 (regression A+B), 7b (skill sources x sandbox modes), 10 (compaction; being built). Rig fixes made today: Kimi tools given twice (fixed), UI check wrong for kept text results (fixed), isolation deleted trellis-typed cache (fixed).
+- Known harness items found by the stages, not yet fixed: silent file loss on framework-own writers (in ui-files); SandboxAgent wrong told path and small results not on disk for scripts (in ui-qr); two tools named sandbox_exec when a graph binds both sandbox().tools() and harness_tools(); `/tables` on a kept text result answers 404 "no result"; write-outside-folder generic rule (analysis done, owner has not said go); a run-level can_use_tool allow discarded vs docs.
+- Not run by anything: tests/live, tests/features, tests/scenarios (need the real run service and memory service; memory service is OFF by the owner's standing word; offered a CI job, no answer yet).
+
 # State on 2026-12-21, 13:00 UTC (for the next session)
 
 READ THIS BLOCK FIRST; the older text below is history.
