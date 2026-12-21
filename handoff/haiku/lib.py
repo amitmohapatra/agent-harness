@@ -174,7 +174,7 @@ class Isolation:
     whole machine (``find /``). In Actions (``GITHUB_ACTIONS=true``, or ``HAIKU_CLEAN=1``), the
     files under the temporary folder and the home folder that were not there when the stage
     started are removed before each run: earlier runs' reports, scripts, file stores and work
-    folders. Left alone: hidden folders of the home folder (the CLIs' own state, caches,
+    folders. Left alone: the harness's process caches (`trellis-*` but `trellis-runs` in the temporary folder), hidden folders of the home folder (the CLIs' own state, caches,
     tools), the checkouts and the runner's work folders (``keep``, ``GITHUB_WORKSPACE``,
     ``RUNNER_*``, ``~/work``), this stage's output, the venv; folders themselves are kept
     (emptied). ``HAIKU_CLEAN_ROOTS`` (paths, ``:``-separated) replaces the two roots, for a
@@ -193,6 +193,11 @@ class Isolation:
         self.before = self._files() if self.on else set()
 
     def _kept(self, path: Path) -> bool:
+        # the harness's own process caches in the temporary folder (``trellis-typed-*``: the
+        # typed tables query_result reads; any ``trellis-*`` but the runs' folders) are its
+        # process's, not a run's leftovers: removed, a later query of the same text fails
+        if path.parent in self.roots and path.name.startswith("trellis-") and path.name != "trellis-runs":
+            return True
         return any(path == k or k in path.parents or path in k.parents for k in self.keep)
 
     def _files(self) -> set[str]:

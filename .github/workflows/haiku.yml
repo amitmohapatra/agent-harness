@@ -2,7 +2,7 @@ name: haiku
 
 # Paid checks against the real model (Haiku only), run outside the cloud session. Started by a
 # push to the hand-off branch that touches handoff/haiku/; one push runs the one stage that
-# handoff/haiku/trigger.txt names (a line "stage: 1", 1b, 2, 2b, 3, 4, 5 or 6; handoff/haiku/README.md).
+# handoff/haiku/trigger.txt names (a line "stage: 1", 1b, 2, 2b, 3 to 9; handoff/haiku/README.md).
 # Needs the repository secret ANTHROPIC_API_KEY, given to the stage's step alone.
 on:
   push:
@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  MAIN_SHA: 479646ce4719c9f63279a2bf30ec3db476b35b01
+  MAIN_SHA: f6d2ec5ceb090a3e6e4935f1222b130b90a08cb6
   KIMI_DISABLE_TELEMETRY: "1"
   KIMI_CODE_NO_AUTO_UPDATE: "1"
 
@@ -32,7 +32,7 @@ jobs:
         id: which
         run: |
           stage=$(sed -n 's/^stage:[[:space:]]*\([0-9a-z]*\).*/\1/p' handoff/handoff/haiku/trigger.txt | head -1)
-          case "$stage" in 1|1b|2|2b|3|4|5|6) ;; *) echo "::error::trigger.txt names no stage (a line 'stage: 1', 1b, 2, 2b, 3, 4, 5 or 6)"; exit 1;; esac
+          case "$stage" in 1|1b|2|2b|3|4|5|6|7|8|9) ;; *) echo "::error::trigger.txt names no stage (a line 'stage: 1', 1b, 2, 2b, 3 to 9)"; exit 1;; esac
           # an optional line "args: ..." (checked again by run.sh): flags for the stage script
           args=$(sed -n 's/^args:[[:space:]]*//p' handoff/handoff/haiku/trigger.txt | head -1)
           if [ -n "$args" ] && ! [[ "$args" =~ ^[A-Za-z0-9_,=.\ -]+$ ]]; then
@@ -53,17 +53,15 @@ jobs:
         with:
           python-version: "3.13"
           kimi: "true"
-      - name: The two branches, as their patches on main
+      - name: The agent-tools branch, as its patches on main
         run: |
           git config --global user.name "haiku-check"
           git config --global user.email "haiku-check@users.noreply.github.com"
-          # checkout folder = patch folder: claude-agent-tools (stage 3), graph-fix (--code graph-fix)
-          for pair in claude-agent-tools:claude-agent-tools graph-fix:fix-graph-outputs-note; do
-            b=${pair%%:*}; patches=${pair#*:}
-            git -C agent-harness worktree add --detach "$PWD/$b" "$MAIN_SHA"
-            git -C "$b" am "$GITHUB_WORKSPACE"/handoff/handoff/2026-12-20/$patches/*.patch
-            git -C "$b" log --oneline -3
-          done
+          # main holds the graph fix (f6d2ec5c); claude-agent-tools (stages 3 and 8's S3) is a patch
+          b=claude-agent-tools
+          git -C agent-harness worktree add --detach "$PWD/$b" "$MAIN_SHA"
+          git -C "$b" am "$GITHUB_WORKSPACE"/handoff/handoff/2026-12-20/$b/*.patch
+          git -C "$b" log --oneline -3
       - name: Stage ${{ steps.which.outputs.stage }}
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -72,7 +70,7 @@ jobs:
           set +x
           [ -n "${ANTHROPIC_API_KEY:-}" ] || { echo "::error::the secret ANTHROPIC_API_KEY is not set"; exit 1; }
           bash handoff/handoff/haiku/run.sh "${{ steps.which.outputs.stage }}" \
-            agent-harness claude-agent-tools graph-fix build/haiku
+            agent-harness claude-agent-tools build/haiku
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -68,7 +68,8 @@ def calls_of(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     calls: dict[str, dict[str, Any]] = {}
     for e in events:
         if e.get("type") == "TOOL_CALL_START":
-            calls[e["toolCallId"]] = {"tool": e.get("toolCallName"), "args": "", "result": ""}
+            calls[e["toolCallId"]] = {"id": e["toolCallId"], "tool": e.get("toolCallName"),
+                                      "args": "", "result": ""}
         elif e.get("type") == "TOOL_CALL_ARGS" and e.get("toolCallId") in calls:
             calls[e["toolCallId"]]["args"] += e.get("delta") or ""
         elif e.get("type") == "TOOL_CALL_RESULT" and e.get("toolCallId") in calls:

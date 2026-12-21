@@ -1,0 +1,21 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Regional sales review</title>
+<style>/* inline styles only */</style></head>
+<body>
+<h1 id="period">Regional sales review: {{period}}</h1>
+<p id="run-id">run-id: {{run_id}}</p>
+<section id="kpis">
+  <div class="kpi" id="kpi-revenue"><h2>Revenue</h2><p>{{revenue}}</p></div>
+  <div class="kpi" id="kpi-orders"><h2>Orders</h2><p>{{order_count}}</p></div>
+  <div class="kpi" id="kpi-aov"><h2>Average order value</h2><p>{{average_order_value}}</p></div>
+  <div class="kpi" id="kpi-cancel"><h2>Cancellation rate</h2><p>{{cancellation_rate}} %</p></div>
+</section>
+<table id="revenue-by-region">
+  <tr><th>Region</th><th>Revenue</th><th>Target</th><th>Attainment %</th><th>Rank</th></tr>
+  <!-- a row per region of review.json "regions" -->
+</table>
+<table id="top-customers">
+  <tr><th>Name</th><th>Tier</th><th>Account manager</th><th>Revenue</th><th>Orders</th></tr>
+  <!-- a row per customer of review.json "top_customers", in order -->
+</table>
+</body></html>
