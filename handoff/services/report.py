@@ -29,6 +29,8 @@ PATTERNS = [
     re.compile(r"scen-bootstrap-[0-9a-f]{8,}"),
 ]
 FAIL_CHARS = 600
+#: terminal colours in the services' logs
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def secrets() -> list[str]:
@@ -47,6 +49,7 @@ def secrets() -> list[str]:
 
 
 def redact(text: str, known: list[str] | None = None) -> str:
+    text = ANSI.sub("", text)
     for value in known if known is not None else secrets():
         text = text.replace(value, "<redacted>")
     for pattern in PATTERNS:

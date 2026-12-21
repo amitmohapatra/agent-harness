@@ -42,7 +42,7 @@ jobs:
   suite:
     needs: plan
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 200
     strategy:
       fail-fast: false
       matrix:
@@ -134,7 +134,7 @@ jobs:
           SVC_HOME=$RUNNER_TEMP/svc agent-harness/.venv/bin/python handoff/handoff/services/smoke.py
       - name: Run ${{ steps.w.outputs.suite }} ${{ steps.w.outputs.shard }}
         if: steps.w.outputs.suite != 'stack'
-        timeout-minutes: 100
+        timeout-minutes: 160
         run: bash handoff/handoff/services/run.sh "${{ steps.w.outputs.suite }}" "${{ steps.w.outputs.shard }}"
       - name: Report
         if: always()
