@@ -11,6 +11,7 @@
 | `stage: 2b` | every arm, a nested JSON result of 0.5 MB and 2 MB, 4 questions, results on and off, x2 | main + without-results | 4 USD |
 | `stage: 3` | Claude Code's SendMessage / ListAgents on the real CLI | main + claude-agent-tools | 1 USD |
 | `stage: 4` | 20 cases a arm that passed in r10, once each, compared per case | main | 4 USD |
+| `stage: 5` | every arm, a templated business review (KPIs, two tables, a 12-bar trend, findings) from two big JSON results (0.29 + 0.15 MB), results on and off, x2 | main + without-results | 3 USD |
 
 An optional second line `args: ...` adds flags to the stage script (only letters, digits,
 `-_,=. ` and spaces; never `--cap` or `--out`), e.g. `args: --arms graph,react --runs 3`.

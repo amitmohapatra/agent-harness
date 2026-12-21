@@ -58,11 +58,11 @@ NONE_BY_DESIGN: Final = {
 HTML: Final = "<!doctype html><html><body><table><tr><td>1157010</td></tr></table></body></html>"
 
 
-def write_plan(name: str, html: str) -> list[Any]:
-    """The DRY plan that writes ``html`` (no single quote in it) to outputs/sales-report.html
-    with what arm ``name`` has (none for a function; Claude's is :func:`claude_script`)."""
-    command = f"mkdir -p outputs && printf '%s' '{html}' > outputs/sales-report.html"
-    write = ("write_file", {"file_path": "/outputs/sales-report.html", "content": html})
+def write_plan(name: str, html: str, file: str = "sales-report.html") -> list[Any]:
+    """The DRY plan that writes ``html`` (no single quote in it) to outputs/``file`` with what
+    arm ``name`` has (none for a function; Claude's is :func:`claude_script`)."""
+    command = f"mkdir -p outputs && printf '%s' '{html}' > outputs/{file}"
+    write = ("write_file", {"file_path": f"/outputs/{file}", "content": html})
     return {
         "react": [write], "react-deep": [write], "deepagents": [write],
         "langgraph": [("sandbox_exec", {"command": command})],
@@ -76,8 +76,10 @@ def write_plan(name: str, html: str) -> list[Any]:
     }.get(name, [])  # fmt: skip
 
 
-def claude_script(html: str, before: list[Any] = ()) -> list[Any]:  # type: ignore[assignment]
-    command = f"mkdir -p outputs && printf '%s' '{html}' > outputs/sales-report.html"
+def claude_script(
+    html: str, before: list[Any] = (), file: str = "sales-report.html"  # type: ignore[assignment]
+) -> list[Any]:
+    command = f"mkdir -p outputs && printf '%s' '{html}' > outputs/{file}"
     return [*before, {"builtin": "Bash", "args": {"command": command}, "run": True},
             {"text": "The report is ready."}]  # fmt: skip
 

@@ -1,5 +1,5 @@
 #!/bin/bash
-# usage: run.sh <stage: 1, 1b, 2, 2b, 3 or 4> <main checkout> <without-results checkout> <agent-tools checkout> <out>
+# usage: run.sh <stage: 1, 1b, 2, 2b, 3, 4 or 5> <main checkout> <without-results checkout> <agent-tools checkout> <out>
 # Runs one stage: 1, 2, 3 or 4 (trigger.txt's "stage: N" line, read by the workflow), each
 # from the checkout its code is (main bddc290e, or main with a branch's patches applied), with
 # the shared venv's python. Writes <out>/ (records stageN.jsonl, tables stageN.md).
@@ -45,5 +45,6 @@ case "$stage" in
       inside "$WR" "$H/stage2b.py" --out "$out/large" --runs 1 --sizes large --arms claude_agent_sdk,react --questions lookup,sum --cap "$(left "$a" "$b")" ;;
   3) inside "$AGENTS" "$H/stage3.py" --out "$out" --runs 2 --cap 1 ;;
   4) inside "$MAIN" "$H/stage4.py" --out "$out" --cap 4 ;;
-  *) echo "no stage '$stage': trigger.txt holds a line 'stage: 1' (1b, 2, 2b, 3 or 4)"; exit 2 ;;
+  5) inside "$WR" "$H/stage5.py" --out "$out" --runs 2 --cap 3 ;;
+  *) echo "no stage '$stage': trigger.txt holds a line 'stage: 1' (1b, 2, 2b, 3, 4 or 5)"; exit 2 ;;
 esac
