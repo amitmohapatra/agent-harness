@@ -53,7 +53,7 @@ jobs:
           git config --global user.email "haiku-check@users.noreply.github.com"
           for b in without-results claude-agent-tools; do
             git -C agent-harness worktree add --detach "$PWD/$b" "$MAIN_SHA"
-            git -C "$b" am handoff/handoff/2026-12-20/$b/*.patch
+            git -C "$b" am "$GITHUB_WORKSPACE"/handoff/handoff/2026-12-20/$b/*.patch
             git -C "$b" log --oneline -3
           done
       - name: Stage ${{ steps.which.outputs.stage }}
