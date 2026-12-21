@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from dataclasses import dataclass, field
@@ -24,6 +25,17 @@ from pathlib import Path
 from typing import Any, Final
 
 MODEL: Final = "claude-haiku-5-5"
+#: what is never printed: a key, or a value given as one
+SECRET: Final = re.compile(
+    r"sk-ant-[A-Za-z0-9_\-]+|(?i:(?:api[_-]?key|x-api-key|authorization)[\"']?\s*[:=]\s*[\"']?(?:bearer\s+)?)[^\s\"',]+"
+)
+#: how many runs the Details section shows in full, and the most JSONL printed to the log
+DETAILS: Final = 60
+JSONL_IN_LOG: Final = 300_000
+
+
+def redacted(text: str) -> str:
+    return SECRET.sub("[redacted]", text)
 
 
 @dataclass
@@ -122,15 +134,62 @@ class Ledger:
             lines.append(f"**Stopped early:** {self.stopped}")
         lines += [f"- {n}" for n in notes]
         text = "\n".join(lines) + "\n"
-        print(text, flush=True)
+        print(redacted(text), flush=True)
         md = self.out / f"{self.stage}.md"
         md.write_text((md.read_text() + "\n" if self.reported else "") + text)
         self.reported = True
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
             with open(summary, "a") as f:
-                f.write(text)
+                f.write(redacted(text))
         return text
+
+    def details(self) -> None:
+        """For the job log (the artifact may be out of reach): a block for each run that did not
+        fully pass (``failure`` set), the first :data:`DETAILS` of them, then the records file
+        whole in a collapsed group when it is small enough."""
+        failed = [r for r in self.records if r.get("failure")]
+        print(f"\n## Details: {len(failed)} of {len(self.records)} runs not a full pass",
+              flush=True)  # fmt: skip
+        for i, r in enumerate(failed[:DETAILS], 1):
+            print(redacted(block(i, r)), flush=True)
+        if len(failed) > DETAILS:
+            print(f"... and {len(failed) - DETAILS} more (all in {self.path.name})", flush=True)
+        size = self.path.stat().st_size if self.path.exists() else 0
+        if 0 < size <= JSONL_IN_LOG:
+            print(f"::group::{self.path.name} ({size:,} bytes)", flush=True)
+            print(redacted(self.path.read_text()), flush=True)
+            print("::endgroup::", flush=True)
+        elif size:
+            print(f"{self.path.name} is {size:,} bytes: not printed (over {JSONL_IN_LOG:,})")
+
+
+def block(i: int, r: dict[str, Any]) -> str:
+    """One run that did not fully pass, compactly: what it was, how it ended, its calls, its
+    files, the notes about outputs/, the skill, the model calls, the reply."""
+    cut = lambda v, n: str(v)[:n]  # noqa: E731
+    head = " ".join(f"{k}={r[k]}" for k in ("adapter", "case", "question", "variant", "results",
+                                             "size", "outcome", "kind") if r.get(k) is not None)  # fmt: skip
+    out = [f"--- {i}. {head}", f"failure: {r.get('failure')}"]
+    if r.get("error"):
+        out.append(f"error: {cut(r['error'], 600)}")
+    for c in r.get("calls") or []:
+        out.append(f"  call {c['tool']} {cut(c['args'], 200)} -> {cut(c['result'], 200)}")
+    if not r.get("calls"):
+        for key in ("tools_called", "tools", "decided", "recorded"):
+            if r.get(key):
+                out.append(f"  {key}: {cut(r[key], 400)}")
+    for key in ("writers", "html_written_in_run_folders", "files_announced", "outputs_notes",
+                "shell_offered", "skill_opened", "skill_tools_offered", "readers_offered",
+                "asked", "how"):  # fmt: skip
+        if r.get(key) not in (None, [], ""):
+            out.append(f"  {key}: {cut(json.dumps(r[key], default=str), 600)}")
+    out.append(f"  model_calls={r.get('model_calls')} tokens={r.get('tokens_in')}/"
+               f"{r.get('tokens_out')} usd={r.get('usd')} seconds={r.get('seconds')}")  # fmt: skip
+    said = r.get("reply") if r.get("reply") is not None else r.get("answer")
+    if said:
+        out.append(f"  reply: {cut(said, 400)}")
+    return "\n".join(out)
 
 
 def count(rows: list[dict[str, Any]], key: str) -> str:

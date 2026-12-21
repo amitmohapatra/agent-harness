@@ -12,8 +12,13 @@
 | `stage: 3` | Claude Code's SendMessage / ListAgents on the real CLI | main + claude-agent-tools | 1 USD |
 | `stage: 4` | 20 cases a arm that passed in r10, once each, compared per case | main | 4 USD |
 
+An optional second line `args: ...` adds flags to the stage script (only letters, digits,
+`-_,=. ` and spaces; never `--cap` or `--out`), e.g. `args: --arms graph,react --runs 3`.
+
 Each stage writes its table to the job log and the job summary, and uploads `build/haiku/`
-(per-run JSONL records, the table) as the artifact `haiku-stage-<n>`. The model is
+(per-run JSONL records, the table) as the artifact `haiku-stage-<n>`; the job log also gets a
+Details block for every run that did not fully pass, and the JSONL itself (collapsed) when it
+is under 300 KB. The model is
 `claude-haiku-5-5` only. Spend is priced with `benchmark/cost/prices.py` (Anthropic's page as
 read 2026-10-21 / 2026-12-06, not re-read); a run is not started once spent plus the estimated
 run reaches the cap.

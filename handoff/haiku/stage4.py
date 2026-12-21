@@ -145,6 +145,7 @@ def main() -> None:
         if server is not None:
             server.terminate()
     report(ledger, chosen)
+    ledger.details()
 
 
 def run_unit(

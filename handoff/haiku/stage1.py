@@ -64,14 +64,23 @@ def self_contained(html: str) -> tuple[bool, list[str]]:
 
 
 def calls_of(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Each tool call the chat stream showed: its name and its arguments (as streamed)."""
+    """Each tool call the chat stream showed, in order: its name, its arguments (as streamed)
+    and its result."""
     calls: dict[str, dict[str, Any]] = {}
     for e in events:
         if e.get("type") == "TOOL_CALL_START":
-            calls[e["toolCallId"]] = {"tool": e.get("toolCallName"), "args": ""}
+            calls[e["toolCallId"]] = {"tool": e.get("toolCallName"), "args": "", "result": ""}
         elif e.get("type") == "TOOL_CALL_ARGS" and e.get("toolCallId") in calls:
             calls[e["toolCallId"]]["args"] += e.get("delta") or ""
+        elif e.get("type") == "TOOL_CALL_RESULT" and e.get("toolCallId") in calls:
+            calls[e["toolCallId"]]["result"] = str(e.get("content") or "")
     return list(calls.values())
+
+
+def brief(calls: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """The calls as a record keeps them: arguments and result cut to 200 characters."""
+    return [{"tool": c["tool"], "args": c["args"][:200], "result": c["result"][:200]}
+            for c in calls]  # fmt: skip
 
 
 def reply_of(events: list[dict[str, Any]]) -> str:
@@ -131,6 +140,8 @@ async def one_run(
                 if last.get("type") == "RUN_FINISHED"
                 else f"{last.get('type')}: {str(last.get('message'))[:200]}"
             )
+            if row["outcome"] != "success":  # the run's last event as it came: why it ended so
+                row["error"] = json.dumps(last, default=str)[:600]
             reply = reply_of(events)
             calls = calls_of(events)
             announced = [e["value"] for e in events if e.get("name") == "file"]
@@ -146,6 +157,7 @@ async def one_run(
                     for c in calls
                 ),
                 "tools": [c["tool"] for c in calls],
+                "calls": brief(calls),
                 "writers": [
                     {"tool": c["tool"], "args": c["args"][:300]}
                     for c in calls
@@ -243,6 +255,7 @@ async def main() -> None:
          "self-contained, no HTML pasted in the reply.",
          "Per-run writers (tool and arguments naming the file) are in stage1.jsonl."],
     )  # fmt: skip
+    ledger.details()
 
 
 if __name__ == "__main__":

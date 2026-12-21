@@ -33,8 +33,14 @@ jobs:
         run: |
           stage=$(sed -n 's/^stage:[[:space:]]*\([0-9a-z]*\).*/\1/p' handoff/handoff/haiku/trigger.txt | head -1)
           case "$stage" in 1|1b|2|2b|3|4) ;; *) echo "::error::trigger.txt names no stage (a line 'stage: 1', 1b, 2, 2b, 3 or 4)"; exit 1;; esac
+          # an optional line "args: ..." (checked again by run.sh): flags for the stage script
+          args=$(sed -n 's/^args:[[:space:]]*//p' handoff/handoff/haiku/trigger.txt | head -1)
+          if [ -n "$args" ] && ! [[ "$args" =~ ^[A-Za-z0-9_,=.\ -]+$ ]]; then
+            echo "::error::trigger.txt args may hold only letters, digits, - _ , = . and spaces"; exit 1
+          fi
           echo "stage=$stage" >> "$GITHUB_OUTPUT"
-          echo "Stage $stage"
+          echo "args=$args" >> "$GITHUB_OUTPUT"
+          echo "Stage $stage ${args:+(args: $args)}"
       - name: Main at the commit under test
         uses: actions/checkout@v4
         with:
@@ -59,6 +65,7 @@ jobs:
       - name: Stage ${{ steps.which.outputs.stage }}
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          STAGE_ARGS: ${{ steps.which.outputs.args }}
         run: |
           set +x
           [ -n "${ANTHROPIC_API_KEY:-}" ] || { echo "::error::the secret ANTHROPIC_API_KEY is not set"; exit 1; }

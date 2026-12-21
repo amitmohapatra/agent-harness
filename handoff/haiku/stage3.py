@@ -173,6 +173,7 @@ async def main() -> None:
          "Each pause was approved by this script in a person's place; answers and every call "
          "are in stage3.jsonl. TeamCreate/TeamDelete are expected absent from the bundled CLI."],
     )  # fmt: skip
+    ledger.details()
 
 
 if __name__ == "__main__":

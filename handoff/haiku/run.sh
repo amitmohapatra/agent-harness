@@ -4,14 +4,27 @@
 # from the checkout its code is (main bddc290e, or main with a branch's patches applied), with
 # the shared venv's python. Writes <out>/ (records stageN.jsonl, tables stageN.md).
 # Paid: needs ANTHROPIC_API_KEY in the environment (never printed). DRY=1: model-free.
+# STAGE_ARGS (trigger.txt's optional "args: ..." line): more flags for each stage script, after
+# its own (the last of a flag wins), e.g. "--arms graph,react --runs 3". Only letters, digits,
+# "-_,=. " and spaces; never --cap or --out (the caps stay as written here).
 set +x
 set -euo pipefail
 H=$(cd "$(dirname "$0")" && pwd)
 stage=$1; MAIN=$(realpath "$2"); WR=$(realpath "$3"); AGENTS=$(realpath "$4"); out=$(realpath -m "$5")
 PY=${PY:-$MAIN/.venv/bin/python}
 export PYTHONDONTWRITEBYTECODE=1 KIMI_DISABLE_TELEMETRY=1 KIMI_CODE_NO_AUTO_UPDATE=1
-# the stage's script, in checkout $1, its PYTHONPATH that checkout (the venv is main's)
-inside() { local code=$1; shift; (cd "$code" && PYTHONPATH="$code/src:$code" "$PY" "$@"); }
+EXTRA=()
+if [ -n "${STAGE_ARGS:-}" ]; then
+  [[ "$STAGE_ARGS" =~ ^[A-Za-z0-9_,=.\ -]+$ ]] || { echo "refused: args may hold only letters, digits, - _ , = . and spaces"; exit 2; }
+  read -ra EXTRA <<< "$STAGE_ARGS"
+  for w in "${EXTRA[@]}"; do
+    case "$w" in --cap*|--out*) echo "refused: args may not set $w"; exit 2;; esac
+  done
+  echo "stage args: ${EXTRA[*]}"
+fi
+# the stage's script, in checkout $1, its PYTHONPATH that checkout (the venv is main's), then
+# the trigger's args
+inside() { local code=$1; shift; (cd "$code" && PYTHONPATH="$code/src:$code" "$PY" "$@" ${EXTRA[@]+"${EXTRA[@]}"}); }
 spent() { python3 -c 'import json,sys; print(sum(json.loads(l)["usd"] for l in open(sys.argv[1]) if l.strip()))' "$1"; }
 case "$stage" in
   1) # main: 10 runs a variant; then the without-results code: 5 a variant with results on

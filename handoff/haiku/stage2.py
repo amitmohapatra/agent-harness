@@ -356,6 +356,7 @@ async def main() -> None:
          "deepagents is Deep Agents' own, offered either way.",
          "tools called: per run in stage2.jsonl (every call through the harness's decision point)."],
     )  # fmt: skip
+    ledger.details()
 
 
 if __name__ == "__main__":

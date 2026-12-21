@@ -164,6 +164,8 @@ async def one_run(ledger: lib.Ledger, name: str, case: str, tmp: Path) -> dict[s
                 if last.get("type") == "RUN_FINISHED"
                 else f"{last.get('type')}: {str(last.get('message'))[:200]}"
             )
+            if row["outcome"] != "success":  # the run's last event as it came: why it ended so
+                row["error"] = json.dumps(last, default=str)[:600]
             reply = stage1.reply_of(events)
             calls = stage1.calls_of(events)
             results = [str(e.get("content") or "") for e in events
@@ -188,6 +190,11 @@ async def one_run(ledger: lib.Ledger, name: str, case: str, tmp: Path) -> dict[s
                     for c in calls
                 ) if case == "S" else None,
                 "tools": [c["tool"] for c in calls],
+                "calls": stage1.brief(calls),
+                "skill_tools_offered": (
+                    sorted(n for n in offered if "skill" in n.lower()) if offered is not None
+                    else "not observable here"
+                ) if case == "S" else None,
                 "writers": [{"tool": c["tool"], "args": c["args"][:300]} for c in calls
                             if ".html" in c["args"]],
                 "outputs_notes": [r[:300] for r in results if "outputs" in r][:3],
@@ -234,8 +241,14 @@ async def main() -> None:
     p.add_argument("--runs", type=int, default=5)
     p.add_argument("--cap", type=float, default=2.0)
     p.add_argument("--arms", default=",".join(sorted(ARMS)))
+    p.add_argument("--cases", default=",".join(CASES), help="P, S or both")
     a = p.parse_args()
     lib.need_key()
+    cases = [c for c in a.cases.split(",") if c]
+    if unknown := [n for n in a.arms.split(",") if n and n not in ARMS]:
+        sys.exit(f"no arm {unknown}: {', '.join(sorted(ARMS))}")
+    if unknown := [c for c in cases if c not in CASES]:
+        sys.exit(f"no case {unknown}: {', '.join(CASES)}")
     stage2.patch_models()
     stage2.watch_requests()
     ledger = lib.Ledger("stage1b", a.cap, a.out)
@@ -243,14 +256,14 @@ async def main() -> None:
     # one run at a time: Claude and Kimi never at once
     with tempfile.TemporaryDirectory(prefix="haiku-s1b-") as tmp:
         for name in arms:
-            for case in CASES:
+            for case in cases:
                 for _ in range(a.runs):
                     if ledger.stopped or not ledger.may_start():
                         break
                     await one_run(ledger, name, case, Path(tmp))
     rows = []
     for name in arms:
-        for case in CASES:
+        for case in cases:
             mine = [r for r in ledger.records if r["adapter"] == name and r["case"] == case]
             shells = {json.dumps(r.get("shell_offered")) for r in mine}
             rows.append([
@@ -278,6 +291,7 @@ async def main() -> None:
          "outputs_notes: tool results that mention outputs (what the model was told after a "
          "call). A note Claude Code gets through its hooks is not on the event stream: not seen."],
     )  # fmt: skip
+    ledger.details()
 
 
 if __name__ == "__main__":

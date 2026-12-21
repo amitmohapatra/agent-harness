@@ -246,8 +246,11 @@ async def one_report_run(
             html = [f for f in announced if str(f.get("file", "")).lower().endswith(".html")]
             row |= {
                 "outcome": (last.get("outcome") or {}).get("type", "?") if finished else "error",
-                "error": None if finished else str(last.get("message"))[:400],
+                # the run's last event as it came, where it did not succeed: why it ended so
+                "error": None if (last.get("outcome") or {}).get("type") == "success"
+                else json.dumps(last, default=str)[:600],
                 "tools_called": [c["tool"] for c in calls],
+                "calls": stage1.brief(calls),
                 "how": how_got(calls),
                 "writers": "none by design (a function's model has no tools)"
                 if name == "function" else
@@ -459,6 +462,7 @@ async def main() -> None:
     reports = [r for r in ledger.records if r["question"] == "report"]
     if reports:
         report_table(ledger, reports, arms)
+    ledger.details()
 
 
 def report_table(ledger: lib.Ledger, reports: list[dict[str, Any]], arms: list[str]) -> None:
