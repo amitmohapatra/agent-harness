@@ -1,1 +1,2 @@
-stage: none
+stage: 1b
+args: --arms graph --runs 5 --code graph-fix
