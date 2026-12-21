@@ -75,6 +75,11 @@ case "$stage" in
      done
      (cd "$MAIN" && "$PY" "$H/stage6.py" --summary "$out") ;;
   7) inside "$MAIN" "$H/stage7.py" --out "$out" --runs 2 --cap 5 ;;
+  8) # every group on main; then S3 (Claude with SendMessage/ListAgents offered) on the
+     # claude-agent-tools code, under what the one 5 USD cap has left
+     inside "$MAIN" "$H/stage8.py" --out "$out/main" --runs 2 --cap 5
+     inside "$AGENTS" "$H/stage8.py" --out "$out/agent-tools" --runs 2 --arms claude_agent_sdk --cases S3 \
+       --cap "$(left 5 "$(spent "$out/main/stage8.jsonl")")" ;;
   9) inside "$MAIN" "$H/stage9.py" --out "$out" --runs 2 --cap 2 ;;
   *) echo "no stage '$stage': trigger.txt holds a line 'stage: 1' (1b, 2, 2b, 3 to 9)"; exit 2 ;;
 esac

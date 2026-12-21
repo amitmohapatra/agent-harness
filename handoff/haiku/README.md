@@ -10,14 +10,17 @@
 | `stage: 2` | every arm (11), a 5,000-row table, results on and off, x3 | main | 4 USD |
 | `stage: 2b` | every arm, a nested JSON result of 0.3 MB (every arm), 0.5 and 2 MB (claude, react), 4 questions and an HTML report, results on and off | main | 4 USD |
 | `stage: 3` | Claude Code's SendMessage / ListAgents on the real CLI, and two users on one worker | main + claude-agent-tools | 1 USD |
-| `stage: 4` | 20 cases a arm that passed in r10, once each, compared per case | main | 4 USD |
+| `stage: 4` | part A: 20 cases a arm that passed in r10; part B: 20 complex cases (whatif, long multi-step, data, multihop...); once each, compared with r10 per case, r10 TEST faults not counted | main | 6 USD |
 | `stage: 5` | every arm, a templated business review (KPIs, two tables, a 12-bar trend, findings) from two big JSON results (0.29 + 0.15 MB), results on and off, x2 | main | 3 USD |
-| `stage: 6` | path robustness: the file, or a truthful word, never a silent loss (W1-W6 writes, R1 read-back across a restart), every arm, round by round on main then on the graph fix | main and main + fix-graph-outputs-note | 3 USD |
+| `stage: 6` | path robustness: the file, or a truthful word, never a silent loss (W1-W6 writes, R1 read-back across a restart), every arm, round by round (earlier records name main or graph-fix) | main | 3 USD |
+| `stage: 7` | skills end to end (skills7/core: four skill folders with scripts, references, examples, a template): K1-K8, each arm given skills as a deployment does, checked as a UI reads them | main | 5 USD |
+| `stage: 8` | questions and skill choice (Q1-Q6, an EMEA skill that conflicts), sub-agents and handoffs each arm's own way (S1-S3, H1), planning (P1), artifacts HTML/CSV/Excel/PDF/PNG downloaded through the harness (A1-A6) | main; S3 on main + claude-agent-tools | 5 USD |
+| `stage: 9` | schedules: one-off and recurring in two zones, a vague ask, a condition, list/move/cancel, a schedule fired (as the tests fire one) that makes the skill's file, the date | main | 2 USD |
 
 An optional second line `args: ...` adds flags to the stage script (only letters, digits,
 `-_,=. ` and spaces; never `--cap` or `--out`), e.g. `args: --arms graph,react --runs 3`.
-`--code main` or `--code graph-fix` (stages 1b and 6) picks the checkout. Main is 479646ce; the
-patches in `handoff/2026-12-20/claude-agent-tools` and `fix-graph-outputs-note` are applied on it.
+Main is f6d2ec5c (it holds the graph fix; `--code main` is the one code); the patches in
+`handoff/2026-12-20/claude-agent-tools` are applied on it for stage 3 and stage 8's S3.
 Every results-off run goes through `lib.results_mode`, the one place to change when the harness
 decides results by its own rule.
 
@@ -31,7 +34,7 @@ run reaches the cap.
 
 Model-free rehearsal, from a checkout of the stage's code (no key, no network):
 
-    DRY=1 PY=<venv>/bin/python bash handoff/haiku/run.sh <stage> <main> <agent-tools> <graph-fix> <out>
+    DRY=1 PY=<venv>/bin/python bash handoff/haiku/run.sh <stage> <main> <agent-tools> <out>
 
 `stage4_select.py` is how `stage4_cases.json` was chosen from r10's `rep-final/questions.jsonl`
 (a file of the earlier rounds, not in this repository); `fake_endpoint.py` stands in for the

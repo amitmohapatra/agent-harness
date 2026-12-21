@@ -253,7 +253,10 @@ class Chat:
         self.app: Any = None
 
     async def start(self, tools: list[Any], *, skills: Any, plan: list[Any], script: list[Any],
-                    answer: str, wrap: dict[str, Any] | None = None, target: Any = None) -> None:  # fmt: skip
+                    answer: str, wrap: dict[str, Any] | None = None, target: Any = None,
+                    make: Any = None) -> None:  # fmt: skip
+        """``make(h)``: an async builder of ``(target, tools)`` on the chat's harness (an arm whose
+        sub-agents are wrapped by that harness)."""
         from fastapi import FastAPI
 
         from tests.support.adapters import options_of
@@ -267,7 +270,9 @@ class Chat:
 
         h = Harness(config=Settings(files_url=self.files_url), runs=self.runs)
         self.harnesses.append(h)
-        if target is None:
+        if make is not None:
+            target, tools = await make(h)
+        elif target is None:
             target, tools = await build(self.name, h, tools, self.work, skills=skills, plan=plan,
                                         script=script, answer=answer)  # fmt: skip
         agent = h.wrap(target, id=f"haiku-skills-{self.name}", framework_options=options_of(target),
