@@ -31,6 +31,14 @@ search, as a team's own MCP servers' tools are. The harness's own (`list_runs`, 
 tools, `read_file`, `query_result`, memory's) and the app's front-end tools stay listed loaded,
 up front. A builder-declared `ask_user` is the team's too. No wording changes.
 
+### Fixed: a reply reserve past the model's window is said as that
+
+Where the reply a call reserves (`max_tokens`) was as much as the model's window holds, the
+request's room came out at zero or below and the run failed with `CONTEXT_TOO_LARGE` "the
+instructions and the user's message alone are about 245 tokens, more than the -196 this
+model's window holds". It now says the reply reserved and the window's figure, and what to
+change; no room is ever printed below zero.
+
 ### Fixed: the tables route says a result read whole has no tables, not that it is gone
 
 `GET .../results/{ref}/tables` of a result the model read whole answered `404` "no result X of

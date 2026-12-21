@@ -146,6 +146,17 @@ async def test_a_user_message_that_cannot_fit_fails_naming_the_window() -> None:
         await sent(FitWindow(4000), given)
 
 
+async def test_a_reply_reserve_past_the_window_is_said_as_that_never_a_negative_room() -> None:
+    """The reply the call reserves is as much as the window holds for a request: said with
+    both figures, not as a request "more than the -196" tokens the window holds."""
+    given = request([HumanMessage("hello")], [lc("a")], max_tokens=8_000)
+    with pytest.raises(ContextTooLarge) as refused:
+        await sent(FitWindow(4000), given)
+    said = str(refused.value)
+    assert "the reply this call reserves (8000 tokens)" in said, said
+    assert "3800 tokens" in said and "-" not in said.replace("max_tokens", ""), said
+
+
 async def test_a_window_given_below_the_models_own_reserves_the_reply_out_of_the_models_own() -> (
     None
 ):

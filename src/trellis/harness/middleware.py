@@ -3762,6 +3762,17 @@ def _sending(model: Any) -> Any:
         return model
 
 
+def _reply_reserved(request: ModelRequest[Any]) -> int:
+    """The reply the call reserves, in tokens: its own setting, else its chat model's (0: none)."""
+    sends = _sending(request.model)
+    reply = 0
+    for key in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
+        value = request.model_settings.get(key, getattr(sends, key, None))
+        if isinstance(value, int) and not isinstance(value, bool):
+            reply = max(reply, value)
+    return reply
+
+
 #: Tools a narrowing keeps at least, beside the ones it must keep (the run's used ones, the
 #: graph's own state tools): the descriptions are compacted, the longest results cut and the
 #: older turns left out before any of them is dropped.
@@ -4308,18 +4319,22 @@ class FitWindow(AgentMiddleware):
         window = self.window or said.get("max_input_tokens") or learned
         if not isinstance(window, int) or isinstance(window, bool):
             return None
-        sends = _sending(request.model)
-        reply = 0
-        for key in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
-            value = request.model_settings.get(key, getattr(sends, key, None))
-            if isinstance(value, int) and not isinstance(value, bool):
-                reply = max(reply, value)
+        reply = _reply_reserved(request)
         # the model's own window: kept beside the given one by ReAct, the profile's where the
         # window was given here (``middleware(context_window=)``), else the one in use
         own = said.get(OWN_WINDOW) or said.get("max_input_tokens") or learned or window
         if learned:  # the server's own word
             window, own = min(window, learned), min(own, learned)
-        return max(0, min(int(window * FIT_SHARE), int(own * FIT_SHARE) - reply))
+        held = int(own * FIT_SHARE)
+        if reply >= held:  # no room left for any request: said as that
+            raise ContextTooLarge(
+                f"the reply this call reserves ({reply} tokens) is as much as this model's "
+                f"window holds for a request and its reply ({held} tokens of its {own}): lower "
+                "the call's max_tokens or use a model with a larger window",
+                source="langgraph",
+                details={"reply": reply, "window": own},
+            )
+        return min(int(window * FIT_SHARE), held - reply)
 
     def _results(
         self, request: ModelRequest[Any], budget: int, *, refit: bool
@@ -4467,7 +4482,7 @@ class FitWindow(AgentMiddleware):
         if size > budget and _size(alone) > budget:
             raise ContextTooLarge(
                 f"{said} alone are about "
-                f"{_size(alone)} tokens, more than the {budget} this model's window "
+                f"{_size(alone)} tokens, more than the {max(budget, 0)} this model's window "
                 "holds for a request: shorten the message or use a model with a larger window",
                 source="langgraph",
                 details={"budget": budget, "size": size},
