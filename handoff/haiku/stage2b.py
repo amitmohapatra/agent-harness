@@ -219,6 +219,7 @@ async def one_report_run(
     work.mkdir(parents=True)
     h = Harness(config=Settings(files_url=(work / "files").as_uri()))
     page = dry_report_html(truth)
+    stage2.OFFERED = stage2.Offered()
     try:
         target, tools = await stage2.build(
             name, h, [doc_tool(text)], work, tool=TOOL, answer="The report is ready.",
@@ -251,6 +252,7 @@ async def one_report_run(
                 else json.dumps(last, default=str)[:600],
                 "tools_called": [c["tool"] for c in calls],
                 "calls": stage1.brief(calls),
+                **stage2.first_request(),
                 "how": how_got(calls),
                 "writers": "none by design (a function's model has no tools)"
                 if name == "function" else

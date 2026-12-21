@@ -145,8 +145,12 @@ async def one_run(ledger: lib.Ledger, name: str, case: str, tmp: Path) -> dict[s
                 name, h, [], work, answer="The report is ready.", system=SYSTEM,
                 plan=write_plan(name, HTML), skills=skills, claude_script=DRY_CLAUDE,
             )  # fmt: skip
-        agent = arm(h.wrap(target, id=f"haiku-s1b-{name}", framework_options=options_of(target)),
-                    tools)  # fmt: skip
+        agent = h.wrap(target, id=f"haiku-s1b-{name}", framework_options=options_of(target))
+        # no tools of this stage's own: tests.support.arm.arm would replace the agent's sources,
+        # and with them the skill tools h.wrap added (skills.give appends SkillTools): the S
+        # case of ReAct, middleware() and the OpenAI Agent ran without its skill that way
+        if tools:
+            agent = arm(agent, tools)
         app = FastAPI()
         agent.serve_chat(app, identity=lambda request: "owner")
         async with httpx.AsyncClient(
@@ -179,6 +183,7 @@ async def one_run(ledger: lib.Ledger, name: str, case: str, tmp: Path) -> dict[s
                     if offered is not None
                     else NONE_BY_DESIGN.get(name, "not observable here")
                 ),
+                **stage2.first_request(),
                 "files_announced": [f.get("file") for f in announced],
                 "html_file": html[0].get("file") if html else None,
                 "delivered": bool(html),

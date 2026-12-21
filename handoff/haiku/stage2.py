@@ -86,6 +86,15 @@ class Offered:
     def __init__(self) -> None:
         self.names: set[str] = set()
         self.seen = False
+        #: the first request as sent: every tool name it offered, and its instructions and
+        #: messages as text (``None``: no request seen)
+        self.first_tools: list[str] | None = None
+        self.first_prompt: str | None = None
+
+    def first(self, names: Any, prompt: str) -> None:
+        if self.first_tools is None:
+            self.first_tools = [str(n) for n in names if n]
+            self.first_prompt = prompt
 
     def add(self, names: Any) -> None:
         got = {str(n) for n in names if n}
@@ -96,6 +105,32 @@ class Offered:
 
 
 OFFERED: Offered = Offered()
+
+
+def text_of(content: Any) -> str:
+    """A message's content as text: a string, or its blocks' texts."""
+    if isinstance(content, list):
+        return "\n\n".join(b.get("text", "") if isinstance(b, dict) else str(b) for b in content)
+    return str(content)
+
+
+def parts_naming(prompt: str | None, word: str, most: int = 600) -> str | None:
+    """The paragraphs of ``prompt`` that name ``word`` (any case), joined and cut to ``most``."""
+    if prompt is None:
+        return None
+    found = [p.strip() for p in re.split(r"\n\s*\n", prompt) if word in p.lower()]
+    return " | ".join(found)[:most]
+
+
+def first_request() -> dict[str, Any]:
+    """What the run's first model request offered and said, where this process saw it."""
+    if OFFERED.first_tools is None:
+        return {"offered_first": "not observable here"}
+    return {
+        "offered_first": OFFERED.first_tools,
+        "prompt_skills": parts_naming(OFFERED.first_prompt, "skill"),
+        "prompt_outputs": parts_naming(OFFERED.first_prompt, "outputs"),
+    }
 
 
 def watch_requests() -> None:
@@ -110,9 +145,11 @@ def watch_requests() -> None:
 
         def on_chat_model_start(self, serialized: Any, messages: Any, **kw: Any) -> None:
             tools = (kw.get("invocation_params") or {}).get("tools") or []
-            OFFERED.add(
-                t if isinstance(t, str) else (t.get("function") or t).get("name") for t in tools
-            )
+            names = [t if isinstance(t, str) else (t.get("function") or t).get("name")
+                     for t in tools]  # fmt: skip
+            OFFERED.add(names)
+            batch = messages[0] if messages else []
+            OFFERED.first(names, "\n\n".join(text_of(getattr(m, "content", m)) for m in batch))
 
     var: ContextVar[Any] = ContextVar("haiku_seen", default=None)
     register_configure_hook(var, inheritable=True)
@@ -125,6 +162,8 @@ def watch_requests() -> None:
     def parsed(data: Any) -> Any:
         if isinstance(data, dict) and data.get("type") == "system" and data.get("subtype") == "init":
             OFFERED.add(data.get("tools") or [])
+            # Claude Code builds its prompt itself: only the tools are seen
+            OFFERED.first(data.get("tools") or [], "(Claude Code's prompt: not seen here)")
         return parse(data)
 
     message_parser.parse_message = parsed  # type: ignore[assignment]
@@ -141,7 +180,10 @@ def openai_model() -> Any:
     async def sent(request: httpx.Request) -> None:
         if request.url.path.endswith("/chat/completions"):
             body = json.loads(request.content or b"{}")
-            OFFERED.add((t.get("function") or {}).get("name") for t in body.get("tools") or [])
+            names = [(t.get("function") or {}).get("name") for t in body.get("tools") or []]
+            OFFERED.add(names)
+            OFFERED.first(names, "\n\n".join(text_of(m.get("content"))
+                                              for m in body.get("messages") or []))  # fmt: skip
 
     client = AsyncOpenAI(
         base_url=os.environ["LLM_BASE_URL"],

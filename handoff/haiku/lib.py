@@ -19,6 +19,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -56,6 +57,8 @@ class Ledger:
         from benchmark.cost import prices
         from trellis.harness import budget
 
+        self.isolation = Isolation(keep=[self.out])
+
         self.price = prices.PRICES[MODEL]
         self.out.mkdir(parents=True, exist_ok=True)
         self.path = self.out / f"{self.stage}.jsonl"
@@ -89,7 +92,9 @@ class Ledger:
 
     def may_start(self, estimate: float | None = None) -> bool:
         """Whether one more run fits under the cap, estimated at the dearest run so far, or at
-        ``estimate`` where the caller gives one (its own estimate for the run's kind)."""
+        ``estimate`` where the caller gives one (its own estimate for the run's kind). Before a
+        run starts, what earlier runs left is removed (:class:`Isolation`)."""
+        self.isolation.clean()
         guess = self.dearest if estimate is None else estimate
         if self.usd + guess >= self.cap:
             self.stopped = (
@@ -164,6 +169,56 @@ class Ledger:
             print(f"{self.path.name} is {size:,} bytes: not printed (over {JSONL_IN_LOG:,})")
 
 
+class Isolation:
+    """A run must not see what earlier runs of the stage left: a host shell can read the
+    whole machine (``find /``). In Actions (``GITHUB_ACTIONS=true``, or ``HAIKU_CLEAN=1``), the
+    files under the temporary folder and the home folder that were not there when the stage
+    started are removed before each run: earlier runs' reports, scripts, file stores and work
+    folders. Left alone: hidden folders of the home folder (the CLIs' own state, caches,
+    tools), the checkouts and the runner's work folders (``keep``, ``GITHUB_WORKSPACE``,
+    ``RUNNER_*``, ``~/work``), this stage's output, the venv; folders themselves are kept
+    (emptied). ``HAIKU_CLEAN_ROOTS`` (paths, ``:``-separated) replaces the two roots, for a
+    rehearsal that must not touch this machine's own temporary folder."""
+
+    def __init__(self, keep: list[Path]) -> None:
+        self.on = os.environ.get("GITHUB_ACTIONS") == "true" or os.environ.get("HAIKU_CLEAN") == "1"
+        given = os.environ.get("HAIKU_CLEAN_ROOTS")
+        self.roots = ([Path(p) for p in given.split(":") if p] if given else
+                      [Path(tempfile.gettempdir()), Path.home()])  # fmt: skip
+        env = [os.environ.get(k) for k in ("GITHUB_WORKSPACE", "RUNNER_WORKSPACE", "RUNNER_TEMP",
+                                            "RUNNER_TOOL_CACHE")]  # fmt: skip
+        self.keep = [p.resolve() for p in (*keep, Path.cwd(), Path(__file__).parent,
+                                           Path(sys.prefix), Path.home() / "work",
+                                           *(Path(e) for e in env if e)) if p]  # fmt: skip
+        self.before = self._files() if self.on else set()
+
+    def _kept(self, path: Path) -> bool:
+        return any(path == k or k in path.parents or path in k.parents for k in self.keep)
+
+    def _files(self) -> set[str]:
+        found: set[str] = set()
+        for root in self.roots:
+            for here, dirs, files in os.walk(root):
+                base = Path(here)
+                dirs[:] = [d for d in dirs if not self._kept(base / d)
+                           and not (base == Path.home() and d.startswith("."))]  # fmt: skip
+                found |= {str(base / f) for f in files if not self._kept(base / f)}
+        return found
+
+    def clean(self) -> None:
+        if not self.on:
+            return
+        left = sorted(self._files() - self.before)
+        for path in left:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        if left:
+            shown = ", ".join(left[:5]) + (f" and {len(left) - 5} more" if len(left) > 5 else "")
+            print(f"isolation: removed {len(left)} files earlier runs left: {shown}", flush=True)
+
+
 def block(i: int, r: dict[str, Any]) -> str:
     """One run that did not fully pass, compactly: what it was, how it ended, its calls, its
     files, the notes about outputs/, the skill, the model calls, the reply."""
@@ -181,7 +236,7 @@ def block(i: int, r: dict[str, Any]) -> str:
                 out.append(f"  {key}: {cut(r[key], 400)}")
     for key in ("writers", "html_written_in_run_folders", "files_announced", "outputs_notes",
                 "shell_offered", "skill_opened", "skill_tools_offered", "readers_offered",
-                "asked", "how"):  # fmt: skip
+                "offered_first", "prompt_skills", "prompt_outputs", "asked", "how"):  # fmt: skip
         if r.get(key) not in (None, [], ""):
             out.append(f"  {key}: {cut(json.dumps(r[key], default=str), 600)}")
     out.append(f"  model_calls={r.get('model_calls')} tokens={r.get('tokens_in')}/"
