@@ -273,9 +273,13 @@ async def test_a_kept_results_tables_and_pages_are_read_by_the_call_its_event_na
         assert table["rows"] == len(LEDGER)
         page = await http.get(f"{route}/{kept}/tables/{table['name']}", params={"limit": "2"})
         assert page.json()["rows"] == [[0, "q" * 80], [1, "q" * 80]]
-        # read whole by the model, no table: nothing kept to page, the 404 names it
+        # read whole by the model, no table: nothing kept to page, the 404 says it has no
+        # tables (not that it is gone), and the whole-result route serves it
         refused = await http.get(f"{route}/{read}/tables")
-        assert refused.status_code == 404 and read in refused.json()["detail"]
+        said = refused.json()["detail"]
+        assert refused.status_code == 404 and read in said and "has no tables" in said, said
+        assert "no result" not in said and (await http.get(f"{route}/{read}")).status_code == 200
+        assert "has no tables" in (await http.get(f"{route}/{read}/tables/result")).text
     await harness.aclose()
 
 

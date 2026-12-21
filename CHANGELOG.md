@@ -31,6 +31,13 @@ search, as a team's own MCP servers' tools are. The harness's own (`list_runs`, 
 tools, `read_file`, `query_result`, memory's) and the app's front-end tools stay listed loaded,
 up front. A builder-declared `ask_user` is the team's too. No wording changes.
 
+### Fixed: the tables route says a result read whole has no tables, not that it is gone
+
+`GET .../results/{ref}/tables` of a result the model read whole answered `404` "no result X of
+run Y" while the whole-result route served it, so a screen read the result as gone. It stays a
+`404` (nothing was kept to page), now saying the result has no tables and that the
+whole-result route serves it.
+
 ### Fixed: skills on an OpenAI agent reached by a handoff or an agent tool are found
 
 The harness looked for an OpenAI run's skills on its first agent only, so an agent it handed

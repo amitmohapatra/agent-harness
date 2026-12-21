@@ -145,6 +145,12 @@ PROBLEM_MEDIA_TYPE: Final = "application/problem+json"
 #: The most characters of a whole result one response of the results route carries: a few MB
 #: of JSON at most, so a result of any size is read a part at a time, never sent at once.
 WHOLE_CHARS: Final = 1_000_000
+#: What the tables routes answer of a result the model read whole: no table was kept of it,
+#: and the whole-result route serves it (a 404 all the same: nothing to page).
+NO_TABLES: Final = (
+    "the result {ref} of run {run} has no tables: the model read it whole, so none was kept "
+    "(GET .../runs/{run}/results/{ref} serves it)"
+)
 #: The kept files a browser is given to show where they are (a picture a run drew): any other
 #: is a download.
 SHOWN: Final = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
@@ -484,10 +490,13 @@ class _Surface:
 
     async def stored(self, request: Request, run_id: str, ref: str) -> Source:
         """The result the user's own run kept under ``ref``, a stored ref or the call its cut
-        event names (``shown.kept``): 404 for anyone else's run, or one it kept nothing of."""
+        event names (``shown.kept``): 404 for anyone else's run, or one it kept nothing of —
+        one the model read whole said to have no tables, the whole-result route serving it."""
         record = await self._own_run(request, run_id)
         text = await shown.kept(self.agent.harness, record, ref)
         if text is None:
+            if await shown.whole(self.agent.harness, record, ref) is not None:
+                raise HTTPException(404, NO_TABLES.format(ref=ref, run=run_id))
             raise HTTPException(404, f"no result {ref} of run {run_id}")
         return text
 
