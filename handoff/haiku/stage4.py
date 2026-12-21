@@ -101,11 +101,25 @@ def main() -> None:
     p.add_argument("--cap", type=float, default=4.0)
     p.add_argument("--arms", default=",".join(ARMS))
     p.add_argument("--timeout", type=int, default=1800, help="seconds per runner process")
+    p.add_argument("--parts", default="A,B", help="A (the 20-case slice), B (complex), or both")
+    p.add_argument("--b", choices=("full", "sample"), default="full",
+                   help="full: every complex case r10 ran (stage4_cases_full.json, 321 cases); "
+                        "sample: the 20 of the A/B round (stage4_cases_b.json)")  # fmt: skip
+    p.add_argument("--b-part", default="1/1", help="K/M: the K-th of M interleaved shares of B")
     a = p.parse_args()
     lib.need_key()
-    # part A (the 20-case slice) first, then part B (20 complex cases of the A/B round)
-    parts = [json.loads((HERE / "stage4_cases.json").read_text()),
-             json.loads((HERE / "stage4_cases_b.json").read_text())]  # fmt: skip
+    k, m = (int(x) for x in a.b_part.split("/"))
+    if not 1 <= k <= m:
+        sys.exit(f"--b-part {a.b_part}: K/M with 1 <= K <= M")
+    b = json.loads((HERE / ("stage4_cases_full.json" if a.b == "full" else "stage4_cases_b.json")).read_text())
+    b = [c for i, c in enumerate(b) if i % m == k - 1]
+    print(f"part B: {a.b}, share {k}/{m}: {len(b)} cases, "
+          f"{sum(len(c['r10']) for c in b)} arm-cases (r10 spent ${sum(x['usd'] for c in b for x in c['r10'].values()):.2f})",
+          flush=True)  # fmt: skip
+    # part A (the 20-case slice) first, then part B
+    wanted = {x.strip() for x in a.parts.split(",")}
+    parts = [*([json.loads((HERE / "stage4_cases.json").read_text())] if "A" in wanted else []),
+             *([b] if "B" in wanted else [])]  # fmt: skip
     chosen = [c for part in parts for c in part]
     ledger = lib.Ledger("stage4", a.cap, a.out)
     raw = a.out / "stage4-runs"
@@ -217,26 +231,28 @@ def report(ledger: lib.Ledger, chosen: list[dict[str, Any]]) -> None:
     rows = []
     for arm, group in [(a, g) for g in ("A", "B") for a in ARMS]:
         mine = [r for r in ledger.records if r["adapter"] == arm
-                and (r["group"] == "complex-b") == (group == "B")]  # fmt: skip
+                and r["group"].startswith("complex-") == (group == "B")]  # fmt: skip
         if not mine:
             continue
         rows.append([
             group, arm, len(mine), sum(1 for r in mine if r["r10_passed"]),
             sum(1 for r in mine if r["passed"] is True),
             sum(1 for r in mine if r["regression"]),
+            sum(1 for r in mine if r.get("test_fault")),
             ", ".join(r["case"] for r in mine if r["regression"])[:200] or "-",
             f"{sum(r['usd'] for r in mine):.4f}", f"{sum(r['r10_usd'] for r in mine):.4f}",
         ])  # fmt: skip
     ledger.report(
         "Stage 4: regression slice of main against r10" + (" [DRY]" if lib.dry() else ""),
-        ["part", "arm", "cases run", "passed in r10", "passed now", "r10 pass -> now fail",
+        ["part", "arm", "cases run", "passed in r10", "passed now", "r10 pass -> now fail", "r10 TEST faults",
          "those cases", "usd", "r10 usd"],
         rows,
         [f"{len(chosen)} cases (stage4_cases.json): 5 skills, 5 asking, 5 schedules, 5 large-data; "
-         "openai-sandbox ran no asking or schedules in r10, so it has 10. Part B: 20 complex "
-         "cases (stage4_cases_b.json: whatif, long multi-step, data, edge, multihop, stats, "
-         "formula), every arm that ran them in r10; r10 TEST faults are marked (test_fault) and "
-         "not counted (none among these).",
+         "openai-sandbox ran no asking or schedules in r10, so it has 10. Part B: every complex "
+         "case r10 ran (stage4_cases_full.json: 321 cases, 2,698 arm-cases; or the 20-case "
+         "sample, stage4_cases_b.json), run in the shares --b-part names, each beside its r10 "
+         "verdict; r10 TEST faults (10 arm-cases) are marked (test_fault) and not counted as "
+         "regressions.",
          "One run each: a pass -> fail is where to look, not a verdict. Each runner's own output "
          "(rows, answers, log) is in stage4-runs/."],
     )  # fmt: skip

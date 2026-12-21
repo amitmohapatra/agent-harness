@@ -332,6 +332,7 @@ async def main() -> None:
                    help="real: the paid plan; all: every arm x source x mode (DRY: the rehearsal table)")
     p.add_argument("--cap", type=float, default=3.0)
     p.add_argument("--arms", default=",".join(ARMS7B))
+    p.add_argument("--runs", type=int, default=3, help="runs of each cell (each cell once a round)")
     a = p.parse_args()
     lib.need_key()
     arms = [x for x in a.arms.split(",") if x]
@@ -346,7 +347,7 @@ async def main() -> None:
     docker = None
     skipped: list[list[Any]] = []
     with tempfile.TemporaryDirectory(prefix="haiku-s7b-") as tmp:
-        for arm, src, mode, case in cells:
+        for arm, src, mode, case in [c for _ in range(a.runs) for c in cells]:
             why = impossible(arm, src, mode, case)
             if why is None and mode == "docker":
                 if docker is None:
@@ -356,23 +357,31 @@ async def main() -> None:
                 if not docker:
                     why = "no Docker daemon on this machine (the runner has one)"
             if why is not None:
-                skipped.append([arm, src, mode, case, why])
+                if [arm, src, mode, case, why] not in skipped:
+                    skipped.append([arm, src, mode, case, why])
                 continue
             if ledger.stopped or not ledger.may_start():
                 break
             await one_run(ledger, arm, src, mode, case, Path(tmp))
-    rows = []
+    cells_run: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
     for r in ledger.records:
-        rows.append([r["adapter"], r["source"], r["mode"], r["case"], "pass" if not r["failure"] else "FAIL",
-                     ", ".join(k.split(":")[-1] for k in r if k.split(":")[-1] in stage7.PASS and r[k] is True)[:120],
-                     r["failure"][:120] or "-",
-                     f"{r['combine_served']} / file {r['combine_winner']}" if "combine_served" in r else "-",
-                     len(r.get("left_on_host") or []), f"{r['usd']:.4f}"])  # fmt: skip
+        cells_run.setdefault((r["adapter"], r["source"], r["mode"], r["case"]), []).append(r)
+    rows = []
+    for (arm, src, mode, case), rs in cells_run.items():
+        verdicts = sorted({k.split(":")[-1] for r in rs for k in r if k.split(":")[-1] in stage7.PASS})
+        true = [f"{v} {sum(1 for r in rs if any(r[k] is True for k in r if k.split(':')[-1] == v))}/{len(rs)}"
+                for v in verdicts]  # fmt: skip
+        rows.append([arm, src, mode, case, f"{sum(1 for r in rs if not r['failure'])}/{len(rs)} pass",
+                     ", ".join(true)[:200],
+                     "; ".join(sorted({r["failure"][:120] for r in rs if r["failure"]}))[:200] or "-",
+                     "; ".join(sorted({f"{r['combine_served']} / file {r['combine_winner']}" for r in rs
+                                       if "combine_served" in r})) or "-",
+                     sum(len(r.get("left_on_host") or []) for r in rs), f"{sum(r['usd'] for r in rs):.4f}"])  # fmt: skip
     rows += [[*s[:4], "not possible", "-", s[4], "-", "-", "-"] for s in skipped]
     ledger.report(
         "Stage 7b: one skill folder from every source, run in every place commands run"
         + (" [DRY: scripted models]" if lib.dry() else ""),
-        ["arm", "source", "mode", "case", "result", "verdicts true", "failures", "combine: skill served / file delivered",
+        ["arm", "source", "mode", "case", "full passes n/N", "each verdict true n/N", "failures", "combine: skill served / file delivered",
          "left on host", "usd"],
         rows,
         ["Sources: bifrost and langfuse are doubles of their clients (the repository's own "

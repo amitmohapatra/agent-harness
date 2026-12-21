@@ -389,7 +389,7 @@ async def main() -> None:
 
     p = argparse.ArgumentParser()
     p.add_argument("--out", type=Path, required=True)
-    p.add_argument("--runs", type=int, default=2)
+    p.add_argument("--runs", type=int, default=3)
     p.add_argument("--cap", type=float, default=5.0)
     p.add_argument("--arms", default=",".join(n for n in sorted(ARMS) if n != "function"))
     p.add_argument("--cases", default=",".join(c for c in CASES if c != "S3"))

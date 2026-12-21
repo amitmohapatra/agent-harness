@@ -1,20 +1,21 @@
 #!/bin/bash
-# usage: run.sh <stage: 1, 1b, 2, 2b, 3 to 9> <main checkout> <agent-tools checkout> <out>
+# usage: run.sh <stage: 1, 1b, 2, 2b, 3 to 10, 7b> <main checkout> <agent-tools checkout> <out>
 # Runs one stage (trigger.txt's "stage: N" line, read by the workflow), each from the checkout
 # its code is (main 479646ce, or main with a branch's patches applied), with the shared venv's
 # python. Writes <out>/ (records stageN.jsonl, tables stageN.md).
 # Paid: needs ANTHROPIC_API_KEY in the environment (never printed). DRY=1: model-free.
 # STAGE_ARGS (trigger.txt's optional "args: ..." line): more flags for each stage script, after
 # its own (the last of a flag wins), e.g. "--arms graph,react --runs 3". Only letters, digits,
-# "-_,=. " and spaces; never --cap or --out (the caps stay as written here). "--code main" is
-# accepted (stages 1b and 6): the graph fix is on main since f6d2ec5c, so main is the one code.
+# "-_,=. " and spaces; never --out. "--cap N" (at most 60) replaces the stage's runaway guard;
+# "--code <name>" runs the stage on main with handoff/2026-12-20/<name>/*.patch applied.
 set +x
 set -euo pipefail
 H=$(cd "$(dirname "$0")" && pwd)
 stage=$1; MAIN=$(realpath "$2"); AGENTS=$(realpath "$3"); out=$(realpath -m "$4")
 PY=${PY:-$MAIN/.venv/bin/python}
 export PYTHONDONTWRITEBYTECODE=1 KIMI_DISABLE_TELEMETRY=1 KIMI_CODE_NO_AUTO_UPDATE=1
-EXTRA=(); CODE=""
+EXTRA=(); CODE=""; CAP=""
+PATCHES=$(cd "$H/../2026-12-20" && pwd)
 if [ -n "${STAGE_ARGS:-}" ]; then
   [[ "$STAGE_ARGS" =~ ^[A-Za-z0-9_,=.\ -]+$ ]] || { echo "refused: args may hold only letters, digits, - _ , = . and spaces"; exit 2; }
   read -ra WORDS <<< "$STAGE_ARGS"
@@ -22,69 +23,103 @@ if [ -n "${STAGE_ARGS:-}" ]; then
   while [ $i -lt ${#WORDS[@]} ]; do
     w=${WORDS[$i]}
     case "$w" in
-      --cap*|--out*) echo "refused: args may not set $w"; exit 2;;
+      --out*) echo "refused: args may not set $w"; exit 2;;
+      --cap=*) CAP=${w#--cap=};;
+      --cap) i=$((i + 1)); CAP=${WORDS[$i]:-};;
       --code=*) CODE=${w#--code=};;
       --code) i=$((i + 1)); CODE=${WORDS[$i]:-};;
       *) EXTRA+=("$w");;
     esac
     i=$((i + 1))
   done
-  case "$CODE" in ""|main) ;; *) echo "refused: --code is main (the graph fix is merged), not '$CODE'"; exit 2;; esac
-  echo "stage args: ${EXTRA[*]:-} ${CODE:+(code: $CODE)}"
+  echo "stage args: ${EXTRA[*]:-} ${CAP:+(cap: $CAP)} ${CODE:+(code: $CODE)}"
 fi
-root_of() { echo "$MAIN"; }
+# --cap N: the stage's runaway guard instead of its own, at most 60 USD
+if [ -n "$CAP" ]; then
+  [[ "$CAP" =~ ^[0-9]+(\.[0-9]+)?$ ]] && python3 -c "import sys; sys.exit(0 if 0 < float(sys.argv[1]) <= 60 else 1)" "$CAP" \
+    || { echo "refused: --cap is a number of USD over 0 and at most 60, not '$CAP'"; exit 2; }
+fi
+cap() { echo "${CAP:-$1}"; }
+# --code <name>: the code under test is main with the patches of handoff/2026-12-20/<name>/
+# applied (a worktree beside main's checkout, made once); without it, main itself
+ROOT=$MAIN
+if [ -n "$CODE" ] && [ "$CODE" != main ]; then
+  names=$(cd "$PATCHES" && for d in */; do ls "$d"*.patch >/dev/null 2>&1 && printf '%s ' "${d%/}"; done)
+  [[ "$CODE" =~ ^[A-Za-z0-9_.-]+$ ]] && [[ " $names " == *" $CODE "* ]] \
+    || { echo "refused: --code is main or one of: $names(not '$CODE')"; exit 2; }
+  ROOT=$(dirname "$MAIN")/code-$CODE
+  if [ ! -d "$ROOT" ]; then
+    git -C "$MAIN" worktree add --detach "$ROOT" HEAD
+    git -C "$ROOT" -c user.name=haiku-check -c user.email=haiku-check@users.noreply.github.com \
+      am "$PATCHES/$CODE"/*.patch
+  fi
+  git -C "$ROOT" log --oneline -1 "HEAD~$(ls "$PATCHES/$CODE"/*.patch | wc -l)"..HEAD | cat
+fi
+export HAIKU_CODE=${CODE:-main}
 # the stage's script, in checkout $1, its PYTHONPATH that checkout (the venv is main's), then
-# the trigger's args; HAIKU_CODE names the checkout in the records
+# the trigger's args
 inside() {
   local code=$1; shift
   (cd "$code" && PYTHONPATH="$code/src:$code" "$PY" "$@" ${EXTRA[@]+"${EXTRA[@]}"})
 }
-spent() { python3 -c 'import json,sys; print(sum(json.loads(l)["usd"] for l in open(sys.argv[1]) if l.strip()))' "$1"; }
+spent() { python3 -c 'import json,sys; print(sum(json.loads(l)["usd"] for l in open(sys.argv[1]) if l.strip()) if __import__("os").path.exists(sys.argv[1]) else 0)' "$1"; }
 left() { python3 -c "import sys; print(max(0.0, float(sys.argv[1]) - sum(float(x) for x in sys.argv[2:])))" "$@"; }
+given() { [[ " ${EXTRA[*]:-} " == *" $1"* ]]; }
+# Caps are runaway guards (about 3 times the full plan's estimate), not budgets.
 case "$stage" in
-  1) # main: 10 runs a variant; then 5 a variant with results on and 5 off, under what is left
-     # of the one 1 USD cap
-     inside "$MAIN" "$H/stage1.py" --out "$out/main" --runs 10 --cap 1
-     inside "$MAIN" "$H/stage1.py" --out "$out/results-on-off" --runs 5 --without-runs 5 --without \
-       --cap "$(left 1 "$(spent "$out/main/stage1.jsonl")")" ;;
-  1b) HAIKU_CODE=${CODE:-main} inside "$(root_of "${CODE:-main}")" "$H/stage1b.py" --out "$out" --runs 5 --cap 2 ;;
-  2) inside "$MAIN" "$H/stage2.py" --out "$out" --runs 3 --cap 4 ;;
-  2b) # narrowed to the one 4 USD cap, most informative first: 0.3 MB on every arm; then 0.5 MB
-      # and 2 MB on claude and react alone (a prompt over 100k tokens is charged 5 times)
-      inside "$MAIN" "$H/stage2b.py" --out "$out/medium" --runs 1 --sizes medium --cap 4 \
-        --questions lookup,count,sum,top3,report
-      a=$(spent "$out/medium/stage2b.jsonl")
-      inside "$MAIN" "$H/stage2b.py" --out "$out/small" --runs 1 --sizes small --arms claude_agent_sdk,react --cap "$(left 4 "$a")"
-      b=$(spent "$out/small/stage2b.jsonl")
-      inside "$MAIN" "$H/stage2b.py" --out "$out/large" --runs 1 --sizes large --arms claude_agent_sdk,react --questions lookup,sum --cap "$(left 4 "$a" "$b")" ;;
-  3) inside "$AGENTS" "$H/stage3.py" --out "$out" --runs 2 --cap 1 ;;
-  4) inside "$MAIN" "$H/stage4.py" --out "$out" --cap 6 ;;
-  5) inside "$MAIN" "$H/stage5.py" --out "$out" --runs 2 --cap 3 ;;
-  6) # path robustness, 3 USD for the stage: round by round on main (earlier runs' records name
-     # their code: main or graph-fix), each part given what the cap has left
-     codes=main; parts=()
-     for round in 1 2 3; do
-       for c in $codes; do
-         p="$out/$c-r$round"
-         was=0; for q in "${parts[@]+"${parts[@]}"}"; do was="$was $(spent "$q")"; done
-         cap=$(left 3 $was)
-         python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) > 0 else 1)" "$cap" || { echo "cap reached before $c round $round"; break 2; }
-         HAIKU_CODE=$c inside "$(root_of "$c")" "$H/stage6.py" --out "$p" --runs 1 --cap "$cap"
-         parts+=("$p/stage6.jsonl")
-       done
+  1) # 10 runs a variant; then 5 a variant with results on and 5 off
+     c=$(cap 6)
+     inside "$ROOT" "$H/stage1.py" --out "$out/main" --runs 10 --cap "$c"
+     inside "$ROOT" "$H/stage1.py" --out "$out/results-on-off" --runs 5 --without-runs 5 --without \
+       --cap "$(left "$c" "$(spent "$out/main/stage1.jsonl")")" ;;
+  1b) inside "$ROOT" "$H/stage1b.py" --out "$out" --runs 5 --cap "$(cap 6)" ;;
+  2) inside "$ROOT" "$H/stage2.py" --out "$out" --runs 3 --cap "$(cap 6)" ;;
+  2b) # the full plan: every arm x every question (the HTML report too) x results on and off,
+      # 2 runs, one size at a time so a failure at 2 MB loses nothing of the others
+      c=$(cap 40); parts=(); sizes="medium small large"
+      given --sizes && sizes=given  # "args: --sizes small": that size alone (one job each)
+      for size in $sizes; do
+        was=0; for q in "${parts[@]+"${parts[@]}"}"; do was="$was $(spent "$q")"; done
+        what=(--sizes "$size"); [ "$size" = given ] && what=()  # the trigger's --sizes then
+        inside "$ROOT" "$H/stage2b.py" --out "$out/$size" --runs 2 ${what[@]+"${what[@]}"} \
+          --questions lookup,count,sum,top3,report --cap "$(left "$c" $was)" || echo "size $size: exit $?"
+        parts+=("$out/$size/stage2b.jsonl")
+      done ;;
+  3) inside "$AGENTS" "$H/stage3.py" --out "$out" --runs 3 --cap "$(cap 4)" ;;
+  4) # part A (the 20-case slice) and one sixth of part B (every complex case r10 ran: 321
+     # cases, 2,698 arm-cases); "args: --b-part 2/6" for the next, "--parts B" for B alone
+     inside "$ROOT" "$H/stage4.py" --out "$out" --b-part 1/6 --cap "$(cap 20)" ;;
+  5) inside "$ROOT" "$H/stage5.py" --out "$out" --runs 3 --cap "$(cap 15)" ;;
+  6) # path robustness, a delivery/path class: 5 rounds, each one run of every arm x case (so
+     # each cell 5 times, each round's records apart); the summary reads them together
+     c=$(cap 12); parts=()
+     for round in 1 2 3 4 5; do
+       p="$out/$HAIKU_CODE-r$round"
+       was=0; for q in "${parts[@]+"${parts[@]}"}"; do was="$was $(spent "$q")"; done
+       inside "$ROOT" "$H/stage6.py" --out "$p" --runs 1 --cap "$(left "$c" $was)" || echo "round $round: exit $?"
+       parts+=("$p/stage6.jsonl")
      done
-     (cd "$MAIN" && "$PY" "$H/stage6.py" --summary "$out") ;;
-  7) inside "$MAIN" "$H/stage7.py" --out "$out" --runs 2 --cap 5 ;;
-  8) # every group on main; then S3 (Claude with SendMessage/ListAgents offered) on the
-     # claude-agent-tools code, under what the one 5 USD cap has left
-     inside "$MAIN" "$H/stage8.py" --out "$out/main" --runs 2 --cap 5
-     inside "$AGENTS" "$H/stage8.py" --out "$out/agent-tools" --runs 2 --arms claude_agent_sdk --cases S3 \
-       --cap "$(left 5 "$(spent "$out/main/stage8.jsonl")")" ;;
+     (cd "$ROOT" && PYTHONPATH="$ROOT/src:$ROOT" "$PY" "$H/stage6.py" --summary "$out") ;;
+  7) inside "$ROOT" "$H/stage7.py" --out "$out" --runs 3 --cap "$(cap 12)" ;;
   7b) # one skill from every source, run in every place commands run (Docker: the runner's daemon)
-      inside "$MAIN" "$H/stage7b.py" --out "$out" --cap 3 ;;
-  10) # who manages a long conversation's context on each arm, limits made small by each one's
-      # own setting
-      inside "$MAIN" "$H/stage10.py" --out "$out" --cap 2 ;;
-  9) inside "$MAIN" "$H/stage9.py" --out "$out" --runs 2 --cap 2 ;;
+      inside "$ROOT" "$H/stage7b.py" --out "$out" --runs 3 --cap "$(cap 15)" ;;
+  8) # every group; then S3 (Claude with SendMessage/ListAgents offered) on the
+     # claude-agent-tools code, under what the cap has left
+     c=$(cap 20)
+     inside "$ROOT" "$H/stage8.py" --out "$out/main" --runs 3 --cap "$c"
+     inside "$AGENTS" "$H/stage8.py" --out "$out/agent-tools" --runs 3 --arms claude_agent_sdk --cases S3 \
+       --cap "$(left "$c" "$(spent "$out/main/stage8.jsonl")")" ;;
+  9) # the cases that create schedules 5 runs, the date cases 3
+     c=$(cap 6)
+     if given --cases; then
+       inside "$ROOT" "$H/stage9.py" --out "$out" --runs 5 --cap "$c"
+     else
+       inside "$ROOT" "$H/stage9.py" --out "$out/create" --runs 5 --cases C1-IN,C1-LA,C2,C3,C4,C5,C6 --cap "$c"
+       inside "$ROOT" "$H/stage9.py" --out "$out/dates" --runs 3 --cases C7-IN,C7-LA \
+         --cap "$(left "$c" "$(spent "$out/create/stage9.jsonl")")"
+     fi ;;
+  10) # long conversations: who manages the context; M6 the window overflowed where nothing
+      # does, and M1 at each managed arm's real window
+      inside "$ROOT" "$H/stage10.py" --out "$out" --runs 3 --big-runs 1 --cap "$(cap 36)" ;;
   *) echo "no stage '$stage': trigger.txt holds a line 'stage: 1' (1b, 2, 2b, 3 to 10, 7b)"; exit 2 ;;
 esac

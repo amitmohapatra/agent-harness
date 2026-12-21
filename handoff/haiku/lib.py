@@ -113,6 +113,8 @@ class Ledger:
         spent = self.usd - usd
         self.dearest = max(self.dearest, spent)
         row |= {
+            # the code under test: main, or main with handoff/2026-12-20/<name>'s patches (run.sh)
+            "code": row.get("code") or os.environ.get("HAIKU_CODE", "main"),
             "tokens_in": self.tokens_in - tin,
             "tokens_out": self.tokens_out - tout,
             "model_calls": self.calls - calls,

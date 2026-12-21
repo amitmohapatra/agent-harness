@@ -5,24 +5,27 @@
 
 | trigger.txt | what | code | cap |
 |---|---|---|---|
-| `stage: 1` | HTML file from a skill, Claude adapter, real CLI: variants A and B x10, then x5 results on + x5 `without={"results"}` | main | 1 USD (both parts) |
-| `stage: 1b` | an HTML file for the user on every arm (11): case P (figures in the message, no skill) and case S (skill variant A), x5, with what each arm has to write files | main | 2 USD |
-| `stage: 2` | every arm (11), a 5,000-row table, results on and off, x3 | main | 4 USD |
-| `stage: 2b` | every arm, a nested JSON result of 0.3 MB (every arm), 0.5 and 2 MB (claude, react), 4 questions and an HTML report, results on and off | main | 4 USD |
-| `stage: 3` | Claude Code's SendMessage / ListAgents on the real CLI, and two users on one worker | main + claude-agent-tools | 1 USD |
-| `stage: 4` | part A: 20 cases a arm that passed in r10; part B: 20 complex cases (whatif, long multi-step, data, multihop...); once each, compared with r10 per case, r10 TEST faults not counted | main | 6 USD |
-| `stage: 5` | every arm, a templated business review (KPIs, two tables, a 12-bar trend, findings) from two big JSON results (0.29 + 0.15 MB), results on and off, x2 | main | 3 USD |
-| `stage: 6` | path robustness: the file, or a truthful word, never a silent loss (W1-W6 writes, R1 read-back across a restart), every arm, round by round (earlier records name main or graph-fix) | main | 3 USD |
-| `stage: 7` | skills end to end (skills7/core: four skill folders with scripts, references, examples, a template): K1-K8, each arm given skills as a deployment does, checked as a UI reads them | main | 5 USD |
-| `stage: 7b` | stage 7's skill from every source (disk, Bifrost double, a bucket store, Langfuse text, combine with a clash) in every place commands run (host, Docker with host commands denied, the remote-sandbox double, without code, Claude's own sandbox off); leftovers on the host | main | 3 USD |
-| `stage: 10` | long conversations: who manages the context on each arm (framework own vs harness), limits made small by each one's setting (LangChain profile window, Claude Code auto-compact window and share, Kimi max context); M1 fact recall, M2 skill rule and notes, M3 kept result, M4 file across, M5 answered question | main | 2 USD |
-| `stage: 8` | questions and skill choice (Q1-Q6, an EMEA skill that conflicts), sub-agents and handoffs each arm's own way (S1-S3, H1), planning (P1), artifacts HTML/CSV/Excel/PDF/PNG downloaded through the harness (A1-A6) | main; S3 on main + claude-agent-tools | 5 USD |
-| `stage: 9` | schedules: one-off and recurring in two zones, a vague ask, a condition, list/move/cancel, a schedule fired (as the tests fire one) that makes the skill's file, the date | main | 2 USD |
+| `stage: 1` | HTML file from a skill, Claude adapter, real CLI: variants A and B x10, then x5 results on + x5 `without={"results"}` | main | 6 USD (runaway guard) |
+| `stage: 1b` | an HTML file for the user on every arm (11): case P (figures in the message, no skill) and case S (skill variant A), x5, with what each arm has to write files | main | 6 USD (runaway guard) |
+| `stage: 2` | every arm (11), a 5,000-row table, results on and off, x3 | main | 6 USD (runaway guard) |
+| `stage: 2b` | every arm x 0.3, 0.5 and 2 MB nested JSON (one size at a time) x 4 questions and an HTML report x results on and off, x2; a context overflow is its own outcome | main | 40 USD (runaway guard) |
+| `stage: 3` | Claude Code's SendMessage / ListAgents on the real CLI, and two users on one worker | main + claude-agent-tools | 4 USD (runaway guard) |
+| `stage: 4` | part A: 20 cases a arm that passed in r10; part B: every complex case r10 ran (321 cases, 2,698 arm-cases; `--b-part K/6` shares, `--b sample` for the 20-case sample); once each, compared with r10 per case, r10 TEST faults not counted | main | 20 USD (runaway guard) |
+| `stage: 5` | every arm, a templated business review (KPIs, two tables, a 12-bar trend, findings) from two big JSON results (0.29 + 0.15 MB), results on and off, x2 | main | 15 USD (runaway guard) |
+| `stage: 6` | path robustness: the file, or a truthful word, never a silent loss (W1-W6 writes, R1 read-back across a restart), every arm, 5 rounds of one run | main | 12 USD (runaway guard) |
+| `stage: 7` | skills end to end (skills7/core: four skill folders with scripts, references, examples, a template): K1-K8, each arm given skills as a deployment does, checked as a UI reads them | main | 12 USD (runaway guard) |
+| `stage: 7b` | stage 7's skill from every source (disk, Bifrost double, a bucket store, Langfuse text, combine with a clash) in every place commands run (host, Docker with host commands denied, the remote-sandbox double, without code, Claude's own sandbox off); leftovers on the host | main | 15 USD (runaway guard) |
+| `stage: 10` | long conversations: who manages the context on each arm (framework own vs harness), limits made small by each one's setting (LangChain profile window, Claude Code auto-compact window and share, Kimi max context); M1 fact recall, M2 skill rule and notes, M3 kept result, M4 file across, M5 answered question; M6 the real window overflowed where nothing manages it (what the user gets), M1R recall at each managed arm's real window | main | 36 USD (runaway guard) |
+| `stage: 8` | questions and skill choice (Q1-Q6, an EMEA skill that conflicts), sub-agents and handoffs each arm's own way (S1-S3, H1), planning (P1), artifacts HTML/CSV/Excel/PDF/PNG downloaded through the harness (A1-A6) | main; S3 on main + claude-agent-tools | 20 USD (runaway guard) |
+| `stage: 9` | schedules: one-off and recurring in two zones, a vague ask, a condition, list/move/cancel, a schedule fired (as the tests fire one) that makes the skill's file, the date | main | 6 USD (runaway guard) |
 
 An optional second line `args: ...` adds flags to the stage script (only letters, digits,
-`-_,=. ` and spaces; never `--cap` or `--out`), e.g. `args: --arms graph,react --runs 3`.
-Main is f6d2ec5c (it holds the graph fix; `--code main` is the one code); the patches in
-`handoff/2026-12-20/claude-agent-tools` are applied on it for stage 3 and stage 8's S3.
+`-_,=. ` and spaces; never `--out`), e.g. `args: --arms graph,react --runs 3`. `--cap N` (at
+most 60) replaces the stage's runaway guard. `--code <name>` runs the stage on main with the
+patches of `handoff/2026-12-20/<name>/` applied (a folder that holds `*.patch`; each record says
+`code`). Main is f6d2ec5c; claude-agent-tools is applied on it for stage 3 and stage 8's S3.
+Runs default to 3 a cell (5 for the delivery and path classes: 1b, 6, and stage 9's creating
+cases); tables say n/N. `PLAN.md` is the whole plan in trigger order, with args, cost and time.
 Every results-off run goes through `lib.results_mode`, the one place to change when the harness
 decides results by its own rule.
 

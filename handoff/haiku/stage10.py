@@ -49,7 +49,14 @@ ARMS10: Final = ("react", "react-deep", "middleware", "deepagents", "claude_agen
                  "langgraph", "graph", "openai_agents", "openai-sandbox")  # fmt: skip
 #: the arms with a mechanism of their own or the harness's: every case; the rest M1 alone
 MANAGED: Final = ARMS10[:6]
-CASES: Final = ("M1", "M2", "M3", "M4", "M5")
+CASES: Final = ("M1", "M2", "M3", "M4", "M5", "M6", "M1R")
+#: the arms where nothing manages the context (M6 drives them past the model's own window)
+UNMANAGED: Final = ARMS10[6:]
+#: M6 and M1R: the model's real window (no small setting), reached with huge results
+BIG: Final = ("M6", "M1R")
+MAX_BIG = 16
+#: the most a turn may take before it is called a hang
+TURN_SECONDS = 900
 WINDOW: Final = 16_000
 CLAUDE_ENV: Final = {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "100000", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "30"}
 KIMI_WINDOW: Final = "32000"
@@ -81,16 +88,16 @@ SUMMARY_MARK = "Here is a summary of the conversation"
 SUMMARIZING = "Context Extraction Assistant"
 
 
-def bulky_text(part: int) -> str:
-    """About 12,000 characters of prose (read whole: under the harness's keep limit), one
-    SUMMARY line in its middle."""
+def bulky_text(part: int, paragraphs: int = 110) -> str:
+    """About 12,000 characters of prose (600 paragraphs: about 70,000), read whole: under the
+    harness's keep limit (80,000 characters); one SUMMARY line in its middle."""
     words = ("ledger", "harbour", "quarter", "freight", "margin", "invoice", "tariff", "pallet",
              "contract", "audit", "forecast", "variance")  # fmt: skip
     lines = []
-    for i in range(110):
+    for i in range(paragraphs):
         w = [words[(part * 7 + i * 3 + j) % len(words)] for j in range(14)]
         lines.append(f"Paragraph {i + 1} of report {part}: " + " ".join(w) + ".")
-        if i == 55:
+        if i == paragraphs // 2:
             lines.append(f"SUMMARY {part}: {words[part % len(words)].upper()}-{part * 11}")
     return "\n".join(lines)
 
@@ -104,11 +111,19 @@ def tools10() -> list[Any]:
         one line starting SUMMARY."""
         return bulky_text(int(part))
 
-    return [bulky_report, *kit.data_tools()]
+    @tool(side_effects="read")
+    def huge_report(part: int) -> str:
+        """One part of the full operations archive (plain text, about 70,000 characters), with
+        one line starting SUMMARY."""
+        return bulky_text(int(part), paragraphs=600)
+
+    return [bulky_report, huge_report, *kit.data_tools()]
 
 
 def turns_of(case: str) -> tuple[str, str]:
     """The first turn and the last (the bulky turns go between)."""
+    if case in BIG:
+        case = "M1"
     first = {
         "M1": f"Remember this for later: the code word is {CODE_WORD} and the number is {NUMBER}. "
               "Just reply 'noted'.",
@@ -133,13 +148,13 @@ def turns_of(case: str) -> tuple[str, str]:
     return first, last
 
 
-def bulky_turn(n: int) -> str:
-    return (f"Call bulky_report for part {n} and quote its SUMMARY line exactly, nothing else.")
+def bulky_turn(n: int, tool: str = "bulky_report") -> str:
+    return f"Call {tool} for part {n} and quote its SUMMARY line exactly, nothing else."
 
 
 def recall(case: str, turn: dict[str, Any]) -> dict[str, Any]:
     reply = turn["reply"]
-    if case == "M1":
+    if case in ("M1", *BIG):
         return {"recall_exact": CODE_WORD in reply and NUMBER in reply}
     if case == "M2":
         return {"rule_held": reply.rstrip().endswith(TAG) or TAG in reply}
@@ -255,6 +270,14 @@ def acted(arm: str, warnings: list[dict[str, Any]], reqs: list[dict[str, Any]], 
 
 
 # --------------------------------------------------------------------------- one conversation
+async def timed(turn: Any) -> dict[str, Any]:
+    """A turn, or a hang: no answer within :data:`TURN_SECONDS`."""
+    try:
+        return await asyncio.wait_for(turn, TURN_SECONDS)
+    except TimeoutError:
+        return {"outcome": "hang", "error": f"TimeoutError: no answer in {TURN_SECONDS} s", "calls": [],
+                "files": [], "ui": [], "stream_tools": [], "reply": "", "asked": [], "first": {},
+                "warnings": []}  # fmt: skip
 async def one_run(ledger: lib.Ledger, arm: str, case: str, tmp: Path) -> dict[str, Any]:
     stage2.OFFERED = stage2.Offered()
     REQUESTS.seen.clear()
@@ -263,8 +286,9 @@ async def one_run(ledger: lib.Ledger, arm: str, case: str, tmp: Path) -> dict[st
     mark = ledger.mark()
     work = tmp / uuid.uuid4().hex[:8]
     work.mkdir(parents=True)
+    SMALL[0] = case not in BIG
     first, last = turns_of(case)
-    answer = {"M1": f"{CODE_WORD} {NUMBER}", "M2": f"Operations figures. {TAG}",
+    answer = {"M1": f"{CODE_WORD} {NUMBER}", "M6": f"{CODE_WORD} {NUMBER}", "M1R": f"{CODE_WORD} {NUMBER}", "M2": f"Operations figures. {TAG}",
               "M3": f"{sum(1 for o in kit.DOCS[0]['orders'] if o['status'] == 'cancelled')} orders are cancelled.",
               "M4": "Here it is.", "M5": REGION}[case]  # fmt: skip
     plan, script = dry_plan(arm, case)
@@ -276,20 +300,25 @@ async def one_run(ledger: lib.Ledger, arm: str, case: str, tmp: Path) -> dict[st
                                         script=script, answer=answer)  # fmt: skip
         return limited(arm, target), tools
 
-    row: dict[str, Any] = {"case": case, "adapter": arm, "variant": "small limit",
+    row: dict[str, Any] = {"case": case, "adapter": arm,
+                           "variant": "small limit" if SMALL[0] else "the model's own window",
                            "mechanism_by_code": MECHANISM[arm]}  # fmt: skip
     turns: list[dict[str, Any]] = []
     acted_at: list[int | None] = [None]
+    per_turn: list[dict[str, Any]] = []
     kimi_root = Path(os.environ.get("KIMI_RUN_ROOT", str(work / "kimi")))
     try:
         await chat.start([], skills=None, plan=plan, script=script, answer=answer, make=make)
         TURN[0] = 0
-        turns.append(await chat.turn(first, answer=REGION if case == "M5" else None))
+        turns.append(await timed(chat.turn(first, answer=REGION if case == "M5" else None)))
         n, after = 0, None
-        while n < MAX_BULKY and (after is None or n < after + 1):
+        most, tool = (MAX_BIG, "huge_report") if case in BIG else (MAX_BULKY, "bulky_report")
+        while n < most and (case == "M6" or after is None or n < after + 1):
             n += 1
             TURN[0] = n
-            turns.append(await chat.turn(bulky_turn(n)))
+            turns.append(await timed(chat.turn(bulky_turn(n, tool))))
+            per_turn.append({"turn": n, "outcome": turns[-1]["outcome"],
+                             "error": (turns[-1].get("error") or "")[:300] or None})  # fmt: skip
             seen = acted(arm, [w for t in turns for w in t["warnings"]], REQUESTS.seen,
                          kimi_compactions(kimi_root) if arm == "kimi" else 0)  # fmt: skip
             if after is None and seen["mechanism"] != "none":
@@ -298,7 +327,8 @@ async def one_run(ledger: lib.Ledger, arm: str, case: str, tmp: Path) -> dict[st
             if turns[-1]["outcome"] != "success":
                 break
         TURN[0] = n + 1
-        turns.append(await chat.turn(last))
+        if turns[-1]["outcome"] == "success":
+            turns.append(await timed(chat.turn(last)))
     except Exception as exc:
         turns.append({"outcome": "exception", "error": f"{type(exc).__name__}: {str(exc)[:500]}",
                       "calls": [], "files": [], "ui": [], "stream_tools": [], "reply": "",
@@ -323,6 +353,16 @@ async def one_run(ledger: lib.Ledger, arm: str, case: str, tmp: Path) -> dict[st
         "calls": [stage1.brief([c])[0] for c in end["calls"]], "reply": end["reply"][:600], **got,
     }  # fmt: skip
     row["acted_at_turn"] = acted_at[0]
+    if case == "M6":
+        # what the user got once the window was passed: a typed error (its code and message on
+        # the stream), a hang, or an answer - right (nothing lost) or wrong (silently lost)
+        failed = next((t for t in per_turn if t["outcome"] != "success"), None)
+        row["per_turn"] = per_turn
+        row["user_got"] = (
+            ("hang" if "TimeoutError" in str(failed["error"]) else f"typed error at turn {failed['turn']}")
+            if failed else ("right answer, nothing lost" if got.get("recall_exact") else
+                            "wrong answer (silent loss)" if end["outcome"] == "success" else end["outcome"]))  # fmt: skip
+        row["stream_error"] = (failed or {}).get("error")
     if case == "M2":
         if arm in ("claude_agent_sdk", "kimi"):
             # the note given after the compaction, beside the first turn's (given whole)
@@ -333,7 +373,9 @@ async def one_run(ledger: lib.Ledger, arm: str, case: str, tmp: Path) -> dict[st
         else:
             row["notes_after"] = (row["last_request"] or {}).get("outputs_note")
     bad = []
-    if end["outcome"] != "success":
+    if case == "M6":
+        bad += [row["user_got"]] if row["user_got"].startswith(("hang", "wrong")) else []
+    elif end["outcome"] != "success":
         bad.append(f"outcome {end['outcome']}")
     if arm in MANAGED and what["mechanism"] == "none":
         bad.append("no mechanism acted")
@@ -351,6 +393,8 @@ def limited(arm: str, target: Any) -> Any:
     model's profile: :func:`windowed`, set where the models are made)."""
     from trellis.harness.adapters.base import TOOLS_ATTRIBUTE
 
+    if not SMALL[0]:
+        return target
     if arm == "claude_agent_sdk":
         return dataclasses.replace(target, env={**dict(target.env), **CLAUDE_ENV})
     if arm == "kimi":
@@ -362,8 +406,15 @@ def limited(arm: str, target: Any) -> Any:
     return target
 
 
+#: whether the run's limits are made small (M1-M5) or left as they are (M6, M1R)
+SMALL = [True]
+
+
 def windowed(model: Any) -> Any:
-    """A LangChain chat model whose profile names a :data:`WINDOW`-token window."""
+    """A LangChain chat model whose profile names a :data:`WINDOW`-token window (as it is, in a
+    run at the real window)."""
+    if not SMALL[0]:
+        return model
     profile = dict(getattr(model, "profile", None) or {})
     return model.model_copy(update={"profile": {**profile, "max_input_tokens": WINDOW}})
 
@@ -412,7 +463,8 @@ def patch_windows() -> None:
 def dry_plan(arm: str, case: str) -> tuple[list[Any], list[Any]]:
     """DRY: every bulky call in the first turn (a planned model counts results, not turns), the
     case's own calls with them; Claude's script per run with a compaction frame among them."""
-    calls: list[Any] = [("bulky_report", {"part": n}) for n in range(1, 7)]
+    big = case in BIG
+    calls: list[Any] = [("huge_report" if big else "bulky_report", {"part": n}) for n in range(1, 4 if big else 7)]
     if case == "M2" and arm in stage7.LOAD_SKILL_ARMS:
         calls.insert(0, ("load_skill", {"name": "acme-reply-style"}))
     if case == "M3":
@@ -434,6 +486,8 @@ async def main() -> None:
     p.add_argument("--cap", type=float, default=2.0)
     p.add_argument("--arms", default=",".join(ARMS10))
     p.add_argument("--cases", default=",".join(CASES))
+    p.add_argument("--runs", type=int, default=3, help="runs of each M1-M5 cell")
+    p.add_argument("--big-runs", type=int, default=1, help="runs of each M6 / M1R cell (the real window)")
     a = p.parse_args()
     lib.need_key()
     stage2.patch_models()
@@ -445,24 +499,45 @@ async def main() -> None:
     ledger = lib.Ledger("stage10", a.cap, a.out)
     arms = [x for x in a.arms.split(",") if x]
     cases = [c for c in a.cases.split(",") if c]
-    # every arm's M1 first, then the managed arms' other cases, one case at a time
-    order = [(arm, "M1") for arm in arms if "M1" in cases] + \
-        [(arm, c) for c in cases if c != "M1" for arm in arms if arm in MANAGED]  # fmt: skip
+    # every arm's M1 first, then the managed arms' other cases, one case at a time, each round
+    # once before any repeats; then the real window: M6 on the arms nothing manages, M1R on the rest
+    small = [(arm, "M1") for arm in arms if "M1" in cases] + \
+        [(arm, c) for c in cases if c not in ("M1", *BIG) for arm in arms if arm in MANAGED]  # fmt: skip
+    big = [(arm, "M6") for arm in arms if "M6" in cases and arm in UNMANAGED] + \
+        [(arm, "M1R") for arm in arms if "M1R" in cases and arm in MANAGED]  # fmt: skip
+    order = small * a.runs + big * a.big_runs
     with tempfile.TemporaryDirectory(prefix="haiku-s10-") as tmp:
         for arm, case in order:
             if ledger.stopped or not ledger.may_start():
                 break
             await one_run(ledger, arm, case, Path(tmp))
-    rows = [[r["adapter"], r["case"], r["outcome"], r["acted"],
-             ", ".join(f"{k} {v}" for k, v in {**r["own"], **r["harness"]}.items() if v) or "-",
-             str(r.get("recall_exact", r.get("rule_held", "-"))), r.get("notes_after", "-"),
-             len(r["stream_warnings"]), r["turns"], r["failure"] or "-", f"{r['usd']:.4f}"]
-            for r in ledger.records]  # fmt: skip
+    cells: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for r in ledger.records:
+        cells.setdefault((r["adapter"], r["case"]), []).append(r)
+    rows = []
+    for (arm, case), rs in cells.items():
+        counts: dict[str, int] = {}
+        for r in rs:
+            for k, v in {**r["own"], **r["harness"]}.items():
+                counts[k] = counts.get(k, 0) + int(v or 0)
+        recalled = [r.get("recall_exact", r.get("rule_held")) for r in rs]
+        rows.append([
+            arm, case, f"{sum(1 for r in rs if not r['failure'])}/{len(rs)}",
+            ", ".join(sorted({r["acted"] for r in rs})),
+            ", ".join(f"{k} {v}" for k, v in counts.items() if v) or "-",
+            "; ".join(sorted({r["user_got"] for r in rs})) if case == "M6" else
+            f"{sum(1 for x in recalled if x is True)}/{sum(1 for x in recalled if x is not None)}",
+            "; ".join(sorted({str(r.get("notes_after")) for r in rs if r.get("notes_after") is not None})) or "-",
+            sum(len(r["stream_warnings"]) for r in rs), max(r["turns"] for r in rs),
+            "; ".join(sorted({r["failure"] for r in rs if r["failure"]}))[:160] or "-",
+            f"{sum(r['usd'] for r in rs):.4f}",
+        ])  # fmt: skip
     ledger.report(
         "Stage 10: who manages a long conversation's context, and what survives it"
         + (" [DRY: scripted models]" if lib.dry() else ""),
-        ["arm", "case", "outcome", "acted", "what acted (count)", "recalled / rule held",
-         "notes after", "stream warnings", "turns", "failures", "usd"],
+        ["arm", "case", "full passes n/N", "acted", "what acted (count, all runs)",
+         "recalled or rule held n/N; M6: what the user got", "notes after", "stream warnings",
+         "most turns", "failures", "usd"],
         rows,
         ["Who manages the context, from the code: " + "; ".join(f"{k}: {v}" for k, v in MECHANISM.items()),
          f"Limits made small: LangChain arms' model profile max_input_tokens={WINDOW}; Claude Code "

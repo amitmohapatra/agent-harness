@@ -463,7 +463,7 @@ async def main() -> None:
 
     p = argparse.ArgumentParser()
     p.add_argument("--out", type=Path, required=True)
-    p.add_argument("--runs", type=int, default=2)
+    p.add_argument("--runs", type=int, default=3)
     p.add_argument("--cap", type=float, default=3.0)
     p.add_argument("--arms", default=",".join(sorted(ARMS)))
     a = p.parse_args()
