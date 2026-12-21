@@ -7,8 +7,7 @@ owner's wording verbatim; variant B's first sentence names ``outputs/sales-repor
 
     python handoff/haiku/stage1.py --out build/haiku [--runs 10] [--without-runs 5] [--cap 1]
 
-``--without`` (the without-results code: main and its two patches) runs both variants with
-``without={"results"}`` as well. ``DRY=1``: the fake CLI (tests/support/fake_claude_cli.py)
+``--without`` runs both variants with results off as well (``lib.results_mode``). ``DRY=1``: the fake CLI (tests/support/fake_claude_cli.py)
 plays a script; no key, no network.
 """
 
@@ -84,7 +83,14 @@ def brief(calls: list[dict[str, Any]]) -> list[dict[str, str]]:
 
 
 def reply_of(events: list[dict[str, Any]]) -> str:
-    return "".join(e.get("delta") or "" for e in events if e.get("type") == "TEXT_MESSAGE_CONTENT")
+    """The reply as the chat showed it: its streamed text, else the run's result (a target
+    that streams no text, a function's, ends with its answer in ``RUN_FINISHED``)."""
+    said = "".join(e.get("delta") or "" for e in events if e.get("type") == "TEXT_MESSAGE_CONTENT")
+    if said:
+        return said
+    ends = [e for e in events if e.get("type") == "RUN_FINISHED" and e.get("result") is not None]
+    result = ends[-1]["result"] if ends else ""
+    return result if isinstance(result, str) else json.dumps(result, default=str)
 
 
 async def one_run(
@@ -121,7 +127,7 @@ async def one_run(
             }
         else:
             given["model"] = lib.MODEL
-        wrap: dict[str, Any] = {"without": {"results"}} if results == "off" else {}
+        wrap: dict[str, Any] = lib.results_mode(results)
         agent = harness.wrap(ClaudeAgentOptions(**given), id=f"haiku-s1-{variant}", **wrap)
         app = FastAPI()
         agent.serve_chat(app, identity=lambda request: "owner")

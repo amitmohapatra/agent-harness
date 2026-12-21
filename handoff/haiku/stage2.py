@@ -1,6 +1,6 @@
 """Stage 2: every arm with results on and off, one large tool result with a known exact answer.
 
-On the without-results code (main and its two patches). The arms are the test suite's own
+On main (479646ce: it holds ``without={"results"}``). The arms are the test suite's own
 builders (``tests.support.adapters.ARMS``, the eleven ``tests/integration/test_without_results.py``
 runs over), each built exactly as there; only the model is swapped for Haiku (paid) or given the
 exact answer to say (``DRY=1``):
@@ -312,7 +312,7 @@ async def one_run(ledger: lib.Ledger, name: str, results: str, tmp: Path) -> dic
         done = await asyncio.wait_for(
             arm(wrapped, tools).run(
                 QUESTION, user="owner", thread=f"t-{uuid.uuid4().hex[:8]}",
-                **({"without": {"results"}} if results == "off" else {}),
+                **lib.results_mode(results),
             ),
             timeout=900,
         )  # fmt: skip

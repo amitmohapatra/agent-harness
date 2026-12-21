@@ -253,6 +253,13 @@ def count(rows: list[dict[str, Any]], key: str) -> str:
     return f"{sum(1 for r in checked if r[key] is True)}/{len(checked)}"
 
 
+def results_mode(results: str) -> dict[str, Any]:
+    """The one place a run's results mode becomes arguments (``h.wrap`` or ``agent.run``): "on"
+    the harness's default, "off" ``without={"results"}``. The one function to change when the
+    harness decides results by an automatic rule instead."""
+    return {"without": {"results"}} if results == "off" else {}
+
+
 def cli_stderr(line: str) -> None:
     """A CLI's stderr line in the job log, cut short; a line that looks like it holds a key is
     not shown."""

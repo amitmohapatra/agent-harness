@@ -2,7 +2,7 @@ name: haiku
 
 # Paid checks against the real model (Haiku only), run outside the cloud session. Started by a
 # push to the hand-off branch that touches handoff/haiku/; one push runs the one stage that
-# handoff/haiku/trigger.txt names (a line "stage: 1", 1b, 2, 2b, 3, 4 or 5; handoff/haiku/README.md).
+# handoff/haiku/trigger.txt names (a line "stage: 1", 1b, 2, 2b, 3, 4, 5 or 6; handoff/haiku/README.md).
 # Needs the repository secret ANTHROPIC_API_KEY, given to the stage's step alone.
 on:
   push:
@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  MAIN_SHA: bddc290e665118a7a6c20a7ec96ebb8b106a6ed5
+  MAIN_SHA: 479646ce4719c9f63279a2bf30ec3db476b35b01
   KIMI_DISABLE_TELEMETRY: "1"
   KIMI_CODE_NO_AUTO_UPDATE: "1"
 
@@ -32,7 +32,7 @@ jobs:
         id: which
         run: |
           stage=$(sed -n 's/^stage:[[:space:]]*\([0-9a-z]*\).*/\1/p' handoff/handoff/haiku/trigger.txt | head -1)
-          case "$stage" in 1|1b|2|2b|3|4|5) ;; *) echo "::error::trigger.txt names no stage (a line 'stage: 1', 1b, 2, 2b, 3, 4 or 5)"; exit 1;; esac
+          case "$stage" in 1|1b|2|2b|3|4|5|6) ;; *) echo "::error::trigger.txt names no stage (a line 'stage: 1', 1b, 2, 2b, 3, 4, 5 or 6)"; exit 1;; esac
           # an optional line "args: ..." (checked again by run.sh): flags for the stage script
           args=$(sed -n 's/^args:[[:space:]]*//p' handoff/handoff/haiku/trigger.txt | head -1)
           if [ -n "$args" ] && ! [[ "$args" =~ ^[A-Za-z0-9_,=.\ -]+$ ]]; then
@@ -57,9 +57,11 @@ jobs:
         run: |
           git config --global user.name "haiku-check"
           git config --global user.email "haiku-check@users.noreply.github.com"
-          for b in without-results claude-agent-tools; do
+          # checkout folder = patch folder: claude-agent-tools (stage 3), graph-fix (--code graph-fix)
+          for pair in claude-agent-tools:claude-agent-tools graph-fix:fix-graph-outputs-note; do
+            b=${pair%%:*}; patches=${pair#*:}
             git -C agent-harness worktree add --detach "$PWD/$b" "$MAIN_SHA"
-            git -C "$b" am "$GITHUB_WORKSPACE"/handoff/handoff/2026-12-20/$b/*.patch
+            git -C "$b" am "$GITHUB_WORKSPACE"/handoff/handoff/2026-12-20/$patches/*.patch
             git -C "$b" log --oneline -3
           done
       - name: Stage ${{ steps.which.outputs.stage }}
@@ -70,7 +72,7 @@ jobs:
           set +x
           [ -n "${ANTHROPIC_API_KEY:-}" ] || { echo "::error::the secret ANTHROPIC_API_KEY is not set"; exit 1; }
           bash handoff/handoff/haiku/run.sh "${{ steps.which.outputs.stage }}" \
-            agent-harness without-results claude-agent-tools build/haiku
+            agent-harness claude-agent-tools graph-fix build/haiku
       - uses: actions/upload-artifact@v4
         if: always()
         with:

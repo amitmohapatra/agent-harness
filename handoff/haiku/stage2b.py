@@ -1,6 +1,6 @@
 """Stage 2b: results on against ``without={"results"}`` on a very big JSON tool result.
 
-On the without-results code (main and its two patches), every arm of stage 2 (the test suite's
+On main (479646ce: it holds ``without={"results"}``), every arm of stage 2 (the test suite's
 eleven, built as stage 2 builds them). One deterministic harness tool, ``orders_document``,
 returns one nested JSON document: orders, each with a nested customer (and address), a list of
 line items and a status, generated from a fixed seed in two sizes (1,200 orders, about 0.5 MB;
@@ -227,7 +227,7 @@ async def one_report_run(
             claude_script=stage1b.claude_script(page, [{"tool": TOOL, "args": {}}]),
         )  # fmt: skip
         # off: per agent (a chat request names no without): the agent's every run is without
-        off = {"without": {"results"}} if results == "off" else {}
+        off = lib.results_mode(results)
         agent = arm(h.wrap(target, id=f"haiku-s2b-report-{name}",
                            framework_options=options_of(target), **off), tools)  # fmt: skip
         app = FastAPI()
@@ -346,7 +346,7 @@ async def one_run(
         done = await asyncio.wait_for(
             arm(wrapped, tools).run(
                 question["ask"], user="owner", thread=f"t-{uuid.uuid4().hex[:8]}",
-                **({"without": {"results"}} if results == "off" else {}),
+                **lib.results_mode(results),
             ),
             timeout=900,
         )  # fmt: skip

@@ -22,6 +22,7 @@ import argparse
 import asyncio
 import contextlib
 import json
+import os
 import sys
 import tempfile
 import uuid
@@ -134,7 +135,9 @@ async def one_run(ledger: lib.Ledger, name: str, case: str, tmp: Path) -> dict[s
     work = tmp / uuid.uuid4().hex[:8]
     store = work / "files"
     work.mkdir(parents=True)
-    row: dict[str, Any] = {"case": case, "adapter": name, "variant": "main", "results": "on"}
+    code = os.environ.get("HAIKU_CODE", "main")  # the checkout run.sh ran this on
+    row: dict[str, Any] = {"case": case, "adapter": name, "variant": code, "code": code,
+                           "results": "on"}  # fmt: skip
     skills = sk.directory(HERE / "skills" / "a") if case == "S" else None
     roots = [work, Path(tempfile.gettempdir()) / "trellis-runs"]
     before = html_files(roots, store)
@@ -283,7 +286,8 @@ async def main() -> None:
                 f"{sum(r['usd'] for r in mine):.4f}",
             ])  # fmt: skip
     ledger.report(
-        "Stage 1b: an HTML file for the user, every arm" + (" [DRY]" if lib.dry() else ""),
+        f"Stage 1b ({os.environ.get('HAIKU_CODE', 'main')}): an HTML file for the user, every arm"
+        + (" [DRY]" if lib.dry() else ""),
         ["arm", "case", "runs", "success", "delivered", "pasted", "wrote elsewhere",
          "GET 200 html attachment", "self-contained", "skill opened", "writer offered", "usd"],
         rows,

@@ -1,6 +1,6 @@
 """Stage 5: a complex HTML report from two big JSON results, results on against off.
 
-On the without-results code (main and its two patches), every arm of stage 2 (the test suite's
+On main (479646ce: it holds ``without={"results"}``), every arm of stage 2 (the test suite's
 eleven, built as stage 2 builds them, the model swapped for Haiku). Two deterministic harness
 tools from a fixed seed: ``orders_document`` (about 0.3 MB: 700 orders of 2026 with a customer
 id, a date, a status and line items) and ``accounts_document`` (about 0.15 MB: the customers'
@@ -385,7 +385,7 @@ async def one_run(
                 page, [{"tool": n, "args": {}} for n, _ in calls_first], FILE),
             skills=sk.directory(HERE / "skills" / "qbr"),
         )  # fmt: skip
-        off = {"without": {"results"}} if results == "off" else {}
+        off = lib.results_mode(results)
         agent = armed(h.wrap(target, id=f"haiku-s5-{name}", framework_options=options_of(target),
                              **off), tools)  # fmt: skip
         app = FastAPI()
