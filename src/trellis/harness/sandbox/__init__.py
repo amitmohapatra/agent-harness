@@ -212,7 +212,7 @@ OUTPUTS_NOW: Final = (
 #: the user is written.
 OUTPUTS_HOLD: Final = "In {folder}/ for the user: {files}."
 OUTPUTS_EMPTY: Final = (
-    "No file is in {folder}/ yet: only a file written directly there is given to the user."
+    "No file is in {folder}/ yet: only a file written in it is given to the user."
 )
 #: What a command that left a new file anywhere but in that folder is told, once per file; and
 #: a file written by a path that is not in that folder.
@@ -860,9 +860,12 @@ async def conversation_folder(runtime: Runtime) -> None:
     ``outputs/`` its next turn works on. A turn after that makes it again at the same path,
     closing first the conversation's session a process of this one kept (it worked in the
     folder that went: ``Adapter.live``), so the turn goes on in a new process, resuming the
-    same session. A ``cwd`` the developer gave is left as it is."""
+    same session. A ``cwd`` the developer gave is left as it is. Either way the folder as the
+    turn begins is listed (:func:`_started_in`)."""
     target, options = runtime.agent.target, runtime.framework_options
     if getattr(target, "cwd", "") is not None or options.get("cwd"):
+        if hasattr(target, "cwd") or options.get("cwd"):  # the developer's own
+            await _started_in(runtime)
         return  # no such folder (no ``cwd`` field), or the developer's own
     source = default_sandbox()
     if source is None:
@@ -882,8 +885,17 @@ async def conversation_folder(runtime: Runtime) -> None:
             await live.close(runtime.conversation, FOLDER_REAPED)
     box = await provider.create(ref, source.spec)
     options["cwd"] = str(getattr(box, "home", ""))
-    # what the turn writes there beside outputs/ is what differs as it ends (``_folder_beside``)
-    _AT_START[runtime] = await asyncio.to_thread(_listed, Path(options["cwd"]))
+    await _started_in(runtime)
+
+
+async def _started_in(runtime: Runtime) -> None:
+    """The folder a CLI works in on this machine (``Adapter.workdir``; none for one in a
+    sandbox), listed as the turn begins: what the turn writes there beside ``outputs/`` is what
+    differs (:func:`_folder_beside`)."""
+    agent = runtime.agent
+    folder = agent.adapter.workdir(agent.target, runtime.framework_options)
+    if folder is not None:
+        _AT_START[runtime] = await asyncio.to_thread(_listed, folder)
 
 
 def _conversation_id(runtime: Runtime) -> str:
@@ -1120,8 +1132,8 @@ def _said_once(said: str) -> None:
 #: ``outputs/`` past the size kept (``outputs/<path>``), a file beside it (its path there, or
 #: its whole path outside the folder).
 _FOLDER_SAID: weakref.WeakKeyDictionary[Runtime, set[str]] = weakref.WeakKeyDictionary()
-#: Each file of a conversation's own folder as its turn began, with its change time and size
-#: (:func:`conversation_folder`): what the turn wrote there is what differs at its end.
+#: Each file of the folder a CLI works in on this machine as its turn began, with its change
+#: time and size (:func:`_started_in`): what the turn wrote there is what differs at its end.
 _AT_START: Attached[Runtime, dict[str, tuple[int, int]]] = Attached("folder_at_start")
 #: What each attempt wrote outside its kept folder, as the model was told it, or as the run's
 #: end finds it (:func:`left_out`): named as the run ends when its answer names it.
@@ -1140,7 +1152,7 @@ def folder_said(runtime: Runtime, written: Path | None = None) -> str | None:
     (``Adapter.workdir``: Claude Code's) is told after a call of its own tools, as a sandbox's
     command is (:meth:`SandboxSource.outputs_said`): each file in its :data:`OUTPUTS` past the
     size kept (:data:`OUTPUTS_OVER`), and each file it wrote beside that folder
-    (:data:`OUTPUTS_BESIDE`) — in its conversation's own folder, what changed there since the
+    (:data:`OUTPUTS_BESIDE`) — in the folder it works in, what changed there since the
     turn began (:func:`_folder_beside`); anywhere, the file a file tool of its wrote
     (``written``: :func:`written_beside`) — neither given to the user, once each; ``None``
     for none."""
@@ -1221,7 +1233,7 @@ def _folder_beside(runtime: Runtime, folder: Path) -> list[str]:
     """The files of the conversation's own folder (:func:`conversation_folder`) beside its
     :data:`OUTPUTS` that the turn made or changed and that are not the user's — not one a file
     tool wrote by a bare name (``Journal.written``: kept as a copy) — not told before: noted
-    (:func:`left_out`). None in a folder the harness did not make (a ``cwd`` of yours)."""
+    (:func:`left_out`). None for a folder not listed as the turn began."""
     start = _AT_START.get(runtime)
     if start is None:
         return []

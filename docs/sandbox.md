@@ -453,7 +453,7 @@ says it was saved:
 
 - A command that names an `outputs` folder is told what the kept folder holds and where it is
   ("In /workspace/outputs/ for the user: report.csv (85731 bytes)." or "No file is in
-  /workspace/outputs/ yet: only a file written directly there is given to the user."). Another
+  /workspace/outputs/ yet: only a file written in it is given to the user."). Another
   `outputs` (`/mnt/outputs/`, `~/outputs/`) is not the kept one.
 - A file written by its path (`write_file`, `sandbox_write`) is told the same when it is
   in the kept folder, and otherwise that it is not the user's, by its path ("Not in
@@ -506,8 +506,10 @@ outputs/ of your working folder are given to the user. Write a file the user nam
 path or folder for, exactly there (a bare name is in your working folder); use outputs/ for a
 file you make to give the user that they named no place for." — the rule every shell is told
 (`sandbox.GIVEN`); after a call of its own that left a file past 50 MiB in `outputs/`, or a
-file beside `outputs/` — in its conversation's own folder, any file the turn made or changed
-there (one look at the folder after each call; a `cwd` of yours is not looked at); anywhere,
+file beside `outputs/` — in the folder it works in (its conversation's, or a `cwd` of yours),
+any file the turn made or changed there since it began (one look at the folder as the turn
+begins and after each call, hidden folders left out, at most 5,000 files; runs that share a
+`cwd` share what is seen there); anywhere,
 the file its `Write`, `Edit` or `MultiEdit` wrote — Claude is told which and why, once each,
 in its `PostToolUse` hook's context (`sandbox.folder_said`: Claude Code's own channel, its
 tools as they are). Kimi Code's calls pass no seam the harness can answer after, so it is not
@@ -544,8 +546,9 @@ size kept, or one the sandbox cannot read, is left, said in a warning; the SDK s
 sandbox.
 
 **What the user was told of but cannot get is said as the run ends.** Each file the run wrote
-outside `outputs/` that the model was told of (above), and each file of a conversation's own
-folder the turn made or changed beside `outputs/` (Kimi Code's too), is noted. When the run
+outside `outputs/` that the model was told of (above), and each file of the folder Claude Code
+or Kimi Code works in that the turn made or changed beside `outputs/` (Kimi Code's too), is
+noted. When the run
 succeeds, those its answer names — by the file's name or the name of the folder it is in, as a
 word — and that the user was not given (no file kept has its name: one moved into `outputs/`
 afterwards is), are named in a `sandbox` warning on the stream and in the run's log, "Written
@@ -553,8 +556,9 @@ outside outputs/, so not given to the user: reports/summary.html.", so a chat sh
 written but not delivered. A file the answer does not name (a script the model wrote for
 itself) is not: the user was told of nothing they cannot get, and a run that writes a scratch
 script is not warned of on every turn. What no seam sees is not known: a file a command of a
-framework's own shell on this machine (Claude Code's or Kimi Code's `Bash`) writes outside its
-conversation's folder, or anywhere in a `cwd` of yours, and anything written before a pause, in an attempt before the one that ends the run.
+framework's own shell on this machine (Claude Code's or Kimi Code's `Bash`) writes outside the
+folder it works in, and anything written before a pause, in an attempt before the one that
+ends the run.
 
 **A file the user names without a place is theirs too.** "Save it as `report.md`" is written
 in the working folder, and the user of a chat cannot reach that folder — nor can the

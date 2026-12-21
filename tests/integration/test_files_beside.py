@@ -402,3 +402,80 @@ async def test_an_sdk_sandbox_that_cannot_be_read_around_a_command_is_said(
     said = warnings(events)
     assert "the sandbox was not read before its command: gone" in said, said
     assert "the sandbox was not read after its command: gone" in said, said
+
+
+async def test_kimis_own_write_beside_outputs_in_a_folder_of_yours_is_named_as_the_run_ends(
+    tmp_path: Path,
+) -> None:
+    """Kimi Code given a ``cwd`` of yours (not its conversation's folder: nothing is listed
+    there) writes ``reports/data.csv`` with its own ``Write``; the answer names it: the run's
+    end names it as not given to the user."""
+    from tests.support.kimi import PlannedEndpoint, kimi_target, needs_kimi
+
+    if needs_kimi.args[0]:
+        pytest.skip(needs_kimi.kwargs["reason"])
+    config = Settings(host_execution="allow", files_url=f"memory://kimi-write-{id(tmp_path)}")
+    async with PlannedEndpoint().serving() as endpoint, Harness(config=config) as h:
+        endpoint.plan = [("Write", {"path": "reports/data.csv", "content": "a,b\n"})]
+        endpoint.final = "Saved reports/data.csv."
+        agent = h.wrap(kimi_target(endpoint, tmp_path), id="kimi-write-beside")
+        events = [e async for e in agent.stream("make the report", user="u1")]
+        succeeded(events)
+        assert (tmp_path / "kimi-work" / "reports" / "data.csv").exists()
+        assert files(events) == []
+        left = [w for w in warnings(events) if w.startswith(LEFT)]
+        assert left == [boxes.LEFT_OUT.format(files="reports/data.csv")], warnings(events)
+
+
+async def test_the_runs_end_warning_reaches_the_chat_before_the_run_finishes(
+    tmp_path: Path,
+) -> None:
+    """Over AG-UI (``serve_chat``) the warning is a ``CUSTOM`` event named ``warning``, its
+    value the ``sandbox`` code and the message, before ``RUN_FINISHED``: what a chat shows as
+    written but not delivered."""
+    import httpx
+    from fastapi import FastAPI
+
+    from trellis.harness.agui.sse import decode
+
+    plan: list[Call] = [("sandbox_exec", {"command": "touch report.html"})]
+    async with Harness(config=Settings(files_url=tmp_path.as_uri())) as h:
+        target, tools = await ARMS["react"](h, [sandbox(FakeSandboxes()).tools()], tmp_path, plan)
+        app = FastAPI()
+        arm(h.wrap(target, id="beside-chat"), tools).serve_chat(app, identity=lambda _: "u")
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://agui"
+        ) as client:
+            response = await client.post(
+                "/agui/run",
+                json={"threadId": "t", "messages": [{"id": "m", "role": "user", "content": "go"}]},
+            )
+    events = [e for _, e in decode(response.text)]
+    said = [e["value"] for e in events if e.get("name") == "warning"]
+    assert {"code": "sandbox", "message": boxes.LEFT_OUT.format(files="report.html")} in said
+    ended = [i for i, e in enumerate(events) if e["type"] == "RUN_FINISHED"]
+    warned = [i for i, e in enumerate(events) if e.get("name") == "warning"]
+    assert ended and warned and max(warned) < ended[0]
+
+
+async def test_kimis_own_command_beside_outputs_in_a_folder_of_yours_is_named_as_the_run_ends(
+    tmp_path: Path,
+) -> None:
+    """Kimi Code given a ``cwd`` of yours (the benchmark's, whose ``AGENTS.md`` is there)
+    copies a file beside ``outputs/`` with its own ``Bash`` and names it in its answer: the
+    folder as the turn began is what the run's end compares, so the file is named."""
+    from tests.support.kimi import PlannedEndpoint, kimi_target, needs_kimi
+
+    if needs_kimi.args[0]:
+        pytest.skip(needs_kimi.kwargs["reason"])
+    config = Settings(host_execution="allow", files_url=f"memory://kimi-cp-{id(tmp_path)}")
+    async with PlannedEndpoint().serving() as endpoint, Harness(config=config) as h:
+        target = kimi_target(endpoint, tmp_path)
+        (tmp_path / "kimi-work" / "old.csv").write_text("kept from before\n")
+        endpoint.plan = [("Bash", {"command": "printf 'a,b\\n' > inventory.csv"})]
+        endpoint.final = "I saved the full inventory as inventory.csv; old.csv is as it was."
+        agent = h.wrap(target, id="kimi-cp-beside")
+        events = [e async for e in agent.stream("give me the inventory", user="u1")]
+        succeeded(events)
+        left = [w for w in warnings(events) if w.startswith(LEFT)]
+        assert left == [boxes.LEFT_OUT.format(files="inventory.csv")], warnings(events)

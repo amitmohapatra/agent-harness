@@ -275,8 +275,8 @@ async def test_a_command_naming_outputs_is_told_what_the_user_gets(harness: Harn
     assert (await agent.run("save the report", user="u")).answer == "saved"
     missed, plain = [str(m.content) for m in model.seen[-1] if m.type == "tool"]
     assert (
-        "No file is in /workspace/outputs/ yet: only a file written directly there is given "
-        "to the user." in missed
+        "No file is in /workspace/outputs/ yet: only a file written in it is given to "
+        "the user." in missed
     ), missed
     assert "outputs" not in plain  # told only for the one naming it
 

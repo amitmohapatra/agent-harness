@@ -95,14 +95,16 @@ was; the 50 MiB limit stands; two paths that would share a name keep the first).
 behind silently. A file a run writes anywhere else is still not given to the user, and the
 model is told so after the call where its framework has a channel for a note: the harness's
 shells (as before), Claude Code's own tools (its `PostToolUse` context: a file its call left
-beside `outputs/` in its conversation's folder, or a file its `Write`/`Edit` wrote outside
+beside `outputs/` in the folder it works in, or a file its `Write`/`Edit` wrote outside
 `outputs/`) and the OpenAI `SandboxAgent`'s shell (its result, read as a harness sandbox's
 command is: a file left beside `outputs/`, or written by a path the command names outside the
 workspace). Kimi Code's calls have no such channel. As a run succeeds, each such file its
 answer names (the file or its folder), and that the user was not given, is named in a
 `sandbox` warning on the stream and in the run's log ("Written outside outputs/, so not given
 to the user: reports/summary.html."); a scratch file the answer does not name is not.
-Claude's and Kimi's tools, prompts and permissions are unchanged.
+Claude's and Kimi's tools, prompts and permissions are unchanged. A command's note that no
+file is in `outputs/` yet now says "only a file written in it is given to the user" (it said
+"directly there").
 
 ### Added: `without={"results"}`, the framework's own handling of a large result
 
