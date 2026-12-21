@@ -40,6 +40,7 @@ from trellis.harness.sandbox.base import (
     OUTPUTS_PATH,
     PREFIX,
     ExecResult,
+    NoSuchFile,
     SandboxLost,
     SandboxRef,
     SandboxSpec,
@@ -275,7 +276,7 @@ class Container:
                 f"/containers/{self.ref.id}/archive", params={"path": where}
             )
         if response.status_code == 404 and "Could not find the file" in response.text:
-            raise ToolError(f"there is no file {where} in the sandbox", source="tools")
+            raise NoSuchFile(f"there is no file {where} in the sandbox", source="tools")
         archive = _checked(response, self.ref).content
         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
             member = tar.next()

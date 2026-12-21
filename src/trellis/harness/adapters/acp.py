@@ -155,7 +155,13 @@ from trellis.harness.hooks import Hooks
 from trellis.harness.journal import Pending, call_key
 from trellis.harness.prompts import GatewayHeaders
 from trellis.harness.runtime import Paused, Runtime
-from trellis.harness.sandbox.base import IDLE_DAYS, made_runnable, runnable, within_budget
+from trellis.harness.sandbox.base import (
+    IDLE_DAYS,
+    NoSuchFile,
+    made_runnable,
+    runnable,
+    within_budget,
+)
 from trellis.harness.skills import given_set
 from trellis.harness.tools import bridge, results
 from trellis.harness.tools.ask import Field, ask_fields, ask_own
@@ -2843,8 +2849,10 @@ class Sandboxed:
 
         try:
             data = await (await self.box()).read(path)
-        except ToolError as exc:  # no such file: what the agent reads of a missing one
+        except NoSuchFile as exc:  # what the agent reads of a missing one
             raise RequestError.resource_not_found(path) from exc
+        except ToolError as exc:  # the sandbox's own words, for the agent's model to read
+            raise _failed(exc) from exc
         text = data.decode("utf-8", errors="replace")
         if line is not None or limit is not None:
             first = max((line or 1) - 1, 0)
@@ -2853,7 +2861,10 @@ class Sandboxed:
         return ReadTextFileResponse(content=text)
 
     async def write(self, path: str, content: str) -> None:
-        await (await self.box(changes=True)).write(path, content.encode())
+        try:
+            await (await self.box(changes=True)).write(path, content.encode())
+        except ToolError as exc:
+            raise _failed(exc) from exc
 
     async def create(
         self, command: str, args: list[str], env: dict[str, str], limit: int | None
@@ -2863,10 +2874,10 @@ class Sandboxed:
         line = shlex.join([command, *args]) if args else command
         try:
             box = await self.box(changes=True)
-        except ConfigurationError as exc:  # refused (deny: ``sandbox.HOST_DENIED``): said
-            task = asyncio.ensure_future(_refused(exc))
-        else:
             await self._skills_named(box, line)
+        except (ConfigurationError, ToolError) as exc:  # refused (deny: ``sandbox.
+            task = asyncio.ensure_future(_refused(exc))  # HOST_DENIED``) or failed: said
+        else:
             task = asyncio.ensure_future(self._ran(box, line, env))
         ident = f"terminal-{len(self.terminals) + 1}"
         self.terminals[ident] = (task, limit)
@@ -2921,10 +2932,18 @@ class Sandboxed:
         await asyncio.gather(*running, return_exceptions=True)
 
 
-async def _refused(exc: ConfigurationError) -> Any:
-    """A command the run's sandbox refused before it ran (``deny`` refuses one on this
-    machine): its terminal fails, its output saying why, and nothing runs."""
+async def _refused(exc: ConfigurationError | ToolError) -> Any:
+    """A command the run's sandbox refused or failed before it ran (``deny`` refuses one on
+    this machine): its terminal fails, its output saying why, and nothing runs."""
     raise exc
+
+
+def _failed(exc: ToolError) -> Any:
+    """A sandbox's failed read or write as the agent is answered: in the sandbox's own words
+    (JSON-RPC's internal error, its message the one the agent's model reads)."""
+    from acp import RequestError
+
+    return RequestError(RequestError.internal_error().code, exc.message)
 
 
 def _ran(task: asyncio.Task[Any]) -> tuple[str, int | None, str | None]:

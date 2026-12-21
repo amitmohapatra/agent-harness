@@ -242,6 +242,11 @@ class SandboxLost(ToolError):
     code = "SANDBOX_LOST"
 
 
+class NoSuchFile(ToolError):
+    """A sandbox's read of a path where there is no file: what an agent reads as not found,
+    any other failure being said in the sandbox's own words."""
+
+
 class Sandbox(Protocol):
     """One sandbox, attached: what its tools call."""
 

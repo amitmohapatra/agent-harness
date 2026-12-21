@@ -522,3 +522,50 @@ async def test_the_agents_folder_is_the_sandboxs_folder_or_the_run_says_why(
     (work / "outputs").mkdir(exist_ok=True)
     (work / "outputs" / "top20.xlsx").write_text("x")
     assert (Path(here) / "outputs" / "top20.xlsx").exists()  # the user's file, where it is read
+
+
+async def test_a_sandbox_failure_reaches_the_agent_with_its_own_words() -> None:
+    """A read, write or command the run's sandbox fails is answered with the sandbox's own
+    message (the agent's model reads it), never a bare "Internal error"; only a file that is
+    not there is "Resource not found"."""
+    from acp import RequestError
+
+    from trellis.contracts import ToolError
+    from trellis.harness.sandbox.base import NoSuchFile
+
+    broken = "/w/a.csv was not written: unshare: cannot change root filesystem propagation"
+
+    class Box:
+        async def read(self, path: str) -> bytes:
+            if path == "missing":
+                raise NoSuchFile(f"there is no file /w/{path} in the sandbox", source="tools")
+            raise ToolError(broken, source="tools")
+
+        async def write(self, path: str, data: bytes) -> None:
+            raise ToolError(broken, source="tools")
+
+    async def opened(*_: Any, **__: Any) -> Box:
+        return Box()
+
+    async def unopened(*_: Any, **__: Any) -> Box:
+        raise ToolError(broken, source="tools")
+
+    events = SimpleNamespace(warning=lambda *_: None)
+    runtime = SimpleNamespace(added=[], agent_id="runs-on", events=events, run_id="run_9")
+    target = SimpleNamespace(sandbox=SimpleNamespace())
+    boxed = acp.Sandboxed(target, runtime, SimpleNamespace(work="/w"))  # type: ignore[arg-type]
+    boxed.box = opened  # type: ignore[method-assign]
+    with pytest.raises(RequestError) as missing:
+        await boxed.read("missing", None, None)
+    assert (missing.value.code, str(missing.value)) == (-32002, "Resource not found")
+    for failing in (boxed.read("a.csv", None, None), boxed.write("a.csv", "x")):
+        with pytest.raises(RequestError) as failed:
+            await failing
+        assert str(failed.value) == broken and failed.value.code == -32603
+    boxed.box = unopened  # type: ignore[method-assign]
+    with pytest.raises(RequestError) as unread:
+        await boxed.read("a.csv", None, None)
+    assert str(unread.value) == broken
+    made = await boxed.create("echo", ["hi"], {}, None)
+    await boxed.wait(made.terminal_id)
+    assert broken in boxed.output(made.terminal_id).output

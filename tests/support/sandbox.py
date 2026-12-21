@@ -11,7 +11,6 @@ import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from trellis.contracts import ToolError
 from trellis.harness.sandbox import (
     LIST_OUTPUTS,
     OUTPUTS,
@@ -24,7 +23,7 @@ from trellis.harness.sandbox import (
     SandboxRef,
     SandboxSpec,
 )
-from trellis.harness.sandbox.base import OUTPUTS_PATH
+from trellis.harness.sandbox.base import OUTPUTS_PATH, NoSuchFile
 
 #: The fake sandbox's working directory: a path under it and a relative one name one file.
 WORKDIR = "/workspace"
@@ -224,7 +223,7 @@ class FakeBox:
     async def read(self, path: str) -> bytes:
         found = self.provider.live(self.ref).files.get(path.removeprefix(f"{WORKDIR}/"))
         if found is None:
-            raise ToolError(f"there is no file {path} in the sandbox", source="tools")
+            raise NoSuchFile(f"there is no file {path} in the sandbox", source="tools")
         return found
 
     async def write(self, path: str, data: bytes) -> None:

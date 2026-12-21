@@ -67,6 +67,7 @@ from trellis.harness.sandbox.base import (
     SKILLS_PATH,
     TENANT,
     ExecResult,
+    NoSuchFile,
     SandboxLost,
     SandboxRef,
     SandboxSpec,
@@ -636,8 +637,9 @@ class Workspace:
         ran = await self.isolation.launch(self, argv, limits=self.limits, keep=None)
         if ran.code == 0:
             return bytes(ran.out.kept)
+        if ran.code == 3:
+            raise NoSuchFile(f"there is no file {where} in the sandbox", source="tools")
         said = {
-            3: f"there is no file {where} in the sandbox",
             4: f"{where} in the sandbox is not a file",
             5: f"{where} is more than the {READ_MAX_BYTES} bytes read at once: read a part of "
             "it with a command",

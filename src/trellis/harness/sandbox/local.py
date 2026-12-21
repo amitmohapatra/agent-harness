@@ -47,6 +47,7 @@ from trellis.harness.sandbox.base import (
     SKILLS_PATH,
     TENANT,
     ExecResult,
+    NoSuchFile,
     SandboxLost,
     SandboxRef,
     SandboxSpec,
@@ -195,7 +196,7 @@ class Folder:
     async def read(self, path: str) -> bytes:
         where = self._where(path)
         if not where.exists():
-            raise ToolError(f"there is no file {path} in the working folder", source="tools")
+            raise NoSuchFile(f"there is no file {path} in the working folder", source="tools")
         if not where.is_file():
             raise ToolError(f"{path} in the working folder is not a file", source="tools")
         if where.stat().st_size > READ_MAX_BYTES:

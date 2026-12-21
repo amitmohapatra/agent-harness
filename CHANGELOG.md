@@ -31,6 +31,15 @@ search, as a team's own MCP servers' tools are. The harness's own (`list_runs`, 
 tools, `read_file`, `query_result`, memory's) and the app's front-end tools stay listed loaded,
 up front. A builder-declared `ask_user` is the team's too. No wording changes.
 
+### Fixed: Kimi Code's model reads why a sandbox call failed
+
+A read, write or command that the run's sandbox failed reached Kimi Code's model as "Resource
+not found" (every failed read) or "Internal error" (a write, or a command whose sandbox could
+not be made ready), so it could not tell what went wrong. Only a file that is not there is now
+"Resource not found" (the providers raise `NoSuchFile`, a `ToolError`); any other failure is
+answered in the sandbox's own words, and a command whose sandbox failed ends with them as its
+output.
+
 ### Fixed: the shared Docker sandbox says once why it cannot launch a command
 
 On a stock Docker host (Ubuntu's, GitHub's runners) Docker's default AppArmor profile denies
