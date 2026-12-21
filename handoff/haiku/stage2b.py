@@ -39,7 +39,7 @@ import lib  # noqa: E402
 import stage2  # noqa: E402
 
 SEED: Final = 20261221
-SIZES: Final = {"small": 1_200, "large": 4_800}  # about 0.5 MB and 2 MB (asserted below)
+SIZES: Final = {"medium": 700, "small": 1_200, "large": 4_800}  # about 0.3, 0.5 and 2 MB
 REGIONS: Final = ("north", "south", "east", "west", "central")
 TIERS: Final = ("bronze", "silver", "gold", "platinum")
 STATUSES: Final = ("shipped", "pending", "cancelled", "returned", "delivered")
@@ -288,8 +288,8 @@ async def main() -> None:
         ["arm", "size", "ON correct", "in tok", "out tok", "usd", "s", "model calls", "ON failures",
          "OFF correct", "in tok", "out tok", "usd", "s", "model calls", "OFF failures"],
         rows,
-        [f"Sizes: small {len(docs.get('small', ''))/1e6:.2f} MB ({SIZES['small']} orders), "
-         f"large {len(docs.get('large', ''))/1e6:.2f} MB ({SIZES['large']} orders); seed {SEED}.",
+        ["Sizes: " + ", ".join(f"{k} {len(v)/1e6:.2f} MB ({SIZES[k]} orders)" for k, v in docs.items())
+         + f"; seed {SEED}.",
          "Questions: lookup (a ZIP deep in the document), count (status and region filter), sum "
          "(line items of gold, delivered orders), top3 (largest order totals, in order). "
          "Exact answers are in stage2b.jsonl (expected).",

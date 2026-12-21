@@ -21,7 +21,14 @@ case "$stage" in
      inside "$WR" "$H/stage1.py" --out "$out/without-results" --runs 5 --without-runs 5 --without --cap "$left" ;;
   1b) inside "$MAIN" "$H/stage1b.py" --out "$out" --runs 5 --cap 2 ;;
   2) inside "$WR" "$H/stage2.py" --out "$out" --runs 3 --cap 4 ;;
-  2b) inside "$WR" "$H/stage2b.py" --out "$out" --runs 2 --cap 4 ;;
+  2b) # narrowed to the one 4 USD cap, most informative first: 0.3 MB on every arm; then 0.5 MB
+      # and 2 MB on claude and react alone (a prompt over 100k tokens is charged 5 times)
+      left() { python3 -c "import sys; print(max(0.0, 4 - sum(float(x) for x in sys.argv[1:])))" "$@"; }
+      inside "$WR" "$H/stage2b.py" --out "$out/medium" --runs 1 --sizes medium --cap 4
+      a=$(spent "$out/medium/stage2b.jsonl")
+      inside "$WR" "$H/stage2b.py" --out "$out/small" --runs 1 --sizes small --arms claude_agent_sdk,react --cap "$(left "$a")"
+      b=$(spent "$out/small/stage2b.jsonl")
+      inside "$WR" "$H/stage2b.py" --out "$out/large" --runs 1 --sizes large --arms claude_agent_sdk,react --questions lookup,sum --cap "$(left "$a" "$b")" ;;
   3) inside "$AGENTS" "$H/stage3.py" --out "$out" --runs 2 --cap 1 ;;
   4) inside "$MAIN" "$H/stage4.py" --out "$out" --cap 4 ;;
   *) echo "no stage '$stage': trigger.txt holds a line 'stage: 1' (1b, 2, 2b, 3 or 4)"; exit 2 ;;
