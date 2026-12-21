@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import os
 import shutil
 import socket
@@ -105,10 +106,10 @@ def main() -> None:
     p.add_argument("--b", choices=("full", "sample"), default="full",
                    help="full: every complex case r10 ran (stage4_cases_full.json, 321 cases); "
                         "sample: the 20 of the A/B round (stage4_cases_b.json)")  # fmt: skip
-    p.add_argument("--b-part", default="1/1", help="K/M: the K-th of M interleaved shares of B")
+    p.add_argument("--b-part", default="1of1", help="KofM: the K-th of M interleaved shares of B")
     a = p.parse_args()
     lib.need_key()
-    k, m = (int(x) for x in a.b_part.split("/"))
+    k, m = (int(x) for x in re.split(r"of|/", a.b_part))
     if not 1 <= k <= m:
         sys.exit(f"--b-part {a.b_part}: K/M with 1 <= K <= M")
     b = json.loads((HERE / ("stage4_cases_full.json" if a.b == "full" else "stage4_cases_b.json")).read_text())

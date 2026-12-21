@@ -1,19 +1,19 @@
 name: haiku
 
 # Paid checks against the real model (Haiku only), run outside the cloud session. Started by a
-# push to the hand-off branch that touches handoff/haiku/; one push runs the one stage that
-# handoff/haiku/trigger.txt names (a line "stage: 1", 1b, 2, 2b, 3 to 10, 7b; an optional "args:"
-# line, e.g. "--code <patch folder> --cap 20"; handoff/haiku/PLAN.md).
-# Needs the repository secret ANTHROPIC_API_KEY, given to the stage's step alone.
+# push to the hand-off branch that touches handoff/haiku/; one push runs every stage job that
+# handoff/haiku/trigger.txt lists (lines "stage: <id>", each with an optional "args:" line
+# after it, and an optional first line "parallel: N"; handoff/haiku/matrix.py checks it and
+# handoff/haiku/PLAN.md has the waves). Needs the repository secret ANTHROPIC_API_KEY, given to
+# the stage step alone.
 on:
   push:
     branches: [claude/cool-maxwell-w5avo8]
     paths: ["handoff/haiku/**", ".github/workflows/haiku.yml"]
 
-# one paid run at a time
-concurrency:
-  group: haiku
-  cancel-in-progress: false
+permissions:
+  contents: read
+  actions: read
 
 env:
   MAIN_SHA: f6d2ec5ceb090a3e6e4935f1222b130b90a08cb6
@@ -21,27 +21,42 @@ env:
   KIMI_CODE_NO_AUTO_UPDATE: "1"
 
 jobs:
-  stage:
+  plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.parse.outputs.matrix }}
+      parallel: ${{ steps.parse.outputs.parallel }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: handoff
+          sparse-checkout: handoff/haiku
+      - name: The jobs trigger.txt lists
+        id: parse
+        run: |
+          python3 handoff/handoff/haiku/matrix.py handoff/handoff/haiku/trigger.txt > plan.json
+          python3 -c 'import json; p=json.load(open("plan.json")); print("matrix=" + json.dumps({"include": p["include"]})); print("parallel=%d" % p["parallel"])' >> "$GITHUB_OUTPUT"
+          python3 -c 'import json; p=json.load(open("plan.json")); [print("s%d stage %s %s" % (j["i"], j["stage"], j["args"])) for j in p["include"]]; print("at most %d at once" % p["parallel"])'
+
+  stage:
+    needs: plan
+    name: s${{ matrix.i }} stage ${{ matrix.stage }} ${{ matrix.args }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.parallel) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    # the same stage with the same args never runs twice at once; other stages run together
+    concurrency:
+      group: haiku-${{ matrix.key }}
+      cancel-in-progress: false
     steps:
       - name: The hand-off branch (the stage scripts and the patches)
         uses: actions/checkout@v4
         with:
           path: handoff
-      - name: Which stage
-        id: which
-        run: |
-          stage=$(sed -n 's/^stage:[[:space:]]*\([0-9a-z]*\).*/\1/p' handoff/handoff/haiku/trigger.txt | head -1)
-          case "$stage" in 1|1b|2|2b|3|4|5|6|7|7b|8|9|10) ;; *) echo "::error::trigger.txt names no stage (a line 'stage: 1', 1b, 2, 2b, 3 to 10, 7b)"; exit 1;; esac
-          # an optional line "args: ..." (checked again by run.sh): flags for the stage script
-          args=$(sed -n 's/^args:[[:space:]]*//p' handoff/handoff/haiku/trigger.txt | head -1)
-          if [ -n "$args" ] && ! [[ "$args" =~ ^[A-Za-z0-9_,=.\ -]+$ ]]; then
-            echo "::error::trigger.txt args may hold only letters, digits, - _ , = . and spaces"; exit 1
-          fi
-          echo "stage=$stage" >> "$GITHUB_OUTPUT"
-          echo "args=$args" >> "$GITHUB_OUTPUT"
-          echo "Stage $stage ${args:+(args: $args)}"
       - name: Main at the commit under test
         uses: actions/checkout@v4
         with:
@@ -58,23 +73,49 @@ jobs:
         run: |
           git config --global user.name "haiku-check"
           git config --global user.email "haiku-check@users.noreply.github.com"
-          # main holds the graph fix (f6d2ec5c); claude-agent-tools (stages 3 and 8's S3) is a patch
+          # claude-agent-tools (stages 3 and 8's S3) is a patch on main
           b=claude-agent-tools
           git -C agent-harness worktree add --detach "$PWD/$b" "$MAIN_SHA"
           git -C "$b" am "$GITHUB_WORKSPACE"/handoff/handoff/2026-12-20/$b/*.patch
           git -C "$b" log --oneline -3
-      - name: Stage ${{ steps.which.outputs.stage }}
+      - name: Stage ${{ matrix.stage }} ${{ matrix.args }}
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          STAGE_ARGS: ${{ steps.which.outputs.args }}
+          STAGE_ARGS: ${{ matrix.args }}
         run: |
           set +x
           [ -n "${ANTHROPIC_API_KEY:-}" ] || { echo "::error::the secret ANTHROPIC_API_KEY is not set"; exit 1; }
-          bash handoff/handoff/haiku/run.sh "${{ steps.which.outputs.stage }}" \
-            agent-harness claude-agent-tools build/haiku
+          bash handoff/handoff/haiku/run.sh "${{ matrix.stage }}" agent-harness claude-agent-tools build/haiku
+      - name: This job's spend and passes
+        if: always()
+        env:
+          STAGE: ${{ matrix.stage }}
+          ARGS: ${{ matrix.args }}
+        run: python3 handoff/handoff/haiku/index.py job build/haiku "$STAGE" "$ARGS" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: haiku-stage-${{ steps.which.outputs.stage }}
+          name: haiku-${{ matrix.i }}-stage-${{ matrix.stage }}
           path: build/haiku/
           if-no-files-found: warn
+
+  index:
+    needs: [plan, stage]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: handoff
+          sparse-checkout: handoff/haiku
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: haiku-*
+          path: artifacts
+      - name: One table of every job
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?per_page=100" > jobs.json
+          python3 handoff/handoff/haiku/index.py all artifacts jobs.json | tee -a "$GITHUB_STEP_SUMMARY"

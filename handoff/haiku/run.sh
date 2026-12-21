@@ -87,8 +87,8 @@ case "$stage" in
       done ;;
   3) inside "$AGENTS" "$H/stage3.py" --out "$out" --runs 3 --cap "$(cap 4)" ;;
   4) # part A (the 20-case slice) and one sixth of part B (every complex case r10 ran: 321
-     # cases, 2,698 arm-cases); "args: --b-part 2/6" for the next, "--parts B" for B alone
-     inside "$ROOT" "$H/stage4.py" --out "$out" --b-part 1/6 --cap "$(cap 20)" ;;
+     # cases, 2,698 arm-cases); "args: --b-part 2of6" for the next, "--parts B" for B alone
+     inside "$ROOT" "$H/stage4.py" --out "$out" --b-part 1of6 --cap "$(cap 20)" ;;
   5) inside "$ROOT" "$H/stage5.py" --out "$out" --runs 3 --cap "$(cap 15)" ;;
   6) # path robustness, a delivery/path class: 5 rounds, each one run of every arm x case (so
      # each cell 5 times, each round's records apart); the summary reads them together
@@ -107,8 +107,12 @@ case "$stage" in
      # claude-agent-tools code, under what the cap has left
      c=$(cap 20)
      inside "$ROOT" "$H/stage8.py" --out "$out/main" --runs 3 --cap "$c"
-     inside "$AGENTS" "$H/stage8.py" --out "$out/agent-tools" --runs 3 --arms claude_agent_sdk --cases S3 \
-       --cap "$(left "$c" "$(spent "$out/main/stage8.jsonl")")" ;;
+     # S3 is Claude's alone: run where the job's arms include Claude (or name none), without the
+     # trigger's --arms/--cases (they are the main part's)
+     if ! given --arms || [[ " ${EXTRA[*]:-} " == *claude_agent_sdk* ]]; then
+       (cd "$AGENTS" && PYTHONPATH="$AGENTS/src:$AGENTS" "$PY" "$H/stage8.py" --out "$out/agent-tools" --runs 3 \
+         --arms claude_agent_sdk --cases S3 --cap "$(left "$c" "$(spent "$out/main/stage8.jsonl")")")
+     fi ;;
   9) # the cases that create schedules 5 runs, the date cases 3
      c=$(cap 6)
      if given --cases; then

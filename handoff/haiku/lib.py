@@ -39,6 +39,29 @@ def redacted(text: str) -> str:
     return SECRET.sub("[redacted]", text)
 
 
+#: the model API's retries this process made (the SDKs' own, which honour retry-after: 429 rate
+#: limits, 529 overloaded, 5xx), as their clients log them
+RATE: dict[str, float] = {"retries": 0, "wait": 0.0}
+#: a run that ended on a rate limit after those retries
+RATE_LIMITED: Final = re.compile(r"\b429\b|\b529\b|rate[_ ]?limit|overloaded", re.I)
+
+
+def _count_retries() -> None:
+    import logging
+
+    class Counted(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            m = re.match(r"Retrying request to \S+ in ([0-9.]+) seconds", record.getMessage())
+            if m:
+                RATE["retries"] += 1
+                RATE["wait"] += float(m.group(1))
+
+    for name in ("anthropic._base_client", "openai._base_client"):
+        logger = logging.getLogger(name)
+        logger.setLevel(logging.INFO)
+        logger.addHandler(Counted())
+
+
 @dataclass
 class Ledger:
     stage: str
@@ -52,12 +75,16 @@ class Ledger:
     stopped: str = ""
     records: list[dict[str, Any]] = field(default_factory=list)
     reported: bool = False
+    #: seconds to wait before the next run after one ended on a rate limit (doubling, bounded)
+    backoff: float = 0.0
 
     def __post_init__(self) -> None:
         from benchmark.cost import prices
         from trellis.harness import budget
 
         self.isolation = Isolation(keep=[self.out])
+        _count_retries()
+        self.rate_mark = dict(RATE)
 
         self.price = prices.PRICES[MODEL]
         self.out.mkdir(parents=True, exist_ok=True)
@@ -95,6 +122,9 @@ class Ledger:
         ``estimate`` where the caller gives one (its own estimate for the run's kind). Before a
         run starts, what earlier runs left is removed (:class:`Isolation`)."""
         self.isolation.clean()
+        if self.backoff:
+            print(f"rate limit: waiting {self.backoff:.0f} s before the next run", flush=True)
+            time.sleep(self.backoff)
         guess = self.dearest if estimate is None else estimate
         if self.usd + guess >= self.cap:
             self.stopped = (
@@ -106,6 +136,7 @@ class Ledger:
         return True
 
     def mark(self) -> tuple[float, int, int, float, int]:
+        self.rate_mark = dict(RATE)
         return self.usd, self.tokens_in, self.tokens_out, time.monotonic(), self.calls
 
     def record(self, mark: tuple[float, int, int, float, int], **row: Any) -> dict[str, Any]:
@@ -121,6 +152,12 @@ class Ledger:
             "usd": round(spent, 6),
             "seconds": round(time.monotonic() - began, 1),
         }
+        row["rate_retries"] = int(RATE["retries"] - self.rate_mark["retries"])
+        row["rate_wait_s"] = round(RATE["wait"] - self.rate_mark["wait"], 1)
+        said = f"{row.get('error') or ''} {row.get('failure') or ''}"
+        row["rate_limited"] = bool(RATE_LIMITED.search(said))
+        # the next run waits after a rate limit the SDKs' own retries did not ride out
+        self.backoff = min(240.0, max(30.0, self.backoff * 2)) if row["rate_limited"] else 0.0
         self.records.append(row)
         with self.path.open("a") as f:
             f.write(json.dumps(row, default=str) + "\n")
@@ -137,6 +174,11 @@ class Ledger:
         lines += ["", f"Spent ${self.usd:.4f} of the ${self.cap:g} cap "
                   f"({self.tokens_in:,} tokens in, {self.tokens_out:,} out, "
                   f"{len(self.records)} runs; prices: benchmark/cost/prices.py, {MODEL})."]  # fmt: skip
+        hit = sum(1 for r in self.records if r.get("rate_limited"))
+        lines.append(f"Model API retries (the SDKs' own: 429/529/5xx): "
+                     f"{sum(r.get('rate_retries', 0) for r in self.records)}, waiting "
+                     f"{sum(r.get('rate_wait_s', 0) for r in self.records):.0f} s; runs that ended on a "
+                     f"rate limit: {hit} (each followed by a wait before the next run).")  # fmt: skip
         if self.stopped:
             lines.append(f"**Stopped early:** {self.stopped}")
         lines += [f"- {n}" for n in notes]

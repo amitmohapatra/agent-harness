@@ -1,7 +1,10 @@
 # Paid Haiku checks (GitHub Actions)
 
 `.github/workflows/haiku.yml` runs one stage per push to this branch that touches
-`handoff/haiku/`. The stage is the `stage:` line of `trigger.txt`:
+`handoff/haiku/`. `trigger.txt` lists jobs: lines `stage: <id>`, each with an optional
+`args:` line after it, and an optional first line `parallel: N` (at most 10); one push runs
+them all as a job matrix (`matrix.py` checks the file; a last job prints one index of every
+job). `PLAN.md` has the three waves:
 
 | trigger.txt | what | code | cap |
 |---|---|---|---|
@@ -10,7 +13,7 @@
 | `stage: 2` | every arm (11), a 5,000-row table, results on and off, x3 | main | 6 USD (runaway guard) |
 | `stage: 2b` | every arm x 0.3, 0.5 and 2 MB nested JSON (one size at a time) x 4 questions and an HTML report x results on and off, x2; a context overflow is its own outcome | main | 40 USD (runaway guard) |
 | `stage: 3` | Claude Code's SendMessage / ListAgents on the real CLI, and two users on one worker | main + claude-agent-tools | 4 USD (runaway guard) |
-| `stage: 4` | part A: 20 cases a arm that passed in r10; part B: every complex case r10 ran (321 cases, 2,698 arm-cases; `--b-part K/6` shares, `--b sample` for the 20-case sample); once each, compared with r10 per case, r10 TEST faults not counted | main | 20 USD (runaway guard) |
+| `stage: 4` | part A: 20 cases a arm that passed in r10; part B: every complex case r10 ran (321 cases, 2,698 arm-cases; `--b-part Kof6` shares, `--b sample` for the 20-case sample); once each, compared with r10 per case, r10 TEST faults not counted | main | 20 USD (runaway guard) |
 | `stage: 5` | every arm, a templated business review (KPIs, two tables, a 12-bar trend, findings) from two big JSON results (0.29 + 0.15 MB), results on and off, x2 | main | 15 USD (runaway guard) |
 | `stage: 6` | path robustness: the file, or a truthful word, never a silent loss (W1-W6 writes, R1 read-back across a restart), every arm, 5 rounds of one run | main | 12 USD (runaway guard) |
 | `stage: 7` | skills end to end (skills7/core: four skill folders with scripts, references, examples, a template): K1-K8, each arm given skills as a deployment does, checked as a UI reads them | main | 12 USD (runaway guard) |
