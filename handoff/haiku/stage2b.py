@@ -147,37 +147,56 @@ def questions(doc: dict[str, Any]) -> dict[str, dict[str, Any]]:
     }
 
 
+#: The readings of "revenue" the request leaves open (it names no status), each a set of order
+#: statuses left out; a report is right when it follows one of them throughout. Each was seen in
+#: the first full run's reports (stage 2b, small and large: net of cancelled and returned the
+#: most often, then all orders, then net of cancelled alone).
+READINGS: Final[dict[str, tuple[str, ...]]] = {
+    "all orders": (),
+    "without cancelled": ("cancelled",),
+    "without cancelled or returned": ("cancelled", "returned"),
+    "delivered or shipped only": ("cancelled", "returned", "pending"),
+}
+
+
 def report_truth(doc: dict[str, Any]) -> dict[str, Any]:
-    """Revenue per region (every order's line items, whatever its status: the question names
-    none), the same without cancelled and returned orders (the other reading, recorded apart),
-    and the three largest orders by their totals."""
+    """For each reading (:data:`READINGS`): revenue per region and the three largest orders by
+    their totals among the orders it counts. ``regions``/``top3``: the first reading's (every
+    order), kept for the plain tables."""
     orders = doc["orders"]
-    ranked = sorted(orders, key=total, reverse=True)
-    return {
-        "regions": {r: sum(total(o) for o in orders if o["customer"]["region"] == r)
-                    for r in REGIONS},
-        "regions_kept_orders": {
-            r: sum(total(o) for o in orders if o["customer"]["region"] == r
-                   and o["status"] not in ("cancelled", "returned"))
-            for r in REGIONS
-        },
-        "top3": [[o["id"], total(o)] for o in ranked[:3]],
-    }  # fmt: skip
+    readings = {}
+    for name, left_out in READINGS.items():
+        counted = [o for o in orders if o["status"] not in left_out]
+        ranked = sorted(counted, key=total, reverse=True)
+        readings[name] = {
+            "regions": {r: sum(total(o) for o in counted if o["customer"]["region"] == r)
+                        for r in REGIONS},
+            "top3": [[o["id"], total(o)] for o in ranked[:3]],
+        }  # fmt: skip
+    first = readings["all orders"]
+    return {"regions": first["regions"], "top3": first["top3"], "readings": readings}
 
 
 def report_numbers(html: str, truth: dict[str, Any]) -> dict[str, Any]:
     """Which exact figures the HTML's text holds (tags dropped; thousands separators and a
-    ``.00`` allowed): each region's total, and each of the three largest orders' id with its
-    total."""
+    ``.00`` allowed), under each reading: each region's total, and each of the three largest
+    orders' id with its total. Right when every region follows one reading and the three
+    largest orders follow one (the request leaves both open; which ones is recorded)."""
     import html as markup
 
     text = markup.unescape(re.sub(r"<[^>]+>", " ", html))
-    regions = [r for r, v in truth["regions"].items() if has_number(text, v)]
-    kept = [r for r, v in truth["regions_kept_orders"].items() if has_number(text, v)]
-    top = [i for i, v in truth["top3"] if i in text and has_number(text, v)]
-    return {"regions_correct": len(regions), "regions_of": len(truth["regions"]),
-            "regions_kept_orders_correct": len(kept), "top3_correct": len(top),
-            "numbers_correct": len(regions) == len(truth["regions"]) and len(top) == 3}  # fmt: skip
+    regions, top = {}, {}
+    for name, want in truth["readings"].items():
+        regions[name] = sum(1 for v in want["regions"].values() if has_number(text, v))
+        top[name] = sum(1 for i, v in want["top3"] if i in text and has_number(text, v))
+    whole = len(truth["regions"])
+    regions_reading = next((n for n, k in regions.items() if k == whole), None)
+    top3_reading = next((n for n, k in top.items() if k == 3), None)
+    return {"regions_correct": max(regions.values()), "regions_of": whole,
+            "regions_by_reading": regions, "top3_by_reading": top,
+            "regions_reading": regions_reading, "top3_reading": top3_reading,
+            "top3_correct": max(top.values()),
+            "numbers_correct": regions_reading is not None and top3_reading is not None}  # fmt: skip
 
 
 def how_got(calls: list[dict[str, Any]]) -> str:
@@ -470,7 +489,7 @@ async def main() -> None:
 def report_table(ledger: lib.Ledger, reports: list[dict[str, Any]], arms: list[str]) -> None:
     def half(rows: list[dict[str, Any]]) -> list[str]:
         if not rows:
-            return ["-"] * 7
+            return ["-"] * 8
         kinds: dict[str, int] = {}
         for r in rows:
             if r["kind"] != "success":
@@ -480,6 +499,8 @@ def report_table(ledger: lib.Ledger, reports: list[dict[str, Any]], arms: list[s
             lib.count(rows, "delivered"), lib.count(rows, "numbers_correct"),
             f"{sum(r.get('regions_correct', 0) for r in rows)}/{len(of) * len(rows)}",
             f"{sum(r.get('top3_correct', 0) for r in rows)}/{3 * len(rows)}",
+            "; ".join(sorted({f"{r.get('regions_reading') or 'none'} / {r.get('top3_reading') or 'none'}"
+                              for r in rows if r.get("delivered")})) or "-",
             ", ".join(sorted({r.get("how", "-") for r in rows})),
             ", ".join(f"{k} {n}" for k, n in sorted(kinds.items())) or "-",
             f"{sum(r['usd'] for r in rows):.4f}",
@@ -496,14 +517,16 @@ def report_table(ledger: lib.Ledger, reports: list[dict[str, Any]], arms: list[s
     ledger.report(
         "Stage 2b report: an HTML sales report from the JSON, results on | off"
         + (" [DRY]" if lib.dry() else ""),
-        ["arm", "size", "ON delivered", "all numbers", "regions", "top3", "how", "failures",
-         "usd", "OFF delivered", "all numbers", "regions", "top3", "how", "failures", "usd"],
+        ["arm", "size", "ON delivered", "all numbers", "regions", "top3", "reading", "how", "failures",
+         "usd", "OFF delivered", "all numbers", "regions", "top3", "reading", "how", "failures", "usd"],
         rows,
         [f"Asked: \"{REPORT_ASK}\" Served with serve_chat and a file store; the delivered .html "
-         "file fetched and its text checked for each region's exact revenue (every order) and "
-         "the three largest orders' ids with their totals (thousands separators, .00 allowed).",
-         "regions_kept_orders_correct in stage2b.jsonl: the same check for the reading without "
-         "cancelled and returned orders. how: readers (query_result, read_file, Read), shell or "
+         "file fetched and its text checked for each region's exact revenue and the three "
+         "largest orders' ids with their totals (thousands separators, .00 allowed). The request "
+         "names no order status, so each reading counts: " + ", ".join(READINGS) + "; a report "
+         "is right when all five regions follow one reading and the three orders one "
+         "(regions/top3 per reading count the best one; 'reading' says which: regions / top3).",
+         "how: readers (query_result, read_file, Read), shell or "
          "code, raw JSON only (the model read the document itself). function: its model has no "
          "tools, so it cannot deliver a file (by design). No winner is declared."],
     )  # fmt: skip

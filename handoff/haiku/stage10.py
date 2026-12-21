@@ -57,7 +57,11 @@ BIG: Final = ("M6", "M1R")
 MAX_BIG = 16
 #: the most a turn may take before it is called a hang
 TURN_SECONDS = 900
-WINDOW: Final = 16_000
+WINDOW: Final = 32_000
+#: Haiku's own input window, where its profile does not say it
+HAIKU_WINDOW: Final = 200_000
+#: the most a reply may be at the small window (the answers here are a line or two)
+REPLY: Final = 4_000
 CLAUDE_ENV: Final = {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "100000", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "30"}
 KIMI_WINDOW: Final = "32000"
 #: who manages the context on each arm (the code read: the report's table)
@@ -88,8 +92,8 @@ SUMMARY_MARK = "Here is a summary of the conversation"
 SUMMARIZING = "Context Extraction Assistant"
 
 
-def bulky_text(part: int, paragraphs: int = 110) -> str:
-    """About 12,000 characters of prose (600 paragraphs: about 70,000), read whole: under the
+def bulky_text(part: int, paragraphs: int = 220) -> str:
+    """About 24,000 characters of prose (600 paragraphs: about 70,000), read whole: under the
     harness's keep limit (80,000 characters); one SUMMARY line in its middle."""
     words = ("ledger", "harbour", "quarter", "freight", "margin", "invoice", "tariff", "pallet",
              "contract", "audit", "forecast", "variance")  # fmt: skip
@@ -107,7 +111,7 @@ def tools10() -> list[Any]:
 
     @tool(side_effects="read")
     def bulky_report(part: int) -> str:
-        """One part of the long operations report (plain text, about 12,000 characters), with
+        """One part of the long operations report (plain text, about 24,000 characters), with
         one line starting SUMMARY."""
         return bulky_text(int(part))
 
@@ -415,8 +419,20 @@ def windowed(model: Any) -> Any:
     run at the real window)."""
     if not SMALL[0]:
         return model
+    from trellis.harness.middleware import OWN_WINDOW
+
     profile = dict(getattr(model, "profile", None) or {})
-    return model.model_copy(update={"profile": {**profile, "max_input_tokens": WINDOW}})
+    # the model's own window kept beside the small one, as ReAct(context_window=) keeps it
+    # (react.py _profiled): the reply is taken out of the model's own window, not the small one
+    # (a 64,000-token reply out of a 16,000-token window left the request no room at all)
+    own = profile.get(OWN_WINDOW) or profile.get("max_input_tokens") or HAIKU_WINDOW
+    # and the reply limited with it: Deep Agents' summarization takes the reply out of the
+    # window it is told (deepagents summarization._input_budget: window x 0.95 - max_tokens)
+    update: dict[str, Any] = {"profile": {**profile, OWN_WINDOW: own, "max_input_tokens": WINDOW,
+                                          "max_output_tokens": REPLY}}  # fmt: skip
+    if "max_tokens" in type(model).model_fields:
+        update["max_tokens"] = REPLY
+    return model.model_copy(update=update)
 
 
 def counted_model() -> Any:
@@ -452,7 +468,9 @@ def patch_windows() -> None:
     if lib.dry():
         Counted = counted_model()  # noqa: N806
         made = (made[0], lambda **kw: Counted(**{**kw, "final": stage2.SAID}))
-        adapters.PlannedChat = lambda plan, **kw: windowed(made[0](plan, **kw))  # type: ignore[misc]
+        # ReAct's planned model counts its calls too (a summarization drops results: one that
+        # counts them would make its calls again until the step limit)
+        adapters.PlannedChat = lambda plan, **kw: windowed(made[1](plan=list(plan)))  # type: ignore[misc]
     else:
         from trellis.harness.gateways import routed_chat_model
 
@@ -540,7 +558,7 @@ async def main() -> None:
          "most turns", "failures", "usd"],
         rows,
         ["Who manages the context, from the code: " + "; ".join(f"{k}: {v}" for k, v in MECHANISM.items()),
-         f"Limits made small: LangChain arms' model profile max_input_tokens={WINDOW}; Claude Code "
+         f"Limits made small: LangChain arms' model profile max_input_tokens={WINDOW} (the model's own window kept beside it); Claude Code "
          f"{CLAUDE_ENV}; Kimi Code KIMI_MODEL_MAX_CONTEXT_SIZE={KIMI_WINDOW}. The other arms' window is "
          "the model's own (200k): not reached here, so 'none' there means nothing needed to act.",
          "acted: own = the framework's (Claude compact_boundary, Kimi context.apply_compaction, "

@@ -107,6 +107,8 @@ def main() -> None:
                    help="full: every complex case r10 ran (stage4_cases_full.json, 321 cases); "
                         "sample: the 20 of the A/B round (stage4_cases_b.json)")  # fmt: skip
     p.add_argument("--b-part", default="1of1", help="KofM: the K-th of M interleaved shares of B")
+    p.add_argument("--cases", default="", help="only these case ids (comma-separated)")
+    p.add_argument("--runs", type=int, default=1, help="runs of each case (one after another)")
     a = p.parse_args()
     lib.need_key()
     k, m = (int(x) for x in re.split(r"of|/", a.b_part))
@@ -121,6 +123,10 @@ def main() -> None:
     wanted = {x.strip() for x in a.parts.split(",")}
     parts = [*([json.loads((HERE / "stage4_cases.json").read_text())] if "A" in wanted else []),
              *([b] if "B" in wanted else [])]  # fmt: skip
+    if a.cases:
+        wanted_ids = {x for x in a.cases.split(",") if x}
+        parts = [[c for c in part if c["case"] in wanted_ids] for part in parts]
+    parts = [part for part in parts for _ in range(a.runs)]  # each run of the cases in turn
     chosen = [c for part in parts for c in part]
     ledger = lib.Ledger("stage4", a.cap, a.out)
     raw = a.out / "stage4-runs"
@@ -221,6 +227,12 @@ def run_unit(
             # a row r10's judging called a TEST fault (a known-bad scorer) is no regression
             test_fault=bool(c["r10"][arm].get("test_fault")),
             regression=bool(was and now is not True and not c["r10"][arm].get("test_fault")),
+            reply=" | ".join(str(x) for x in ((r or {}).get("answers") or []))[:600]
+            or str(((r or {}).get("turns") or [r or {}])[-1].get("output") or "")[:600],
+            # what the runner saw the model do: its calls, the question channel, the schedule made
+            runner=json.dumps({k: (r or {}).get(k) for k in ("via", "channel", "asked", "calls", "made")
+                               if (r or {}).get(k) not in (None, [], "")}, default=str)[:600],
+            problems=[str(x)[:300] for x in ((r or {}).get("problems") or [])][:5],
             failure="" if now else ("no row: " + tail if r is None else
                                     "; ".join(str(x) for x in (r.get("problems") or [])[:3])[:300]),
         )  # fmt: skip

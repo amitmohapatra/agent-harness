@@ -101,10 +101,12 @@ args: --cases M1R
 | 10 M6 (the 4 unmanaged arms past the 200k window) | 4 | 60 |
 | 10 M1R (the 6 managed arms at their real window) | 5 | 70 |
 
-## Wave 3: the r10 regression, part B in full (12 jobs, about 120 minutes; about $14)
+## Wave 3: the r10 regression, part B in full, and two more runs of part A's three Claude pass -> fail cases (13 jobs, about 120 minutes; about $14)
 
 ```
 parallel: 10
+stage: 4
+args: --parts A --arms claude --cases ask-missing-qty,shape-combine,extend-march --runs 2
 stage: 4
 args: --parts B --b-part 1of12
 stage: 4
