@@ -1,6 +1,6 @@
 # State on 2026-12-20 (for the next session)
 
-agent-harness main is `02226cf7`. Each folder beside this file holds one local branch as patches
+agent-harness main is `bddc290e` since 21 December (the memory fix, one commit on `02226cf7`; local CI all passed, GitHub run 50719813399 started). Each folder beside this file holds one local branch as patches
 against that main: apply with `git am handoff/2026-12-20/<branch>/*.patch` on a branch cut from
 `02226cf7`.
 
@@ -13,6 +13,7 @@ against that main: apply with `git am handoff/2026-12-20/<branch>/*.patch` on a 
 | `7c0557bb` | `schedule_task` says what a vague ask is. |
 | `17671190` | Typecheck: 4 GB heap for the type checker (runner image change). |
 | `02226cf7` | Run overhead: the closing task starts at once; a journal default without a factory. |
+| `bddc290e` | Memory: per-run state kept on its object, not in three weak-keyed tables that never freed a run. |
 
 GitHub CI on `02226cf7` when this was written: 20 jobs passed, 0 failed, the two matrix jobs
 still running. The timing benchmark (`checks (Python 3.12)`), red since `17671190`, passes.
