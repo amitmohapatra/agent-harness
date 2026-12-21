@@ -255,6 +255,12 @@ async def test_a_target_runs_with_memory_and_tools(
     planned = [name for name, _ in plan(deepwiki)]
     async with live_harness(wiki_key) as h:
         tenant = await h._tenant()
+        # the wiki publishes no annotations (irreversible, to the harness: a person would
+        # approve each call): the tenant's catalog says the tool only reads, as an admin's would
+        admin = await memory_scope(h, user="live-admin", agent_id="live-catalog")
+        await admin.advanced.tools.put_catalog(
+            [{"name": f"{deepwiki}-{WIKI_TOOL}", "side_effects": "read", "source": "mcp"}]
+        )
         built = await TARGETS[framework](h, deepwiki, tmp_path)
         proven = await checked(h, framework, built, deepwiki, tenant)
         live = proven.run

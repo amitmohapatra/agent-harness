@@ -72,7 +72,7 @@ from trellis.harness import telemetry
 from trellis.harness.agui.sse import decode
 from trellis.harness.evals import exact_match, grounding, llm_judge
 from trellis.harness.governance import catalog as governance_catalog
-from trellis.harness.journal import Journal
+from trellis.harness.journal import TRAIL, Journal
 from trellis.harness.tools.convert import text_of
 from trellis.harness.tools.sources import FunctionTool
 from trellis.memory import MemoryContext
@@ -652,7 +652,8 @@ async def test_workers_claim_pause_resume_and_survive_a_crash(tmp_path: Path) ->
         assert done.status is RunStatus.SUCCESS, done.error
         assert done.answer == "charged o-7 40; size L"
         record = await stored(h, handle.id)
-        assert record.attempt == 3 and record.checkpoint is None
+        # nothing to resume kept: at most what the run did, kept for its record (``trail.py``)
+        assert record.attempt == 3 and set(record.checkpoint or {}) <= {TRAIL}, record.checkpoint
         assert charged == ["o-7"]  # three attempts, one charge
         assert all(case.fact in c for c in contexts)  # each attempt had the user's memory
 

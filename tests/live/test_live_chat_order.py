@@ -155,7 +155,9 @@ def stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Stack]:
     runs_port = free_port()
     env = _runs_env(folder, runs_port, database, registry.server_address[1])
     runs_url = f"http://127.0.0.1:{runs_port}"
-    s = Stack(folder, runs_url, [], traffic=folder / "servers.traffic")
+    traffic = folder / "servers.traffic"
+    traffic.touch()  # read before a server's first exchange makes it: none yet, not missing
+    s = Stack(folder, runs_url, [], traffic=traffic)
     logs = (folder / "logs").resolve()
     logs.mkdir()
 
