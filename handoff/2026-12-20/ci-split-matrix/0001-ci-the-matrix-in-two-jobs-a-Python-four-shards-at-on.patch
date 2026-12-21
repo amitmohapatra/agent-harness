@@ -1,0 +1,185 @@
+From 4061f59d7ef26492ab713e0c7b554f5c4b8ec057 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 12:58:01 +0000
+Subject: [PATCH] ci: the matrix in two jobs a Python, four shards at once in
+ each
+
+Since the repository became private each of make matrix's eight shards, all
+started at once on one runner, took 1h50 in place of 1h, and cells timed out
+under the load (run 50719813399). Each job now runs four of the eight shards
+(MATRIX_PARTS, default every part, so make matrix locally is unchanged): part 1
+also the alone cells, part 2 the model names. A matrix-report job builds
+build/matrix.md from both parts' junit files, since one part's report counts
+the other's cells as not run. The job prints the runner's CPUs and memory.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ .github/workflows/ci.yml       | 63 +++++++++++++++++++++++++++++++---
+ Makefile                       | 11 +++---
+ tests/matrix/test_generator.py | 18 ++++++++++
+ 3 files changed, 84 insertions(+), 8 deletions(-)
+
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index c6481f89..8873e303 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -16,7 +16,8 @@ concurrency:
+ # (lint, types, the shard partition, docs, package, diagrams, benchmark) and examples take a few
+ # minutes each, make test runs split across TEST_SHARDS jobs, and one job combines their
+ # coverage and holds it at 100%. gates (Python <version>) passes only when every one of them
+-# passed on that Python; the feature matrix runs after the gates. At most 2 x (2 + TEST_SHARDS)
++# passed on that Python; the feature matrix runs after the gates, in two jobs a Python, and
++# one job a Python builds its report. At most 2 x (2 + TEST_SHARDS)
+ # jobs run at once: the free plan runs 20 at a time, for every repository of the account
+ # together.
+ env:
+@@ -234,8 +235,12 @@ jobs:
+ 
+   matrix:
+     # every feature x adapter x way x mode x selection, scripted (tests/matrix), in shards at
+-    # once, after the gates; build/matrix.md is the matrix as it ran
+-    name: matrix (Python ${{ matrix.python-version }})
++    # once, after the gates: its MATRIX_SHARDS (8) shards split across two jobs, four at once in
++    # each (eight at once on one runner took 1h50 a shard, not 1h, once the repository was
++    # private, likely on fewer CPUs, and timed cells out), the alone cells in one and the model
++    # names in the other, so both end in about the same time. matrix-report builds
++    # build/matrix.md, the matrix as it ran, from both.
++    name: matrix (Python ${{ matrix.python-version }}, part ${{ matrix.part }})
+     needs: gates
+     runs-on: ubuntu-latest
+     # about an hour; a hung cell must not hold the runner for GitHub's 6-hour default
+@@ -244,6 +249,12 @@ jobs:
+       fail-fast: false
+       matrix:
+         python-version: ["3.12", "3.13"]
++        part: [1, 2]
++        include:
++          - part: 1
++            parts: 1 2 3 4 alone
++          - part: 2
++            parts: 5 6 7 8
+     env:
+       UV_PYTHON: ${{ matrix.python-version }}
+     defaults:
+@@ -257,12 +268,56 @@ jobs:
+         with:
+           python-version: ${{ matrix.python-version }}
+           kimi: "true"
++      - name: Runner
++        run: echo "$(nproc) CPUs, $(grep MemTotal /proc/meminfo)"
+       - name: Feature matrix
+-        run: make matrix
++        run: make matrix MATRIX_PARTS="${{ matrix.parts }}"
+       - name: Feature matrix, model names
+         # the ReAct cells again with a model name: served by Bifrost (gateway on) and by an
+         # OpenAI-compatible endpoint (gateway off) — with the model objects above, all three modes
++        if: matrix.part == 2
+         run: make matrix-models
++      - uses: actions/upload-artifact@v4
++        if: always()
++        with:
++          name: matrix-py${{ matrix.python-version }}-part-${{ matrix.part }}
++          path: agent-harness/build/matrix-*.xml
++          if-no-files-found: ignore
++
++  matrix-report:
++    # build/matrix.md from both parts' junit files (a part's own report counts the other's
++    # cells as not run); whatever the parts did, as one job's report was before
++    name: matrix report (Python ${{ matrix.python-version }})
++    needs: matrix
++    if: ${{ !cancelled() && needs.matrix.result != 'skipped' }}
++    runs-on: ubuntu-latest
++    timeout-minutes: 10
++    strategy:
++      fail-fast: false
++      matrix:
++        python-version: ["3.12", "3.13"]
++    env:
++      UV_PYTHON: ${{ matrix.python-version }}
++    defaults:
++      run:
++        working-directory: agent-harness
++    steps:
++      - uses: actions/checkout@v4
++        with:
++          path: agent-harness
++      - uses: ./agent-harness/.github/actions/setup
++        with:
++          python-version: ${{ matrix.python-version }}
++      - uses: actions/download-artifact@v4
++        with:
++          pattern: matrix-py${{ matrix.python-version }}-part-*
++          path: agent-harness/build
++          merge-multiple: true
++      - name: Report
++        # the shards' and the alone cells' results, as make matrix reads them: not the model
++        # names' (matrix-models-*.xml), which make matrix never reported. A part that left no
++        # file leaves its cells "not run".
++        run: .venv/bin/python -m tests.matrix.report $(ls build/matrix-[0-9]*.xml build/matrix-alone.xml) --out build/matrix.md
+       - uses: actions/upload-artifact@v4
+         if: always()
+         with:
+diff --git a/Makefile b/Makefile
+index a40ae34f..56b61b68 100644
+--- a/Makefile
++++ b/Makefile
+@@ -5,6 +5,9 @@ PYTEST ?= $(PY) -m pytest
+ #: the matrix runs in this many shards at once (TEST_SHARD=i/n each): its cells mostly
+ #: wait (time limits, surfaces), so more shards than cores
+ MATRIX_SHARDS ?= 8
++#: the parts make matrix runs: shard numbers (of MATRIX_SHARDS) and `alone`, the cells it runs
++#: after the shards on their own. Every part by default; CI splits them across two jobs
++MATRIX_PARTS ?= $(shell seq 1 $(MATRIX_SHARDS)) alone
+ 
+ .DEFAULT_GOAL := help
+ 
+@@ -94,15 +97,15 @@ bench-load:  ## Many runs at once on 1 and 2 worker processes: throughput, p50/p
+ .PHONY: matrix
+ matrix:  ## The generated feature matrix (feature x adapter x way x mode x selection), sharded, and its report (build/matrix.md)
+ 	@mkdir -p build && rm -f build/matrix-*.xml build/matrix-*.log
+-	@pids=""; for i in $$(seq 1 $(MATRIX_SHARDS)); do \
++	@pids=""; for i in $(filter-out alone,$(MATRIX_PARTS)); do \
+ 	  env -u LLM_BASE_URL -u LLM_API_KEY -u LLM_GATEWAY -u LLM_AUTH -u MEMORY_URL -u RUNS_URL -u TRELLIS_API_KEY -u OTEL_EXPORTER_OTLP_ENDPOINT \
+ 	    TEST_SHARD=$$i/$(MATRIX_SHARDS) $(PYTEST) -q -m "matrix and not alone" tests/matrix -p no:cacheprovider \
+ 	    --junitxml=build/matrix-$$i.xml > build/matrix-$$i.log 2>&1 & pids="$$pids $$!"; \
+ 	done; status=0; for p in $$pids; do wait $$p || status=1; done; \
+-	env -u LLM_BASE_URL -u LLM_API_KEY -u LLM_GATEWAY -u LLM_AUTH -u MEMORY_URL -u RUNS_URL -u TRELLIS_API_KEY -u OTEL_EXPORTER_OTLP_ENDPOINT \
++	$(if $(filter alone,$(MATRIX_PARTS)),env -u LLM_BASE_URL -u LLM_API_KEY -u LLM_GATEWAY -u LLM_AUTH -u MEMORY_URL -u RUNS_URL -u TRELLIS_API_KEY -u OTEL_EXPORTER_OTLP_ENDPOINT \
+ 	  $(PYTEST) -q -m "matrix and alone" tests/matrix -p no:cacheprovider \
+-	  --junitxml=build/matrix-alone.xml > build/matrix-alone.log 2>&1 || status=1; \
+-	for i in $$(seq 1 $(MATRIX_SHARDS)) alone; do tail -n 1 build/matrix-$$i.log; done; \
++	  --junitxml=build/matrix-alone.xml > build/matrix-alone.log 2>&1 || status=1;) \
++	for i in $(MATRIX_PARTS); do tail -n 1 build/matrix-$$i.log; done; \
+ 	$(PY) -m tests.matrix.report build/matrix-*.xml --out build/matrix.md; \
+ 	if [ $$status -ne 0 ]; then grep -h "^FAILED\|^ERROR" build/matrix-*.log; fi; exit $$status
+ 
+diff --git a/tests/matrix/test_generator.py b/tests/matrix/test_generator.py
+index 0a619467..79a9b76d 100644
+--- a/tests/matrix/test_generator.py
++++ b/tests/matrix/test_generator.py
+@@ -90,3 +90,21 @@ def test_the_cells_that_start_many_agents_at_once_run_alone() -> None:
+     recipe = (Path(__file__).parents[2] / "Makefile").read_text().split("\nmatrix:")[1]
+     recipe = recipe.split("\n.PHONY")[0]
+     assert '-m "matrix and not alone"' in recipe and '-m "matrix and alone"' in recipe
++
++
++def test_ci_runs_every_part_of_the_matrix_once() -> None:
++    """CI splits make matrix across jobs (MATRIX_PARTS): together they run every shard of
++    MATRIX_SHARDS and the alone cells, each in one job, and the model names in one."""
++    import re
++
++    import yaml
++
++    root = Path(__file__).parents[2]
++    shards = int(re.search(r"^MATRIX_SHARDS \?= (\d+)$", (root / "Makefile").read_text(), re.M)[1])
++    job = yaml.safe_load((root / ".github/workflows/ci.yml").read_text())["jobs"]["matrix"]
++    parts = [p["parts"].split() for p in job["strategy"]["matrix"]["include"]]
++    every = [part for each in parts for part in each]
++    assert sorted(every) == sorted([*map(str, range(1, shards + 1)), "alone"])
++    models = [s for s in job["steps"] if s.get("run") == "make matrix-models"]
++    assert len(models) == 1 and models[0]["if"] == "matrix.part == 2"
++    assert job["strategy"]["matrix"]["part"] == [1, 2] and len(parts) == 2
+-- 
+2.43.0
+

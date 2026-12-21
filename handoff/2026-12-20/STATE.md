@@ -1,3 +1,15 @@
+# State on 2026-12-21, 13:00 UTC (for the next session)
+
+READ THIS BLOCK FIRST; the older text below is history.
+
+- agent-harness main is `479646ce` (the `results` switch, pushed today on top of the memory fix `bddc290e`).
+- GitHub Actions is BLOCKED by billing since 12:37 UTC ("recent account payments have failed or your spending limit needs to be increased"): coverage and gates jobs of main's run 50797685716 never started; the 16 jobs that ran passed. Owner asked: make the repo public or raise the spending limit. No answer yet. Do not push triggers until resolved.
+- Paid Haiku checks run in Actions via `.github/workflows/haiku.yml` on this branch (secret ANTHROPIC_API_KEY set by the owner); `handoff/haiku/trigger.txt` picks the stage (`stage: 1|1b|2|2b|3|4|5`, optional `args:` line). It is parked at `stage: none`. The haiku workflow tests main `bddc290e` + the patches in this folder; the `without-results` patches are now on main, so before the next stage point MAIN_SHA at the new main and drop that patch step.
+- Haiku results today (real model): stage 1 Claude HTML skill 30/30; stage 1b HTML on every arm: all deliver except the hand-built graph (no outputs note: harness gap) and function (no tools, by design); stage 2 5,000-row table 66/66 exact, results on and off; stage 2b 0.3 MB JSON: on 40/44, off 33/44 (off halves accuracy and costs 20-50x on langgraph, middleware, openai_agents, openai-sandbox; no difference on claude, kimi, deepagents, react). Stage 2b parts 2-3 and most of the report case did not run (cap). Stages 3, 4, 5 not run. Spend today about 5 USD (about 122-125 of 145 in all).
+- Local branches not on main: `ci-split-matrix` (/home/user/ui-ci 4061f59d on 479646ce; patch here; one half passed locally) — the fix for the slow GitHub matrix; `claude-agent-tools` (patch here, on bddc290e; needs stage 3 incl. a two-tenant check); `fix-graph-outputs-note` (/home/user/ui-graph, agent working); `query-result-switch` (/home/user/ui-qr, agent working: owner decided `results` leaves `without`, only `query_result` stays; framework's own reader wherever it has one).
+- Owner decisions pending: GitHub billing/public; harness `read_file` on Claude/Kimi for stored items (earlier runs, user files) keep or remove; the generic write-outside-folder rule (analysis in write-outside-folder.md, recommended, not started); a run-level can_use_tool allow (docs say it stands, code discards it).
+- Reports saved here: claude-adapter-audit.md, write-outside-folder.md, read-file-query-result.md.
+
 # State on 2026-12-21 (for the next session)
 
 Update 21 December 06:30 UTC: patches for `without-results` (479646ce) and `claude-agent-tools` (465f00ff) are now against main `bddc290e`; both passed the full local CI, neither is pushed. GitHub run 50719813399 on `bddc290e`: 20 jobs green; matrix 3.12 finished with 3 cells timed out, matrix 3.13 cancelled at the 120-minute limit; each part took 1h49-1h56 against 1h00-1h05 on 16 December (same tests), no runner lost. Owner asked: split the matrix into smaller jobs, make the repo public, or larger runners. No answer yet.
