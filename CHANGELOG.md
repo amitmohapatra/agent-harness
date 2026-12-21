@@ -31,6 +31,14 @@ search, as a team's own MCP servers' tools are. The harness's own (`list_runs`, 
 tools, `read_file`, `query_result`, memory's) and the app's front-end tools stay listed loaded,
 up front. A builder-declared `ask_user` is the team's too. No wording changes.
 
+### Fixed: a hand-built graph that binds the schedule tools is told the user's day
+
+A graph built by hand binding `h.harness_tools()` was told only the folder its commands work
+in; never the day and hour in the user's zone nor the schedules' rules (`schedules.dated`),
+which every other arm is told after its instructions. A real run asked in Kolkata after
+midnight ran `date` in a UTC shell and set "tomorrow" a day early. Where the graph binds a
+schedule tool, the run's note now carries them; a graph that binds none is told as before.
+
 ### Fixed: a schedule in the zone the user's app gives is not confirmed again
 
 A model that passed the zone the user's app gives (`Asia/Kolkata`) and marked it `inferred`

@@ -90,6 +90,14 @@
         },
         {
           "additional_kwargs": {},
+          "content": "About schedules: they run on the service, not on the user's device: a run happens with their device off or the chat closed, and its reply is posted in the chat the schedule was set in (one set outside a chat posts in none). Each user sees and changes only their own schedules. A step of a run that needs approval the user did not allow when setting the schedule is not done unattended: the run skips it and says so, or waits for the user where they chose that. Tell the user times as days and clock times, never as a cron. The user's limits: runs of a schedule at least 1 hour apart; at most 5 schedules; each run at most 10 minutes and 30 tool calls; 3 failed runs in a row pause a schedule; one unchanged for 90 days is paused, asking whether it is still needed.\n\nIt is now <day> (UTC; the user's zone is not known).",
+          "id": "trellis-memory-context",
+          "name": null,
+          "response_metadata": {},
+          "type": "system"
+        },
+        {
+          "additional_kwargs": {},
           "content": "how many SKU-1?",
           "id": "<uuid>",
           "name": null,
@@ -102,6 +110,14 @@
           "additional_kwargs": {},
           "content": "You work.",
           "id": null,
+          "name": null,
+          "response_metadata": {},
+          "type": "system"
+        },
+        {
+          "additional_kwargs": {},
+          "content": "About schedules: they run on the service, not on the user's device: a run happens with their device off or the chat closed, and its reply is posted in the chat the schedule was set in (one set outside a chat posts in none). Each user sees and changes only their own schedules. A step of a run that needs approval the user did not allow when setting the schedule is not done unattended: the run skips it and says so, or waits for the user where they chose that. Tell the user times as days and clock times, never as a cron. The user's limits: runs of a schedule at least 1 hour apart; at most 5 schedules; each run at most 10 minutes and 30 tool calls; 3 failed runs in a row pause a schedule; one unchanged for 90 days is paused, asking whether it is still needed.\n\nIt is now <day> (UTC; the user's zone is not known).",
+          "id": "trellis-memory-context",
           "name": null,
           "response_metadata": {},
           "type": "system"

@@ -403,13 +403,27 @@ def now_said(runtime: Runtime) -> str:
     return f"{now} {USE_THIS}"
 
 
+def offered(runtime: Runtime) -> set[str]:
+    """The schedule tools ``runtime``'s model may call: those of its toolbox, and those a target
+    whose tools are fixed when it is built binds (``h.harness_tools()`` in a graph built by
+    hand), which no toolbox lists — unless its run answers them off (without ``runs``, or
+    working for a fired run)."""
+    found = {name for name in SCHEDULE_TOOLS if name in runtime.toolbox}
+    agent = getattr(runtime, "agent", None)  # a test's stand-in run has none
+    adapter = getattr(agent, "adapter", None)
+    if getattr(adapter, "fixed_tools", False) and runtime.uses("runs") and runtime.fired is None:
+        target = runtime.agent.target
+        found |= {name for name in SCHEDULE_TOOLS if runtime.agent.adapter.binds(target, {name})}
+    return found
+
+
 def told(runtime: Runtime) -> str | None:
     """What a run offered any schedule tool is told of schedules (:data:`FACTS`), the one text
     every way of reaching them carries: after the instructions, before the day, where the
     harness says the day (:func:`dated`), in the turn's note to Claude Code and Kimi Code
     (``bridges.note``), whichever tool the model loads — the same for every run. ``None`` for
     a run offered none (one working for a fired run: ``Runtime.fired``)."""
-    if not any(name in runtime.toolbox for name in SCHEDULE_TOOLS):
+    if not offered(runtime):
         return None
     held = runtime.schedule_limits
     said = [
@@ -438,7 +452,8 @@ def dated(runtime: Runtime, *, commands: bool = True) -> str:
     agent tool (``Agent.as_tool``) works inside its caller's run and is given none of the
     schedule tools: it is told the day alone (``adapters.openai_agents._child_config``)."""
     folder = sandbox.worked_in(runtime) if commands else None
-    said = (told(runtime), folder, snapshots.today(runtime))
+    hour = snapshots.SCHEDULE_TASK in offered(runtime)
+    said = (told(runtime), folder, snapshots.today(runtime, hour=hour))
     return "\n\n".join(p for p in said if p)
 
 
@@ -450,7 +465,7 @@ async def held(runtime: Runtime) -> None:
     a prompt cache, and leaves two limits in a CLI's session), and the user's least time is
     true as a least — the tools keep to the larger, and say it when it is reached. Limits the
     deployment's hook cannot give are not said, with a warning: the run goes on."""
-    if not any(name in runtime.toolbox for name in SCHEDULE_TOOLS):
+    if not offered(runtime):
         return
     try:
         runtime.schedule_limits = await _given(runtime)

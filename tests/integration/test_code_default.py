@@ -7,6 +7,7 @@ at the run's first command, never before."""
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -491,6 +492,33 @@ async def test_a_graph_built_by_hand_is_told_where_the_users_files_go(
     assert done.status is RunStatus.SUCCESS, done.error
     said = "\n".join(str(m.content) for m in seen[0].seen[0])
     assert said.count(sandbox_module.DELIVERED) == (1 if bound else 0), said
+
+
+@pytest.mark.parametrize("bound", [True, False])
+async def test_a_graph_built_by_hand_binding_the_schedule_tools_is_told_the_users_day(
+    harness: Harness, folders: LocalFolders, tmp_path: Path, bound: bool
+) -> None:
+    """A graph built by hand binding the harness's schedule tools has no instructions the
+    harness adds to: it is told the day and hour in the user's zone, and the schedules' rules
+    (``schedules.dated``), once, in the run's note — as every other arm is. Told nothing, a
+    model ran ``date`` in a UTC shell and set a Kolkata user's one-off a day early. A graph
+    that binds no schedule tool is told none of it."""
+    from tests.integration.test_schedules import in_app
+    from tests.support.adapters import _graph
+    from tests.support.arm import arm
+    from trellis.harness.schedules import FACTS
+
+    seen: list[Any] = []
+    unbound = [] if bound else ["runs"]
+    target, tools = await _graph(harness, [], tmp_path, [], seen=seen, unbound=unbound)
+    agent = arm(harness.wrap(target, id=f"graph-dated-{bound}"), tools)
+    done = await in_app(agent, "remind me tomorrow at 9 to call the bank")
+    assert done.status is RunStatus.SUCCESS, done.error
+    said = "\n".join(str(m.content) for m in seen[0].seen[0])
+    assert said.count("(Asia/Kolkata, the user's zone)") == (1 if bound else 0), said
+    assert len(re.findall(r"\d\d:00-\d\d:59 \(Asia/Kolkata", said)) == (1 if bound else 0), said
+    assert said.count(FACTS) == (1 if bound else 0), said
+    assert said.count(sandbox_module.DELIVERED) == 1, said  # the folder line, as before
 
 
 async def test_a_deep_agents_sub_agents_run_its_own_execute_too(

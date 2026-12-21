@@ -134,7 +134,7 @@ from trellis.harness.runtime import (
     reason_of,
     run_of,
 )
-from trellis.harness.schedules import schedule_tools, told
+from trellis.harness.schedules import SCHEDULE_TOOLS, dated, schedule_tools, told
 from trellis.harness.subagents import child_run
 from trellis.harness.telemetry import metrics, output, retrieval_span, trace_hex
 from trellis.harness.tools import ask, query
@@ -1488,19 +1488,25 @@ class Agent:
         if asking not in (runtime.pushed_context or "") and self.offers_a_question(runtime):
             # when to ask reaches the model wherever it has a question tool, memory or none
             runtime.context = "\n\n".join(p for p in (runtime.pushed_context, asking) if p)
-        folder = self._folder_said(runtime)
-        if folder is not None and folder not in (runtime.pushed_context or ""):
-            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, folder) if p)
+        bound = self._bound_said(runtime)
+        if bound is not None and bound not in (runtime.pushed_context or ""):
+            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, bound) if p)
         return pushed
 
-    def _folder_said(self, runtime: Runtime) -> str | None:
-        """What the run's note says of the folder its commands work in (``sandbox.worked_in``)
-        where its target's tools are fixed when it is built and bind the harness's shell
-        (``Adapter.binds``: ``h.harness_tools()`` in a graph built by hand): the harness adds
+    def _bound_said(self, runtime: Runtime) -> str | None:
+        """What the run's note says where its target's tools are fixed when it is built
+        (``Adapter.binds``: ``h.harness_tools()`` in a graph built by hand) — the harness adds
         nothing to such a target's instructions, where every other run is told it
-        (``schedules.dated``). ``None`` for any other run."""
-        bound = self.adapter.fixed_tools and self.adapter.binds(self.target, {sandbox.EXEC})
-        return sandbox.worked_in(runtime) if bound else None
+        (``schedules.dated``): binding a schedule tool, the schedules' rules and the day and
+        hour in the user's zone, with the folder its commands work in where it binds the
+        harness's shell; binding the shell alone, that folder (``sandbox.worked_in``).
+        ``None`` for any other run."""
+        if not self.adapter.fixed_tools:
+            return None
+        shell = self.adapter.binds(self.target, {sandbox.EXEC})
+        if self.adapter.binds(self.target, set(SCHEDULE_TOOLS)):
+            return dated(runtime, commands=shell)
+        return sandbox.worked_in(runtime) if shell else None
 
     async def earlier_stale(self, runtime: Runtime) -> list[str]:
         """Where the harness sees none of the model's requests to mark an earlier turn's result

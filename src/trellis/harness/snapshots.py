@@ -120,11 +120,13 @@ def said_at(when: datetime, zone: str | None) -> str:
     return f"{local:%a %Y-%m-%d %H:%M:%S} {zone or 'UTC'}"
 
 
-def today(runtime: Any) -> str:
+def today(runtime: Any, *, hour: bool | None = None) -> str:
     """The day it is, as ``runtime``'s model is told in its instructions: the day its run
     started (``Runtime.started_at``), so every model call of the run reads the same line — and
-    the hour, where the run is offered ``schedule_task`` (as ``schedules.now_said`` says it)."""
-    return said(runtime.started_at or now(), zone(runtime), hour=SCHEDULE_TASK in runtime.toolbox)
+    the hour, where the run is offered ``schedule_task`` (as ``schedules.now_said`` says it;
+    ``hour``: whether it is, else read of its toolbox)."""
+    hour = SCHEDULE_TASK in runtime.toolbox if hour is None else hour
+    return said(runtime.started_at or now(), zone(runtime), hour=hour)
 
 
 def out_of_date(
