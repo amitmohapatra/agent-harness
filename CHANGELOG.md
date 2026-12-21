@@ -31,6 +31,12 @@ search, as a team's own MCP servers' tools are. The harness's own (`list_runs`, 
 tools, `read_file`, `query_result`, memory's) and the app's front-end tools stay listed loaded,
 up front. A builder-declared `ask_user` is the team's too. No wording changes.
 
+### Fixed: a schedule in the zone the user's app gives is not confirmed again
+
+A model that passed the zone the user's app gives (`Asia/Kolkata`) and marked it `inferred`
+had the user asked to confirm a zone their own app supplied; only a call that passed no zone
+was spared. A zone equal to the app's is now the user's own; any other is still confirmed.
+
 ### Fixed: a hand-built graph given a sandbox of its own runs its bound shell there
 
 A graph that binds `h.harness_tools()` (the harness's `sandbox_exec`) and whose run is given a

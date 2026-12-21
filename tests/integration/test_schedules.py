@@ -2256,6 +2256,17 @@ async def test_a_time_the_user_said_is_not_one_the_model_assumed(asked_for: str,
         assert only(h).cadence == when and only(h).timezone == "Asia/Kolkata"
 
 
+async def test_the_apps_own_zone_passed_and_marked_assumed_is_not_asked_again() -> None:
+    """A model that passes the zone the user's app gives (``Asia/Kolkata``) and marks it
+    assumed did not assume it: the schedule is made with no question. Another zone is."""
+    for zone, ends in (("Asia/Kolkata", RunStatus.SUCCESS), ("Europe/Berlin", RunStatus.PAUSED)):
+        async with Harness(config=Settings()) as h:
+            args = {"task": "the report", "when": "0 9 * * *", "timezone": zone}
+            agent = await planned(h, ("schedule_task", {**args, "inferred": ["zone"]}))
+            done = await in_app(agent, "Every day at 9am send me the summary.")
+            assert done.status is ends, (zone, done.interrupt)
+
+
 async def test_a_time_or_zone_the_user_did_not_say_is_still_confirmed() -> None:
     """Another time than the one said, a time with no morning or evening to it, and a zone no
     app gives are still the model's own."""

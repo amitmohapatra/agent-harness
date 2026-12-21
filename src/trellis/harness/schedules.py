@@ -1426,8 +1426,8 @@ def _assumed(runtime: Runtime, args: dict[str, Any], when: str) -> set[str]:
     """What the model says it assumed (``inferred``) that the user did not in fact give: a
     model marks a time the user said ("every day at 9am") and the zone their own app gave as
     its own assumptions, and the user was then asked to confirm what they had said in full.
-    The time is theirs when their message states it; the zone when no ``timezone`` was passed
-    and their app says one (``snapshots.zone``)."""
+    The time is theirs when their message states it; the zone when their app says one
+    (``snapshots.zone``) and no other ``timezone`` was passed."""
     assumed: set[str] = {str(said) for said in args.get("inferred") or ()} & set(INFERRED)
     minute, hour, *_ = [*when.split(), "", ""]
     if (
@@ -1436,7 +1436,8 @@ def _assumed(runtime: Runtime, args: dict[str, Any], when: str) -> set[str]:
         and (int(hour), int(minute)) in _times_said(runtime.task or "")
     ):
         assumed.discard("time")
-    if not str(args.get("timezone") or "").strip() and snapshots.zone(runtime):
+    zone = snapshots.zone(runtime)
+    if zone and str(args.get("timezone") or "").strip() in ("", zone):
         assumed.discard("zone")
     return assumed
 
