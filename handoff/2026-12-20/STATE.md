@@ -50,3 +50,17 @@ Spend so far about 117-120 of 145 USD.
 * How a real model behaves without `read_file` and `query_result`.
 * The real Claude CLI with the four tools enabled (what `ListAgents` shows on a shared worker,
   a background sub-agent resumed by `SendMessage`).
+
+## Added 21 December
+
+* `fix-matrix-memory` (1 commit on `02226cf7`, patch here): three process-wide weak-keyed tables
+  (`middleware._STEPS`, `openai_agents._LEFT`, `convert/claude._SERVED`) held a value that reaches
+  its own key, so every attempt of a run with a harness tool's approval stayed alive for good: a
+  leak in production too (agent's measurement: one Runtime kept per run, 166 kB per run traced).
+  The fix keeps that state on the object (`bounded.Attached`). Agent's checks: 3 shards pass,
+  matrix shard 4 peak 1.84 GB down to 1.02 GB. My full local CI running; to be pushed if clean.
+* Main `02226cf7` on GitHub: 20 jobs green; both matrix jobs lost their runner twice (shutdown
+  signal after 78-94 minutes, no test output). Likely memory on the smaller runner of a private
+  repo (not proven). No further re-run.
+* `without-results` (7a1c192f) and `claude-agent-tools` (b66fd7b4): full local CI clean (the
+  matrix parts killed for memory pass alone). Held off main until the matrix problem is settled.
