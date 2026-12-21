@@ -292,13 +292,14 @@ class FileStore:
     async def link(self, folder: str, name: str) -> str | None:
         """A signed URL valid :data:`LINK_SECONDS`, where the store signs them (GCS, S3, Azure);
         ``None`` for one that does not (local disk), or whose credentials cannot sign (a token
-        with no private key: ``gcsfs``' ``AttributeError``): the harness streams it."""
+        with no private key: ``gcsfs``' ``AttributeError``, a recent one's ``ValueError``): the
+        harness streams it, said once."""
         path = self.path(folder, name)
         try:
             return str(await asyncio.to_thread(self.fs.sign, path, expiration=LINK_SECONDS))
         except NotImplementedError:
             return None
-        except AttributeError as exc:
+        except (AttributeError, ValueError) as exc:
             if not self.unsigned:
                 log.warning("%s: no signed links (%s): files are streamed instead", self.url, exc)
             self.unsigned = True

@@ -56,6 +56,19 @@ class KeylessMemory(MemoryFileSystem):
 fsspec.register_implementation("keylessmem", KeylessMemory, clobber=True)
 
 
+class UnsignedMemory(MemoryFileSystem):
+    """A cloud store whose credentials cannot sign, as a recent ``gcsfs`` says it: a
+    ``ValueError`` (seen against a GCS emulator)."""
+
+    protocol = ("unsignedmem",)
+
+    def sign(self, path: str, expiration: int = 100, **kwargs: Any) -> str:
+        raise ValueError("Cannot sign URL without signing credentials")
+
+
+fsspec.register_implementation("unsignedmem", UnsignedMemory, clobber=True)
+
+
 def kept_files(root: Path) -> list[Path]:
     """The ``sales.csv`` files kept below ``root`` (a test's look at the local store)."""
     return list(root.rglob("sales.csv"))
@@ -152,12 +165,13 @@ async def test_a_store_that_signs_links_is_a_short_lived_redirect() -> None:
     assert SigningMemory.signed[-1][1] == 300  # a link signed for 5 minutes
 
 
+@pytest.mark.parametrize("scheme", ["keylessmem", "unsignedmem"])
 async def test_a_store_whose_credentials_cannot_sign_streams_the_file(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, scheme: str
 ) -> None:
     """A cloud store the deployment's credentials cannot sign links for (a token with no
     private key) still gives the run's user the file: its bytes, streamed — said once."""
-    bucket = f"keylessmem://bucket-{uuid.uuid4().hex}/trellis"
+    bucket = f"{scheme}://bucket-{uuid.uuid4().hex}/trellis"
     harness = Harness(config=Settings(files_url=bucket))
     app = FastAPI()
     harness.wrap(report, id="files").serve_chat(app, identity=user_of)

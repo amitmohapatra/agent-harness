@@ -31,6 +31,12 @@ search, as a team's own MCP servers' tools are. The harness's own (`list_runs`, 
 tools, `read_file`, `query_result`, memory's) and the app's front-end tools stay listed loaded,
 up front. A builder-declared `ask_user` is the team's too. No wording changes.
 
+### Fixed: a file is streamed where a recent `gcsfs` cannot sign its link
+
+A GCS store whose credentials cannot sign a URL answered the file route with a `500`: a recent
+`gcsfs` raises `ValueError` ("Cannot sign URL without signing credentials") where an older one
+raised the `AttributeError` the harness caught. Either now streams the file, said once.
+
 ### Fixed: `~` in the harness's own host shell is the run's folder, not the service's home
 
 A command of the harness's own shell on this machine (`sandbox.code_for`'s folder) kept the
