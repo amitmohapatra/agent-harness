@@ -1,2 +1,1 @@
-stage: 7
-args: --cases K1,K3 --runs 1
+stage: 8
