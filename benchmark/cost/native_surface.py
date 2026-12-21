@@ -823,9 +823,9 @@ LAYERS: Final = (
     Layer("governance", "budget: tokens (max_tokens)", "test",
           _LAYERS + " (every in-process arm); tests/integration/test_react_spending.py, "
           "test_hot_paths.py (a graph), test_openai_agents.py, test_acp.py (kimi)",
-          per=(("claude", "test", "finding N9 (rule A): a query is never stopped at the cap, "
-                "only a background subagent (test_claude_background_session.py); "
-                + _LAYERS),)),
+          per=(("claude", "test", "finding N9 (rule A): each reply's tokens are noted as it "
+                "comes, the query's next call past the cap refused; a background subagent "
+                "stopped (test_claude_background_session.py); " + _LAYERS),)),
     Layer("governance", "budget: cost (max_cost)", "test",
           _LAYERS + " (a gateway's cost on every LangChain arm); "
           "tests/integration/test_react_spending.py",
@@ -948,11 +948,13 @@ FINDINGS: Final = (
      "without a cost (hooks/openai_agents.py `counted`; adapters/acp.py:2019 `_answered_usage`; "
      "bridges/acp_live.py `accounted`), so `max_cost` is never reached (tests/unit/"
      "test_native_layers.py)."),
-    ("N9", "Rule A: a budget never stops a Claude Code query: its replies are noted as they come "
-     "and charged only at its result (adapters/claude.py:1470-1492 `replied`/`ended`), never "
-     "checked against the cap nor handed to the CLI as `max_budget_usd`: a process of its own "
-     "or a conversation's, a cost or a token cap, the run ends SUCCESS past it. Only a "
-     "background subagent is stopped (bridges/claude_live.py `_charge`)."),
+    ("N9", "Rule A: a cost budget never stops a Claude Code query: its cost is known only at its "
+     "result (adapters/claude.py `ended`) and is never handed to the CLI as `max_budget_usd`, so "
+     "a run of one query ends SUCCESS past a `max_cost`. A token cap stops it: each reply's "
+     "tokens are noted on the budget as it comes (adapters/claude.py `replied`, "
+     "`budget.noted`), and the query's next call is refused (`BUDGET_EXCEEDED`; tests/unit/"
+     "test_native_layers.py). A background subagent is stopped (bridges/claude_live.py "
+     "`_charge`)."),
     ("N10", "Closed: the graph arm (a graph built by hand binding `h.harness_tools()`) listed "
      "the harness's readers (`read_file`, `query_result`) as the graph's own; they are known "
      "by identity now (middleware.py `own_reader`), never listed or published as native "
@@ -1105,7 +1107,7 @@ ABC: Final = (
     ("deepagents", "held, but N4 (pending wt-deepfix), N3; hooks: H1", "held", "N2"),
     ("openai", "N8 (a cost budget never stops it); hooks: H1, H2, H4", "held", "held (tests/unit/"
      "test_native_options.py)"),
-    ("claude", "N9 (a budget never stops a query); hooks: H1, H2; its permission mode is "
+    ("claude", "N9 (a cost budget never stops a query); hooks: H1, H2; its permission mode is "
      "its own question (tests/unit/test_native_builtins.py)", "D1",
      "N5, N6 (the options the harness adds to: tests/unit/test_native_options.py)"),
     ("kimi", "N8 (a cost budget never stops it); hooks: H1, H2, H3", "D1, D2", "N5, N6, N7"),

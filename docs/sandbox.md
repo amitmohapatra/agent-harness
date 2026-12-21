@@ -345,8 +345,9 @@ explained by its hint (see [On failure](#on-failure)).
 
 A run whose commands run in a sandbox of the harness's is told, once, after its instructions
 (whichever shell it has; never in a tool's description, which a fitted window cuts to its first
-sentence: `sandbox.worked_in`), that the files it writes directly in `outputs/` (in the working
-directory) are given to the user, and that the folder is deleted when the turn ends. When the run succeeds, each file directly in `outputs/` is kept
+sentence: `sandbox.worked_in`; a graph built by hand binding the harness's shell, whose
+instructions the harness never adds to, in the run's note before the question), that the
+files it writes directly in `outputs/` (in the working directory) are given to the user, and that the folder is deleted when the turn ends. When the run succeeds, each file directly in `outputs/` is kept
 in the file store (`TRELLIS_FILES_URL`, [configuration.md](configuration.md)) before the sandbox
 is deleted. The file is named in the run's journal and announced with the `file` event, whose
 `url` is where `serve_chat` serves it to the run's user — a picture shown where it is, any other
@@ -427,13 +428,22 @@ says it was saved:
   /workspace/outputs/, so not given to the user: /mnt/outputs/chart.svg.").
 - A command that left a new file directly in the working directory, beside the kept folder, is
   told so, once per file ("Not in /workspace/outputs/, so not given to the user: chart.png.").
+- A command that names a path outside the working directory, from the root or the home
+  folder, that is a file changed within the longest a command takes (one it may have
+  written: `echo ... > /tmp/sales-report.html`), is told so, once per file, as the command
+  named it ("Not in /workspace/outputs/, so not given to the user: /tmp/sales-report.html.").
+  Nothing it does not name is looked at; a file it only reads that nothing changed lately, a
+  folder, a path that is no file, and `/outputs`, `/skills`, `/files` and
+  `/large_tool_results` (the run's own) are not named. A command that names no such path
+  (`ls`, a calculation) is told nothing.
 - A file directly in the kept folder past 50 MiB is told so, once ("Past the 50 MiB a file may
   be, so not given to the user: big.bin."), and is not among the files listed as the user's.
   A file the sandbox started with is not named, nor one already told of when it was written
   by its path.
 
 It costs one listing in the sandbox after each command of the model's (and one before its
-first), and one after a file written into the kept folder.
+first), one more after a command that names a path outside the working directory, and one
+after a file written into the kept folder.
 
 **The run's data, the query and the sandbox.** A tool result too large to show whole is kept
 by the run, as without a sandbox: the model is shown a preview with the result's file path and,

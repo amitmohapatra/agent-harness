@@ -471,6 +471,28 @@ async def test_a_deep_agent_of_your_own_is_told_where_the_users_files_go(
     assert sandbox_module.GIVEN not in sandbox_module.CODE  # nor ReAct's shell's
 
 
+@pytest.mark.parametrize("bound", [True, False], ids=["its-shell", "no-shell"])
+async def test_a_graph_built_by_hand_is_told_where_the_users_files_go(
+    harness: Harness, folders: LocalFolders, tmp_path: Path, bound: bool
+) -> None:
+    """A graph built by hand binding the harness's shell (``h.harness_tools()``) has no
+    instructions the harness adds to: it is told which files the user is given
+    (``sandbox.DELIVERED``) once, in the run's note before the question — as every other arm
+    is after its instructions. Told nothing, a model wrote the report it was asked for in
+    ``/tmp`` and gave the user that path. A graph that binds no shell is told nothing of one."""
+    from tests.support.adapters import _graph
+    from tests.support.arm import arm
+
+    seen: list[Any] = []
+    unbound = [] if bound else ["code"]
+    target, tools = await _graph(harness, [], tmp_path, [], seen=seen, unbound=unbound)
+    agent = arm(harness.wrap(target, id=f"graph-told-{bound}"), tools)
+    done = await agent.run("give me the sales report as an HTML file", user="ada")
+    assert done.status is RunStatus.SUCCESS, done.error
+    said = "\n".join(str(m.content) for m in seen[0].seen[0])
+    assert said.count(sandbox_module.DELIVERED) == (1 if bound else 0), said
+
+
 async def test_a_deep_agents_sub_agents_run_its_own_execute_too(
     harness: Harness, folders: LocalFolders
 ) -> None:

@@ -297,7 +297,12 @@ a sandbox agent.
   checkpointer keeps the conversation as it does alone. A note an older checkpoint kept (a
   system message of id `trellis-memory-context`) is left out, never sent. A rewound run sends
   none: it continues its checkpoint as LangGraph's time travel does. A graph built by hand
-  (no `middleware()`, not a `create_agent` graph) still gets the note in its input.
+  (no `middleware()`, not a `create_agent` graph) still gets the note in its input; where it
+  binds the harness's shell (`sandbox_exec`, from `await h.harness_tools()`), the note says
+  which files the user is given (`sandbox.worked_in`: the `outputs/` line), as the other
+  graphs are told after their instructions. It has the readers (`read_file`, `query_result`)
+  only where its author binds `await h.harness_tools()`, which holds them: the harness adds
+  no tool to a graph built by hand.
 * The system prompt: yours, then the day, a part of its own after a blank line.
 * A tool result of an earlier turn is marked as current when fetched, and a later question is
   followed by the note that such values may have changed — **decide**: the freshness the

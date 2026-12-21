@@ -59,6 +59,7 @@ import functools
 import hashlib
 import itertools
 import logging
+import math
 import posixpath
 import re
 import shlex
@@ -85,8 +86,10 @@ from trellis.harness.files import unfollowed
 from trellis.harness.runtime import Runtime, current
 from trellis.harness.sandbox.base import (
     AGENT,
+    FILES_PATH,
     IDLE_DAYS,
     OUTPUTS,
+    OUTPUTS_PATH,
     RUN,
     SKILLS_PATH,
     TENANT,
@@ -107,6 +110,7 @@ from trellis.harness.sandbox.base import (
 )
 from trellis.harness.sandbox.docker import DockerSandbox, docker_host
 from trellis.harness.sandbox.isolation import (
+    RESULTS_PATH,
     HostSandbox,
     Limits,
     isolated_end,
@@ -210,6 +214,24 @@ OUTPUTS_EMPTY: Final = (
 OUTPUTS_BESIDE: Final = "Not in {folder}/, so not given to the user: {files}."
 #: The most new files beside the folder named at once; the rest are counted.
 BESIDE_NAMED: Final = 20
+#: A path a command's text names outside its working directory, as written: from the root or
+#: from the home folder (``/tmp/report.html``, ``~/reports/q3.html``), a word or the end of
+#: one (``>/tmp/a``, ``of=/tmp/a``), never inside another (``a/b``, ``http://x/y``).
+NAMED_OUTSIDE: Final = re.compile(
+    r"(?:^|[\s'\"=>(:,])((?:~/|/)[^\s'\"<>|;&()`$\\,*?]*[^\s'\"<>|;&()`$\\,*?/.])"
+)
+#: Which of the paths a command named outside its working directory (``{paths}``: each a sh
+#: word) is a file changed in the last ``{minutes}`` minutes — one the command may have
+#: written: its place among them, one a line (POSIX ``sh`` and ``find``). Nothing else
+#: outside the working directory is looked at.
+CHANGED_OUTSIDE: Final = (
+    "n=0; for f in {paths}; do "
+    '[ -n "$(find "$f" -maxdepth 0 -type f -mmin -{minutes} 2>/dev/null)" ] && echo "$n"; '
+    "n=$((n + 1)); done; true"
+)
+#: The roots a provider maps into the run's own folder (its kept folder, skills, files and
+#: kept results): never outside it.
+MAPPED: Final = (OUTPUTS_PATH, SKILLS_PATH, FILES_PATH, RESULTS_PATH)
 #: The largest output file kept; a larger one is left, said in a warning (and to the model, as
 #: it is left: :data:`OUTPUTS_OVER`).
 OUTPUT_MAX_BYTES: Final = 50 * 1024 * 1024
@@ -588,8 +610,10 @@ class SandboxSource:
         folder where the provider maps it (:data:`.base.OUTPUTS_PATH`); another ``outputs``
         (another folder's, an image's own ``/outputs``) is not. One that left a new file under
         the working directory, at any depth, that is not directly in the kept folder: that
-        file, by its path, named once. ``None`` for neither."""
+        file, by its path, named once; and one it names outside the working directory that is
+        a file changed lately (:meth:`_outside`), as it names it, once. ``None`` for none."""
         folder, kept, new, over = await self._now(runtime, box)
+        new = [*new, *await self._outside(runtime, box, named)]
         said = []
         if OUTPUTS in named and (kept or not over):
             said.append((OUTPUTS_HOLD if kept else OUTPUTS_EMPTY).format(folder=folder, files=kept))
@@ -600,6 +624,33 @@ class SandboxSource:
             files = ", ".join(new[:BESIDE_NAMED]) + more
             said.append(OUTPUTS_BESIDE.format(folder=folder, files=files))
         return " ".join(said) or None
+
+    async def _outside(self, runtime: Runtime, box: Sandbox, command: str) -> list[str]:
+        """The paths ``command`` names outside the working directory (:data:`NAMED_OUTSIDE`;
+        not one a provider maps into the run's folder: :data:`MAPPED`) that are a file changed
+        since the longest a command takes, not named before — what it may have written where
+        the user is given nothing: one look (:data:`CHANGED_OUTSIDE`), only when it names one.
+        A file it reads that nothing changed lately, a folder, a path that is no file are
+        none; nothing it does not name is looked at."""
+        where, known = self._beside[runtime]
+        inside = (where.rstrip("/"), *MAPPED)
+        named = [
+            path
+            for path in dict.fromkeys(NAMED_OUTSIDE.findall(command))
+            if path not in known
+            and not any(path == root or path.startswith(f"{root}/") for root in inside)
+        ][:BESIDE_NAMED]
+        if not named:
+            return []
+        words = [
+            f'"$HOME"{shlex.quote(p[1:])}' if p.startswith("~") else shlex.quote(p) for p in named
+        ]
+        minutes = math.ceil(self.call_timeout / 60) + 1
+        look = CHANGED_OUTSIDE.format(paths=" ".join(words), minutes=minutes)
+        found = (await box.exec(look, timeout=self.call_timeout)).stdout.split()
+        changed = [named[int(n)] for n in found if n.isdigit() and int(n) < len(named)]
+        known.update(changed)
+        return changed
 
     async def written_said(self, runtime: Runtime, box: Sandbox, path: str) -> str | None:
         """What a file the model wrote by its path is told, whichever path: what the kept

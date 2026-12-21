@@ -267,16 +267,21 @@ the user Claude Code would ask:
 * **Your own `can_use_tool`** answers what Claude Code asks, as without the harness: it is
   asked when Claude Code would ask its user, after your hooks and governance, with the
   arguments as they were decided (a call a hook rewrote is asked about as rewritten) and
-  what Claude Code gives with them (the call's id, the subagent's, its suggestions); what
-  it answers stands, its `updated_input`, `updated_permissions` and `interrupt` included.
+  what Claude Code gives with them (the call's id, the subagent's, its suggestions). The
+  one given on `h.wrap` (the deployment's) is answered as it says, its `updated_input`,
+  `updated_permissions` and `interrupt` included; one a run gives in its own
+  `framework_options` may refuse a call, never let one through: a call it allows is
+  answered as with none (`adapters/claude.py` `_asked`).
 * **Your own hooks**, for every event the SDK has (`PreToolUse`, `PostToolUse`,
   `PostToolUseFailure`, `UserPromptSubmit`, `Stop`, `SubagentStart`, `SubagentStop`,
   `PreCompact`, `Notification`, `PermissionRequest`), are registered and called as without
   the harness, before the harness's own, inside the run (`trellis.current()`). A `permission_prompt_tool_name` of your own is refused: give your check as
   `can_use_tool`.
-* **Recorded, not journaled.** A built-in call that ran is on the run's stream and in its
-  records, with its result or its error; it is not in the journal (the CLI keeps its result
-  in its session, below).
+* **Recorded, and journaled when it ends well.** A built-in call that ran is on the run's
+  stream and in its records, with its result or its error. One that ended well is in the
+  journal too, so made again it is not run twice: whole while a subagent works in the
+  foreground, else as the stream previews it (`tools/bridge.py` `observed`; the CLI keeps
+  its whole result in its session, below). A failed one is not journaled.
 
 ## Who decides what
 
@@ -633,7 +638,8 @@ its folder, on its machine: such options keep their session there, not in the ru
   tools are Claude Code's names and its `mcp_servers`. Add them as the run starts with
   `trellis.current().tools.use(...)` in a hook's `on_run_start`: they are served on the
   harness's server with the rest of the run's tools.
-* A built-in that ran is not journaled (above).
+* A built-in that failed is not journaled; one that ended well is, as the stream previews
+  it (above).
 * `ClaudeSDKClient`'s own controls (`set_permission_mode`, `set_model`, `rewind_files`,
   `get_mcp_status`, `reconnect_mcp_server`, `toggle_mcp_server`, `get_context_usage`,
   `get_server_info`) are not reachable: the harness holds a conversation's client and uses

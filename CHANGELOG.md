@@ -31,6 +31,27 @@ search, as a team's own MCP servers' tools are. The harness's own (`list_runs`, 
 tools, `read_file`, `query_result`, memory's) and the app's front-end tools stay listed loaded,
 up front. A builder-declared `ask_user` is the team's too. No wording changes.
 
+### Fixed: a graph built by hand is told where the user's files go, and a file written outside the folder is named
+
+A graph built by hand (no `middleware()`, not a `create_agent` graph) binding the harness's
+shell from `await h.harness_tools()` was never told that the files it writes directly in
+`outputs/` are given to the user: the harness adds nothing to such a graph's instructions,
+where every other arm is told it (`schedules.dated`). Asked for a report as an HTML file, a
+real model wrote it to `/tmp` or `~/reports/` and gave the user that path; no file was
+delivered (4 of 11). The run's note before the question now carries the same sentence
+(`sandbox.worked_in`) wherever the target's tools are fixed and bind the harness's shell
+(`Agent._folder_said`); a graph that binds no shell is told nothing of one. Claude Code,
+Kimi Code and the OpenAI Agents SDK keep what they were told.
+
+The harness's shell, on every arm that runs it (`sandbox_exec`, `ReAct`'s and Deep Agents'
+`execute`, the OpenAI SDK's `ShellTool` on the run's folder), named only a file a command left
+under the working directory. A command that names a path outside it (`/tmp/...`, `~/...`)
+that is now a file changed lately is told with its result that the file is not the user's,
+once per file (`SandboxSource._outside`: one look at the named paths only, only when the
+command names one). A command that names none (`ls`, a calculation) is told nothing, as
+before. Claude Code's and Kimi Code's own `Bash` and `Write` are not the harness's shell and
+are unchanged.
+
 ### Fixed: a long-lived process no longer keeps every approved run's attempt
 
 Three process-wide tables keyed weakly by an object kept a value that reached that object, so

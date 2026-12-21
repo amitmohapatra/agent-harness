@@ -109,6 +109,80 @@ async def test_every_adapter_works_in_its_runs_sandbox_governed_and_deleted_at_t
     assert provider.commands == ["echo hi"] and provider.boxes == {}
 
 
+@pytest.mark.host_execution
+@pytest.mark.parametrize("framework", [*BUILDERS, *MORE_ARMS])
+async def test_a_file_a_command_writes_outside_its_folder_is_said_not_to_be_the_users(
+    harness: Harness, framework: str, tmp_path: Path
+) -> None:
+    """The harness's shell, on every arm: a command that writes a file by a path outside its
+    working directory (``/tmp/sales-report.html``) is told with its result that the file is
+    not the user's, once — a model told nothing gave the user that path, and no file was
+    delivered. A command that only reads that file again, lists a folder or calculates is
+    told nothing."""
+    from trellis.harness.sandbox import OUTPUTS_BESIDE
+    from trellis.harness.sandbox.local import LocalFolders
+
+    report = tmp_path / "elsewhere" / "sales-report.html"
+    report.parent.mkdir()
+    plan: list[Call] = [
+        ("sandbox_exec", {"command": f"echo '<p>sales</p>' > {report}"}),
+        ("sandbox_exec", {"command": f"cat {report}; ls /; echo $((6 * 7))"}),
+    ]
+    provider = LocalFolders(tmp_path / "runs")
+    target, tools = await ARMS[framework](harness, [sandbox(provider).tools()], tmp_path, plan)
+    agent = arm(
+        harness.wrap(target, id=f"outside-{framework}", framework_options=options_of(target)),
+        tools,
+    )
+    events = [e async for e in agent.stream("give me the sales report as HTML", user="u")]
+    assert events[-1].outcome is not None and events[-1].outcome.value == "success", events[-1]
+    wrote, read = [str(output) for tool, output in results(events) if tool == "sandbox_exec"]
+    assert "not given to the user: " + str(report) in wrote, wrote
+    assert wrote.count(OUTPUTS_BESIDE.split("{")[0]) == 1, wrote
+    assert "not given to the user" not in read and "42" in read, read
+
+
+@pytest.mark.host_execution
+async def test_only_a_file_a_command_names_and_changed_outside_its_folder_is_said(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What a command names outside its working directory is looked at, nothing else: a file
+    it wrote by its home path is said once, as written; a file it reads that was not changed
+    lately, a folder, a path that is no file, the kept folder by its whole path and a file in
+    the working directory named by its whole path (said as the listing says it) are not."""
+    import os
+
+    from langchain_core.messages import ToolMessage
+
+    from tests.support.chat_model import ScriptedChatModel
+    from trellis.harness.sandbox import OUTPUTS_BESIDE
+    from trellis.harness.sandbox.local import LocalFolders
+
+    home = tmp_path / "home"
+    (home / "reports").mkdir(parents=True)
+    old = tmp_path / "old.csv"
+    old.write_text("a,b\n")
+    os.utime(old, (0, 0))
+    monkeypatch.setenv("HOME", str(home))
+    steps = [
+        ("execute", {"command": "echo first"}),
+        ("execute", {"command": "echo '<p/>' > ~/reports/q3.html && cat ~/reports/q3.html"}),
+        ("execute", {"command": f"cat {old} ~/reports/q3.html; ls {tmp_path} /nowhere/x.txt"}),
+        ("execute", {"command": 'echo x > "$PWD"/here.txt; echo y > "$PWD/outputs/r.txt"'}),
+        "done",
+    ]
+    model = ScriptedChatModel(turns=steps)
+    provider = LocalFolders(tmp_path / "runs")
+    agent = arm(harness.wrap(ReAct("s", model, backend=sandbox(provider)), id="outside"), [])
+    assert (await agent.run("make the report", user="u")).answer == "done"
+    told = [m.text for m in model.seen[-1] if isinstance(m, ToolMessage)]
+    beside = OUTPUTS_BESIDE.split("{")[0]
+    assert "not given to the user" not in told[0], told[0]
+    assert told[1].count(beside) == 1 and "the user: ~/reports/q3.html." in told[1], told[1]
+    assert "not given to the user" not in told[2], told[2]
+    assert told[3].count(beside) == 1 and "the user: here.txt." in told[3], told[3]
+
+
 @pytest.mark.parametrize(
     "path",
     [

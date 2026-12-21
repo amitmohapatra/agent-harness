@@ -1488,7 +1488,19 @@ class Agent:
         if asking not in (runtime.pushed_context or "") and self.offers_a_question(runtime):
             # when to ask reaches the model wherever it has a question tool, memory or none
             runtime.context = "\n\n".join(p for p in (runtime.pushed_context, asking) if p)
+        folder = self._folder_said(runtime)
+        if folder is not None and folder not in (runtime.pushed_context or ""):
+            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, folder) if p)
         return pushed
+
+    def _folder_said(self, runtime: Runtime) -> str | None:
+        """What the run's note says of the folder its commands work in (``sandbox.worked_in``)
+        where its target's tools are fixed when it is built and bind the harness's shell
+        (``Adapter.binds``: ``h.harness_tools()`` in a graph built by hand): the harness adds
+        nothing to such a target's instructions, where every other run is told it
+        (``schedules.dated``). ``None`` for any other run."""
+        bound = self.adapter.fixed_tools and self.adapter.binds(self.target, {sandbox.EXEC})
+        return sandbox.worked_in(runtime) if bound else None
 
     async def earlier_stale(self, runtime: Runtime) -> list[str]:
         """Where the harness sees none of the model's requests to mark an earlier turn's result
