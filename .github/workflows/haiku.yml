@@ -1,0 +1,31 @@
+name: haiku
+
+# Paid checks against the real model, run outside the cloud session. Started by a push to the
+# hand-off branch that touches handoff/haiku/. Needs the repository secret ANTHROPIC_API_KEY.
+on:
+  push:
+    branches: [claude/cool-maxwell-w5avo8]
+    paths: ["handoff/haiku/**", ".github/workflows/haiku.yml"]
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - name: The key is set
+        run: |
+          if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
+            echo "::error::The repository secret ANTHROPIC_API_KEY is not set."
+            exit 1
+          fi
+      - name: One Haiku call
+        run: |
+          code=$(curl -sS -o reply.json -w '%{http_code}' https://api.anthropic.com/v1/messages \
+            -H "x-api-key: $ANTHROPIC_API_KEY" -H "anthropic-version: 2023-06-01" \
+            -H "content-type: application/json" \
+            -d '{"model":"claude-haiku-5-5","max_tokens":16,"messages":[{"role":"user","content":"Reply with the word ready."}]}')
+          echo "HTTP $code"
+          python3 -c "import json;d=json.load(open('reply.json'));print(d.get('type'),d.get('model'),d.get('usage'),(d.get('error') or {}).get('message'),[b.get('text') for b in d.get('content',[])])"
+          [ "$code" = 200 ]
