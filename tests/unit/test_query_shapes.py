@@ -47,7 +47,7 @@ def test_arrays_inside_rows_missing_keys_and_mixed_types() -> None:
     ids=["nested-holder", "deeper-holder", "json-lines"],
 )
 def test_rows_held_deeper_or_one_per_line_are_a_table(text: str) -> None:
-    assert query.columns_of(text) == ["id", "items", "tags", "note"]
+    assert query.columns_of(text) == ["row", "id", "items", "tags", "note"]
     assert len(query.rows_of(text)[1]) == 3
     assert ask(text, "SELECT count(*) n, count(note) late FROM result") == "n,late\n3,1"
 

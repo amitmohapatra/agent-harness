@@ -392,7 +392,7 @@ each typed as before:
 |---|---|
 | an array of objects, at any depth | a row an object, a column a key any of them has |
 | an object keyed by id (`{"878285": {...}}`: every key a number, one entry too; or values objects alike; or 20 objects or more, whatever their keys: `query.MAP_ENTRIES`) | a row a value, its key the column `key` |
-| an array of objects inside rows | a child table: its parent's row number (from 1) or `key` in the column `parent` |
+| an array of objects inside rows | a child table: in the column `parent`, the value of its parent table's `row` (a table of rows with child tables shows its own `row` first: its number from 1, a child's its parent's, a dot and its place in its array, `3.2`) or `key` (a map's); the result's note says which, so a query joins `ON child.parent = parent.row` |
 | an array of arrays | its first row the columns when it is all text and a later one is not, else `c1`…`cn` |
 | an object of equally long arrays (column-wise) | a row an index |
 | an object of values only | one row |

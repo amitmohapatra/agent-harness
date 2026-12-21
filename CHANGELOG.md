@@ -31,6 +31,17 @@ search, as a team's own MCP servers' tools are. The harness's own (`list_runs`, 
 tools, `read_file`, `query_result`, memory's) and the app's front-end tools stay listed loaded,
 up front. A builder-declared `ask_user` is the team's too. No wording changes.
 
+### Fixed: a child table of a nested JSON result joins its parent on a column it shows
+
+A child table's `parent` held its parent's row number, which the parent table did not show,
+and the note did not say what `parent` was: real runs spent their turns on joins of
+`parent` to `id` ("Could not convert string 'ORD-00001' to INT64") until their turn limit. A
+table of rows with child tables now shows its own `row` first (from 1; a child table's is its
+parent's, a dot and its place in its array, `3.2`, so a grandchild names one row of its table
+where it named a place shared by every parent's), and the note says "its parent column is the
+row column of <table>" (or the key column of a map). `query_result` and the UI's tables and
+pages routes show the new column; nothing else of their tables or rows changes.
+
 ### Fixed: a reply reserve past the model's window is said as that
 
 Where the reply a call reserves (`max_tokens`) was as much as the model's window holds, the

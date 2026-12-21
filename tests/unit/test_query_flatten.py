@@ -39,9 +39,34 @@ def test_arrays_inside_rows_are_child_tables_with_their_parent() -> None:
     text = json.dumps(
         {"orders": [{"id": "A", "items": [{"q": 2}, {"q": 3}]}, {"id": "B", "items": [{"q": 5}]}]}
     )
-    assert named(text) == {"orders": ["id", "items"], "items": ["parent", "q"]}
+    assert named(text) == {"orders": ["row", "id", "items"], "items": ["parent", "q"]}
     sql = "SELECT parent, sum(q) q FROM result_items GROUP BY parent ORDER BY parent"
     assert ask(text, sql) == "parent,q\n1,5\n2,5"
+
+
+def test_a_child_joins_its_parent_on_the_row_the_parent_shows() -> None:
+    """A table with child tables shows the ``row`` its children's ``parent`` names: a join on
+    it pairs each item with its order, at any depth (a line's row is its own in its table, so
+    a part names one line), and the note says what ``parent`` is."""
+    orders = [
+        {"id": f"ORD-{n}", "lines": [{"sku": f"S{n}{m}", "parts": [{"q": n}]} for m in range(2)]}
+        for n in range(1, 4)
+    ]
+    text = json.dumps(orders)
+    found = named(text)
+    assert found["result"] == ["row", "id", "lines"]
+    assert found["lines"] == ["parent", "row", "sku", "parts"] and found["parts"] == ["parent", "q"]
+    sql = (
+        "SELECT o.id, count(*) n, sum(p.q) q FROM result o JOIN result_lines l ON l.parent = o.row "
+        "JOIN result_parts p ON p.parent = l.row GROUP BY o.id ORDER BY o.id"
+    )
+    assert ask(text, sql) == "id,n,q\nORD-1,2,2\nORD-2,2,4\nORD-3,2,6"
+    said = query.also(text, "result")
+    assert (
+        "result_lines (columns: parent, row, sku, parts); its parent column is the row column of result;"
+        in said
+    )
+    assert "its parent column is the row column of result_lines." in said
 
 
 def test_a_child_of_a_map_names_its_key() -> None:

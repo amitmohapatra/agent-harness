@@ -82,9 +82,9 @@ SHAPES: dict[str, tuple[str, list[tuple[str, int, list[str]]], list[list[Any]]]]
     # R-20: a child whose own field is named ``parent`` keeps the harness's ``parent``
     "child_field_parent": (json.dumps([{"parent": 1, "key": "k", "items": [{"parent": "x",
                                                                            "v": 1}]}]),
-                           [("result", 1, ["parent", "key", "items"]),
+                           [("result", 1, ["row", "parent", "key", "items"]),
                             ("items", 1, ["parent", "parent_2", "v"])],
-                           [[1, "k", [{"parent": "x", "v": 1}]]]),
+                           [[1, 1, "k", [{"parent": "x", "v": 1}]]]),
     # R-28, R-29, R-30: id-keyed maps of one, a few and many entries are one ``map`` table
     "map_of_one": (json.dumps({"878285": {"a": 1, "b": 2}}),
                    [("result", 1, ["key", "a", "b"])], [["878285", 1, 2]]),
@@ -109,16 +109,16 @@ SHAPES: dict[str, tuple[str, list[tuple[str, int, list[str]]], list[list[Any]]]]
                            [("result", 1, ["x"]), ("other.result", 1, ["y"])], [[1]]),
     "child_named_like_a_top_table": (
         json.dumps({"orders": [{"id": 1, "lines": [{"x": 1}]}], "lines": [{"y": 2}]}),
-        [("orders", 1, ["id", "lines"]), ("lines", 1, ["y"]),
+        [("orders", 1, ["row", "id", "lines"]), ("lines", 1, ["y"]),
          ("orders.lines", 1, ["parent", "x"])],
-        [[1, [{"x": 1}]]],
+        [[1, 1, [{"x": 1}]]],
     ),
     # R-27: deep nesting finds the deepest table
     "deep_900": (_deep(900), [("a", 1, ["v"])], [[1]]),
     # R-37, R-38: a child null in some rows, a child mixing objects and scalars
     "child_null_in_some_rows": (json.dumps([{"id": 1, "c": [{"v": 1}]}, {"id": 2, "c": None}]),
-                                [("result", 2, ["id", "c"]), ("c", 1, ["parent", "v"])],
-                                [[1, [{"v": 1}]], [2, None]]),
+                                [("result", 2, ["row", "id", "c"]), ("c", 1, ["parent", "v"])],
+                                [[1, 1, [{"v": 1}]], [2, 2, None]]),
     # many tables and many columns: every one listed by name
     "many_tables": (json.dumps({f"t{n}": [{"v": n}] for n in range(40)}),
                     [(f"t{n}", 1, ["v"]) for n in range(40)], [[0]]),

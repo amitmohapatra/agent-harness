@@ -37,12 +37,13 @@ def test_a_small_results_outline_is_every_table_with_typed_columns_and_samples()
         "name": "plan",
         "path": "plan",
         "rows": 2,
-        "columns": [
+        "columns": [  # its own row first: the one its child table's parent names
+            {"name": "row", "type": "integer"},
             {"name": "style", "type": "text"},
             {"name": "amt", "type": "decimal"},
             {"name": "lines", "type": "text"},
         ],
-        "sample": [["S1", 10.5, '[{"q":1},{"q":2}]'], ["S2", 2.25, '[{"q":5}]']],
+        "sample": [[1, "S1", 10.5, '[{"q":1},{"q":2}]'], [2, "S2", 2.25, '[{"q":5}]']],
         "parent": None,
         "key": None,
     }

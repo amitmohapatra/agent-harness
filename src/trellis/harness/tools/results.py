@@ -222,7 +222,7 @@ def table_said(path: str, text: str, name: str) -> str:
         columns=", ".join(parts[0][1]),
         path=path,
         private=private(path),
-    ) + query.also(parts, name)
+    ) + query.also(text, name)
     # markup: its lines, said first
     return table if what is None else f"{query.MARKED.format(path=path)} {table}"
 
@@ -292,7 +292,7 @@ def tabled(
         columns=", ".join(query.column_names(columns)),
         path=path,
         private=private(path),
-    ) + query.also(query.parts_of(text), name)
+    ) + query.also(text, name)
     code = coding_tool()  # a sandbox holds the kept file too (``SandboxSource.with_results``)
     # the sandbox's tool reads it by its own name, which the sandbox holds
     there = "" if code is None else f" {CODE.format(path=kept, tool=code)}"

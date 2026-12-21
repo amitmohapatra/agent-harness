@@ -343,13 +343,20 @@ def part(table: str, name: str) -> str:
     return column_names([f"{table}_{name}"])[0]
 
 
-def also(parts: Sequence[tuple[str | None, list[str]]], table: str) -> str:
-    """What a result's other parts are (:func:`parts_of`), as tables of ``table``'s query."""
-    said = [
-        f'"{name}" is the table {part(table, name)} (columns: {", ".join(columns)})'
-        for name, columns in parts
-        if name is not None
-    ]
+def also(text: Source, table: str) -> str:
+    """What a result's other parts are (:func:`parts_of`), as tables of ``table``'s query: a
+    child table's ``parent`` said to be the ``row`` (or ``key``) of its parent's table."""
+    held = _held(text)
+    tables = {t.name: (table if n == 0 else part(table, t.name), t) for n, t in enumerate(held)}
+    said = []
+    for name, columns in parts_of(text)[1:]:
+        line = f'"{name}" is the table {part(table, str(name))} (columns: {", ".join(columns)})'
+        up = tables[str(name)][1].parent if held else None
+        if up is not None:
+            whose, loaded = tables[up]
+            joined = "key" if loaded.key == "key" else "row"
+            line += f"; its parent column is the {joined} column of {whose}"
+        said.append(line)
     return f" Its other parts are tables too: {'; '.join(said)}." if said else ""
 
 
@@ -2169,10 +2176,15 @@ class JsonPart:
     name: str = ""
     #: the ijson backend that streamed the result (``None``: it was read whole)
     backend: Any = None
+    #: whether a child table's rows are in its rows (:func:`_children`)
+    parent_of: bool = False
 
     def extra(self) -> list[str]:
-        """The columns a table has before its fields: its key, or its parent's row."""
-        return ["parent"] if self.parent else ["key"] if self.kind == "map" else []
+        """The columns a table has before its fields: its key, or its parent's row; then, a
+        table of rows with child tables, its own row (``row``), which its children's
+        ``parent`` names."""
+        own = ["parent"] if self.parent else ["key"] if self.kind == "map" else []
+        return [*own, "row"] if self.parent_of and self.kind == "rows" else own
 
     def columns(self) -> list[str]:
         """Its columns, as a query names them (:func:`column_names`)."""
@@ -2200,18 +2212,20 @@ class JsonPart:
                 cells = [*r[:width], *([None] * (width - len(r)))]
             else:
                 cells = [r.get(c) if isinstance(r, dict) else None for c in self.fields]
-            found.append([p if self.parent else i, *cells] if self.extra() else cells)
+            ids = {"key": i, "row": i, "parent": p}
+            found.append([*(ids[c] for c in self.extra()), *cells])
         return found
 
     def _objects(self, reader: _Whole) -> list[tuple[Any, Any, Any]]:
-        """Each row's number or key (a child's: its place in its array, from 1, as
-        :meth:`source` numbers it), its parent's, and its JSON value."""
+        """Each row's number or key (a child's: its parent's, a dot and its place in its array
+        from 1 — ``3.2`` — one of its table's own, as :meth:`source` numbers it), its
+        parent's, and its JSON value."""
         parent = self.parent
         if parent is None:
             return [(i, None, r) for i, r in self.lines_of(reader)]
         steps = self.path[len(parent.path) :]
         return [
-            (n, i, e)
+            (f"{i}.{n}", i, e)
             for i, _, r in parent._objects(reader)
             for n, e in enumerate(_at(r, steps), start=1)
         ]
@@ -2253,8 +2267,12 @@ class JsonPart:
         """Its columns and the SQL that reads its rows (:meth:`source`), each cell its value's
         text (``->>``: a number as written, a nested value its JSON), an empty one ``NULL``."""
         names = self.columns()
-        cells = ["NULLIF(CAST(i AS VARCHAR), '')" if self.kind == "map" else "CAST(p AS VARCHAR)"]
-        cells = cells[: len(self.extra())]
+        ids = {
+            "key": "NULLIF(CAST(i AS VARCHAR), '')",
+            "row": "CAST(i AS VARCHAR)",
+            "parent": "CAST(p AS VARCHAR)",
+        }
+        cells = [ids[c] for c in self.extra()]
         if self.parent is None:  # each field its own column, read by DuckDB's JSON reader
             cells += [f"NULLIF({_name(str(n))} ->> '$', '')" for n in range(len(self.fields))]
             listed = ", ".join(f"{c} AS {_name(n)}" for c, n in zip(cells, names, strict=True))
@@ -2270,7 +2288,8 @@ class JsonPart:
         (:func:`json_lines`: by the table's path, with its longest row), each row its number
         or key (``i``) and each field's value as a column of JSON (``"0"``…; a cell taken out
         of a whole row, rows of a few MB took DuckDB past its memory); a child's from its
-        parent's rows, each its number (``i``), its parent's (``p``) and its JSON (``r``)."""
+        parent's rows, each its own number (``i``: its parent's, a dot and its place in its
+        array), its parent's (``p``) and its JSON (``r``)."""
         if self.parent is None:
             file, longest = files[self.path]
             spec = ", ".join(
@@ -2291,9 +2310,9 @@ class JsonPart:
             field = _quoted("".join(map(_pointed, steps)))
             array, kind = f"CAST(r -> {field} AS JSON[])", f"json_type(r, {field})"
         return (
-            "SELECT generate_subscripts(a, 1) AS i, s.i AS p, unnest(a) AS r FROM (SELECT i, "
-            f"CASE WHEN {kind} = 'ARRAY' THEN {array} END AS a "
-            f"FROM ({parent.source(files)})) s"
+            "SELECT concat(p, '.', n) AS i, p, r FROM (SELECT generate_subscripts(a, 1) AS n, "
+            f"s.i AS p, unnest(a) AS r FROM (SELECT i, CASE WHEN {kind} = 'ARRAY' THEN {array} "
+            f"END AS a FROM ({parent.source(files)})) s)"
         )
 
 
@@ -2590,6 +2609,7 @@ def _children(part: JsonPart) -> list[JsonPart]:
         return []
     # a field's own array first, in the fields' order; then those inside a field's object
     steps = [(f,) for f in part.fields if (f,) in found] + [k for k in found if len(k) > 1]
+    part.parent_of = bool(steps)
     out: list[JsonPart] = []
     for at in steps:
         inside = found[at]
@@ -2730,7 +2750,7 @@ def _held(text: Source) -> list[_Loaded]:
                 p.name,
                 ".".join(p.path),
                 p.parent and p.parent.name,
-                (p.extra() or [None])[0],
+                next((c for c in p.extra() if c != "row"), None),
                 p.columns(),
             )
             for p in json_parts(text, digest) or ()

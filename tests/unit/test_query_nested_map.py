@@ -62,11 +62,12 @@ def test_a_page_serves_each_value_as_the_tool_returned_it(table: str) -> None:
 
 
 def test_a_grandchild_page_names_its_parents_place() -> None:
-    """``orders`` > ``lines`` > ``parts``: a part's ``parent`` is its line's number, as typed."""
+    """``orders`` > ``lines`` > ``parts``: a part's ``parent`` is its line's own ``row`` (its
+    order's row, a dot and its place among the order's lines), one line's of the table."""
     orders = [
         {"id": n, "lines": [{"sku": f"S{n}{m}", "parts": [{"p": f"0{m}"}]} for m in range(2)]}
         for n in range(6)
     ]
     text = json.dumps(orders)
     page = query.page_of(text, "parts", limit=4)
-    assert page["rows"] == [[1, "00"], [2, "01"], [1, "00"], [2, "01"]], page
+    assert page["rows"] == [["1.1", "00"], ["1.2", "01"], ["2.1", "00"], ["2.2", "01"]], page

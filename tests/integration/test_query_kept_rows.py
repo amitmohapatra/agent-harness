@@ -207,7 +207,7 @@ async def test_a_kept_output_past_a_limit_is_said_and_nothing_kept(
     agent = harness.wrap(ReAct("x", model, tools=[list_orders, list_stores]), id="big")
     done = await agent.run("go", user="u1")
     assert done.status is RunStatus.SUCCESS, done.error
-    assert done.answer.startswith("id,store,units,lines,store,region,address\n")
+    assert done.answer.startswith("row,id,store,units,lines,store,region,address\n")
     assert said in done.answer and "Every row is kept" not in done.answer
 
 
