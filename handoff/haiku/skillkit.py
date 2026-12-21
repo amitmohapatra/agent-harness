@@ -203,14 +203,31 @@ def library(*sources: Path, read_only: bool = False, into: Path | None = None) -
 
 # --------------------------------------------------------------------------- the arms
 async def build(name: str, h: Any, tools: list[Any], work: Path, *, skills: Any, plan: list[Any],
-                script: list[Any], answer: str, system: str = SYSTEM) -> tuple[Any, list[Any]]:  # fmt: skip
+                script: list[Any], answer: str, system: str = SYSTEM, box: Any = None,
+                claude_sandbox: bool = True) -> tuple[Any, list[Any]]:  # fmt: skip
     """Arm ``name`` given its skills as docs/skills.md says a deployment gives them (MECHANISM);
-    the model Haiku (paid) or planned (``plan`` / the fake CLI's ``script``, DRY)."""
+    the model Haiku (paid) or planned (``plan`` / the fake CLI's ``script``, DRY). ``box``: a
+    ``sandbox(...)`` its commands run in, given where its framework takes one (docs/sandbox.md):
+    ``ReAct(backend=)``, ``deep_agent(box)``, ``kimi(sandbox=)``, else among its tools (none for
+    Claude Code, whose shell is its own: ``claude_sandbox`` turns Claude Code's own sandbox on
+    or off)."""
+    import dataclasses
+
     from tests.support import adapters
     from tests.support.arm import native_tools
     from trellis import skills as sk
 
     stage2.SAID = answer
+    if box is not None and name in ("react", "react-deep"):
+        from trellis import ReAct
+
+        return ReAct(system_prompt=system, model=adapters.PlannedChat(plan), skills=skills,
+                     backend=box), tools  # fmt: skip
+    if box is not None and name == "kimi":
+        return await stage2.build(name, h, tools, work, answer=answer, system=system, plan=plan,
+                                  skills=skills, claude_script=script, sandbox=box)  # fmt: skip
+    if box is not None and name not in ("deepagents", "claude_agent_sdk", "openai-sandbox"):
+        tools = [*tools, box.tools()]
     if name in ("langgraph", "deepagents", "graph"):
         model = adapters.PlannedChatModel(plan=plan)
         if name == "graph":
@@ -230,9 +247,12 @@ async def build(name: str, h: Any, tools: list[Any], work: Path, *, skills: Any,
 
         own = await native_tools(h, *tools, framework="deepagents")
         return create_deep_agent(model=model, tools=own, system_prompt=system,
-                                 **deep_agent(None, skills=skills)), tools  # fmt: skip
-    return await stage2.build(name, h, tools, work, answer=answer, system=system, plan=plan,
-                              skills=skills, claude_script=script)  # fmt: skip
+                                 **deep_agent(box, skills=skills)), tools  # fmt: skip
+    target, tools = await stage2.build(name, h, tools, work, answer=answer, system=system,
+                                       plan=plan, skills=skills, claude_script=script)  # fmt: skip
+    if name == "claude_agent_sdk" and not claude_sandbox:
+        target = dataclasses.replace(target, sandbox=None)
+    return target, tools
 
 
 # --------------------------------------------------------------------------- one conversation
@@ -249,6 +269,10 @@ class Chat:
         self.runs = LocalRuns()
         self.thread = f"t-{uuid.uuid4().hex[:8]}"
         self.harnesses: list[Any] = []
+        #: what ``build`` is given besides (``box``, ``claude_sandbox``)
+        self.given: dict[str, Any] = {}
+        #: the harness's settings changed (``host_execution``)
+        self.settings: dict[str, Any] = {}
         self.decided: list[str] = []
         self.app: Any = None
 
@@ -268,13 +292,13 @@ class Chat:
             async def before_tool(self, call: Any) -> None:
                 decided.append(call.tool)
 
-        h = Harness(config=Settings(files_url=self.files_url), runs=self.runs)
+        h = Harness(config=Settings(files_url=self.files_url, **self.settings), runs=self.runs)
         self.harnesses.append(h)
         if make is not None:
             target, tools = await make(h)
         elif target is None:
             target, tools = await build(self.name, h, tools, self.work, skills=skills, plan=plan,
-                                        script=script, answer=answer)  # fmt: skip
+                                        script=script, answer=answer, **(self.given or {}))  # fmt: skip
         agent = h.wrap(target, id=f"haiku-skills-{self.name}", framework_options=options_of(target),
                        hooks=[Decided()], **(wrap or {}))  # fmt: skip
         if tools:

@@ -32,7 +32,7 @@ jobs:
         id: which
         run: |
           stage=$(sed -n 's/^stage:[[:space:]]*\([0-9a-z]*\).*/\1/p' handoff/handoff/haiku/trigger.txt | head -1)
-          case "$stage" in 1|1b|2|2b|3|4|5|6|7|8|9) ;; *) echo "::error::trigger.txt names no stage (a line 'stage: 1', 1b, 2, 2b, 3 to 9)"; exit 1;; esac
+          case "$stage" in 1|1b|2|2b|3|4|5|6|7|7b|8|9) ;; *) echo "::error::trigger.txt names no stage (a line 'stage: 1', 1b, 2, 2b, 3 to 9, 7b)"; exit 1;; esac
           # an optional line "args: ..." (checked again by run.sh): flags for the stage script
           args=$(sed -n 's/^args:[[:space:]]*//p' handoff/handoff/haiku/trigger.txt | head -1)
           if [ -n "$args" ] && ! [[ "$args" =~ ^[A-Za-z0-9_,=.\ -]+$ ]]; then

@@ -14,6 +14,7 @@
 | `stage: 5` | every arm, a templated business review (KPIs, two tables, a 12-bar trend, findings) from two big JSON results (0.29 + 0.15 MB), results on and off, x2 | main | 3 USD |
 | `stage: 6` | path robustness: the file, or a truthful word, never a silent loss (W1-W6 writes, R1 read-back across a restart), every arm, round by round (earlier records name main or graph-fix) | main | 3 USD |
 | `stage: 7` | skills end to end (skills7/core: four skill folders with scripts, references, examples, a template): K1-K8, each arm given skills as a deployment does, checked as a UI reads them | main | 5 USD |
+| `stage: 7b` | stage 7's skill from every source (disk, Bifrost double, a bucket store, Langfuse text, combine with a clash) in every place commands run (host, Docker with host commands denied, the remote-sandbox double, without code, Claude's own sandbox off); leftovers on the host | main | 3 USD |
 | `stage: 8` | questions and skill choice (Q1-Q6, an EMEA skill that conflicts), sub-agents and handoffs each arm's own way (S1-S3, H1), planning (P1), artifacts HTML/CSV/Excel/PDF/PNG downloaded through the harness (A1-A6) | main; S3 on main + claude-agent-tools | 5 USD |
 | `stage: 9` | schedules: one-off and recurring in two zones, a vague ask, a condition, list/move/cancel, a schedule fired (as the tests fire one) that makes the skill's file, the date | main | 2 USD |
 

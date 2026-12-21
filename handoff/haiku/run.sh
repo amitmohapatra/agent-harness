@@ -80,6 +80,8 @@ case "$stage" in
      inside "$MAIN" "$H/stage8.py" --out "$out/main" --runs 2 --cap 5
      inside "$AGENTS" "$H/stage8.py" --out "$out/agent-tools" --runs 2 --arms claude_agent_sdk --cases S3 \
        --cap "$(left 5 "$(spent "$out/main/stage8.jsonl")")" ;;
+  7b) # one skill from every source, run in every place commands run (Docker: the runner's daemon)
+      inside "$MAIN" "$H/stage7b.py" --out "$out" --cap 3 ;;
   9) inside "$MAIN" "$H/stage9.py" --out "$out" --runs 2 --cap 2 ;;
-  *) echo "no stage '$stage': trigger.txt holds a line 'stage: 1' (1b, 2, 2b, 3 to 9)"; exit 2 ;;
+  *) echo "no stage '$stage': trigger.txt holds a line 'stage: 1' (1b, 2, 2b, 3 to 9, 7b)"; exit 2 ;;
 esac

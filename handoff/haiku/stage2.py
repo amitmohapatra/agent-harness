@@ -217,7 +217,7 @@ def patch_models() -> None:
 async def build(
     name: str, h: Any, tools: list[Any], tmp: Path, *, tool: str = "sales_table",
     answer: str = ANSWER, system: str = SYSTEM, plan: list[Any] | None = None,
-    skills: Any = None, claude_script: list[Any] | None = None,
+    skills: Any = None, claude_script: list[Any] | None = None, sandbox: Any = None,
 ) -> tuple[Any, list[Any]]:  # fmt: skip
     """Arm ``name`` built as the test suite builds it, its model swapped (``patch_models``);
     ``tool``: the tool a DRY plan calls (``plan``: the DRY plan instead; ``claude_script`` the
@@ -235,13 +235,15 @@ async def build(
 
         os.environ["KIMI_RUN_ROOT"] = str(tmp / "kimi")
         allow_host(h)
-        return cx.kimi_target(lib.MODEL, tools, system=system, skills=skills), tools
+        return cx.kimi_target(lib.MODEL, tools, system=system, skills=skills, sandbox=sandbox), tools
     if name == "kimi":  # the planned endpoint, its last word the exact answer
         from tests.support.kimi import PlannedEndpoint, kimi_target
 
         allow_host(h)
         endpoint = await PlannedEndpoint(plan, final=answer).attached()
-        return kimi_target(endpoint, tmp / f"kimi-{uuid.uuid4().hex[:6]}", skills=skills), tools
+        given = {"sandbox": sandbox} if sandbox is not None else {}
+        return kimi_target(endpoint, tmp / f"kimi-{uuid.uuid4().hex[:6]}", skills=skills,
+                           **given), tools  # fmt: skip
     target, tools = await ARMS[name](h, tools, tmp, plan, system=system, skills=skills)
     if name == "claude_agent_sdk":
         if lib.dry():
