@@ -293,7 +293,7 @@ def block(i: int, r: dict[str, Any]) -> str:
                 "shell_offered", "skill_opened", "skill_tools_offered", "readers_offered",
                 "offered_first", "prompt_skills", "prompt_outputs", "asked", "how", "ui_failed",
                 "ui_other_results", "own", "harness", "stream_warnings", "request_chars",
-                "last_request", "notes", "file_lines", "tools_after", "window_said", "problems", "runner", "first_failed_command", "kpi_found",
+                "last_request", "notes", "file_lines", "tools_after", "window_said", "problems", "runner", "asked_in_reply", "open_question", "first_failed_command", "kpi_found",
                 "user_got", "per_turn", "left_out"):  # fmt: skip
         if r.get(key) not in (None, [], ""):
             out.append(f"  {key}: {cut(json.dumps(r[key], default=str), 4000 if key == 'per_turn' else 600)}")

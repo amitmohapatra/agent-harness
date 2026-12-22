@@ -309,9 +309,11 @@ class Chat:
         agent.serve_chat(self.app, identity=lambda request: request.headers.get("x-user", "owner"))
 
     async def turn(self, text: str, *, answer: str | None = None, zone: str | None = None,
-                   at_pause: Any = None) -> dict[str, Any]:  # fmt: skip
+                   at_pause: Any = None, choose: dict[str, str] | None = None) -> dict[str, Any]:  # fmt: skip
         """One user message; the turn as a UI saw it. ``answer``: a question the run ends on is
-        answered once with it (the front end's resume); ``zone``: the user's time zone as their
+        answered once with it (the front end's resume); ``choose``: a question that starts with
+        one of its keys is answered with the button of that label, each time it is asked (a
+        turn left on an open question ends "interrupt"); ``zone``: the user's time zone as their
         app sends it (``forwardedProps.timezone``); ``at_pause``: called before a pause is
         answered (what stands then)."""
         import httpx
@@ -327,7 +329,7 @@ class Chat:
                 body["forwardedProps"] = {"timezone": zone}
             events = [e for _, e in decode((await client.post("/agui/run", json=body)).text)]
             asked: list[dict[str, Any]] = []
-            for _ in range(3):  # a pause answered as a front end does: a question once, approvals
+            for _ in range(8):  # a pause answered as a front end does: a question once, approvals
                 last = events[-1] if events else {}
                 interrupts = ((last.get("outcome") or {}).get("interrupts") or []) \
                     if last.get("type") == "RUN_FINISHED" else []  # fmt: skip
@@ -337,15 +339,23 @@ class Chat:
                 # the harness says "approval" (an approval is answered yes, as a person who
                 # asked for the work would; any other pause is a question)
                 question = str(entry.get("reason") or "").lower() != "approval"
-                if question and (answer is None or any(a["question"] for a in asked)):
-                    break  # a question this case does not answer, or answered once already
+                payload: Any = True
+                if question:  # the case's own answer first, once; then the button it chooses
+                    said = str(entry.get("message") or "")
+                    label = next((x for start, x in (choose or {}).items() if said.startswith(start)), None)
+                    options = (entry.get("metadata") or {}).get("options") or []
+                    payload = next((o.get("value") for o in options if label and o.get("label") == label), None)
+                    if answer is not None and not any(a["question"] and a["answer"] == answer for a in asked):
+                        payload = answer
+                    if payload is None:
+                        break  # a question this case does not answer: left open
                 asked.append({"reason": entry.get("reason"), "message": str(entry.get("message"))[:300],
-                              "question": question})  # fmt: skip
+                              "question": question, "answer": payload})  # fmt: skip
                 if at_pause is not None:
                     at_pause()
                 resume = {"threadId": self.thread, "messages": [],
                           "resume": [{"interruptId": entry["id"],
-                                      "payload": answer if question else True}]}  # fmt: skip
+                                      "payload": payload}]}  # fmt: skip
                 if zone:
                     resume["forwardedProps"] = {"timezone": zone}
                 events += [e for _, e in decode((await client.post("/agui/run", json=resume)).text)]

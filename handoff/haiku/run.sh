@@ -58,6 +58,12 @@ if [ -n "$CODE" ] && [ "$CODE" != main ]; then
   git -C "$ROOT" log --oneline -1 "HEAD~$(ls "$PATCHES/$CODE"/*.patch | wc -l)"..HEAD | cat
 fi
 export HAIKU_CODE=${CODE:-main}
+# the agent-tools parts (stage 3, stage 8's S3) run on --code's own tree when it holds that
+# change, else on claude-agent-tools, and their records name the one they ran on
+TOOLS_CODE=claude-agent-tools
+if [ "$ROOT" != "$MAIN" ] && grep -q "offer Claude Code's SendMessage" <<< "$(git -C "$ROOT" log --format=%s "$(git -C "$MAIN" rev-parse HEAD)..HEAD")"; then
+  AGENTS=$ROOT; TOOLS_CODE=$CODE
+fi
 # the stage's script, in checkout $1, its PYTHONPATH that checkout (the venv is main's), then
 # the trigger's args
 inside() {
@@ -87,7 +93,7 @@ case "$stage" in
           --questions lookup,count,sum,top3,report --cap "$(left "$c" $was)" || echo "size $size: exit $?"
         parts+=("$out/$size/stage2b.jsonl")
       done ;;
-  3) inside "$AGENTS" "$H/stage3.py" --out "$out" --runs 3 --cap "$(cap 4)" ;;
+  3) HAIKU_CODE=$TOOLS_CODE inside "$AGENTS" "$H/stage3.py" --out "$out" --runs 3 --cap "$(cap 4)" ;;
   4) # part A (the 20-case slice) and one sixth of part B (every complex case r10 ran: 321
      # cases, 2,698 arm-cases); "args: --b-part 2of6" for the next, "--parts B" for B alone.
      # "--at-r10": the same cases also at r10's own commit (R10_SHA, an ancestor of main), each
@@ -123,7 +129,7 @@ case "$stage" in
      # S3 is Claude's alone: run where the job's arms include Claude (or name none), without the
      # trigger's --arms/--cases (they are the main part's)
      if ! given --arms || [[ " ${EXTRA[*]:-} " == *claude_agent_sdk* ]]; then
-       (cd "$AGENTS" && PYTHONPATH="$AGENTS/src:$AGENTS" "$PY" "$H/stage8.py" --out "$out/agent-tools" --runs 3 \
+       (cd "$AGENTS" && HAIKU_CODE=$TOOLS_CODE PYTHONPATH="$AGENTS/src:$AGENTS" "$PY" "$H/stage8.py" --out "$out/agent-tools" --runs 3 \
          --arms claude_agent_sdk --cases S3 --cap "$(left "$c" "$(spent "$out/main/stage8.jsonl")")")
      fi ;;
   9) # the cases that create schedules 5 runs, the date cases 3

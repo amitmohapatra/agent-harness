@@ -182,6 +182,112 @@ to 0.50 USD uncached, M1R pastes about 37,500 tokens a turn until a compaction a
 is passed, and M6T asks for twelve large results in one turn (each further model call of that turn
 sends about 900,000 tokens again). M6's one refused message costs nothing.
 
+## Wave 5: consolidated branch, every stage (29 jobs, about 3.5 to 4 hours at parallel 10; about $80 to $130)
+
+The code under test is `handoff/2026-12-20/consolidated/*.patch` on `MAIN_SHA`. That folder must be
+pushed first: run.sh refuses a `--code` whose folder holds no patch, before any call. Stage 3 and
+stage 8's S3 run on the consolidated tree when it holds the claude-agent-tools change, else on
+that patch alone; each record's `code` says which. Stage 4 is part A only (part B: wave 3 with
+`--code consolidated` added to each args line, about $14).
+
+```
+parallel: 10
+stage: 1
+args: --code consolidated
+stage: 1b
+args: --code consolidated
+stage: 2
+args: --code consolidated
+stage: 3
+args: --code consolidated
+stage: 4
+args: --parts A --code consolidated
+stage: 5
+args: --arms claude_agent_sdk,react,react-deep,langgraph,middleware --code consolidated
+stage: 5
+args: --arms kimi,graph,deepagents,openai_agents,openai-sandbox,function --code consolidated
+stage: 2b
+args: --sizes medium --arms claude_agent_sdk,react,react-deep,langgraph,middleware --code consolidated
+stage: 2b
+args: --sizes medium --arms kimi,graph,deepagents,openai_agents,openai-sandbox,function --code consolidated
+stage: 2b
+args: --sizes small --arms claude_agent_sdk,react,react-deep,langgraph,middleware --code consolidated
+stage: 2b
+args: --sizes small --arms kimi,graph,deepagents,openai_agents,openai-sandbox,function --code consolidated
+stage: 2b
+args: --sizes large --arms claude_agent_sdk,react,react-deep,langgraph,middleware --code consolidated
+stage: 2b
+args: --sizes large --arms kimi,graph,deepagents,openai_agents,openai-sandbox,function --code consolidated
+stage: 6
+args: --arms claude_agent_sdk,react,react-deep,langgraph,middleware --code consolidated
+stage: 6
+args: --arms kimi,graph,deepagents,openai_agents,openai-sandbox,function --code consolidated
+stage: 7
+args: --arms claude_agent_sdk,react,react-deep,langgraph,middleware --code consolidated
+stage: 7
+args: --arms kimi,graph,deepagents,openai_agents,openai-sandbox --code consolidated
+stage: 7b
+args: --arms claude_agent_sdk,react,react-deep,langgraph,middleware --code consolidated
+stage: 7b
+args: --arms kimi,graph,deepagents,openai_agents,openai-sandbox --code consolidated
+stage: 8
+args: --arms claude_agent_sdk,react,react-deep,langgraph,middleware --code consolidated
+stage: 8
+args: --arms kimi,graph,deepagents,openai_agents,openai-sandbox --code consolidated
+stage: 9
+args: --arms claude_agent_sdk,react,react-deep,langgraph,middleware --code consolidated
+stage: 9
+args: --arms kimi,graph,deepagents,openai_agents,openai-sandbox --code consolidated
+stage: 10
+args: --cases M1,M2,M3,M4,M5 --arms claude_agent_sdk,react,react-deep --code consolidated
+stage: 10
+args: --cases M1,M2,M3,M4,M5 --arms kimi,middleware,deepagents --code consolidated
+stage: 10
+args: --cases M1 --arms langgraph,graph,openai_agents,openai-sandbox --code consolidated
+stage: 10
+args: --cases M6,M6T,M6L --arms langgraph,graph,openai_agents,openai-sandbox --cap 40 --code consolidated
+stage: 10
+args: --cases M1R --arms react,react-deep,middleware --cap 40 --code consolidated
+stage: 10
+args: --cases M1R --arms deepagents,claude_agent_sdk,kimi --cap 40 --code consolidated
+```
+
+| job | args (all with `--code consolidated`) | est. USD | est. min |
+|---|---|---|---|
+| 1 | - | 0.6 | 20 |
+| 1b | - | 1.1 | 40 |
+| 2 | - | 0.7 | 20 |
+| 3 | - | 0.02* | 10 |
+| 4 | `--parts A` | 0.5* | 30 |
+| 5 | `--arms claude_agent_sdk,react,react-deep,langgraph,middleware` | 4* | 45 |
+| 5 | `--arms kimi,graph,deepagents,openai_agents,openai-sandbox,function` | 6* | 45 |
+| 2b | `--sizes medium --arms claude_agent_sdk,react,react-deep,langgraph,middleware` | 3.4* | 55 |
+| 2b | `--sizes medium --arms kimi,graph,deepagents,openai_agents,openai-sandbox,function` | 10.4* | 60 |
+| 2b | `--sizes small --arms claude_agent_sdk,react,react-deep,langgraph,middleware` | 6.8* | 55 |
+| 2b | `--sizes small --arms kimi,graph,deepagents,openai_agents,openai-sandbox,function` | 12 | 60 |
+| 2b | `--sizes large --arms claude_agent_sdk,react,react-deep,langgraph,middleware` | 11.9* | 55 |
+| 2b | `--sizes large --arms kimi,graph,deepagents,openai_agents,openai-sandbox,function` | 0.5* | 60 |
+| 6 | `--arms claude_agent_sdk,react,react-deep,langgraph,middleware` | 0.5* | 85 |
+| 6 | `--arms kimi,graph,deepagents,openai_agents,openai-sandbox,function` | 4.1* | 90 |
+| 7 | `--arms claude_agent_sdk,react,react-deep,langgraph,middleware` | 1 | 40 |
+| 7 | `--arms kimi,graph,deepagents,openai_agents,openai-sandbox` | 1 | 40 |
+| 7b | `--arms claude_agent_sdk,react,react-deep,langgraph,middleware` | 0.9* | 55 |
+| 7b | `--arms kimi,graph,deepagents,openai_agents,openai-sandbox` | 0.9* | 55 |
+| 8 | `--arms claude_agent_sdk,react,react-deep,langgraph,middleware` | 1.5* | 55 |
+| 8 | `--arms kimi,graph,deepagents,openai_agents,openai-sandbox` | 1.5* | 50 |
+| 9 | `--arms claude_agent_sdk,react,react-deep,langgraph,middleware` | 0.8* | 50 |
+| 9 | `--arms kimi,graph,deepagents,openai_agents,openai-sandbox` | 0.8* | 50 |
+| 10 | `--cases M1,M2,M3,M4,M5 --arms claude_agent_sdk,react,react-deep` | 0.9* | 70 |
+| 10 | `--cases M1,M2,M3,M4,M5 --arms kimi,middleware,deepagents` | 0.9 | 70 |
+| 10 | `--cases M1 --arms langgraph,graph,openai_agents,openai-sandbox` | 0.3* | 25 |
+| 10 | `--cases M6,M6T,M6L --arms langgraph,graph,openai_agents,openai-sandbox --cap 40` | 6 to 14 | 60 |
+| 10 | `--cases M1R --arms react,react-deep,middleware --cap 40` | up to 21 | 90 |
+| 10 | `--cases M1R --arms deepagents,claude_agent_sdk,kimi --cap 40` | up to 21 | 90 |
+
+`*`: from what the same stage spent on main (scaled to these runs and split over the arms); the
+others are estimates, and every minute figure is one. 1,530 job-minutes in all, plus about 6
+minutes of setup a job. `max-parallel` holds within one push; another push's jobs run beside it.
+
 ## The whole plan (waves 1 to 3)
 
 About **$73** and about **6.5 hours** as three waves pushed one after another (each wave's jobs run

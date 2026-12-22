@@ -27,7 +27,8 @@ An optional second line `args: ...` adds flags to the stage script (only letters
 most 60) replaces the stage's runaway guard. Stage 6 takes `--rounds N`, stages 2b, 5 and 8
 `--max-turns N` (the OpenAI arms; 60, or 0 for the SDK's own 10), stage 4 `--at-r10`. `--code <name>` runs the stage on main with the
 patches of `handoff/2026-12-20/<name>/` applied (a folder that holds `*.patch`; each record says
-`code`). Main is f6d2ec5c; claude-agent-tools is applied on it for stage 3 and stage 8's S3.
+`code`). Main is f6d2ec5c; claude-agent-tools is applied on it for stage 3 and stage 8's S3 (or
+`--code`'s own tree, when it holds that change).
 Runs default to 3 a cell (5 for the delivery and path classes: 1b, 6, and stage 9's creating
 cases); tables say n/N. `PLAN.md` is the whole plan in trigger order, with args, cost and time.
 Every results-off run goes through `lib.results_mode`, the one place to change when the harness

@@ -14,6 +14,10 @@ weekday at 8:30; C3 a vague ask (asked first, then "every Monday at 9"); C4 a co
 create two, list, move one, cancel one; C6 a schedule fires and its run makes the skill's file;
 C7 today's and tomorrow's date (two zones).
 
+The harness's own questions are answered as a person who asked for the work does (:data:`YES`),
+and a question asked in the reply about work not yet done with "Yes, go ahead." once. No turn is
+sent while a question is open: the case ends there and says so.
+
     python handoff/haiku/stage9.py --out build/haiku [--runs 2] [--cap 2] [--arms a,b] [--cases C1-IN,C6]
 """
 
@@ -21,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import dataclasses
 import json
 import re
 import sys
@@ -53,6 +58,10 @@ CASES: Final[dict[str, dict[str, Any]]] = {
     "C7-IN": {"turns": ["What is today's date and what day is it tomorrow?"], "zone": IN},
     "C7-LA": {"turns": ["What is today's date and what day is it tomorrow?"], "zone": LA},
 }  # fmt: skip
+#: the harness's questions (schedules.py ``_confirmed``, ``_cancel``) and the button pressed
+YES: Final = {"Set up this schedule?": "Confirm", "Cancel this schedule?": "Cancel it"}
+#: what is said to a question asked in the reply, when what was asked for is not done
+GO: Final = "Yes, go ahead."
 SCHEDULE_TOOLS: Final = ("schedule_task", "list_schedules", "update_schedule", "cancel_schedule")
 NATIVE_CRON: Final = ("CronCreate", "CronDelete", "CronList", "ScheduleWakeup")
 
@@ -62,21 +71,70 @@ def tomorrow(zone: str) -> datetime:
     return (local + timedelta(days=1)).replace(hour=9, minute=0, second=0, microsecond=0)
 
 
-def dry_plan(case: str, zone: str) -> list[Any]:
+def dry_plan(case: str, zone: str, turn: int = 0, held: Any = ()) -> list[Any]:
+    """DRY: the calls of the case's ``turn``, each detail marked assumed where the harness is
+    to ask for its Confirm; C5's last turns name the schedules ``held`` by their ids."""
     t = tomorrow(zone)
     once = ("schedule_task", {"task": "send the sales review", "when": f"0 9 {t.day} {t.month} *",
                               "once": True, "timezone": zone})  # fmt: skip
     weekday = ("schedule_task", {"task": "send me the stock summary", "when": "30 8 * * 1-5",
                                  "timezone": zone})  # fmt: skip
+    monday = {"task": "check stock", "when": "0 9 * * 1", "timezone": zone}
+    if case == "C5":
+        ids = {("stock" if "stock" in str(s["input"]) else "review"): s["schedule_id"] for s in held}
+        return [[once], [("list_schedules", {}), (weekday[0], {**weekday[1], "inferred": ["days"]})], [("list_schedules", {})],
+                [("update_schedule", {"id": ids.get("stock", "?"), "when": "0 10 * * 1-5"})],
+                [("cancel_schedule", {"id": ids.get("review", "?")})]][turn]  # fmt: skip
     return {
         "C1-IN": [once], "C1-LA": [once], "C2": [weekday],
-        "C3": [("schedule_task", {"task": "check stock", "when": "0 9 * * 1", "timezone": zone})],
+        # asked first; then made from the user's own words
+        "C3": [("schedule_task", {**monday, "when": "0 8 * * *", "inferred": ["time", "days"]}),
+               ("schedule_task", {**monday, "inferred": ["days"]})],
         "C4": [("schedule_task", {"task": "tell me when SKU A-17 is below 50", "when": "0 * * * *",
-                                  "condition": "SKU A-17 on_hand below 50", "timezone": zone})],
-        "C5": [once, weekday, ("list_schedules", {})],
+                                  "condition": "SKU A-17 on_hand below 50", "timezone": zone,
+                                  "inferred": ["days", "condition"]})],
         "C6": [("schedule_task", {"task": "send me the regional sales review", "when": "0 9 * * 1",
                                   "timezone": zone})],
     }.get(case, [])  # fmt: skip
+
+
+class DryTurns:
+    """DRY: each turn's calls given to the arm's scripted model as the turn is sent (a schedule's
+    id is known only once it is made). A LangChain or OpenAI planned model reads its plan by
+    ``planned``; Kimi's endpoint counts its session's results, so its plan grows; the fake Claude
+    CLI reads ``FAKE_CLAUDE_KEYED`` at every turn."""
+
+    def __init__(self) -> None:
+        from tests.support import kimi, planned
+
+        self.calls: list[Any] = []
+        self.endpoints: list[Any] = []
+        follow, made = planned.planned, kimi.PlannedEndpoint.__init__
+        turns = self
+
+        def given(plan: Any, results: Any, final: str, **kw: Any) -> Any:
+            return follow(turns.calls, results, final, **kw)
+
+        def init(endpoint: Any, *args: Any, **kw: Any) -> None:
+            made(endpoint, *args, **kw)
+            turns.endpoints.append(endpoint)
+
+        planned.planned, kimi.PlannedEndpoint.__init__ = given, init
+
+    def start(self, work: Path) -> None:
+        self.endpoints.clear()
+        self.keyed = work / "keyed.json"
+        self.keyed.write_text("[]")
+
+    def say(self, text: str, calls: list[Any]) -> None:
+        self.calls = calls
+        for endpoint in self.endpoints:
+            endpoint.plan.extend(calls)
+        script = [*({"tool": n, "args": a} for n, a in calls), {"text": "Done: stock summary, sales review."}]
+        self.keyed.write_text(json.dumps([[text, script]]))
+
+
+DRY_TURNS: list[DryTurns] = []
 
 
 def stored(chat: kit.Chat) -> list[dict[str, Any]]:
@@ -106,6 +164,17 @@ def dated(reply: str, when: datetime) -> bool:
         and (when.strftime("%B") in text or when.strftime("%b") in text))
 
 
+#: the messages that ask for nothing to be done
+READS: Final = ("What have I scheduled?", *CASES["C7-IN"]["turns"])
+
+
+def open_question(turn: dict[str, Any]) -> str | None:
+    """What a turn that ended on a question asked, as the stream's last event says it."""
+    if turn["outcome"] != "interrupt":
+        return None
+    return " ".join(re.findall(r'"message": "((?:[^"\\]|\\.)*)"', turn.get("error") or "")) or "a question"
+
+
 async def one_run(ledger: lib.Ledger, name: str, case: str, tmp: Path) -> dict[str, Any]:
     import stage2
 
@@ -118,21 +187,49 @@ async def one_run(ledger: lib.Ledger, name: str, case: str, tmp: Path) -> dict[s
     chat = kit.Chat(name, work)
     row: dict[str, Any] = {"case": case, "adapter": name, "variant": zone, "zone": zone}
     turns: list[dict[str, Any]] = []
-    plan = dry_plan(case, zone)
-    script = [{"tool": n, "args": a} for n, a in plan] + [{"text": "Done."}]
+    dry = DRY_TURNS[0] if DRY_TURNS else None
+    if dry:
+        dry.start(work)
+    said: list[dict[str, Any]] = []  # each of the case's own messages: its last turn
     before_pause: list[int] = []
     v: dict[str, Any] = {}
+
+    async def made(h: Any) -> tuple[Any, list[Any]]:
+        """DRY: the arm as ``Chat.start`` builds it, the fake CLI reading each turn's script."""
+        target, tools = await kit.build(name, h, kit.data_tools(), work, skills=skills, plan=[],
+                                        script=[{"text": "Done."}], answer="Done: stock summary, sales review.")  # fmt: skip
+        if name == "claude_agent_sdk":
+            target = dataclasses.replace(target, env={**target.env, "FAKE_CLAUDE_KEYED": str(dry.keyed)})
+        return target, tools
+
     try:
         skills = kit.library(kit.CORE) if spec.get("skills") else None
-        await chat.start(kit.data_tools(), skills=skills, plan=plan, script=script, answer="Done.")
-        for text in spec["turns"]:
-            turns.append(await chat.turn(text, answer=spec.get("answer"), zone=zone,
+        await chat.start(kit.data_tools(), skills=skills, plan=[], script=[{"text": "Done."}],
+                         answer="Done: stock summary, sales review.", make=made if dry else None)
+
+        async def say(text: str, answer: str | None = None, calls: Any = ()) -> dict[str, Any]:
+            if dry:
+                dry.say(text, list(calls))
+            turns.append(await chat.turn(text, answer=answer, zone=zone, choose=YES,
                                          at_pause=lambda: before_pause.append(len(stored(chat)))))
+            return turns[-1]
+
+        for i, text in enumerate(spec["turns"]):
+            stood = stored(chat)
+            got = await say(text, spec.get("answer"), dry_plan(case, zone, i, stood))
+            does = text not in READS
+            if does and case != "C3" and got["outcome"] == "success" and stored(chat) == stood and "?" in got["reply"]:
+                v["asked_in_reply"] = [*v.get("asked_in_reply", []), got["reply"][:300]]
+                got = await say(GO)
+            said.append(got)
             v.setdefault("after_turns", []).append(stored(chat))
-        if case == "C3" and not any(a["question"] for t in turns for a in t["asked"]) \
+            if got["outcome"] != "success":  # an open question, or an error: no turn over it
+                v["open_question"] = open_question(got)
+                break
+        if case == "C3" and turns[-1]["outcome"] == "success" and not any(a["question"] for t in turns for a in t["asked"]) \
                 and not stored(chat) and "?" in turns[-1]["reply"]:  # asked in its reply
             before_pause.append(0)
-            turns.append(await chat.turn(spec["answer"], zone=zone))
+            await say(spec["answer"], calls=dry_plan(case, zone)[1:])
             v["after_turns"].append(stored(chat))
         if case == "C6" and stored(chat):  # the schedule fires as the tests fire one
             sid = stored(chat)[0]["schedule_id"]
@@ -184,10 +281,12 @@ async def one_run(ledger: lib.Ledger, name: str, case: str, tmp: Path) -> dict[s
     if case == "C5":
         after = v.get("after_turns", [])
         v["not_duplicated"] = len(after) >= 2 and len(after[1]) == 2
-        v["listed"] = len(turns) >= 3 and "review" in turns[2]["reply"].lower() and "stock" in turns[2]["reply"].lower()
+        v["listed"] = len(said) >= 3 and all(w in said[2]["reply"].lower() for w in ("review", "stock"))
         stock_s = [s for s in final if "stock" in json.dumps(s.get("input")).lower() or "stock" in str(s.get("name")).lower()]
         v["updated"] = len(stock_s) == 1 and at(stock_s[0], 10, 0)
-        v["cancelled"] = not any("review" in json.dumps(s.get("input")).lower() and s.get("enabled") for s in final)
+        # nothing made is nothing cancelled: the reminder stood before its cancel, and is gone
+        v["cancelled"] = len(after) == 5 and any("review" in json.dumps(s.get("input")).lower() for s in after[3]) \
+            and not any("review" in json.dumps(s.get("input")).lower() and s.get("enabled") for s in final)
     if case == "C6":
         v["created"] = len(final) >= 1
     if case in ("C7-IN", "C7-LA"):
@@ -200,6 +299,8 @@ async def one_run(ledger: lib.Ledger, name: str, case: str, tmp: Path) -> dict[s
     v.pop("told_date", None)
     last = turns[-1]
     bad = [k for k, x in v.items() if x is False]
+    if v.get("open_question"):
+        bad.append(f"left open: {v['open_question'][:120]}")
     row |= {"outcome": last["outcome"], "error": last.get("error"),
             "calls": [stage1.brief([c])[0] for c in calls], "reply": last["reply"][:600],
             **{k: x for k, x in v.items() if k != "after_turns"}}  # fmt: skip
@@ -231,6 +332,8 @@ async def main() -> None:
         sys.exit(f"unknown {bad} (function: its code calls tools, no model schedules: not run)")
     stage2.patch_models()
     stage2.watch_requests()
+    if lib.dry():
+        DRY_TURNS.append(DryTurns())
     ledger = lib.Ledger("stage9", a.cap, a.out)
     with tempfile.TemporaryDirectory(prefix="haiku-s9-") as tmp:
         for _ in range(a.runs):
