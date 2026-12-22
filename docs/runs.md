@@ -373,14 +373,18 @@ pushed context's budget, what `## This conversation` leaves of it going to the n
 whole), so the replay alone never sets off a target's own summarization (`ReAct` with a Deep
 Agents capability, from 85% of its window). The run store is
 listed 50 runs at a time until the budget is spent or the conversation's start is reached (at
-most 1,000 runs of an ending), each run read once per agent. `ReAct`, a graph and an OpenAI agent get them as their own
+most 1,000 runs of an ending), each run read once per agent. The window is what the target or its
+model says (`context_window`, a LangChain profile), else, for a model named to `ReAct` or an
+OpenAI agent, LangChain's profile of the name, else the model route's own record of it
+(`gateways.known_window`). When older turns are left out, the run says so on its stream: an
+`earlier_turns` warning, once a run, with how many are kept and why. `ReAct`, a graph and an OpenAI agent get them as their own
 messages, a function as `agent.history`, Claude and Kimi in the context's text. With memory on,
 memory's window keeps the conversation as before ([memory.md](memory.md)); where that window
 comes as messages and lacks the conversation's latest turns (their writes still on their way),
 those turns come from the run store after it.
 
-A target that takes messages and fits each request to a known window (`ReAct` with
-`context_window=` or a model profile that says it) gets each earlier turn this process ran
+A target that takes messages and whose model's window is known (`ReAct`, a graph or an OpenAI
+agent) gets each earlier turn this process ran
 whole: its question, its tool calls and their results (one past its tool's age marked out of
 date), and its answer — the figures behind an answer, for "why was that?" or "redo it with X",
 as memory's window gives them with memory on. They are sized for the request they go into, as

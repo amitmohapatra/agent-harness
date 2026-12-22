@@ -322,7 +322,11 @@ each side-effecting harness call), `schedule`, `serve_chat`, `serve_a2a`, `a2a(u
 ## Conversations
 
 With memory off and no `session` of yours, a run of a conversation is given its earlier turns
-from the run store as input items before the question ([runs.md](../runs.md#earlier-turns-with-memory-off)). `mode="steer"` adds the
+from the run store as input items before the question ([runs.md](../runs.md#earlier-turns-with-memory-off)):
+as many as the model's window leaves room for. The window is looked up by the model's name (the
+agent's, `RunConfig.model`'s, a model object's `model`, else the SDK's default) as `ReAct` looks
+its own up; a `context_window` attribute on the agent or its model object wins. The SDK does not
+fit a request to the window: one over it ends the run `CONTEXT_TOO_LARGE`. `mode="steer"` adds the
 message as a user item to each later model call's input (`RunConfig.call_model_input_filter`,
 after yours) ([runs.md](../runs.md#a-message-to-a-busy-conversation-mode)).
 

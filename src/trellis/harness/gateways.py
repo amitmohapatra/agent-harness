@@ -731,12 +731,12 @@ def routed_chat_model(model: str, *, effort: str | None = None) -> Any:
     environment's), outside a run as the environment does (:func:`model_gateway`) — the name
     mapped to the route's form. Its ``profile`` is the provider's model's as LangChain knows it
     (:func:`_profile_of`); where that names no context window — a model newer than the
-    installed LangChain package, a local one — the route is asked for it (:func:`_window_of`),
+    installed LangChain package, a local one — the route is asked for it (:func:`known_window`),
     so what is scaled by the window (``FitWindow``, clearing old results, the long-task tools,
     the memory context's and the replayed conversation's budgets) has one."""
     profile = _profile_of(model)
     if not (profile or {}).get("max_input_tokens"):
-        window = _window_of(model)
+        window = known_window(model)
         if window is not None:
             profile = {**(profile or {}), "max_input_tokens": window}
     return _routed_class()(model_name=model, effort=effort, profile=profile)
@@ -813,20 +813,24 @@ def _reply_share(package: str) -> float | None:
     return max(shares, default=None)
 
 
-def _window_of(model: str) -> int | None:
-    """The context window the route a call made now takes says ``model`` has
-    (:func:`_limits_of`)."""
-    return _limits_of(model)[0]
+def known_window(model: str, gateway: ModelGateway | None = None) -> int | None:
+    """The context window of the model named ``model``, whichever framework calls it: what
+    LangChain's profile of it says (:func:`_profile_of`), else what its route does
+    (:func:`_limits_of`: ``gateway``, or the one a call made now takes); ``None``: neither."""
+    said: int | None = (_profile_of(model) or {}).get("max_input_tokens")
+    if said:
+        return said
+    return (_limits_of(model) if gateway is None else _limits_of(model, gateway))[0]
 
 
-def _limits_of(model: str) -> tuple[int | None, int | None]:
-    """The context window and the output limit the route a call made now takes
-    (:func:`route_now`) says ``model`` has (:meth:`ModelGateway.limits`), asked once per route
+def _limits_of(model: str, gateway: ModelGateway | None = None) -> tuple[int | None, int | None]:
+    """The context window and the output limit ``gateway`` (else the route a call made now
+    takes, :func:`route_now`) says ``model`` has (:meth:`ModelGateway.limits`), asked once per route
     and model: its answer is kept, a number or none. None too when the route cannot be asked —
     no route configured, no key, no answer within :data:`WINDOW_ASKED` — and the next chat
     model made of the name asks again."""
     try:
-        gateway = route_now()
+        gateway = gateway or route_now()
         key = (gateway.name, gateway.url, gateway.key, gateway.auth, model)
         if key not in _LIMITS:
             _LIMITS[key] = gateway.limits(model)

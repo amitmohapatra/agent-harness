@@ -5,6 +5,17 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: an OpenAI agent's chat is kept to its model's window, and turns left out are said
+
+With memory off, an OpenAI Agents SDK chat was replayed within 16,000 tokens (the bound for a
+model whose window is not known) on a model of 1,000,000: its first turns were gone, unsaid. The
+harness never asked for the window of a model the SDK calls. It now looks it up by name through
+the lookup the LangChain agents use (`gateways.known_window`: LangChain's profile, else the
+harness's own model route), so the replay, the memory context's budget and the replayed
+transcripts are sized by it as on `ReAct`. A long chat's requests are larger for it. On every
+adapter, whenever the chat's oldest turns are left out of the replay, the run gives an
+`earlier_turns` warning, once, naming how many are kept and why.
+
 ### Fixed: Kimi Code's own compaction is said on the run's stream
 
 Kimi says nothing over ACP when it summarizes its session's history; only its log does

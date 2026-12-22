@@ -70,6 +70,17 @@ log = logging.getLogger("trellis.harness")
 #: 32,000), so the request still holds its instructions, tools and reply on any model it runs.
 #: A chat of short turns (200 tokens each) replays its newest 80.
 EARLIER_TOKENS: Final = 16_000
+#: What a run's stream says (an ``earlier_turns`` warning) when the conversation's oldest turns
+#: are left out of what the harness replays of it, and why there is no room for them.
+LEFT_OUT: Final = (
+    "the conversation's oldest turns are left out of what the model is given: its newest "
+    "{kept} fit the {budget} tokens earlier turns may take ({why})"
+)
+WINDOW_KNOWN: Final = "what the request leaves of the model's window of {window}"
+WINDOW_UNKNOWN: Final = (
+    "the model's window is not known: ReAct(context_window=), or a context_window attribute on "
+    "the agent or its model, says it"
+)
 #: How many of the store's newest runs of a thread and an ending one listing page holds
 #: (:func:`earlier`, :func:`waiting`): other users' threads named alike are among them.
 EARLIER_PAGE: Final = 50
@@ -298,6 +309,7 @@ async def earlier(
     whole: bool = False,
     held: Set[str] = frozenset(),
     spare: int = 0,
+    replayed: bool = True,
 ) -> list[Said]:
     """The conversation's earlier turns, oldest first, as the run store keeps them: each
     turn's question and answer (a cancelled turn's question alone), of this agent, tenant,
@@ -312,8 +324,11 @@ async def earlier(
     ``held``: the message ids the caller has of the conversation already (memory's window:
     ``Agent.caught_up``) — only the turns after the newest one among them are given, none
     when the newest is, or when none of the listed turns is among them (nothing says where
-    they would go). A run with no conversation of its own, or a sub-agent's call, has none."""
-    found = [turn for turn in (await ended(runtime)).turns if turn.status in ASKED]
+    they would go). ``replayed``: they are what the run's model is given of the conversation, so
+    the older turns left out are said on the run's stream (:data:`LEFT_OUT`); ``False`` where
+    they are only read. A run with no conversation of its own, or a sub-agent's call, has none."""
+    past = await ended(runtime)
+    found = [turn for turn in past.turns if turn.status in ASKED]
     if not found:
         return []
     conversation = runtime.conversation
@@ -356,7 +371,16 @@ async def earlier(
                 Said(Speaker.ASSISTANT, text_of(answer), id=answer_id(conversation, record.run_id))
             )
         previous = record if answer not in (None, "") else None
-    return [s for turn in _fitted(turns, replay_budget(runtime), spare) for s in turn]
+    budget = replay_budget(runtime)
+    fitted = _fitted(turns, budget, spare)
+    # ``held``: the caller has the turns before these (memory's window)
+    if replayed and (len(fitted) < len(turns) or (past.dropped and not held)):
+        window = runtime.agent.model_window
+        why = WINDOW_UNKNOWN if window is None else WINDOW_KNOWN.format(window=window)
+        said = LEFT_OUT.format(kept=len(fitted), budget=budget, why=why)
+        if runtime.events.warned.get("earlier_turns") != said:  # once a run
+            runtime.events.warning("earlier_turns", said)
+    return [s for turn in fitted for s in turn]
 
 
 def replay_budget(runtime: Runtime) -> int:
@@ -375,6 +399,8 @@ class Ended:
     turns: tuple[Turn, ...] = ()
     #: older turns are past the budget (or past :data:`EARLIER_PAGES`): not among ``turns``
     older: bool = False
+    #: some of those are turns a replay would hold (:data:`ASKED`), left out of it
+    dropped: bool = False
 
 
 async def ended(runtime: Runtime) -> Ended:
@@ -393,21 +419,33 @@ async def ended(runtime: Runtime) -> Ended:
         # one listing of every ending (a store that lists one status at a time: one an ending)
         together = await _together(runtime, thread, budget)
         if together is None:
-            asked, older = await _listed(runtime, thread, ASKED, budget)
+            asked, older, bound = await _listed(runtime, thread, ASKED, budget)
         else:
-            asked, older = _ending(together[0], ASKED), together[1]
+            asked, (older, bound) = _ending(together[0], ASKED), together[1:]
         # the replay's budget is the asked turns' alone: a turn that failed or ran out of
         # time is never replayed, and is said when it is not older than the replay's oldest
         fits = len(_fitted([_text(turn) for turn in asked], budget)) if asked else 0
         replayed = asked[len(asked) - fits :]
         since = replayed[0].created_at if replayed else None
         if together is None:
-            unanswered, cut = await _listed(runtime, thread, ENDED - ASKED, budget, since)
+            unanswered, cut, _ = await _listed(runtime, thread, ENDED - ASKED, budget, since)
         else:
             unanswered, cut = _not_older(_ending(together[0], ENDED - ASKED), since)
         turns = sorted([*replayed, *unanswered], key=lambda turn: turn.created_at)
-        runtime.turns = Ended(tuple(turns), older or cut or fits < len(asked))
+        # a listing stopped at one turn over the budget by itself did not see what is before it
+        unseen = older and len(asked) == 1 and await _has_others(runtime, asked[0].run_id)
+        dropped = fits < len(asked) or bound or unseen
+        runtime.turns = Ended(tuple(turns), older or cut or dropped, dropped)
     return runtime.turns
+
+
+async def _has_others(runtime: Runtime, run_id: str) -> bool:
+    """Whether the conversation has a turn a replay would hold (:data:`ASKED`) beside
+    ``run_id``'s, among its newest (:func:`_turns_of`)."""
+    async for summary in _turns_of(runtime):
+        if summary.status in ASKED and summary.run_id != run_id:
+            return True
+    return False
 
 
 def _ending(turns: Sequence[Turn], endings: Set[RunStatus]) -> list[Turn]:
@@ -421,9 +459,11 @@ def _not_older(turns: Sequence[Turn], since: datetime | None) -> tuple[list[Turn
     return kept, len(kept) < len(turns)
 
 
-async def _together(runtime: Runtime, thread: str, budget: int) -> tuple[list[Turn], bool] | None:
+async def _together(
+    runtime: Runtime, thread: str, budget: int
+) -> tuple[list[Turn], bool, bool] | None:
     """The conversation's turns that ended (:data:`ENDED`), oldest first, in one listing of
-    every ending (:func:`_asked`), and whether older ones may be past them — ``None`` where
+    every ending (:func:`_asked`, and what it says of older ones) — ``None`` where
     the run store lists one status at a time (``runs.lists_several``: an agent-runs older than
     several statuses refuses them before it lists any run, once a client), whose turns are
     listed an ending at a time (:func:`_listed`)."""
@@ -431,12 +471,12 @@ async def _together(runtime: Runtime, thread: str, budget: int) -> tuple[list[Tu
     if not lists_several(runs):
         return None
     try:
-        found, older = await _asked(runtime, thread, ENDED, budget)
+        found, older, bound = await _asked(runtime, thread, ENDED, budget)
     except Exception as exc:
         if refused_several(runs, exc):
             return None
         raise
-    return sorted(found, key=lambda turn: turn.created_at), older
+    return sorted(found, key=lambda turn: turn.created_at), older, bound
 
 
 async def _listed(
@@ -445,17 +485,18 @@ async def _listed(
     endings: Set[RunStatus],
     budget: int,
     since: datetime | None = None,
-) -> tuple[list[Turn], bool]:
+) -> tuple[list[Turn], bool, bool]:
     """The conversation's turns that ended one of ``endings`` (:func:`_asked`), oldest first,
-    and whether older ones may be past them."""
+    and what it says of older ones."""
     found: list[Turn] = []
-    older = False
+    older = bound = False
     for status in sorted(endings):
-        listed, more = await _asked(runtime, thread, {status}, budget, since)
+        listed, more, ended = await _asked(runtime, thread, {status}, budget, since)
         found += listed
         older |= more
+        bound |= ended
     found.sort(key=lambda turn: turn.created_at)
-    return found, older
+    return found, older, bound
 
 
 async def held(runtime: Runtime, runs: Set[str] | None) -> bool:
@@ -550,13 +591,14 @@ async def _asked(
     endings: Set[RunStatus],
     budget: int,
     since: datetime | None = None,
-) -> tuple[list[Turn], bool]:
+) -> tuple[list[Turn], bool, bool]:
     """The conversation's turns that ended one of ``endings``, newest first, in one listing a
     page of :data:`EARLIER_PAGE` at a time until the questions and answers of those
     :data:`ASKED` among them (of all, when none is) are past ``budget`` — the older ones would
     not fit a replay — or one is older than ``since`` (the oldest turn the replay holds: a
     failed turn older than it is not said), or the conversation's start, at most
-    :data:`EARLIER_PAGES` pages; and whether older ones may be past them. A turn that failed or
+    :data:`EARLIER_PAGES` pages; whether older ones may be past them, and whether that bound
+    stopped it. A turn that failed or
     ran out of time listed with asked ones is kept while those kept are within ``budget`` too,
     as a listing of its own would keep it. Only the endings that are turns are listed: the
     messages sent after this one, waiting their turn, never are. Each ended run is read once
@@ -588,7 +630,7 @@ async def _asked(
                 continue
             if turn.user == runtime.user and not turn.child and turn.run_id != runtime.run_id:
                 if since is not None and turn.created_at < since:
-                    return found, True
+                    return found, True, False
                 stopping = turn.status in stops
                 if not stopping and spent[False] > budget:
                     more = True  # past the budget of its own endings: not said
@@ -596,8 +638,9 @@ async def _asked(
                 found.append(turn)
                 spent[stopping] += _tokens(_text(turn))
                 if spent[True] > budget:
-                    return found, True
-    return found, more or listed >= EARLIER_PAGE * EARLIER_PAGES
+                    return found, True, False
+    bound = listed >= EARLIER_PAGE * EARLIER_PAGES
+    return found, more or bound, bound
 
 
 def _listed_as(endings: Set[RunStatus]) -> RunStatus | tuple[RunStatus, ...]:

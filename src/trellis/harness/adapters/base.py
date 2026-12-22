@@ -209,6 +209,9 @@ class Keeps:
     def wrapped(self, target: Any, options: Mapping[str, Any], gateway: Any) -> None:
         return None
 
+    def names_model(self, target: Any, options: Mapping[str, Any]) -> str | None:
+        return None  # its builder asked for its window already (``ReAct``), or nothing names it
+
     async def aclose(self) -> None:
         return None
 
@@ -317,6 +320,12 @@ class Adapter(Protocol):
     def wrapped(self, target: Any, options: Mapping[str, Any], gateway: Any) -> None:
         """Where the agent is wrapped (``h.wrap``), with the options every one of its runs
         is given and the harness's model route: what the framework checks of its own."""
+        ...
+
+    def names_model(self, target: Any, options: Mapping[str, Any]) -> str | None:
+        """The name of the model the target's runs call, given these options, where the
+        framework names one and says no window of it: the harness looks its window up
+        (``gateways.known_window``). ``None``: it is not known by name here."""
         ...
 
     async def aclose(self) -> None:

@@ -240,6 +240,15 @@ class OpenAIAgentsAdapter(Keeps):
         unserved(gateway, target, dict(options))
         _memory_said(target)
 
+    def names_model(self, target: Any, options: Mapping[str, Any]) -> str | None:
+        """The model a run starts with (:func:`_model_of`): its name, a model object's own
+        (the SDK's ``model``), or the SDK's default where none is given."""
+        from agents.models import get_default_model
+
+        model = _model_of(target, options)
+        named = get_default_model() if model is None else getattr(model, "model", model)
+        return named if isinstance(named, str) else None
+
     def thread_store(self, target: Any, options: Mapping[str, Any]) -> Any | None:
         """The run's ``session``, or the conversation OpenAI's servers keep
         (:data:`SERVER_THREAD`) when the run's model route keeps it (:func:`keeps_thread`: a

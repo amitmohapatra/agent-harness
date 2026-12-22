@@ -111,6 +111,7 @@ from trellis.harness.evals import (
 )
 from trellis.harness.features import COVERS, WITHOUT, Feature, features, run_without
 from trellis.harness.frontend import FRONTEND, Frontend
+from trellis.harness.gateways import known_window
 from trellis.harness.governance.decision import chosen as choice
 from trellis.harness.history import Said, from_window, recorded
 from trellis.harness.hooks import Chain, Hooks
@@ -541,9 +542,9 @@ class Agent:
         self.framework_options = dict(framework_options or {})
         self.adapter.check_options(self.framework_options)
         self.adapter.wrapped(target, self.framework_options, harness.model_gateway)
-        #: the model's window when it is known, and the pushed context's token budget: a share
-        #: of it
-        self.model_window = context_window(target)
+        #: the model's window when it is known (the target's word, else its model's by name:
+        #: ``gateways.known_window``), and the pushed context's token budget: a share of it
+        self.model_window = context_window(target) or self._named_window()
         self.context_budget = context_budget(self.model_window)
         #: the instructions' text, when the builder says it (``ReAct``): what the replayed
         #: conversation's budget leaves room for
@@ -1585,7 +1586,7 @@ class Agent:
                 return await session.thread(runtime)
             if self.window(runtime) is Window.MESSAGES:
                 return []
-        return await conversation.earlier(runtime, whole=True)
+        return await conversation.earlier(runtime, whole=True, replayed=False)
 
     def offers_a_question(self, runtime: Runtime) -> bool:
         """Whether the run's model has a question tool: ``ask_user`` (:meth:`asks_user`), or
@@ -1844,6 +1845,12 @@ class Agent:
             said for said in on_its_way.values() if not all(s.content in rendered for s in said)
         ]
         return conversation.latest([s for turn in turns for s in turn]) if turns else ""
+
+    def _named_window(self) -> int | None:
+        """The window of the model the target names (``Adapter.names_model``), looked up by the
+        harness's own route."""
+        named = self.adapter.names_model(self.target, self.framework_options)
+        return None if named is None else known_window(named, self.harness.model_gateway)
 
     def conversation_budget(self, runtime: Runtime) -> int | None:
         """The tokens the replayed conversation may take — memory's window, or the run store's
