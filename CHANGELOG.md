@@ -5,6 +5,13 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a chat's turn keeps its folder when the reaper is still deleting the old one
+
+A chat idle past its days (`IDLE_DAYS`) whose next turn began while the reaper was removing its working folder
+made the folder again at the same path, and the removal then took the new one too: the turn
+failed (`FileNotFoundError`), or lost what it had written. `LocalFolders.delete` now moves the
+folder aside and removes its label in one step, then deletes the files.
+
 ### Fixed: an OpenAI agent's `apply_patch` call with no such tool no longer ends the run
 
 A `SandboxAgent` built without `Filesystem` is still told by the SDK's prompt to use

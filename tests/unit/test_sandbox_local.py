@@ -15,7 +15,7 @@ from trellis.contracts import ToolError
 from trellis.harness.sandbox import SandboxLost, SandboxRef, SandboxSpec
 from trellis.harness.sandbox.base import RUN, SKILLS, SKILLS_PATH, TENANT
 from trellis.harness.sandbox.isolation import READ_MAX_BYTES, RESULTS_PATH
-from trellis.harness.sandbox.local import RESULTS, ROOT, LocalFolders, default_root
+from trellis.harness.sandbox.local import GONE, LABELS, RESULTS, ROOT, LocalFolders, default_root
 
 
 def ref(name: str = "trellis-run-1", **labels: str) -> SandboxRef:
@@ -245,6 +245,16 @@ async def test_folders_are_found_by_their_labels_and_removed_with_their_run(
         await folders.attach(ref())
     with pytest.raises(SandboxLost):
         await one.exec("ls")
+
+
+async def test_what_a_dead_process_was_removing_goes_with_the_next_delete(
+    folders: LocalFolders,
+) -> None:
+    left = folders.root / f"{GONE}left" / "outputs"
+    left.mkdir(parents=True)
+    await folders.create(ref())
+    await folders.delete(ref())
+    assert [p.name for p in folders.root.iterdir()] == [LABELS]
 
 
 async def test_a_name_never_leaves_the_root(folders: LocalFolders) -> None:

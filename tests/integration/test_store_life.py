@@ -8,6 +8,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import shutil
+import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -297,6 +299,10 @@ def _resolved(path: str) -> Path:
     return Path(path).resolve()
 
 
+def _names(path: str) -> list[str]:
+    return [p.name for p in Path(path).iterdir()]
+
+
 def _is_dir(path: str) -> bool:
     return Path(path).is_dir()
 
@@ -417,6 +423,42 @@ async def test_a_target_naming_no_folder_with_no_sessions_kept_gets_its_chats_fo
         assert [r.id for r in await reap(folders, h.runs, tenant="default")] == [Path(first).name]
         again = (await agent.run("x", user="ada", thread="t1")).answer
     assert again == first and _is_dir(again)
+
+
+async def test_a_turn_that_begins_while_its_chats_idle_folder_is_deleted_keeps_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reaper's removal of the old files goes on beside the chat's next turn: the folder the
+    turn made meanwhile, its file and its label are not the reaper's."""
+    folders = _folders(monkeypatch, tmp_path)
+    deleting, goes_on, remove = threading.Event(), threading.Event(), shutil.rmtree
+
+    def slowly(path: Any, **options: Any) -> None:
+        deleting.set()
+        goes_on.wait(10)
+        remove(path, **options)
+
+    async def work(input: str, agent: Runtime) -> Any:
+        folder = Path(agent.framework_options["cwd"])
+        (folder / f"{input}.txt").write_text(input)
+        return str(folder)
+
+    work.cwd = None  # type: ignore[attr-defined]
+    async with Harness(config=Settings()) as h:
+        agent = h.wrap(work, id="named")
+        first = await agent.run("old", user="ada", thread="t1")
+        await h.writes.drain()  # the reaper's pass the turn began is over
+        _idle(monkeypatch)
+        monkeypatch.setattr(shutil, "rmtree", slowly)
+        reaping = asyncio.create_task(reap(folders, h.runs, tenant="default"))
+        assert await asyncio.to_thread(deleting.wait, 10)
+        again = await agent.run("new", user="ada", thread="t1")
+        goes_on.set()
+        assert [r.id for r in await reaping] == [Path(first.answer).name]
+    assert (again.status, again.answer) == (RunStatus.SUCCESS, first.answer), again.error
+    assert sorted(name for name in _names(again.answer) if name.endswith(".txt")) == ["new.txt"]
+    [label] = await folders.labelled({TENANT: "default"})
+    assert label.labels[RUN] == again.run_id
 
 
 async def test_a_runs_folder_on_this_machine_is_counted_in_a_disk_budget(tmp_path: Path) -> None:

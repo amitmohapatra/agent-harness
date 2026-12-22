@@ -34,6 +34,7 @@ import signal
 import site
 import tempfile
 import time
+import uuid
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Final
@@ -68,6 +69,8 @@ ROOT: Final = "trellis-runs"
 RESULTS: Final = ".results"
 #: Where the labels of the runs' folders are kept, under the root.
 LABELS: Final = ".labels"
+#: What the name of a folder being removed starts with (:meth:`LocalFolders.delete`).
+GONE: Final = ".gone-"
 #: ``OUTPUTS_PATH`` in a command's text, not the start of another name (``/outputs_v2``,
 #: ``/outputs.old``); :func:`starts_path` says whether it is a path of its own there.
 NAMED_OUTPUTS: Final = re.compile(rf"{re.escape(OUTPUTS_PATH)}(?![\w.-])")
@@ -297,10 +300,17 @@ class LocalFolders:
         return box
 
     async def delete(self, ref: SandboxRef) -> None:
-        await asyncio.to_thread(shutil.rmtree, self._home(ref), ignore_errors=True)
+        """Gone at once: the folder moved aside and its label removed with no ``await`` between,
+        and only then its files, which takes a while. A conversation's next turn may make the
+        folder again meanwhile, at the same path: that one is not this delete's. The files a
+        process that died was removing go with the next delete's."""
+        with contextlib.suppress(FileNotFoundError):  # gone already
+            self._home(ref).rename(self.root / f"{GONE}{uuid.uuid4().hex}")
         name = f"{Path(ref.id).name}.json"  # its tenant's folder's, or a flat one's (older)
         for label in (self._labels(ref), *(self.root / LABELS).glob(f"*/{name}")):
             label.unlink(missing_ok=True)
+        for left in list(self.root.glob(f"{GONE}*")):
+            await asyncio.to_thread(shutil.rmtree, left, ignore_errors=True)
 
     async def labelled(self, labels: Mapping[str, str]) -> list[SandboxRef]:
         """The folders whose labels hold ``labels``: given a tenant, read in that tenant's
