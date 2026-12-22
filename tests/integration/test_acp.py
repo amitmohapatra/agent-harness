@@ -1962,27 +1962,23 @@ async def test_an_acp_agent_without_a_profile_runs_unchecked(
 
 
 @pytest.mark.parametrize(
-    ("without", "named", "capped"), [("routed", False, True), ("swarm_limit", True, False)]
+    ("without", "unset"), [("routed", "KIMI_MODEL_NAME"), ("swarm_limit", SWARM_LIMIT)]
 )
 async def test_a_teams_own_profile_that_leaves_something_out_is_given_nothing_for_it(
-    harness: Harness,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    without: str,
-    named: bool,
-    capped: bool,
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, without: str, unset: str
 ) -> None:
     """A profile of the team's own (``ACPAgent(profile=)``) may route no model of its agent's or
     name no variable for its swarms (``Profile.routed``, ``Profile.swarm_limit``): the harness
     sets nothing for the one left out, the other as ever, and the run answers."""
-    monkeypatch.delenv(SWARM_LIMIT, raising=False)
-    monkeypatch.delenv("KIMI_MODEL_NAME", raising=False)
+    given = {"KIMI_MODEL_NAME", SWARM_LIMIT}
+    for name in given:
+        monkeypatch.delenv(name, raising=False)
     profile = dataclasses.replace(KIMI, **{without: None})
     target = fake(tmp_path, [{"text": "ok"}], profile=profile, model="k3")
     result = await harness.wrap(target, id=f"own-{without}").run("x", user="u1")
     assert result.status is RunStatus.SUCCESS and result.answer == "ok", result.error
     env = recorded(tmp_path)["started"][0]["env"]
-    assert ("KIMI_MODEL_NAME" in env) is named and (SWARM_LIMIT in env) is capped
+    assert given & env.keys() == given - {unset}
 
 
 # --------------------------------------------------------------------------- options
