@@ -1961,6 +1961,30 @@ async def test_an_acp_agent_without_a_profile_runs_unchecked(
     assert result.status is RunStatus.SUCCESS and result.answer == "plain"
 
 
+@pytest.mark.parametrize(
+    ("without", "named", "capped"), [("routed", False, True), ("swarm_limit", True, False)]
+)
+async def test_a_teams_own_profile_that_leaves_something_out_is_given_nothing_for_it(
+    harness: Harness,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    without: str,
+    named: bool,
+    capped: bool,
+) -> None:
+    """A profile of the team's own (``ACPAgent(profile=)``) may route no model of its agent's or
+    name no variable for its swarms (``Profile.routed``, ``Profile.swarm_limit``): the harness
+    sets nothing for the one left out, the other as ever, and the run answers."""
+    monkeypatch.delenv(SWARM_LIMIT, raising=False)
+    monkeypatch.delenv("KIMI_MODEL_NAME", raising=False)
+    profile = dataclasses.replace(KIMI, **{without: None})
+    target = fake(tmp_path, [{"text": "ok"}], profile=profile, model="k3")
+    result = await harness.wrap(target, id=f"own-{without}").run("x", user="u1")
+    assert result.status is RunStatus.SUCCESS and result.answer == "ok", result.error
+    env = recorded(tmp_path)["started"][0]["env"]
+    assert ("KIMI_MODEL_NAME" in env) is named and (SWARM_LIMIT in env) is capped
+
+
 # --------------------------------------------------------------------------- options
 async def test_framework_options_add_env_and_servers_and_replace_the_rest(
     harness: Harness, tmp_path: Path
