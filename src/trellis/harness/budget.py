@@ -18,6 +18,8 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+import re
+import sys
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
@@ -66,6 +68,17 @@ CUT_OFF: Final = (
 #: Why a run that would end with no answer ends ``ERROR`` instead (``pipeline``): an empty
 #: answer reported as a success hid the failure (the break-and-fix gate's two LangGraph turns).
 NO_ANSWER: Final = "NO_ANSWER"
+#: The error code of a run whose request does not fit its model's context window: the harness's
+#: own finding (``middleware.ContextTooLarge``), or the model server's refusal on any framework.
+CONTEXT_TOO_LARGE: Final = "CONTEXT_TOO_LARGE"
+#: A model server's refusal of a request over its window (OpenAI's, Anthropic's, llama.cpp's,
+#: vLLM's words), and the size it says the request was.
+_OVERFLOW: Final = re.compile(
+    r"context_length_exceeded|exceed\w* (?:the )?(?:available |maximum )?context|"
+    r"maximum context length|prompt is too long|input tokens exceed",
+    re.IGNORECASE,
+)
+_OVERFLOW_SIZE: Final = re.compile(r"(?:request \(|resulted in |too long: )(\d+) tokens")
 
 
 @dataclass(frozen=True)
@@ -337,6 +350,22 @@ def stopped(runtime: Runtime, spent: str) -> None:
         run.budget_spent = spent
 
 
+def refused_size(exc: BaseException) -> int | None:
+    """The size a model server said a request it refused as over its window was (0: not
+    said), or ``None`` when ``exc`` is no such refusal (nor caused by one). LangChain's typed
+    refusal is read only where LangChain is loaded: nothing raised it otherwise."""
+    loaded = sys.modules.get("langchain_core.exceptions")
+    typed: Any = getattr(loaded, "ContextOverflowError", ())
+    seen: BaseException | None = exc
+    while seen is not None:
+        text = str(seen)
+        if isinstance(seen, typed) or _OVERFLOW.search(text):
+            said = _OVERFLOW_SIZE.search(text)
+            return int(said.group(1)) if said else 0
+        seen = seen.__cause__
+    return None
+
+
 def _over(run: Runtime) -> str | None:
     cap: Budget | None = run.budget
     if cap is None:
@@ -359,6 +388,7 @@ def _no_cost(model: str) -> None:
 __all__ = [
     "BUDGET",
     "BUDGET_EXCEEDED",
+    "CONTEXT_TOO_LARGE",
     "LIMIT",
     "SPENT",
     "SPENT_KEYS",
@@ -374,6 +404,7 @@ __all__ = [
     "gateway_cost",
     "noted",
     "reached",
+    "refused_size",
     "spent",
     "stopped",
     "written_for_an_hour",

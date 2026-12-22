@@ -42,10 +42,12 @@ from trellis.contracts import (
     ConfigurationError,
     ErrorCategory,
     ErrorSource,
+    HarnessError,
     Interrupt,
     InterruptDecision,
     InterruptReason,
     InterruptResolution,
+    ModelError,
     RunEvent,
     RunEventType,
     RunOutcome,
@@ -1607,7 +1609,7 @@ async def _concluded(
         await agent.hooks.failed("run", TimeoutError(timed_out.message))
         result = await _failed(agent, runtime, timed_out, extracted, status=RunStatus.TIMEOUT)
     elif error is not None:
-        failure = _settled(AgentError.of(error, source=agent.adapter.name), runtime)
+        failure = _settled(_failure(error, agent.adapter.name), runtime)
         log.warning("run %s failed: %s", runtime.run_id, failure.message, exc_info=error)
         await agent.hooks.failed("run", error)
         result = await _failed(agent, runtime, failure, extracted)
@@ -1644,6 +1646,24 @@ async def _timed_out_elsewhere(agent: Agent, runtime: Runtime) -> Result | None:
         log.warning("run %s not read back after it was stopped: %s", runtime.run_id, exc)
         return None
     return Result.of(found) if found is not None and found.status is RunStatus.TIMEOUT else None
+
+
+def _failure(error: Exception, source: str) -> AgentError:
+    """``error`` as the run's, reported by ``source``: a model server's refusal of a request over
+    its window (``budget.refused_size``) has one code whatever framework made the call
+    (``budget.CONTEXT_TOO_LARGE``), the server's own words its message, and is not run again: the
+    same request is refused again. A ``HarnessError`` that is not the model's (a tool's) keeps
+    its own code."""
+    failure = AgentError.of(error, source=source)
+    ours = isinstance(error, HarnessError) and not isinstance(error, ModelError)
+    if ours or budget.refused_size(error) is None:
+        return failure
+    over = {
+        "code": budget.CONTEXT_TOO_LARGE,
+        "category": ErrorCategory.MODEL,
+        "retryable": False,
+    }
+    return failure.model_copy(update=over)
 
 
 def _settled(failure: AgentError, runtime: Runtime) -> AgentError:

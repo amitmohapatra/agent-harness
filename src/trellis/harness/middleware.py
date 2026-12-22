@@ -160,6 +160,7 @@ from trellis.harness.adapters.langgraph import (
 )
 from trellis.harness.bounded import LRU, SAID_ONCE, Attached, LRUSet
 from trellis.harness.bridges.helpers import Kind, inside
+from trellis.harness.budget import refused_size
 from trellis.harness.clients.memory import TOOL_SEARCH
 from trellis.harness.conversation import question_id
 from trellis.harness.gateways import Capability, route_now, routed
@@ -3854,16 +3855,8 @@ FITTED: Final[collections.Counter[str]] = collections.Counter()
 #: estimate: a tokenizer makes more or fewer tokens of the same text); within ``FIT_RATIOS``.
 _RATIOS: Final[LRU[str, float]] = LRU(64)
 FIT_RATIOS: Final = (0.8, 2.0)
-#: A model server's refusal of a request over its window (OpenAI's, Anthropic's, llama.cpp's,
-#: vLLM's words), and the size it says the request was.
-_OVERFLOW: Final = re.compile(
-    r"context_length_exceeded|exceed\w* (?:the )?(?:available |maximum )?context|"
-    r"maximum context length|prompt is too long|input tokens exceed",
-    re.IGNORECASE,
-)
-_OVERFLOW_SIZE: Final = re.compile(r"(?:request \(|resulted in |too long: )(\d+) tokens")
-#: And the window it says it has, in the same refusal (OpenAI's and vLLM's "maximum context
-#: length is N", Anthropic's "> N maximum", llama.cpp's "context size (N").
+#: The window a model server says it has, in refusing a request as over it (OpenAI's and vLLM's
+#: "maximum context length is N", Anthropic's "> N maximum", llama.cpp's "context size (N").
 _OVERFLOW_LIMIT: Final = re.compile(
     r"maximum context length is (\d+)|> (\d+) maximum|context size \((\d+)", re.IGNORECASE
 )
@@ -3883,7 +3876,7 @@ _RULE: Final = re.compile(
 class ContextTooLarge(ModelError):
     """The user's own message, with the instructions, does not fit the model's window."""
 
-    code = "CONTEXT_TOO_LARGE"
+    code = budget.CONTEXT_TOO_LARGE
 
 
 #: What a cleared result reads as in a run without ``results``, whose readers are not offered.
@@ -4210,7 +4203,7 @@ class FitWindow(AgentMiddleware):
         try:
             return await self._sending(handler, sent, within)
         except Exception as exc:
-            real = _refused_size(exc)
+            real = refused_size(exc)
             if real is None:
                 raise
             limit = _refused_limit(exc)
@@ -4563,25 +4556,10 @@ def _calibrated(name: str, counted: int, reply: Any) -> None:
     _RATIOS[name] = observed if known is None else (known + observed) / 2
 
 
-def _refused_size(exc: BaseException) -> int | None:
-    """The size a model server said a request it refused as over its window was (0: not
-    said), or ``None`` when ``exc`` is no such refusal (nor caused by one)."""
-    from langchain_core.exceptions import ContextOverflowError  # noqa: PLC0415
-
-    seen: BaseException | None = exc
-    while seen is not None:
-        text = str(seen)
-        if isinstance(seen, ContextOverflowError) or _OVERFLOW.search(text):
-            said = _OVERFLOW_SIZE.search(text)
-            return int(said.group(1)) if said else 0
-        seen = seen.__cause__
-    return None
-
-
 def _refused_limit(exc: BaseException) -> int | None:
     """The window a model server named in refusing a request as over it, or ``None``: ``exc``
-    is no such refusal (:func:`_refused_size`), or names none."""
-    seen: BaseException | None = exc if _refused_size(exc) is not None else None
+    is no such refusal (:func:`refused_size`), or names none."""
+    seen: BaseException | None = exc if refused_size(exc) is not None else None
     while seen is not None:
         said = _OVERFLOW_LIMIT.search(str(seen))
         if said is not None:

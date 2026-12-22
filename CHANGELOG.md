@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a request over the model's context window has one error code on every framework
+
+Only `FitWindow`'s own finding was `CONTEXT_TOO_LARGE`: a provider's refusal carried the name of
+its client's exception (`AnthropicContextOverflowError`, or `BadRequestError`, that of any other
+400). The pipeline now reports such a refusal as `CONTEXT_TOO_LARGE`, not retryable, with the
+provider's words as its message, whichever framework made the call (`budget.refused_size`, the
+one reading `FitWindow` has too).
+
 ### Fixed: a run stopped at `max_steps` ends `PARTIAL`, not `SUCCESS`
 
 `ReAct` and `middleware()` at their step limit answer with one more call, and the run was

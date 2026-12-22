@@ -388,6 +388,10 @@ one step: the reads at once, the writes one at a time in the model's order —
   again; OpenAI Agents' chat model raises its own error. Any run that would still end with no answer (none,
   or blank text) ends `ERROR` `NO_ANSWER`, saying whether its last reply reached the output
   limit or had no text; a function target's answer is what it returns.
+* A model call the provider refuses as over the model's context window ends the run `ERROR`
+  `CONTEXT_TOO_LARGE` on every framework (not retried; the provider's own words are the
+  message), the code `FitWindow` gives a request that cannot be made to fit; the chat's next
+  message is answered as usual.
 * Identical calls made at once that are not one step's repeats (a function's
   `asyncio.gather`, a framework's step the harness does not read) take their turn: one
   runs, then the next, in the order they were made, so each has its own occurrence in the
