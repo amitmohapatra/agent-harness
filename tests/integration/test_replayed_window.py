@@ -187,3 +187,20 @@ async def test_failed_turns_past_the_budget_are_no_turns_left_out_of_the_replay(
         await agent.run("fail " + "word " * 90, user="ada", thread="t")
     asked = agent.stream("and now?", user="ada", thread="t")
     assert _dropped([e async for e in asked]) == []
+
+
+async def test_a_run_that_reads_its_earlier_turns_twice_says_once_what_is_left_out(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(conversation, "EARLIER_TOKENS", 50)
+
+    async def reads(input: str, agent: Runtime) -> str:
+        await conversation.earlier(agent)
+        return "ok"
+
+    agent = harness.wrap(reads, id="twice")
+    events: list[Any] = []
+    for n in range(3):
+        asked = agent.stream(f"turn {n} " + "word " * 70, user="ada", thread="t")
+        events = [e async for e in asked]
+    assert len(_dropped(events)) == 1

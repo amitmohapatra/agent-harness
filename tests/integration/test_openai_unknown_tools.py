@@ -10,11 +10,23 @@ import json
 from typing import Any
 
 import pytest
-from agents import Agent, FunctionTool, ModelProvider, RunConfig, function_tool
+from agents import (
+    Agent,
+    FunctionTool,
+    ModelProvider,
+    ModelSettings,
+    ModelTracing,
+    RunConfig,
+    function_tool,
+)
 from agents.sandbox import SandboxAgent
 from agents.sandbox.capabilities import Filesystem, Shell
 from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
-from openai.types.responses import ResponseCustomToolCall
+from openai.types.responses import (
+    ResponseCompletedEvent,
+    ResponseCustomToolCall,
+    ResponseOutputItemDoneEvent,
+)
 
 from tests.support.openai_model import Items, ScriptedModel
 from trellis import Harness
@@ -150,3 +162,49 @@ async def test_the_developers_model_is_left_as_it_was_and_keeps_its_state(
     await harness.wrap(target, id="own-model").run("go", user="u1")
     assert target.model is model and set(vars(model)) == before
     assert model.bare is False and len(model.inputs) == 1
+
+
+async def test_a_run_with_the_sdks_patch_tool_leaves_its_calls_to_the_sdk(
+    harness: Harness,
+) -> None:
+    """The SDK matches a call named alike (``apply_patch_v2``) to the patch tool it was given:
+    left as it is, whatever the tool's own name."""
+    from agents import ApplyPatchTool
+
+    from trellis.harness.adapters.openai_sdk import answering
+
+    model = ScriptedModel([("apply_patch_v2", {"input": PATCH}), ("made_up", {})])
+    asked = answering(model)
+    tool: Any = ApplyPatchTool(editor=None)  # type: ignore[arg-type]
+    named = []
+    for _ in range(2):
+        reply = await asked.get_response(
+            None, [], ModelSettings(), [tool], None, [], ModelTracing.DISABLED,
+            previous_response_id=None, conversation_id=None, prompt=None,
+        )  # fmt: skip
+        named.append(reply.output[0].name)  # type: ignore[union-attr]
+    assert named == ["apply_patch_v2", "made_up"]
+
+
+class ItemByItem(ScriptedModel):
+    """A backend whose stream gives each item as it is done, and none in its last event."""
+
+    async def stream_response(self, *args: Any, **kwargs: Any) -> Any:  # type: ignore[override]
+        async for event in super().stream_response(*args, **kwargs):
+            if isinstance(event, ResponseCompletedEvent):
+                for n, item in enumerate(event.response.output):
+                    yield ResponseOutputItemDoneEvent(
+                        type="response.output_item.done",
+                        item=item,
+                        output_index=n,
+                        sequence_number=n,
+                    )
+                event.response.output = []
+            yield event
+
+
+async def test_a_call_streamed_item_by_item_is_answered_too(harness: Harness) -> None:
+    model = ItemByItem([("apply_patch", {"input": PATCH}), "ok"])
+    agent = harness.wrap(Agent(name="a", model=model), id="items")
+    assert await _run(agent, "stream") == (RunStatus.SUCCESS, "ok")
+    assert "'_apply_patch' not found" in json.dumps(model.inputs[1], default=str)
