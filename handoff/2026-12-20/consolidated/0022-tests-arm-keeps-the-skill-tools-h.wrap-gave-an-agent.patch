@@ -1,7 +1,7 @@
 From 8a31af6f50b8279d725104827f26e2b4083660f0 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Mon, 21 Dec 2026 21:42:25 +0000
-Subject: [PATCH 22/44] tests: arm() keeps the skill tools h.wrap gave an agent
+Subject: [PATCH 22/46] tests: arm() keeps the skill tools h.wrap gave an agent
 
 tests.support.arm.arm replaced agent.sources wholesale, dropping the
 SkillTools source skills.give appends at wrap time for every agent whose

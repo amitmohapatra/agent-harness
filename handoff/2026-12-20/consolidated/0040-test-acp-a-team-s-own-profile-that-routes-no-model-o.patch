@@ -1,7 +1,7 @@
 From a67023e4d26642c5135e62b6d4b229600ec11282 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 16:52:15 +0000
-Subject: [PATCH 40/44] test(acp): a team's own profile that routes no model,
+Subject: [PATCH 40/46] test(acp): a team's own profile that routes no model,
  or names no swarm variable
 
 A Profile is the team's to give (ACPAgent(profile=)) and both fields may be left out, but no test

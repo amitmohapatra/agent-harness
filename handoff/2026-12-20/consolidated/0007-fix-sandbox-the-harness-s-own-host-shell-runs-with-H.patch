@@ -1,7 +1,7 @@
 From 7be1a73e4368bd5aed49dc719fc61daa6b874156 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Mon, 21 Dec 2026 21:04:36 +0000
-Subject: [PATCH 07/44] fix(sandbox): the harness's own host shell runs with
+Subject: [PATCH 07/46] fix(sandbox): the harness's own host shell runs with
  HOME and TMPDIR in the run's folder
 
 A model's cd ~ or ~/review.json left files in the worker's home. HOME is

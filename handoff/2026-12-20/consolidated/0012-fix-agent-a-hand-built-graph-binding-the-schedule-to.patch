@@ -1,7 +1,7 @@
 From a84747974df4692a9b515a16894ac9046d850c7f Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Mon, 21 Dec 2026 21:25:45 +0000
-Subject: [PATCH 12/44] fix(agent): a hand-built graph binding the schedule
+Subject: [PATCH 12/46] fix(agent): a hand-built graph binding the schedule
  tools is told the user's day and zone
 
 Only the folder line reached a fixed-tool target's note; schedules.dated

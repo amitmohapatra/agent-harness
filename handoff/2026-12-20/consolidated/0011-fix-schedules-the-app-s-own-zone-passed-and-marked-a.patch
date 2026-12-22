@@ -1,7 +1,7 @@
 From 9fd99587c278072b167325df1ed0ac677f365889 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Mon, 21 Dec 2026 21:24:06 +0000
-Subject: [PATCH 11/44] fix(schedules): the app's own zone passed and marked
+Subject: [PATCH 11/46] fix(schedules): the app's own zone passed and marked
  assumed is not confirmed again
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>

@@ -1,7 +1,7 @@
 From e5e0090091bb881c314d174834ade5107996113e Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Mon, 21 Dec 2026 22:23:28 +0000
-Subject: [PATCH 29/44] fix(harness): a CLI's own command beside outputs/ in a
+Subject: [PATCH 29/46] fix(harness): a CLI's own command beside outputs/ in a
  cwd of yours is named too
 
 The folder a CLI works in was listed as the turn began only when it was

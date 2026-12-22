@@ -1,7 +1,7 @@
 From cfe1a5a79a3891d58d7a2467e5742541a2400c56 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Mon, 21 Dec 2026 20:41:48 +0000
-Subject: [PATCH 02/44] fix(kimi): a failed sandbox call reaches Kimi's model
+Subject: [PATCH 02/46] fix(kimi): a failed sandbox call reaches Kimi's model
  in the sandbox's own words
 
 Every ToolError from a read became 'Resource not found', and a failed

@@ -1,0 +1,556 @@
+From c809b88176f1044be44dbe653a7970829f86f939 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 20:46:08 +0000
+Subject: [PATCH 46/46] fix(harness): two tasks that end together are one turn
+ of the chat's own; its file is always announced
+
+Kimi hands a second background task's end to the turn it runs for the first, ends
+that turn after its step and goes on in another (its log's turn.ended says
+"continuation": "turn"). The two were two runs, the first failed with "the run
+ended with no answer". They are one now, with one answer.
+
+With runs kept in process, a turn that began and ended between two looks of the
+chat's thread stream showed its answer and not the file it kept: files the stream
+did not see announced are, once, at the run's end, from the file store.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                                  |  8 +++
+ docs/frameworks/kimi.md                       |  7 +-
+ docs/surfaces.md                              |  2 +-
+ src/trellis/harness/agui/threads.py           | 45 +++++++++++--
+ src/trellis/harness/bridges/acp_live.py       | 33 ++++++++--
+ tests/integration/test_acp_background.py      | 32 ++++++++++
+ tests/integration/test_agui_threads.py        | 64 +++++++++++++++++++
+ .../test_claude_background_session.py         | 40 ++++++++++++
+ tests/support/fake_acp_agent.py               | 29 ++++++++-
+ tests/unit/test_acp_adapter.py                | 21 ++++++
+ 10 files changed, 264 insertions(+), 17 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 5bdc3aed..1dc99da6 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -80,6 +80,14 @@ run can answer (the chat waits for a person, a message came first, more than 4 o
+ row, no room) the call is refused and the next run says so, as before. How the frameworks run
+ their background work is unchanged. A turn of a live Claude session whose reply and result
+ came together while the run was busy no longer ends without its answer.
++
++When a second background sub-agent ends while Kimi's own turn for a first one is under way,
++Kimi ends that turn after its step and goes on in another that answers for both. The two are
++one run of the chat's own: before, the first was a run that failed with "the run ended with no
++answer". And with runs kept in process, a turn that began and ended between two looks of the
++chat's thread stream showed its answer and not the file it kept: its files are announced at its
++end, from the file store, once each.
++
+ ### Fixed: skills given to an agent are never lost unsaid
+ 
+ Where a framework has no skills slot of its own, the harness gives an agent's skills as two
+diff --git a/docs/frameworks/kimi.md b/docs/frameworks/kimi.md
+index 9f635afd..17398b43 100644
+--- a/docs/frameworks/kimi.md
++++ b/docs/frameworks/kimi.md
+@@ -334,8 +334,11 @@ that ends with nothing at work ends it, as ever.
+   the call is decided and recorded in it, may pause it for a person, and what Kimi said (read
+   from its log) is its answer. The rules are Claude Code's
+   ([there](claude-agent-sdk.md)): with no run to be had the call is refused, and the
+-  conversation's next run says how many were (`acp_session`). Its reads Kimi runs without asking, as always; what its own turns spend is
+-  on the next turn.
++  conversation's next run says how many were (`acp_session`). A sub-agent that ends while that
++  turn is under way is handed to it: Kimi ends the turn after its step (its log's `turn.ended`
++  says `continuation: turn`) and goes on in another that answers for both, and one run of the
++  chat's own answers for the two. Its reads Kimi runs without asking, as always; what its own
++  turns spend with no run to answer for them is on the next turn.
+ * **One prompt at a time.** A prompt sent while Kimi runs a turn of its own is queued behind it:
+   Kimi answers it `end_turn` at once and runs it later, unseen. So a prompt waits until Kimi's log
+   shows it idle (30 seconds at most; past that the process is replaced), and a prompt Kimi
+diff --git a/docs/surfaces.md b/docs/surfaces.md
+index 002c8b33..b1634f27 100644
+--- a/docs/surfaces.md
++++ b/docs/surfaces.md
+@@ -27,7 +27,7 @@ this: `a2a(url)(message, tenant=, user=)` works from any code ([blocks/a2a.md](b
+ |---|---|
+ | `POST {path}/run` | An AG-UI `RunAgentInput`. A new run (the client's `runId`, or one the harness names) executes in the background and its events stream as SSE, each with an `id:` numbered per run. The stream closes when the attempt returned — after its `RUN_FINISHED`, once its turn is written to memory and its end hooks ran — so the client's next message, or its resume, finds the turn done. A `resume` entry answers the interrupt a paused run on the thread waits on (a scheduled run's too: whose it is, is whom it acts for); a run that came from the queue goes back to it once answered, and the stream follows the attempt a worker runs, here or on another replica, until it ends or asks again: `payload` is the answer (`true`/`false`/edited arguments for an approval), `status: "cancelled"` cancels, `decision` names a contracts decision outright, `comment` is the reviewer's remark and `remember: "run"` approves the tool's later calls in this conversation (`"always"`, with a memory service: in every conversation of the user); the picked option's value as `payload` (`"once"`, `"run"`, `"always"`, `"reject"`) answers too ([interrupts.md](interrupts.md#comments-and-allowing-for-this-conversation)). |
+ | `GET {path}/runs/{run_id}/events` | Reconnect: the run's events after `Last-Event-ID` (or `?after=`), then live until it finishes. Only the run's own user, whom it acts for, sees it. A run another replica served is read from agent-runs' event log (with `RUNS_URL`); an event's id is the same on every replica (its attempt and sequence in the run's log). |
+-| `GET {path}/threads/{thread_id}/events` | The caller's chat thread on one stream: every run of it, the runs its schedules fire included ([runs.md](runs.md#schedules-users-set-in-chat)), so a scheduled reply shows while the chat is open. On connect it replays the thread's latest 20 runs after `Last-Event-ID` (or `?after=`; ids are `<runId>:<number>`), then follows each run that starts in the thread until the client goes. A scheduled run with nothing to report (`NO_REPORT`) is left out; its pause (a question, an approval) is delivered at once. One poller per process serves every open stream: one listing of the agent's newest runs per tenant per second, nothing while no stream is open. With agent-runs (`RUNS_URL`) a run's events come from its event log, so any replica resumes a stream; in process, a run's reply is said in full from its record when it ends. |
++| `GET {path}/threads/{thread_id}/events` | The caller's chat thread on one stream: every run of it, the runs its schedules fire included ([runs.md](runs.md#schedules-users-set-in-chat)), so a scheduled reply shows while the chat is open. On connect it replays the thread's latest 20 runs after `Last-Event-ID` (or `?after=`; ids are `<runId>:<number>`), then follows each run that starts in the thread until the client goes. A scheduled run with nothing to report (`NO_REPORT`) is left out; its pause (a question, an approval) is delivered at once. One poller per process serves every open stream: one listing of the agent's newest runs per tenant per second, nothing while no stream is open. With agent-runs (`RUNS_URL`) a run's events come from its event log, so any replica resumes a stream; in process, a run's reply is said in full from its record when it ends, and the files it kept before the stream followed it are announced then. |
+ | `POST {path}/runs/{run_id}/cancel` | Stop the run, whatever it is doing (`agent.cancel`): `200 {"runId", "status": "CANCELLED"}`, and its stream ends with `RUN_FINISHED` and a `cancelled` outcome. Only the run's own user, whom it acts for (a scheduled run's is the schedule's user, its `on_behalf_of`; `404` for anyone else's); `409` once the run ended. |
+ | `GET {path}/runs/{run_id}/artifacts/{artifact_id}` | Data the interrupt the run waits on carries by reference (`payload_ref`: a large `ask` table or diff), read from agent-runs. Only the run's own user, whom it acts for. |
+ | `GET {path}/runs/{run_id}/files/{name}` | A file the run kept for its user (`Runtime.save_file`; its `file` event gives this path as its `url`), from the file store (`TRELLIS_FILES_URL`): a `307` to a link signed for 5 minutes where the store signs (GCS, S3, Azure) and its credentials can (a token with no private key cannot), else the bytes streamed — a PNG, JPEG, GIF or WebP picture `inline` (a page shows it with `<img src=url>`), any other file (an SVG or HTML file runs scripts) an `attachment`, both `nosniff`. Only the run's own user: whom it acts for (a scheduled run's is the schedule's user, its `on_behalf_of`). |
+diff --git a/src/trellis/harness/agui/threads.py b/src/trellis/harness/agui/threads.py
+index 7893fcea..560abb94 100644
+--- a/src/trellis/harness/agui/threads.py
++++ b/src/trellis/harness/agui/threads.py
+@@ -11,9 +11,10 @@ a new run to the streams of its thread; nothing polls while no stream is open.
+ A run's events come from agent-runs' event log (``RUNS_URL``), numbered by position, so a
+ reconnect anywhere resumes where it left off. In process (``LocalRuns``) they are the events of
+ its attempts from when the stream follows it, its reply said in full from its record when it
+-ends. A scheduled run's events are held until it ends: one that answered ``NO_REPORT`` (its
+-condition did not hold, or it was reported already) is not delivered; a pause (a question, an
+-approval) is delivered at once, so the user answers it in the chat.
++ends, and the files it kept that the stream did not see announced (it began before the stream
++looked) from the file store. A scheduled run's events are held until it ends: one that answered
++``NO_REPORT`` (its condition did not hold, or it was reported already) is not delivered; a
++pause (a question, an approval) is delivered at once, so the user answers it in the chat.
+ """
+ 
+ from __future__ import annotations
+@@ -22,14 +23,16 @@ import asyncio
+ import contextlib
+ import json
+ import logging
+-from collections.abc import AsyncGenerator, AsyncIterator
++from collections.abc import AsyncGenerator, AsyncIterator, Collection
+ from typing import TYPE_CHECKING, Final, cast
+ 
+ from trellis.contracts import RunEvent, RunEventType, RunRecord, RunStatus
+ from trellis.harness.agui.events import AGUIEvent, AGUIEventType, Outcome, OutcomeType
+-from trellis.harness.agui.translate import translate
++from trellis.harness.agui.translate import file_url, translate
+ from trellis.harness.background import NOTIFIED
+ from trellis.harness.bounded import LRU
++from trellis.harness.files import EVENT as FILE_EVENT
++from trellis.harness.files import StoredFile, scope
+ from trellis.harness.identity import Identity
+ from trellis.harness.runlog import event_log
+ from trellis.harness.schedules import NO_REPORT, Fired
+@@ -171,6 +174,7 @@ class Threads:
+             return
+         # in process: what its attempts emit from now, its reply said from its record
+         number, finished = 0, None
++        announced: set[str] = set()
+         if not record.final:
+             followed = cast("AsyncGenerator[RunEvent]", agent.events(record.run_id, tenant=tenant))
+             async with contextlib.aclosing(followed) as live:
+@@ -183,14 +187,41 @@ class Threads:
+                     if _ends(translated):
+                         finished = translated
+                         continue
++                    if translated.name == FILE_EVENT:
++                        announced.add(str((translated.value or {}).get("file")))
+                     yield number, translated
+                     number += 1
+         ended = await agent.harness.runs.get(record.run_id, tenant=tenant)
+-        replied = _reply(ended, finished) if ended is not None and ended.final else []
+-        for said in replied:
++        if ended is None or not ended.final:
++            return
++        for said in [*await self._files_of(ended, announced), *_reply(ended, finished)]:
+             yield number, said
+             number += 1
+ 
++    async def _files_of(self, record: RunRecord, announced: Collection[str]) -> list[AGUIEvent]:
++        """The ``file`` events of the files ``record``'s run kept, but for those ``announced``:
++        as the file store has them now, oldest first."""
++        who, files = Identity.of(record), self.agent.harness.files
++        folder = scope(who.tenant, who.user, who.conversation, record.run_id)
++        try:
++            kept = [
++                (name, size, await files.record(folder, name) or {})
++                for where, name, size in await files.files(folder)
++                if where == folder and size is not None and name not in announced
++            ]
++        except Exception:  # its answer is said all the same
++            log.warning("the files of run %s were not listed", record.run_id, exc_info=True)
++            return []
++        said: list[AGUIEvent] = []
++        for name, size, made in kept[::-1]:
++            value = {"file": name, "size": size, "content_type": StoredFile.kind_of(name)}
++            value |= {"source": str(made.get("source") or "")}
++            if self.files is not None:
++                value |= {"url": file_url(self.files, record.run_id, name)}
++            ids = {"thread_id": record.thread_id, "run_id": record.run_id}
++            said.append(AGUIEvent(type=AGUIEventType.CUSTOM, name=FILE_EVENT, value=value, **ids))
++        return said
++
+ 
+ async def _delivered(
+     record: RunRecord,
+diff --git a/src/trellis/harness/bridges/acp_live.py b/src/trellis/harness/bridges/acp_live.py
+index 1eb7b43f..c41215c6 100644
+--- a/src/trellis/harness/bridges/acp_live.py
++++ b/src/trellis/harness/bridges/acp_live.py
+@@ -462,6 +462,8 @@ class ACPSession(Keeper[Background]):
+         self._carrying: str | None = None
+         self._for: tuple[str, bool] = ("", False)
+         self._carried: list[str] = []
++        #: a turn of Kimi's own ended to go on in another at once (:meth:`_turned`)
++        self._goes_on = False
+         #: what that turn answered, once it ended, until the turn it carries on takes it
+         self._answered: str | None = None
+         #: each permission request as Kimi logs it (``interaction.request``), by call id:
+@@ -868,9 +870,15 @@ class ACPSession(Keeper[Background]):
+         a turn takes what came while it ran). What it says is read (:meth:`_carried_on`): for
+         a notification steered into the user's turn (``prompt.steered``), that turn's answer;
+         else what it said of its task's end, which that task's run tells the chat
+-        (:meth:`Background.told`)."""
++        (:meth:`Background.told`). Another task that ends while it is under way is handed to
++        it, and Kimi ends it after its step to go on in a turn that answers for both
++        (``turn.ended``'s ``continuation``: ``turn``): they are one, its answer the last's."""
+         origin = entry.get("origin") or {}
+         if kind == "turn.prompt" and origin.get("kind") == "user":
++            if self._goes_on:  # what it went on in is the user's prompt: it ended
++                self.injected = False
++                self._settled.set()
++                self._own_turn_ended()
+             self._prompt = str(entry.get("promptId"))
+             self._steered.clear()
+         elif kind == "turn.prompt":
+@@ -878,25 +886,38 @@ class ACPSession(Keeper[Background]):
+             self.own_turns += 1
+             self._settled.clear()
+             steered = str(entry.get("promptId")) in self._steered
+-            self._carrying, self._carried = str(entry.get("turnId")), []
+-            self._for = (str(origin.get("taskId")), steered)
++            self._carrying = str(entry.get("turnId"))
++            if self._goes_on:
++                steered = steered or self._for[1]
++                self._tells(self._for[0], "")  # this one says it, for both
++            else:
++                self._carried = []
++            self._goes_on, self._for = False, (str(origin.get("taskId")), steered)
+             if self.turn is None and not steered:  # its calls are a run's of the chat's own
+                 self.owned()
+         elif kind == "prompt.steered" and str(entry.get("activePromptId")) == self._prompt:
+             self._steered.update(str(p) for p in entry.get("promptIds") or ())
+         elif kind == LOOP_EVENT:
+             self._carried_on(entry.get("event") or {})
++        elif kind == "turn.ended" and self._continues(entry):
++            self._goes_on = True
+         elif kind == "turn.ended":
+             self.injected = self.due = self.left_own = False
+             self._settled.set()
+             if str(entry.get("turnId")) == self._carrying:  # never ``None``: none is carried
+                 self._own_turn_ended()
+ 
++    def _continues(self, entry: Mapping[str, Any]) -> bool:
++        """Whether the turn that ended (``entry``) is one of Kimi's own that goes on in another
++        at once — not one its run left (cancelled): what comes then is another's."""
++        carrying = str(entry.get("turnId")) == self._carrying and not self.left_own
++        return carrying and entry.get("continuation") == "turn"
++
+     def _own_turn_ended(self) -> None:
+         """A turn of Kimi's own ended: what it said answers the user's turn its notification
+         was steered into (:meth:`carried_on`), or is told by its task's run
+         (:meth:`Background.told`, kept by task for a run whose launch is read after)."""
+-        said, self._carrying = "".join(self._carried), None
++        said, self._carrying, self._goes_on = "".join(self._carried), None, False
+         task, steered = self._for
+         if steered:  # the user's turn's answer: no turn of the chat's own repeats it
+             self._answered, said = said, ""
+@@ -907,6 +928,10 @@ class ACPSession(Keeper[Background]):
+             said = ""
+         elif self._own_ended(said or None):  # a run of the chat's own tells it
+             said = ""
++        self._tells(task, said)
++
++    def _tells(self, task: str, said: str) -> None:
++        """What Kimi said of ``task``'s end (nothing: another tells it), to its run."""
+         self._told[task] = said
+         found = self.background.get(task)
+         if found is not None:
+diff --git a/tests/integration/test_acp_background.py b/tests/integration/test_acp_background.py
+index cb7336b0..c5ba71ed 100644
+--- a/tests/integration/test_acp_background.py
++++ b/tests/integration/test_acp_background.py
+@@ -1269,6 +1269,38 @@ async def test_the_turn_kimi_runs_by_itself_is_a_governed_run_of_the_chat(
+     assert len(await own_runs(harness, RunStatus.SUCCESS)) == 1  # told once
+ 
+ 
++@pytest.mark.parametrize("calls", [True, False], ids=["with-calls", "words-alone"])
++async def test_two_tasks_that_end_together_are_one_turn_of_the_chats_own(
++    harness: Harness, tmp_path: Path, calls: bool
++) -> None:
++    """The second of two background sub-agents ends while Kimi's own turn for the first is
++    under way: Kimi steers it into that turn, ends it after its step with no answer
++    (``continuation: turn``) and goes on in another, which answers for both (Kimi 2.8.1's log).
++    The chat gets one run, one answer, no error. Before, the first of the two turns was a run
++    that failed (``the run ended with no answer``)."""
++    read = {"builtin": "Read", "args": {"path": "notes.txt"}}
++    asks = {"notified": read} if calls else {}
++    first = {"after": 0.3, "result": "a", "joined": True, **asks}
++    second = {"after": 0.6, "result": "b", "joins": True, **asks, "says": "Both are done."}
++    script = [
++        {"agent": LOOK, "background": first},
++        {"agent": {**LOOK, "prompt": "other"}, "background": second},
++        {"text": "started"},
++        END,
++        {"text": "next"},
++    ]
++    agent = harness.wrap(fake(tmp_path, script), id="kimi-together")
++    done = await say(agent, "look twice")
++    ended_runs = (RunStatus.SUCCESS, RunStatus.ERROR)
++    await until(lambda: own_runs(harness, *ended_runs))
++    [told] = await own_runs(harness, *ended_runs)
++    assert told.status is RunStatus.SUCCESS and told.output == "Both are done.", told.error
++    for child in await children(harness, done.run_id):
++        assert (await ended(harness, child.run_id)).status is RunStatus.SUCCESS
++    assert (await say(agent, "and?")).answer == "next"
++    assert len(await own_runs(harness, *ended_runs, RunStatus.RUNNING)) == 1
++
++
+ async def own_runs(h: Harness, *statuses: RunStatus) -> list[Any]:
+     """The runs of the chat no message started (``background.notify``) that are ``statuses``."""
+     found = [s async for s in h.runs.iterate(thread_id=THREAD)]
+diff --git a/tests/integration/test_agui_threads.py b/tests/integration/test_agui_threads.py
+index 6dafccb2..9e310d89 100644
+--- a/tests/integration/test_agui_threads.py
++++ b/tests/integration/test_agui_threads.py
+@@ -22,6 +22,7 @@ from trellis import Harness, Runtime, Settings
+ from trellis.harness.agui import threads as threads_module
+ from trellis.harness.agui.sse import decode
+ from trellis.harness.agui.threads import Threads
++from trellis.harness.files import FileStore
+ from trellis.harness.harness import LOCAL_TENANT
+ from trellis.harness.schedules import NO_REPORT
+ 
+@@ -34,10 +35,16 @@ class Desk:
+ 
+     def __init__(self) -> None:
+         self.fired: deque[str] = deque()
++        self.go: asyncio.Event | None = None
+ 
+     async def __call__(self, input: str, agent: Runtime) -> str:
+         if input.startswith("Scheduled task:"):
+             return self.fired.popleft()
++        if input == "save it":
++            if self.go is not None:
++                await self.go.wait()
++            await agent.save_file("report.csv", b"n\n1\n", source="test")
++            return "saved"
+         args = {"task": "check stock", "when": "0 8 * * 1", "condition": "under 5"}
+         await agent.tools.call("schedule_task", **args)
+         return "scheduled"
+@@ -93,6 +100,7 @@ def texts(found: list[tuple[str, dict[str, Any]]]) -> list[str]:
+ async def chat(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Chat]:
+     monkeypatch.setattr(threads_module, "POLL_SECONDS", 0.01)
+     made = Chat()
++    made.harness.files = FileStore(f"memory://threads-{id(made)}")
+     yield made
+     await made.harness.aclose()
+ 
+@@ -254,6 +262,62 @@ async def test_a_run_followed_live_is_held_until_it_ends(chat: Chat) -> None:
+     await stream.aclose()
+ 
+ 
++async def test_a_file_of_a_turn_that_ended_before_the_stream_saw_it_is_announced(
++    chat: Chat, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """In process nothing keeps a run's events: a turn that begins and ends between two looks
++    (a turn of the chat's own that only writes the file) said its answer and not its file. What
++    the run kept is announced from the file store, with the link it is fetched at — once, for
++    one the stream followed too, and to its own user alone."""
++    stream = Threads(chat.agent, files="/agui").stream(LOCAL_TENANT, "u1", THREAD, None)
++    reading = asyncio.create_task(events(stream, 5))
++    await asyncio.sleep(0.05)  # the stream is open, its thread empty
++    looks = asyncio.Event()
++    looked = Threads._look
++
++    async def later(self: Threads, tenant: str) -> None:
++        await looks.wait()
++        await looked(self, tenant)
++
++    monkeypatch.setattr(Threads, "_look", later)
++    await asyncio.sleep(0.05)
++    done = await chat.agent.run("save it", user="u1", thread=THREAD)
++    looks.set()  # it is over before the stream's next look
++    said = await reading
++    [file] = [e["value"] for _, e in said if e.get("name") == "file"]
++    assert (file["file"], file["size"], file["source"]) == ("report.csv", 4, "test")
++    assert file["content_type"] == "text/csv"
++    assert file["url"] == f"/agui/runs/{done.run_id}/files/report.csv"
++    assert texts(said) == ["saved"] and said[-1][1]["type"] == "RUN_FINISHED"
++    await stream.aclose()
++    # followed as it ran: announced as it was kept, and not again at its end
++    chat.desk.go = asyncio.Event()
++    stream = chat.stream()
++    await events(stream, 5)
++    running = asyncio.create_task(chat.agent.run("save it", user="u1", thread=THREAD))
++    reading = asyncio.create_task(events(stream, 5))
++    async with asyncio.timeout(5):
++        while not chat.agent._watching:  # noqa: ASYNC110 - the stream's follow
++            await asyncio.sleep(0.01)
++    chat.desk.go.set()
++    await running
++    assert len([e for _, e in await reading if e.get("name") == "file"]) == 1
++    await stream.aclose()
++
++
++async def test_a_file_store_that_fails_costs_the_stream_no_answer(
++    chat: Chat, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
++) -> None:
++    await chat.agent.run("save it", user="u1", thread=THREAD)
++
++    async def failed(folder: str) -> Any:
++        raise OSError("the store is down")
++
++    monkeypatch.setattr(chat.harness.files, "files", failed)
++    said = await events(chat.stream(), 4)
++    assert texts(said) == ["saved"] and "the files of run" in caplog.text
++
++
+ async def test_the_poller_survives_a_failed_look(
+     chat: Chat, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+ ) -> None:
+diff --git a/tests/integration/test_claude_background_session.py b/tests/integration/test_claude_background_session.py
+index 7e8d1fb5..aefc62ae 100644
+--- a/tests/integration/test_claude_background_session.py
++++ b/tests/integration/test_claude_background_session.py
+@@ -2292,6 +2292,46 @@ async def test_the_turn_the_session_runs_by_itself_is_a_governed_run_of_the_chat
+     assert one["pid"] == two["pid"]
+ 
+ 
++async def test_two_subagents_that_end_together_are_each_answered_once_and_nothing_fails(
++    harness: Harness, tmp_path: Path
++) -> None:
++    """The second ends while Claude Code's own turn for the first is under way: Claude Code
++    ends that turn with its answer and runs one more for the second. Each is one run of the
++    chat's own, its calls and its answer its own; none ends as an error, and both subagents'
++    runs end with their results."""
++    held = tmp_path / "go"
++    injected = json.dumps([READS, {"held": str(held)}, {"text": "Noted: {summary}"}])
++    other = {"background": {"id": "t2", "agent": "writer", "prompt": "write the review"}}
++    scripts = [[BACKGROUND, other, {"text": "both at work"}], [{"text": "ok"}]]
++    target = options(tmp_path, scripts, env={"FAKE_CLAUDE_INJECTED": injected})
++    agent = harness.wrap(target, id="together")
++    first = await agent.run("research and write", user="u1", thread="t1")
++    live = live_of(agent)
++    assert live is not None
++    (tmp_path / "tasks" / "t1.done").write_text("researched")
++    await until(lambda: live.turn is not None and live.turn.own is not None)
++    (tmp_path / "tasks" / "t2.done").write_text("written")
++    held.touch()
++    await until(lambda: len(own_turns(tmp_path)) == 2)
++
++    async def both() -> list[RunRecord]:
++        return [r for r in await chats_own_turns(harness) if r.final]
++
++    async with asyncio.timeout(5):
++        while len(told := await both()) < 2:  # noqa: ASYNC110 - a task's
++            await asyncio.sleep(0.02)
++    assert [(r.status, r.output) for r in told] == [
++        (RunStatus.SUCCESS, "Noted: researched"),
++        (RunStatus.SUCCESS, "Noted: written"),
++    ]
++    assert len(built_ins(tmp_path)) == 2
++    children = [r async for r in harness.runs.iterate(parent_run_id=first.run_id)]
++    assert len(children) == 2
++    for child in children:
++        await when(harness, child.run_id, RunStatus.SUCCESS)
++    assert (await agent.run("and?", user="u1", thread="t1")).answer == "ok"
++
++
+ async def test_a_file_the_sessions_own_turn_writes_in_outputs_reaches_the_user(
+     tmp_path: Path,
+ ) -> None:
+diff --git a/tests/support/fake_acp_agent.py b/tests/support/fake_acp_agent.py
+index 5d7db00d..3d4e068f 100644
+--- a/tests/support/fake_acp_agent.py
++++ b/tests/support/fake_acp_agent.py
+@@ -345,16 +345,23 @@ def call_ended(
+ 
+ 
+ def logged_end(
+-    session_id: str, reason: str, error: dict[str, Any] | None = None, turn: Any = 0
++    session_id: str,
++    reason: str,
++    error: dict[str, Any] | None = None,
++    turn: Any = 0,
++    *,
++    continuation: str = "none",
+ ) -> None:
+     """The turn's end, as Kimi logs every turn's after its usage (its durable ``TurnEnded``:
+     ``reason`` completed, cancelled or failed, a failed one with its ``error``: at its step
+-    limit ``loop.max_steps_exceeded``, a provider's ``provider.api_error``)."""
++    limit ``loop.max_steps_exceeded``, a provider's ``provider.api_error``; ``continuation``:
++    ``turn`` when it goes on in another turn at once, as 2.8.1 says it)."""
+     line: dict[str, Any] = {
+         "type": "turn.ended",
+         "agentId": "main",
+         "turnId": turn,
+         "reason": reason,
++        "continuation": continuation,
+     }
+     if error is not None:
+         line["error"] = error
+@@ -376,6 +383,9 @@ class FakeAgent:
+         self.tasks: set[asyncio.Task[None]] = set()
+         #: a turn of its own is under way (a prompt now is queued behind it)
+         self.busy = False
++        #: its own turn's prompt, by id; a task's end was steered into it; it ended
++        self.own_prompt = ""
++        self.steered, self.own_ended = asyncio.Event(), asyncio.Event()
+         #: its main agent's turns so far
+         self.turns = 0
+         #: the sessions closed in this process (``session/close``), until opened again
+@@ -939,8 +949,16 @@ class FakeAgent:
+         self.busy = True  # Kimi's own turn for the task's end: the client sees none of it
+         own, origin = f"own-{info['taskId']}", {"kind": "task", "taskId": info["taskId"]}
+         prompt_id = f"task:{info['taskId']}:{status}"
++        if "joins" in task:  # it ended in Kimi's own turn for another task's end: steered into it
++            steered = {"activePromptId": self.own_prompt, "promptIds": [prompt_id]}
++            logged(session_id, "main", {"type": "prompt.steered", "agentId": "main", **steered})
++            self.steered.set()
++            await self.own_ended.wait()
++            self.busy = True
++        self.own_prompt = prompt_id
+         line = {"type": "turn.prompt", "origin": {**origin, "status": status}, "turnId": own}
+         logged(session_id, "main", {**line, "promptId": prompt_id})
++        continuation = "none"
+         try:
+             if "notified" in task:
+                 call_id = f"call_own_{info['taskId']}"
+@@ -948,6 +966,9 @@ class FakeAgent:
+                 record("own", {"task": info["taskId"], "answer": chosen})
+                 asked = task["notified"]
+                 await self.ran_asked(session_id, "main", call_id, asked, chosen, step=task)
++            if "joined" in task:  # that turn ends after its step, and goes on in another one
++                await self.steered.wait()
++                continuation = "turn"
+             await asyncio.sleep(task.get("own_turn", 0))
+             if "says" in task:
+                 part = {"type": "text", "text": task["says"]}
+@@ -955,7 +976,9 @@ class FakeAgent:
+                 logged(session_id, "main", {"type": "context.append_loop_event", "event": event})
+         finally:
+             self.busy = False
+-            logged_end(session_id, "completed", turn=own)
++            logged_end(session_id, "completed", turn=own, continuation=continuation)
++            if continuation == "turn":
++                self.own_ended.set()
+ 
+     async def asked(self, session_id: str, info: dict[str, Any], task: dict[str, Any]) -> None:
+         """The call a background sub-agent asks permission for (its task's ``asks``), its
+diff --git a/tests/unit/test_acp_adapter.py b/tests/unit/test_acp_adapter.py
+index 1948937a..1c1a1a54 100644
+--- a/tests/unit/test_acp_adapter.py
++++ b/tests/unit/test_acp_adapter.py
+@@ -569,3 +569,24 @@ async def test_a_sandbox_failure_reaches_the_agent_with_its_own_words() -> None:
+     made = await boxed.create("echo", ["hi"], {}, None)
+     await boxed.wait(made.terminal_id)
+     assert broken in boxed.output(made.terminal_id).output
++
++
++def test_kimis_own_turn_that_goes_on_in_the_users_prompt_ended() -> None:
++    """Kimi says its own turn goes on in another, and what comes is a prompt of the user's
++    queued behind it: its own turn ended there, with what it said, and the session is free."""
++    from trellis.harness.bridges import acp_live
++    from trellis.harness.bridges.live import LiveSessions
++
++    session = acp_live.ACPSession("chat", "form", LiveSessions(), owner="u", keeps=True, model="m")
++    task = {"kind": "task", "taskId": "a1"}
++    said = {"type": "content.part", "turnId": "1", "part": {"type": "text", "text": "Noted."}}
++    ended = {"turnId": 1, "continuation": "turn"}
++    session._turned("turn.prompt", {"origin": task, "promptId": "p1", "turnId": 1})
++    session._turned("context.append_loop_event", {"event": said})
++    session._turned("turn.ended", ended)
++    assert session.injected and not session._settled.is_set()  # it goes on
++    session._turned("turn.prompt", {"origin": {"kind": "user"}, "promptId": "p2", "turnId": 2})
++    assert not session.injected and session._settled.is_set() and session._told == {"a1": "Noted."}
++    # the user's own turn that ends so is no turn of Kimi's own
++    session._turned("turn.ended", {"turnId": 2, "continuation": "turn"})
++    assert session._settled.is_set() and not session.injected
+-- 
+2.43.0
+

@@ -1,4 +1,4 @@
 suite: all
 code: consolidated
 shards: 6
-cap: 3
+cap: 2

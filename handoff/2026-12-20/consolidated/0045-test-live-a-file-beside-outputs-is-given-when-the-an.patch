@@ -1,0 +1,185 @@
+From 0ad1464db8eeffde03abf8b86e30f08778472650 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 20:21:12 +0000
+Subject: [PATCH 45/46] test(live): a file beside outputs/ is given when the
+ answer names it, and only then
+
+The scripted answer repeats the tool's result, whose note names the file, so every arm now
+gives it: that case expects both files, and a second one, whose answer does not name it, only
+the one in outputs/. The second shared-sandbox test runs with apparmor="unconfined" as its
+sibling does, and INV-9 passes over the folder systemd makes for a service of the machine's.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/live/test_live_sandbox_arms.py | 16 ++++++++++++----
+ tests/live/test_live_store_life.py   | 10 ++++++----
+ tests/support/invariants.py          | 26 +++++++++++++++++++++-----
+ tests/unit/test_invariants_runs.py   | 15 ++++++++++++++-
+ 4 files changed, 53 insertions(+), 14 deletions(-)
+
+diff --git a/tests/live/test_live_sandbox_arms.py b/tests/live/test_live_sandbox_arms.py
+index 6f3bcfaa..3786ba10 100644
+--- a/tests/live/test_live_sandbox_arms.py
++++ b/tests/live/test_live_sandbox_arms.py
+@@ -157,16 +157,21 @@ async def test_react_and_a_deep_agents_graph_in_a_docker_sandbox_give_outputs_an
+     assert (DELIVERS in model.described[0]["execute"]) is (way == "react")
+ 
+ 
++@pytest.mark.parametrize("named", [True, False], ids=["named", "not-named"])
+ @pytest.mark.parametrize("framework", list(BUILDERS))
+ async def test_every_adapters_calls_to_a_docker_sandbox_give_outputs_and_keep_it_in(
+-    framework: str, tmp_path: Path
++    framework: str, named: bool, tmp_path: Path
+ ) -> None:
+     """Each adapter's model calling the run's sandbox tools (``sandbox().tools()``), the
+     sandbox a Docker container: the command runs there, what it writes in ``outputs/`` is given
+     to the user, nothing it writes reaches this machine, it reaches no network, and the tool
+-    says what is given to the user."""
++    says what is given to the user. The file it writes beside ``outputs/`` is given too when the
++    answer names it (the scripted answer is the last result, whose note names it), and only
++    then: with another command run last, the answer does not name it."""
+     escape = Path(f"/tmp/trellis-escape-{uuid.uuid4().hex}")  # on this machine
+     plan: list[Any] = [("sandbox_exec", {"command": _work(escape)})]
++    if not named:
++        plan.append(("sandbox_exec", {"command": "echo over"}))
+     tools = sandbox(DockerSandbox()).tools()
+     store = (tmp_path / "files").as_uri()
+     async with Harness(config=Settings(host_execution="allow", files_url=store)) as h:
+@@ -177,8 +182,11 @@ async def test_every_adapters_calls_to_a_docker_sandbox_give_outputs_and_keep_it
+         described = {t.spec.name: t.spec.description for t in await tools.resolve()}
+     await detached()
+     assert events[-1].type is RunEventType.RUN_FINISHED, events[-1]
+-    assert kept == ["report.csv"]
++    assert ("beside.txt" in str(events[-1].data["result"])) is named, events[-1]
++    assert kept == (["beside.txt", "report.csv"] if named else ["report.csv"])
+     assert not escape.exists()  # noqa: ASYNC240
+-    [ran] = [e.data["output"] for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
++    results = [e.data["output"] for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
++    assert len(results) == len(plan), results
++    ran = results[0]
+     assert ran["exit_code"] == 0 and _offline(ran["stdout"]), ran
+     assert DELIVERS in described["sandbox_exec"]
+diff --git a/tests/live/test_live_store_life.py b/tests/live/test_live_store_life.py
+index 0b6c3e5d..1ff32dd7 100644
+--- a/tests/live/test_live_store_life.py
++++ b/tests/live/test_live_store_life.py
+@@ -26,6 +26,9 @@ from trellis.memory.models import KeyInfo
+ 
+ pytestmark = [pytest.mark.live, needs_docker]
+ 
++#: A stock host's AppArmor denies the shared sandbox's mounts (docs/sandbox.md).
++UNCONFINED: Final = "unconfined"
++
+ #: The workspaces' volume, the run's budget, and what one run writes, in MiB.
+ VOLUME_MIB: Final = 8
+ BUDGET_MIB: Final = 3
+@@ -81,12 +84,11 @@ async def _ran(input: str, agent: Runtime) -> Any:
+ async def test_a_tenants_container_returns_to_its_disk_after_each_run_and_a_full_one_recovers(
+     tenant: str, monkeypatch: pytest.MonkeyPatch
+ ) -> None:
+-    unconfined = "unconfined"  # a stock host's AppArmor denies the layer's mounts (docs/sandbox.md)
+     provider = SharedDockerSandbox(
+-        limits=Limits(cpu_seconds=10, workspace_mib=BUDGET_MIB), apparmor=unconfined
++        limits=Limits(cpu_seconds=10, workspace_mib=BUDGET_MIB), apparmor=UNCONFINED
+     )
+     roomy = SharedDockerSandbox(
+-        limits=Limits(cpu_seconds=10, workspace_mib=4 * VOLUME_MIB), apparmor=unconfined
++        limits=Limits(cpu_seconds=10, workspace_mib=4 * VOLUME_MIB), apparmor=UNCONFINED
+     )
+     write = (
+         f"head -c {WRITES_MIB * 1024 * 1024} /dev/zero > outputs/out.bin && cp outputs/out.bin x"
+@@ -149,7 +151,7 @@ async def test_a_tenant_that_never_returns_leaves_nothing_once_its_container_is_
+     behind — nothing it held is mounted from the host."""
+     from trellis.harness.sandbox.base import RUN, TENANT
+ 
+-    provider = SharedDockerSandbox()
++    provider = SharedDockerSandbox(apparmor=UNCONFINED)
+     ref = SandboxRef(
+         provider=provider.name, id="trellis-gone1", labels={RUN: "gone1", TENANT: plain_tenant}
+     )
+diff --git a/tests/support/invariants.py b/tests/support/invariants.py
+index c495b6d8..58ce362e 100644
+--- a/tests/support/invariants.py
++++ b/tests/support/invariants.py
+@@ -31,7 +31,8 @@ fixture reads it back. At teardown:
+ * **INV-8** no key (the environment's, or any credential header the harness sent) appears in a
+   log record, a request body (events, memory records), an answer, or a log file of the test's.
+ * **INV-9** no process the test started outlives it, and nothing new is left in the temporary
+-  directory outside the test's own folder.
++  directory outside the test's own folder (a folder the system's own services make there,
++  :data:`SYSTEM_FOLDER`, is none of the test's).
+ * **INV-10** each run's events are well formed: per attempt, ``RUN_STARTED`` first, numbered in
+   order, one end; one ``TOOL_CALL_START`` per tool call across the run, each with its end (a
+   call its graph's ``RetryPolicy`` tries again after its error is the same call).
+@@ -913,6 +914,23 @@ def _fields(value: Any, names: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
+             yield from _fields(v, names)
+ 
+ 
++#: What systemd names the temporary folder of a service of the machine's (``PrivateTmp``), made
++#: whenever that service starts; the one name INV-9 passes over: whatever else is new is the test's.
++SYSTEM_FOLDER: Final = "systemd-private-"
++
++
++def left_in(temp: Path, before: set[str], base: str) -> list[str]:
++    """INV-9: the names new in ``temp`` since ``before``, but for the folder that holds ``base``
++    (the test's own) and the system's (:data:`SYSTEM_FOLDER`)."""
++    return sorted(
++        p.name
++        for p in temp.iterdir()
++        if p.name not in before
++        and not base.startswith(str(p))
++        and not p.name.startswith(SYSTEM_FOLDER)
++    )
++
++
+ @pytest.fixture(autouse=True)
+ def invariants(
+     request: pytest.FixtureRequest,
+@@ -962,11 +980,9 @@ def invariants(
+         )
+     if temp.is_dir() and "INV-9" not in inv.waived:
+         base = str(request.config._tmp_path_factory.getbasetemp())  # type: ignore[attr-defined]
+-        new = [
+-            p for p in temp.iterdir() if p.name not in temp_before and not base.startswith(str(p))
+-        ]
++        new = left_in(temp, temp_before, base)
+         if new:
+-            violations.append(f"INV-9 left in {temp}: {sorted(p.name for p in new)[:5]}")
++            violations.append(f"INV-9 left in {temp}: {new[:5]}")
+     _UNDER_WAY.clear()
+     assert not violations, "invariants broken:\n" + "\n".join(dict.fromkeys(violations))
+ 
+diff --git a/tests/unit/test_invariants_runs.py b/tests/unit/test_invariants_runs.py
+index b35b2c3d..fb147aa4 100644
+--- a/tests/unit/test_invariants_runs.py
++++ b/tests/unit/test_invariants_runs.py
+@@ -8,7 +8,7 @@ from __future__ import annotations
+ from pathlib import Path
+ from typing import Any
+ 
+-from tests.support.invariants import Exchange, Invariants
++from tests.support.invariants import Exchange, Invariants, left_in
+ 
+ 
+ def _exchange(path: str, response: Any, status: int = 200) -> Exchange:
+@@ -180,3 +180,16 @@ def test_a_second_tenants_key_reading_its_own_tenant_crosses_no_boundary(tmp_pat
+     assert inv._inv5() == [
+         "INV-5 memory GET /v1/threads answered tenant scen2 to a key of tenant scen"
+     ]
++
++
++def test_what_is_left_in_the_temporary_directory_is_ours_but_for_the_systems(
++    tmp_path: Path,
++) -> None:
++    """INV-9: a folder systemd made for a service of the machine's meanwhile is not the test's;
++    every other new name is, whoever gave it (the harness's, ``mkdtemp``'s, a CLI's)."""
++    ours = ["claude-0", "my-systemd-private-x", "tmpabc123", "trellis-query-x"]
++    system = "systemd-private-0a1b-systemd-timedated.service-GomLZJ"
++    for name in [*ours, system, "old", "pytest-of-ada"]:
++        (tmp_path / name).mkdir()
++    base = str(tmp_path / "pytest-of-ada" / "pytest-0")
++    assert left_in(tmp_path, {"old"}, base) == ours
+-- 
+2.43.0
+

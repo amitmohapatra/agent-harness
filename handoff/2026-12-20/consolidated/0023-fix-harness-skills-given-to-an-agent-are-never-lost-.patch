@@ -1,7 +1,7 @@
 From 207bcb729a8e5ad9dae073ebf972a873a935ed7b Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 04:45:17 +0000
-Subject: [PATCH 23/44] fix(harness): skills given to an agent are never lost
+Subject: [PATCH 23/46] fix(harness): skills given to an agent are never lost
  unsaid
 
 Where a framework has no skills slot, an agent's skills reach its model

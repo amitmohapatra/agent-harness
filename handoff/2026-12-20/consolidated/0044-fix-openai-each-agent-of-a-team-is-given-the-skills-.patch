@@ -1,7 +1,7 @@
-From c0a337e15288ec05132b17c6e779e0f307a593a1 Mon Sep 17 00:00:00 2001
+From e32fde728c014922778b5795004cdeba518eb177 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 20:13:34 +0000
-Subject: [PATCH 44/44] fix(openai): each agent of a team is given the skills
+Subject: [PATCH 44/46] fix(openai): each agent of a team is given the skills
  it carries, and no other's
 
 The skills of every agent a run could reach were given to its first agent,

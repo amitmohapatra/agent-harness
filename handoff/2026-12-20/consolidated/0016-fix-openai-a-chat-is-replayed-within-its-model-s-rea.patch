@@ -1,7 +1,7 @@
 From 9479ee8600b6abae674f537a64b6e1332a9224e5 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 06:29:59 +0000
-Subject: [PATCH 16/44] fix(openai): a chat is replayed within its model's real
+Subject: [PATCH 16/46] fix(openai): a chat is replayed within its model's real
  window; turns left out are said on the stream
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
