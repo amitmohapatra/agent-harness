@@ -56,6 +56,20 @@ limit is now the run's spent budget of steps (`Runtime.budget_spent`, set by
 `middleware.AnswerAtLimit`), so the run ends `PARTIAL` with `BUDGET_EXCEEDED` naming the limit,
 as at the OpenAI Agents SDK's, Claude Code's, Kimi Code's and LangGraph's own limits. The answer
 and the `step_limit` warning are as before. A sub-agent's limit does not end its caller's run.
+### Fixed: the turn Claude Code or Kimi Code runs by itself after background work can act
+
+Asked for "an analyst, then a writer", Claude started the analyst in the background, promised
+the file and ended its turn. Once the analyst was done, Claude Code went on in a turn of its
+own, and the harness refused every call of it: no run was under way to decide them. The file
+never came. That turn's first call now begins a run of the chat's own, in the chat's line,
+that answers for the rest of it: its calls are governed and recorded once, may pause for a
+person, its `outputs/` files are kept for the user, and its answer reaches the chat. Kimi
+Code's own turns go through the same mechanism (`bridges.live.Own`). What Claude or Kimi says
+after a background shell command, which reached nobody, is told by such a run too. Where no
+run can answer (the chat waits for a person, a message came first, more than 4 outcomes in a
+row, no room) the call is refused and the next run says so, as before. How the frameworks run
+their background work is unchanged. A turn of a live Claude session whose reply and result
+came together while the run was busy no longer ends without its answer.
 
 ### Added: `without={"results"}`, the framework's own handling of a large result
 

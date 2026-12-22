@@ -27,8 +27,13 @@ next turn is served by it.
   the run ended, what the agent said there (:attr:`Kept.replied`) reaches the person in a turn
   of the chat's own, as a ReAct task's outcome does (``background.delivered``), whose answer
   it is (:func:`replied`) — nothing more is asked of the agent's model.
-* **No run.** A call made while no run is under way — between two turns, by no background
-  run — has nothing to decide or record it: it is refused (:data:`UNATTENDED`), never run
+* **A turn of its own.** The agent may go on by itself once background work ended, with calls:
+  at the first one a run of the chat's own is begun, in the chat's line, that answers for the
+  rest of that turn (:class:`Own`, :meth:`Keeper.answering`) — its calls decided and recorded
+  as any turn's, what it says the run's answer.
+* **No run.** A call no run can answer for — the chat waits for a person, a message of the
+  user's came first, a subagent's with no run — has nothing to decide or record it: it is
+  refused (:data:`UNATTENDED`), never run
   unchecked, and the conversation's next run says how many were.
 * **Its life.** One process per conversation, in this process only; at most :data:`KEPT` of
   a framework's over all the server process's agents (:meth:`LiveSessions.place`: the place
@@ -70,6 +75,7 @@ from trellis.harness.runtime import reason_of
 
 if TYPE_CHECKING:
     from trellis.contracts import RunRecord
+    from trellis.harness.agent import Agent
     from trellis.harness.journal import Journal, Pending
     from trellis.harness.runtime import Runtime
 
@@ -241,6 +247,9 @@ def replied(sessions: LiveSessions, runtime: Runtime) -> Any:
     told = runtime.notification
     if told is None:
         return None
+    own = sessions.replies.pop(runtime.run_id, None)
+    if own is not None:
+        return own
     data = (told.notified or {}).get("data") or {}
     return sessions.replies.pop(str(data.get("run_id")), None)
 
@@ -272,6 +281,9 @@ class Turn:
     tools: Any
     context: contextvars.Context
     queue: asyncio.Queue[Any] = dataclasses.field(default_factory=asyncio.Queue)
+    #: the turn of the session's own it answers for (a run of the chat's own): no prompt is
+    #: sent for it
+    own: Own | None = None
     #: its prompt was sent: the messages that follow are its own
     listening: bool = False
     #: its own result came
@@ -291,6 +303,48 @@ class Turn:
         if task.cancelled():
             raise Left
         return task.result()
+
+
+@dataclasses.dataclass(eq=False)
+class Own:
+    """A turn the agent runs by itself in a session, for the end of background work, and the
+    run of the chat's own that answers for it once it makes a call (:meth:`Keeper.answering`)."""
+
+    session: Keeper[Any]
+    #: the background subagent whose task's end it is for (``None``: work with no run)
+    found: Kept | None
+    #: what it said before its run served it
+    messages: list[Any] = dataclasses.field(default_factory=list)
+    #: what it said by its end, when no run served it
+    reply: Any = None
+    #: its run (``None``: it has none)
+    run_id: str | None = None
+    #: a run for it was asked for
+    asked: bool = False
+    #: its calls wait no more: its run serves it, or none will
+    decided: asyncio.Event = dataclasses.field(default_factory=asyncio.Event)
+
+
+def still(own: Own | None, session: Keeper[Any] | None) -> Own | None:
+    """``own``, when it goes on in ``session``, the one that serves its run: ``None`` once its
+    session is gone, whose run is then sent the work's end as its prompt."""
+    return own if own is not None and own.session is session else None
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class Work:
+    """Background work of a session: its task's id, what it is, and the turn that started it
+    (its agent, tenant and run)."""
+
+    task_id: str
+    what: str
+    agent: Agent
+    tenant: str
+    run_id: str
+
+
+#: The status an outcome is told with (``background.STATUS``) by the framework's of its task.
+OUTCOMES: Final = {"completed": "success", "failed": "error"}
 
 
 class Kept:
@@ -342,6 +396,10 @@ class Kept:
         self.over = False
         #: how the task ended, as the framework said: its status and summary
         self.ended: tuple[str, str] | None = None
+        #: what the subagent said last, where the framework shows it
+        self.said = ""
+        #: a turn of the agent's own is for its task's end (:class:`Own`)
+        self.carried = False
         #: why the run cannot go on (:meth:`abandoned`)
         self.lost: str | None = None
         #: why it was cancelled with the run that started it (:meth:`cancel`)
@@ -635,6 +693,16 @@ class Keeper[K: Kept]:
         self.turn: Turn | None = None
         #: the background tasks under way, by id: what each is
         self.working: dict[str, str] = {}
+        #: where each came from, and the last of them that ended with how
+        self.works: dict[str, Work] = {}
+        self.last: tuple[Work, str, str] | None = None
+        #: the turn of the session's own under way with no turn served
+        self.own: Own | None = None
+        #: a turn of the session's own whose run left it (paused, cancelled) is under way: no
+        #: other run answers for it
+        self.left_own = False
+        #: how many turns wait for the session (:meth:`settled`)
+        self.waiting = 0
         #: the background subagents that have a run, by their task's id
         self.background: dict[str, K] = {}
         #: why the session was closed (``LiveSessions.forget``)
@@ -663,6 +731,10 @@ class Keeper[K: Kept]:
         """``turn`` is served now: the session's timer stops, and the run is told of the calls
         refused since the last turn."""
         self.turn = turn
+        if self.own is not None:  # its calls are the turn's from here
+            self.own.decided.set()
+        if turn.own is not None:
+            self.own = None
         self.kept_in = turn.runtime.agent.sessions
         self.due = False  # a turn is served: what is due is handed to it
         if self._timer is not None:
@@ -691,12 +763,119 @@ class Keeper[K: Kept]:
         """Whether the session can take a prompt: no turn of the session's own is under way
         (and, the framework's, the result of the one before came) — waited for,
         :data:`SETTLE_SECONDS` (a prompt sent meanwhile is not a turn of its own)."""
+        self.waiting += 1
+        if self.own is not None:  # its run is behind the turn that waits: it cannot serve it
+            self.own.decided.set()
         try:
             async with asyncio.timeout(SETTLE_SECONDS):
                 await self._settled.wait()
         except TimeoutError:
             return False
+        finally:
+            self.waiting -= 1
         return not self.closed
+
+    # ------------------------------------------------------------------ a turn of its own
+    async def answering(self) -> Turn | None:
+        """The turn that decides a call of the main agent's: the one being served; in a turn
+        of the session's own, the run of the chat's own begun for it at its first call
+        (``background.carried_on``), waited for. ``None`` when there will be none: nothing is
+        known of the work the turn is for, the chat waits for a person, or a turn of the chat
+        came first and waits for the session (:meth:`settled`)."""
+        if (self.turn is None or self.turn.answered) and not self.left_own:
+            own = self.owned()
+            if not own.asked:
+                own.asked = True
+                known = own.found is not None or self.last is not None
+                if self.waiting or self.closed or not known:
+                    own.decided.set()
+                else:
+                    self._aside_run(self._begun(own))
+            await own.decided.wait()
+        return self.turn
+
+    def owned(self) -> Own:
+        """The turn of the session's own under way, with no turn to serve it."""
+        if self.own is None:
+            ended = (b for b in self.background.values() if b.ended is not None)
+            found = next((b for b in ended if not b.over and not b.carried), None)
+            if found is not None:
+                found.carried = True
+            self.own = Own(self, found)
+        return self.own
+
+    async def _begun(self, own: Own) -> None:
+        """A run of the chat's own begun to answer for ``own``, or its calls told there is
+        none; a run that ended before it served it leaves it to nobody."""
+        from trellis.contracts import new_id
+        from trellis.harness import background
+
+        async def then(_: RunRecord) -> None:
+            self.sessions.own.pop(run_id, None)
+            own.decided.set()
+
+        run_id = own.run_id = new_id("run_")
+        if own.reply is not None:
+            self.sessions.replies[run_id] = own.reply
+        self.sessions.own[run_id] = own
+        begun = False
+        try:
+            work, update = self._outcome(own)
+            if own.found is not None:
+                # the task's run ends first: what the turn does from here (the files it leaves
+                # in the folder they both work in) is its own run's
+                own.found._settled.set()
+                await asyncio.wait({own.found.task})
+            turn = await work.agent.harness.runs.get(work.run_id, tenant=work.tenant)
+            assert turn is not None  # the turn that started the work
+            begun = await background.carried_on(work.agent, turn, update, run_id=run_id, then=then)
+        except Exception:
+            log.exception("conversation %s: no run for the agent's own turn", self.key)
+        finally:
+            if not begun:
+                self.sessions.own.pop(run_id, None)
+                own.run_id = None
+                own.decided.set()
+
+    def _own_ended(self, reply: Any) -> bool:
+        """The turn of the session's own no run served ended, ``reply`` (``None``: nothing)
+        what it said: whether a run of the chat's own tells it (:func:`replied`) — the one
+        begun for its calls, which a turn of the chat came before, or one begun now for work
+        that has no run. A background subagent's run tells it otherwise (:meth:`Kept._told`)."""
+        own, self.own = self.own, None
+        if own is None:
+            return False
+        self.sessions.own.pop(own.run_id or "", None)  # nothing is left of it to serve
+        own.reply = reply
+        if reply is None:
+            return False
+        if own.run_id is not None:
+            self.sessions.replies[own.run_id] = reply
+            return True
+        begins = own.found is None and not own.asked and self.last is not None
+        if begins:
+            self._aside_run(self._begun(own))
+        return begins
+
+    def _outcome(self, own: Own) -> tuple[Work, dict[str, Any]]:
+        """The work whose end ``own`` is for, and that end as a turn of the chat's own tells
+        it (``background.update_of``)."""
+        found = own.found
+        if found is not None and found.ended is not None:
+            (status, summary), said = found.ended, found.said
+            work = Work(found.task_id, found.name, found.agent, found.tenant, found.parent_run_id)
+            task_id = run_id = found.run_id
+        else:
+            assert self.last is not None  # (else no run is asked for)
+            work, status, summary = self.last
+            said, task_id, run_id = "", work.task_id, work.run_id
+        told = OUTCOMES.get(status, "cancelled")
+        update = {"task_id": task_id, "agent_name": work.what, "status": told, "run_id": run_id}
+        if told == "success":
+            update["result"] = said or summary or COMPLETED
+        elif told == "error":
+            update["error"] = summary or FAILED
+        return work, update
 
     def at_work(self) -> bool:
         """Whether work goes on in its background, which the end of its process would end
@@ -745,10 +924,21 @@ class Keeper[K: Kept]:
     #: the background task ``task_id`` stopped, as the framework can (its own)
     async def _stop(self, task_id: str) -> None: ...
 
+    def _task_started(self, task_id: str, what: str) -> None:
+        """The framework said the background task ``task_id`` started, in the turn being
+        served."""
+        self.working[task_id] = what
+        if self.turn is not None:
+            of = self.turn.runtime
+            self.works[task_id] = Work(task_id, what, of.agent, of.tenant, of.run_id)
+
     def _task_ended(self, task_id: str, status: str, summary: str) -> None:
         """The framework said the background task ``task_id`` ended: no longer under way; its
         end, with no turn served, is followed by a turn of the session's own; its run told."""
         self.working.pop(task_id, None)
+        work = self.works.pop(task_id, None)
+        if work is not None:
+            self.last = (work, status, summary)
         self.due = self.due or self.turn is None
         found = self.background.get(task_id)
         if found is not None:
@@ -801,6 +991,8 @@ class Keeper[K: Kept]:
             return
         self.closed = True
         self._settled.set()
+        if self.own is not None:
+            self.own.decided.set()
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
@@ -836,6 +1028,9 @@ class LiveSessions:
         #: what an agent said of a background run's end in a turn of its own, by run, until
         #: the turn of the chat's own that tells it takes it (:func:`replied`)
         self.replies: LRU[str, Any] = LRU()
+        #: the turns of the sessions' own a run of the chat's own is begun for, by that run
+        #: until it serves its (:class:`Own`)
+        self.own: dict[str, Own] = {}
         #: what each conversation's next run is told of work that ended with its session
         self._lost: LRU[str, str] = LRU()
 

@@ -240,6 +240,8 @@ EDITED: Final = (
 #: The run event the agent's plan is (ACP's ``plan`` update: Kimi's todo list), its entries
 #: as the agent tells them (``content``, ``status``, ``priority``).
 PLAN: Final = "plan"
+#: Why a run that answered for a turn of Kimi's own failed when its process ended first.
+OWN_TURN_LOST: Final = "Kimi Code's session closed before the turn it ran by itself ended"
 #: Why a run failed whose agent could not finish its turn: the agent's own error for it.
 FAILED_TURN: Final = "the agent could not finish its turn: {why}"
 #: What a person is asked when the agent offers options and says nothing with them.
@@ -1387,9 +1389,10 @@ class ACPAdapter(Keeps):
             holds = RunHome.holds(home)
             started = Started(target, env, cwd, capabilities, attempt.shell, held, holds)
             key = runtime.conversation if keeps else None
-            session, attempt.resumed = await self._session(key, started, run)
+            session, attempt.resumed = await self._session(key, started, run, attempt)
             try:
-                if runtime.attempt == 1 or native_input.unsent:  # its prompt is still to send
+                if attempt.own is None and (runtime.attempt == 1 or native_input.unsent):
+                    # its prompt is still to send
                     await session.asks(runtime)
                 async with contextlib.aclosing(session.served(attempt, native_input)) as items:
                     async for item in items:
@@ -1398,15 +1401,18 @@ class ACPAdapter(Keeps):
                 await self._kept(session, runtime)
 
     async def _session(
-        self, key: str | None, started: Started, run: Invocation
+        self, key: str | None, started: Started, run: Invocation, attempt: Attempt
     ) -> tuple[ACPSession, bool]:
         """The session the turn runs in: its conversation's kept process, when it was started
         with this turn's settings, holds the session the turn continues and is free (no turn of
         the agent's own under way); else a new process (``key``: a conversation's, kept past
         the turn while work in its background goes on). And whether it holds what came before
-        (a kept one, a session resumed, loaded or forked)."""
+        (a kept one, a session resumed, loaded or forked). ``attempt``: given the turn of
+        Kimi's own its run answers for (``live.Own``), if any, which is under way: it is not
+        waited for."""
         runtime, target = run.runtime, started.target
         form = shape(target, started.env, run.native_tools, KIMI_HEADERS)
+        own = self.live.own.pop(runtime.run_id, None)
         found = cast("ACPSession | None", self.live.get(key)) if key is not None else None
         if found is not None:
             why = None
@@ -1414,7 +1420,7 @@ class ACPAdapter(Keeps):
                 why = "this turn's settings are not the ones it was started with"
             elif found.session_id != runtime.replay.journal.session:
                 why = "this turn does not continue the session it holds"
-            elif not await found.settled():
+            elif shared.still(own, found) is None and not await found.settled():
                 why = "a turn of Kimi Code's own did not end"
             if why is not None:
                 await self.live.close(found.key, why)
@@ -1423,6 +1429,7 @@ class ACPAdapter(Keeps):
         if found is None:
             found = await self._connected(key, form, started, run)
             resumed = found.continued
+        attempt.own = shared.still(own, found)
         shared.said(self.live, runtime, CODE)
         return found, resumed
 
@@ -1848,6 +1855,9 @@ class Attempt(_Records):
         self.served: Any = None
         #: what the turn's first prompt gives of the run's note, the session's once it is sent
         self.telling: note.Note | None = None
+        #: the turn of Kimi's own the attempt answers for (``live.Own``: a run of the chat's
+        #: own): nothing is sent for it
+        self.own: shared.Own | None = None
 
     def bind(self, session: ACPSession) -> None:
         """The attempt is served by ``session``: its connection, its session, its usage log."""
@@ -1861,12 +1871,14 @@ class Attempt(_Records):
         """The turn's updates and its answer, then — when the run stopped it to tell the agent
         something (a rejection's reason, an edit) — the next turn's, until one ends on its own
         or the run pauses."""
-        prompt = self._first(native_input)
+        own = self.own is not None
+        prompt = None if own else self._first(native_input)
         asked_once = False
-        while prompt is not None:
+        while own or prompt is not None:
             self.cancelled = False
             answered = False
-            async with contextlib.aclosing(self._turn(prompt)) as items:
+            source, own = self._own_turn() if own else self._turn(prompt), False
+            async with contextlib.aclosing(source) as items:
                 async for item in items:
                     answered = _answers(item, answered)
                     yield item
@@ -1879,6 +1891,37 @@ class Attempt(_Records):
             told = None if prompt is not None or asked_once else self._unanswered(answered)
             if told is not None:  # the turn ended with no answer: asked once more
                 asked_once, prompt = True, told
+
+    async def _own_turn(self) -> AsyncGenerator[Any, None]:
+        """The turn Kimi runs by itself that the run answers for, to its end: ACP shows none
+        of it, so its calls (:meth:`ran`) and what it said come from Kimi's log
+        (``ACPSession._turned``). Left when the run pauses."""
+        from acp import text_block
+        from acp.schema import AgentMessageChunk
+
+        session, runtime = self.session, self.runtime
+        assert session is not None and session.turn is not None  # it is served
+        queue, item = session.turn.queue, None
+        runtime.model_started(STEP)
+        try:
+            while not isinstance(item, str):
+                item = None
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(USAGE_SECONDS):
+                        item = await queue.get()
+                self._died()
+                if session.closed:
+                    raise ACPRunError(OWN_TURN_LOST)
+                if isinstance(item, Ran):
+                    await self.ran(item)
+                await self._spent()
+                await self.launched()
+                if runtime.pending is not None:
+                    return
+        finally:
+            runtime.model_ended(STEP)
+        if item:
+            yield AgentMessageChunk(session_update="agent_message_chunk", content=text_block(item))
 
     async def _carried(self) -> Any:
         """The turn's answer when Kimi gave it in a turn of its own (``ACPSession.carried_on``:
@@ -2377,7 +2420,9 @@ class Attempt(_Records):
         """The agent's question to its user, asked as the run's (:func:`_asked`); the run
         paused on it, the agent stops here. Answered with words that are none of its options,
         the question is dismissed and the agent told their words (:meth:`_in_words`)."""
-        args = self.calls[tool_call.tool_call_id].args  # its call's update came before it
+        # its call's update came before it (ACP shows none of a turn of Kimi's own)
+        known = self.calls.get(tool_call.tool_call_id)
+        args = known.args if known is not None else _args(tool_call.raw_input, tool_call.content)
         if self._unasked(name):  # Kimi's fallback offers a skip: it tells its model so
             return chosen(options, "reject_once")
         try:

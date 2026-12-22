@@ -817,3 +817,28 @@ def test_a_turns_tokens_carried_to_the_next_keep_their_cache_writes_by_lifetime(
     assert (added["input_tokens"], added["cache_creation_input_tokens"]) == (3, 13)
     assert budget.written_for_an_hour(added) == 12
     assert "cache_creation" not in claude_live._added({"input_tokens": 1}, {"input_tokens": 2})
+
+
+async def test_a_turns_result_that_came_while_it_was_busy_is_still_its_answer() -> None:
+    """The reply and the result are both here before the run takes the reply (it is writing to
+    a slow store): the run is given both. Left at the reply, it would end with no answer."""
+
+    async def query(prompt: str) -> None:
+        for message in (assistant, result(None)):
+            session._took(message)
+
+    assistant = parse_message(
+        {
+            "type": "assistant",
+            "message": {"model": "m", "content": [{"type": "text", "text": "hello"}]},
+        }
+    )
+    runtime: Any = SimpleNamespace(agent=SimpleNamespace(sessions=LRU()), pending=None)
+    options = SimpleNamespace(session_store=None)
+    session = LiveSession("conversation", (), LiveSessions(), owner="u")
+    session.client = SimpleNamespace(query=query)
+    turn = Turn(runtime, options, None, contextvars.copy_context())
+    given = [type(m).__name__ async for m in session.served(turn, "hi")]
+    assert given == ["AssistantMessage", "ResultMessage"]
+    session.client = None
+    await session.close()

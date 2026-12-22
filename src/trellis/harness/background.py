@@ -59,7 +59,7 @@ import contextvars
 import html
 import json
 import logging
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, cast
 
@@ -882,7 +882,13 @@ async def origin_of(parent: Agent, record: RunRecord) -> dict[str, Any] | None:
 
 
 async def idle(
-    agent: Agent, tenant: str, user: str, thread: str, *, ending: str | None = None
+    agent: Agent,
+    tenant: str,
+    user: str,
+    thread: str,
+    *,
+    ending: str | None = None,
+    statuses: Sequence[RunStatus] = OPEN,
 ) -> bool:
     """Whether ``user``'s chat ``thread`` with ``agent`` has no turn at work in the run store
     and none waiting for a person — where a turn of its own may begin — but the one ``ending``
@@ -891,9 +897,10 @@ async def idle(
     (``own_runs.OPEN``, a listing each; ``user``: a thread's name is its user's own), so a turn
     that waits is found however many turns ended after it and whatever other users' chats of
     its name hold; a turn a schedule of the chat fired is the user's too (``identity.run_user``).
+    ``statuses``: the open ones looked at (all of them).
     """
     runs = agent.harness.runs
-    for status in OPEN:
+    for status in statuses:
         async for summary in runs.iterate(
             agent_id=agent.id,
             thread_id=thread,
@@ -919,23 +926,29 @@ async def notify(
     user: str,
     thread: str,
     origin: Mapping[str, Any],
-) -> None:
+    run_id: str | None = None,
+    then: Callable[[RunRecord], Awaitable[None]] | None = None,
+) -> bool:
     """A turn of the chat's own that gives its model the task's ``update``: a run of ``agent``
     in the chat ``thread``, its input the notification (:func:`input_of`), started once per outcome
     (its id is the outcome's: a question the task waits on is one) and run only by the server
     whose start made it — another server telling the same outcome at once finds it made and
-    stops —, at work here and delivered by the chat's thread stream."""
+    stops —, at work here and delivered by the chat's thread stream. ``run_id``: the run's own
+    id, for a turn no other server can tell (:func:`carried_on`), in the chat's line: it may
+    begin while a turn of the chat is at work; ``then`` is told how it left the run. Whether it
+    is at work here from this call."""
     asked = record.awaiting.interrupt_id if record.awaiting is not None else ""
-    run_id = stable_id(
+    line = None if run_id is None else queued_with(conversation_key(record.tenant_id, user, thread))
+    run_id = run_id or stable_id(
         NOTIFIED, update["task_id"], update["run_id"], update["status"], asked, prefix="run_"
     )
     runs, tasks = agent.harness.runs, agent.harness.background
     if tasks.at_work(run_id):
-        return  # being told here already
+        return False  # being told here already
     with tasks.placed(run_id) as free:
         # no room here: the conversation's next turn reads the outcome itself
         if not free or await runs.get(run_id, tenant=record.tenant_id) is not None:
-            return  # or told already
+            return False  # or told already
         started = await agent._start(
             input_of(update, attended=FRONTEND in origin),
             user=user,
@@ -943,6 +956,7 @@ async def notify(
             tenant=record.tenant_id,
             run_id=run_id,
             record_input=True,
+            concurrency_key=line,
         )
         # who made it: the run store answers a start of a run that exists with that run, so
         # the server whose start made it is the one that finds its own name there, and runs it
@@ -955,8 +969,37 @@ async def notify(
             metadata[FRONTEND] = origin[FRONTEND]
         found = await runs.start(started.model_copy(update={"metadata": metadata}))
         ours = (found.metadata.get(NOTIFIED) or {}).get("by") == by
-        if ours and found.status is RunStatus.RUNNING:
-            tasks.run(agent, found)  # not told meanwhile by another server
+        begun = ours and found.status is RunStatus.RUNNING
+        if begun:
+            tasks.run(agent, found, then=then)  # not told meanwhile by another server
+        return begun
+
+
+async def carried_on(
+    agent: Agent,
+    turn: RunRecord,
+    update: Mapping[str, Any],
+    *,
+    run_id: str,
+    then: Callable[[RunRecord], Awaitable[None]],
+) -> bool:
+    """A turn the agent's framework runs by itself, in the session it keeps for the chat, once
+    background work that the chat's turn ``turn`` started ended (``update``: that end): the
+    run ``run_id`` of the chat's own (:func:`notify`) begun to answer for it
+    (``bridges.live.Own``), in the chat's line behind the turn at work, if any. ``False``: the
+    chat waits for a person, whose answer goes on with the chat; the chain of outcomes is past
+    :data:`CHAIN` (:func:`depth_of`); or this server has no room."""
+    user, thread = turn.user_id, turn.thread_id
+    depth = int((turn.metadata.get(NOTIFIED) or {}).get("depth", 0))
+    if not user or not thread or depth > CHAIN:
+        return False
+    if not await idle(agent, turn.tenant_id, user, thread, statuses=(RunStatus.PAUSED,)):
+        return False
+    origin = {"depth": depth}
+    origin |= {FRONTEND: turn.metadata[FRONTEND]} if FRONTEND in turn.metadata else {}
+    return await notify(
+        agent, turn, update, user=user, thread=thread, origin=origin, run_id=run_id, then=then
+    )
 
 
 async def stale(runtime: Runtime) -> bool:

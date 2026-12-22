@@ -44,7 +44,9 @@ from trellis.contracts import (
     RunRecord,
     RunStatus,
     ToolCall,
+    ToolOutcome,
 )
+from trellis.harness import background as chats_own
 from trellis.harness import budget, chats, holding
 from trellis.harness.adapters.claude import (
     BUILTIN_SIDE_EFFECTS,
@@ -308,7 +310,8 @@ async def test_the_teams_hooks_run_between_a_kept_sessions_turns_as_claude_code_
     (seen with the bundled CLI, 2.1.325): a background subagent's ``SubagentStop``, then, for
     the turn the session runs by itself, ``UserPromptSubmit`` (the task's notification), the
     hooks of its calls and ``Stop``. They are the library's: each runs once, in no run's
-    context where no run is under way — and a call nobody can decide is still refused."""
+    context where no run is under way; from its first call, the turn is a run of the chat's own
+    (``live.Own``), and they run in it."""
     import trellis
 
     seen: list[tuple[str, Any, bool]] = []
@@ -341,14 +344,15 @@ async def test_the_teams_hooks_run_between_a_kept_sessions_turns_as_claude_code_
         "SubagentStop",
         "UserPromptSubmit",
         "PreToolUse",
+        "PostToolUse",
         "Stop",
     ]
     assert between[0][1] == "t1"  # the subagent's, as its run's
-    assert [alone for _, _, alone in between[1:]] == [True, True, True]  # nobody's run
-    # the call of the session's own turn had no run to decide it: refused, not run
-    assert own_turns(tmp_path) == [f"Noted: {UNATTENDED}"] and built_ins(tmp_path) == []
+    # nobody's run until the turn's first call; then its run's
+    assert [alone for _, _, alone in between[1:]] == [True, False, False, False]
+    assert own_turns(tmp_path) == ["Noted: Read ran"] and len(built_ins(tmp_path)) == 1
     assert (await agent.run("and?", user="u1", thread="t1")).answer == "ok"
-    assert [event for event, _, _ in seen[in_turn + 4 :]] == ["UserPromptSubmit", "Stop"]
+    assert [event for event, _, _ in seen[in_turn + 5 :]] == ["UserPromptSubmit", "Stop"]
 
 
 async def test_the_result_of_a_turn_the_session_injected_is_never_a_users_answer(
@@ -2244,26 +2248,307 @@ async def test_a_turn_resumed_on_another_worker_leaves_the_first_its_background_
         await two.aclose()
 
 
-async def test_the_main_agents_own_call_with_no_turn_is_still_refused(
+async def test_the_turn_the_session_runs_by_itself_is_a_governed_run_of_the_chat(
     harness: Harness, tmp_path: Path
 ) -> None:
-    """Only background work that has a run may act between turns: a call the main agent
-    makes in the turn the session runs for a finished task has none, and is refused."""
+    """ "Analyst, then writer": the analyst works in the background, the user's turn ends, and
+    Claude Code goes on by itself once the analyst is done, with calls of its own. They are
+    those of a run of the chat's own, begun at the first of them: decided by the run's hooks,
+    run, recorded in it, its answer the chat's, delivered by the thread stream. Before, each
+    was refused and the promised file never came."""
+    decided: list[tuple[str, str]] = []
+    recorded: list[tuple[str, str]] = []
+
+    class Seen(Hooks):
+        async def before_tool(self, call: ToolCall) -> None:
+            runtime = current()
+            assert runtime is not None
+            decided.append((call.tool, runtime.run_id))
+
+        async def after_tool(self, call: ToolCall, outcome: ToolOutcome) -> ToolOutcome:
+            runtime = current()
+            assert runtime is not None
+            recorded.append((call.tool, runtime.run_id))
+            return outcome
+
+    injected = json.dumps([{"text": "Writing it."}, READS, {"text": "Report ready: {last}"}])
+    scripts = [[BACKGROUND, {"text": "I'll send the file"}], [{"text": "ok"}]]
+    target = options(tmp_path, scripts, env={"FAKE_CLAUDE_INJECTED": injected})
+    agent = harness.wrap(target, id="carries-on", hooks=[Seen()])
+    first = await agent.run("analyse, then write the file", user="u1", thread="t1")
+    child = await child_of(harness, first.run_id)
+    (tmp_path / "tasks" / "t1.done").write_text("the market is growing")
+    [told] = await chats_own_turns(harness)
+    assert told.status is RunStatus.SUCCESS, told.error
+    assert told.output == "Report ready: Read ran" and told.user_id == "u1"
+    assert told.metadata[CHATS_OWN]["run_id"] == child.run_id
+    assert [c["tool"] for c in built_ins(tmp_path)] == ["Read"]
+    assert decided == [("Agent", first.run_id), ("Read", told.run_id)]  # once, in its run
+    assert recorded.count(("Read", told.run_id)) == 1
+    assert (await when(harness, child.run_id, RunStatus.SUCCESS)).output == "the market is growing"
+    events = [e async for e in agent.stream("and?", user="u1", thread="t1")]
+    assert events[-1].data["result"] == "ok" and warned(events) == []
+    assert len(await chats_own_turns(harness)) == 1  # told once
+    one, two = served(tmp_path)  # no prompt was sent for the chat's own turn
+    assert one["pid"] == two["pid"]
+
+
+async def test_a_file_the_sessions_own_turn_writes_in_outputs_reaches_the_user(
+    tmp_path: Path,
+) -> None:
+    """The promised file: written in ``outputs/`` in the turn Claude Code runs by itself, it is
+    kept for the user as any turn's is, named on the stream of the chat's own run."""
+    work = tmp_path / "work"
+    work.mkdir()
+    save = {"command": "mkdir -p outputs && echo growing > outputs/report.txt"}
+    write = {"builtin": "Bash", "args": save, "run": True}
+    injected = json.dumps([write, {"text": "Your report is ready."}])
+    config = Settings(host_execution="allow", files_url=f"memory://claude-own-{id(tmp_path)}")
+    catalog = FakeCatalog({"Bash": Rule(risk="write")})
+    async with with_governance(Harness(config=config), Governance(catalog)) as h:
+        target = options(
+            tmp_path,
+            [[BACKGROUND, {"text": "I'll send the file"}]],
+            cwd=str(work),
+            env={"FAKE_CLAUDE_INJECTED": injected},
+        )
+        agent = h.wrap(target, id="writer")
+        await agent.run("analyse, then write the file", user="u1", thread="t1")
+        (tmp_path / "tasks" / "t1.done").write_text("the market is growing")
+        [told] = await chats_own_turns(h)
+        assert told.status is RunStatus.SUCCESS and told.output == "Your report is ready."
+        # kept with the chat's own run, the one the person is shown (its child ended first)
+        [(folder, name, _)] = await h.files.files("")
+        assert name == "report.txt" and await h.files.read(folder, name) == b"growing\n"
+        record = await h.files.record(folder, name)
+        assert record is not None and record["run"] == told.run_id
+
+
+async def test_a_call_of_the_sessions_own_turn_that_asks_a_person_pauses_the_chats_own_run(
+    tmp_path: Path,
+) -> None:
+    """A write in the turn Claude Code runs by itself asks a person as any turn's does: the
+    chat's own run pauses with it, nothing written, and goes on with the answer — once."""
+    injected = json.dumps([WRITES, {"text": "wrote: {last}"}])
+    scripts = [[BACKGROUND, {"text": "started it"}]]
+    catalog = FakeCatalog({"Write": Rule(risk="write", approve_when="true")})
+    async with with_governance(Harness(config=HOST_ALLOWED), Governance(catalog)) as h:
+        target = options(tmp_path, scripts, env={"FAKE_CLAUDE_INJECTED": injected})
+        agent = h.wrap(target, id="own-asks")
+        first = await agent.run("research the market", user="u1", thread="t1")
+        child = await child_of(h, first.run_id)
+        (tmp_path / "tasks" / "t1.done").write_text("the market is growing")
+        paused = await own_paused(h)
+        asked = paused.awaiting
+        assert asked is not None and asked.tool_call is not None
+        assert asked.tool_call.tool == "Write" and built_ins(tmp_path) == []
+        done = await agent.resume(asked.interrupt_id, "approve", reviewer="u1")
+        assert done.status is RunStatus.SUCCESS and done.run_id == paused.run_id, done.error
+        assert done.answer == "wrote: Write ran"
+        assert built_ins(tmp_path) == [{"tool": "Write", "args": WRITES["args"]}]  # once
+        assert (await when(h, child.run_id, RunStatus.SUCCESS)).output == "the market is growing"
+        assert len(await chats_own_turns(h)) == 1
+
+
+async def own_paused(harness: Harness) -> RunRecord:
+    """The chat's own run, once it waits for a person."""
+
+    async def found() -> RunRecord | None:
+        async for s in harness.runs.iterate(thread_id="t1", tenant="default"):
+            record = await harness.runs.get(s.run_id, tenant="default")
+            if record is not None and CHATS_OWN in record.metadata:
+                return record if record.status is RunStatus.PAUSED else None
+        return None
+
+    async with asyncio.timeout(5):
+        while (record := await found()) is None:  # noqa: ASYNC110 - a task's
+            await asyncio.sleep(0.02)
+    return record
+
+
+async def test_a_message_that_came_before_the_sessions_own_turns_call_goes_first(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """The person writes while Claude Code runs its own turn, before that turn's first call:
+    the message holds the chat and waits for the session, so no run can answer for the call.
+    It is refused at once (never a deadlock), the person's turn is answered and told, and what
+    Claude said of the task still comes in a turn of the chat's own."""
+    held = tmp_path / "go"
+    injected = json.dumps([{"held": str(held)}, READS, {"text": "Noted: {last}"}])
+    scripts = [[BACKGROUND, {"text": "started it"}], [{"text": "my own answer"}]]
+    target = options(tmp_path, scripts, env={"FAKE_CLAUDE_INJECTED": injected})
+    agent = harness.wrap(target, id="first")
+    await agent.run("research the market", user="u1", thread="t1")
+    live = live_of(agent)
+    assert live is not None
+    live.due = False
+    (tmp_path / "tasks" / "t1.done").write_text("the market is growing")
+    await until(lambda: not live.working)
+    live._settled.clear()  # the session's own turn began (its first message is on its way)
+    turn = asyncio.create_task(agent.run("and you?", user="u1", thread="t1"))
+    await until(lambda: live.waiting)
+    held.touch()
+    async with asyncio.timeout(10):
+        result = await turn
+    assert result.status is RunStatus.SUCCESS and result.answer == "my own answer"
+    assert own_turns(tmp_path) == [f"Noted: {UNATTENDED}"] and built_ins(tmp_path) == []
+    [told] = await chats_own_turns(harness)
+    assert told.output == f"Noted: {UNATTENDED}"
+
+
+async def test_a_message_ahead_in_the_line_of_the_sessions_own_turns_run_goes_first(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The person's turn holds the chat but has not reached the session yet when Claude Code's
+    own turn makes its call: its run waits behind, and once the person's turn waits for the
+    session the call is refused (never a deadlock); that run then tells what Claude said."""
+    injected = json.dumps([READS, {"text": "Noted: {last}"}])
+    scripts = [[BACKGROUND, {"text": "started it"}], [{"text": "my own answer"}]]
+    target = options(tmp_path, scripts, env={"FAKE_CLAUDE_INJECTED": injected})
+    agent = harness.wrap(target, id="behind")
+    first = await agent.run("research the market", user="u1", thread="t1")
+    child = await child_of(harness, first.run_id)
+    live, adapter = live_of(agent), agent.adapter
+    assert live is not None and isinstance(adapter, ClaudeAdapter)
+    reached, go, opened = asyncio.Event(), asyncio.Event(), adapter._live
+
+    async def held(*args: Any, **kw: Any) -> Any:
+        reached.set()
+        await go.wait()
+        return await opened(*args, **kw)
+
+    monkeypatch.setattr(adapter, "_live", held)
+    turn = asyncio.create_task(agent.run("and you?", user="u1", thread="t1"))
+    await reached.wait()
+    (tmp_path / "tasks" / "t1.done").write_text("the market is growing")
+    await until(lambda: live.own is not None and live.own.run_id is not None)
+    await when(harness, child.run_id, RunStatus.SUCCESS)
+    go.set()
+    async with asyncio.timeout(10):
+        result = await turn
+    assert result.status is RunStatus.SUCCESS and result.answer == "my own answer"
+    assert built_ins(tmp_path) == []
+    [told] = await chats_own_turns(harness)
+    assert told.output == f"Noted: {UNATTENDED}"
+
+
+@pytest.mark.parametrize("why", ["past the chain", "the store failed"])
+async def test_with_no_run_to_be_had_the_call_of_the_sessions_own_turn_is_refused_and_told(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """Outcomes told in a row past the chain's length (``background.CHAIN``) begin no more runs,
+    and nor does a run store that fails: the call is refused, and the next run told."""
     injected = json.dumps([READS, {"text": "Noted: {last}"}])
     scripts = [[BACKGROUND, {"text": "started it"}], [{"text": "ok"}]]
     target = options(tmp_path, scripts, env={"FAKE_CLAUDE_INJECTED": injected})
-    agent = harness.wrap(target, id="main-unattended")
-    first = await agent.run("research the market", user="u1", thread="t1")
-    child = await child_of(harness, first.run_id)
+    agent = harness.wrap(target, id="none-to-be-had")
+    await agent.run("research the market", user="u1", thread="t1")
+    if why == "past the chain":
+        monkeypatch.setattr(chats_own, "CHAIN", -1)
+    else:
+
+        async def failed(*args: Any, **kw: Any) -> bool:
+            raise ConnectionError("the run store cannot be reached")
+
+        monkeypatch.setattr(chats_own, "carried_on", failed)
     (tmp_path / "tasks" / "t1.done").write_text("the market is growing")
-    await when(harness, child.run_id, RunStatus.SUCCESS)
-    live = live_of(agent)
-    assert live is not None
     await until(lambda: own_turns(tmp_path))
     assert own_turns(tmp_path) == [f"Noted: {UNATTENDED}"] and built_ins(tmp_path) == []
     events = [e async for e in agent.stream("and?", user="u1", thread="t1")]
     [said] = warned(events)
     assert "were refused" in said and "Read x1" in said
+
+
+async def test_the_chats_own_run_says_how_the_background_work_ended(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """A subagent that failed: the run that answers for Claude Code's own turn says so."""
+    injected = json.dumps([READS, {"text": "I'll do it myself: {last}"}])
+    target = options(
+        tmp_path, [[BACKGROUND, {"text": "started"}]], env={"FAKE_CLAUDE_INJECTED": injected}
+    )
+    agent = harness.wrap(target, id="failed-own")
+    await agent.run("research the market", user="u1", thread="t1")
+    (tmp_path / "tasks" / "t1.failed").write_text("no market")
+    [told] = await chats_own_turns(harness)
+    assert told.output == "I'll do it myself: Read ran", told.error
+    assert told.metadata[CHATS_OWN]["status"] == "error"
+
+
+async def test_while_the_chat_waits_for_a_person_the_sessions_own_turn_makes_no_call(
+    tmp_path: Path,
+) -> None:
+    """A turn of the chat waits for a person's answer when the background work ends: the chat
+    is theirs to go on with, so no run begins, the calls of Claude Code's own turn are refused
+    and the turn that goes on is told so."""
+    injected = json.dumps([READS, {"text": "Noted: {last}"}])
+    scripts = [
+        [BACKGROUND, {"text": "started it"}],
+        [WRITES, {"text": "wrote: {last}"}],
+    ]
+    catalog = FakeCatalog({"Write": Rule(risk="write", approve_when="true")})
+    async with with_governance(Harness(config=HOST_ALLOWED), Governance(catalog)) as h:
+        target = options(tmp_path, scripts, env={"FAKE_CLAUDE_INJECTED": injected})
+        agent = h.wrap(target, id="theirs")
+        await agent.run("research the market", user="u1", thread="t1")
+        paused = await agent.run("write it down", user="u1", thread="t1")
+        assert paused.interrupt is not None
+        (tmp_path / "tasks" / "t1.done").write_text("the market is growing")
+        await until(lambda: own_turns(tmp_path))
+        assert own_turns(tmp_path) == [f"Noted: {UNATTENDED}"] and built_ins(tmp_path) == []
+        seen, following = await followed(agent, paused.run_id)
+        await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="u1")
+        await following
+        [said] = warned(seen)
+        assert "were refused" in said and "Read x1" in said
+
+
+async def test_what_claude_says_of_a_background_commands_end_reaches_the_chat(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """A background shell command has no run of its own: what Claude Code goes on to do once it
+    ended is a run of the chat's own all the same, governed when it makes a call, and told when
+    it only says something — before, it reached nobody."""
+    for name, injected, answer in (
+        ("calls", [READS, {"text": "Build: {last}"}], "Build: Read ran"),
+        ("says", [{"text": "The build passed."}], "The build passed."),
+    ):
+        folder = tmp_path / name
+        folder.mkdir()
+        env = {"FAKE_CLAUDE_INJECTED": json.dumps(injected)}
+        target = options(folder, [[SHELL, {"text": "started"}]], allowed_tools=["Bash"], env=env)
+        agent = harness.wrap(target, id=f"shell-{name}")
+        await agent.run("watch the build", user="u1", thread=name)
+        (folder / "tasks" / "s1.done").write_text("passed")
+        [told] = await chats_own_turns(harness, name)
+        assert told.status is RunStatus.SUCCESS and told.output == answer, told.error
+
+
+async def test_the_chats_own_run_of_a_session_that_is_gone_is_told_the_end_by_a_prompt(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The session closes between Claude Code's own turn's call and its run's start: the run
+    is not lost with it — it resumes the conversation in a new process and is told the task's
+    end as its prompt."""
+    injected = json.dumps([READS, {"text": "never said"}])
+    scripts = [[BACKGROUND, {"text": "started it"}], [{"text": "heard it ended"}]]
+    target = options(tmp_path, scripts, env={"FAKE_CLAUDE_INJECTED": injected})
+    agent = harness.wrap(target, id="gone")
+    await agent.run("research the market", user="u1", thread="t1")
+    live, adapter = live_of(agent), agent.adapter
+    assert live is not None and isinstance(adapter, ClaudeAdapter)
+    opened = adapter._live
+
+    async def closed_first(key: str, *args: Any, **kw: Any) -> Any:
+        await adapter.live.close(key, "a test closed it")
+        return await opened(key, *args, **kw)
+
+    monkeypatch.setattr(adapter, "_live", closed_first)
+    (tmp_path / "tasks" / "t1.done").write_text("the market is growing")
+    [told] = await chats_own_turns(harness)
+    assert told.status is RunStatus.SUCCESS and told.output == "heard it ended", told.error
+    one, two = served(tmp_path)
+    assert two["pid"] != one["pid"] and "the market is growing" in two["prompt"]
 
 
 async def test_another_users_thread_of_the_same_name_sees_nothing_of_a_background_run(

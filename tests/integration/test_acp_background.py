@@ -20,11 +20,13 @@ from tests.support.catalog import FakeCatalog
 from tests.support.invariants import descendants
 from tests.support.kimi import kimi_home_of
 from tests.support.memory import FakeMemoryService
-from trellis import Harness, Settings
-from trellis.contracts import RunStatus
-from trellis.harness import budget
+from trellis import Harness, Hooks, Settings, current
+from trellis.contracts import RunStatus, ToolCall, ToolOutcome
+from trellis.harness import background, budget
+from trellis.harness.adapters import acp
 from trellis.harness.adapters.acp import ACPAdapter
 from trellis.harness.agent import Agent
+from trellis.harness.background import NOTIFIED
 from trellis.harness.bridges import acp_live
 from trellis.harness.bridges import live as shared
 from trellis.harness.bridges.helpers import CUT_OFF
@@ -326,9 +328,10 @@ async def test_a_background_sub_agents_network_call_off_the_catalog_is_refused_u
 
 
 async def test_a_call_made_while_no_run_is_under_way_is_refused_and_the_next_run_told(
-    harness: Harness, tmp_path: Path
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Kimi's own turn for the task's end (ACP shows none of it) asks about a call: no run is
+    """Kimi's own turn for the task's end (ACP shows none of it) asks about a call, and no run
+    of the chat's own can answer for it (the server has no room for one): no run is
     under way to decide it, so it is refused, and the conversation's next run says so. That
     turn takes a while: the next prompt waits for it to end, and is answered as its own."""
     notified = {"builtin": "Bash", "args": {"command": "echo done"}}
@@ -337,6 +340,7 @@ async def test_a_call_made_while_no_run_is_under_way_is_refused_and_the_next_run
     script = [{"agent": LOOK, "background": task}, {"text": "started"}, END, {"text": "next"}]
     agent = harness.wrap(fake(tmp_path, script), id="bg-own")
     await say(agent, "look")
+    monkeypatch.setattr(background, "AT_WORK", 0)
     over.touch()
     await until(lambda: "own" in recorded(tmp_path))
     events = [e async for e in agent.stream("and?", user=USER, thread=THREAD)]
@@ -1230,3 +1234,114 @@ async def test_a_background_sub_agents_call_decided_on_its_request_has_both_its_
         [child] = await children(harness, first.run_id)
         assert (await ended(harness, child.run_id)).status is RunStatus.SUCCESS
     assert [s for s in hooks.seen if s[1] == "Bash"] == [("before", "Bash"), ("after", "Bash")]
+
+
+async def test_the_turn_kimi_runs_by_itself_is_a_governed_run_of_the_chat(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Kimi goes on by itself once its background sub-agent ended, with a call of its own: a
+    run of the chat's own answers for it (``live.Own``), the call decided and recorded once in
+    it, what Kimi said its answer. Before, the call was refused."""
+    notified = {"builtin": "Read", "args": {"path": "notes.txt"}, "output": "the notes"}
+    task = {"after": 0.3, "result": "found", "notified": notified, "says": "The report is ready."}
+    script = [{"agent": LOOK, "background": task}, {"text": "started"}, END, {"text": "next"}]
+    ran: list[tuple[str, str]] = []
+
+    class Seen(Hooks):
+        async def after_tool(self, call: ToolCall, outcome: ToolOutcome) -> ToolOutcome:
+            runtime = current()
+            assert runtime is not None
+            ran.append((call.tool, runtime.run_id))
+            return outcome
+
+    agent = harness.wrap(fake(tmp_path, script), id="kimi-own", hooks=[Seen()])
+    first = await say(agent, "look, then write")
+    [child] = await children(harness, first.run_id)
+    assert (await ended(harness, child.run_id)).output == "found"
+
+    await until(lambda: own_runs(harness, RunStatus.SUCCESS, RunStatus.ERROR))
+    [told] = await own_runs(harness, RunStatus.SUCCESS, RunStatus.ERROR)
+    assert told.status is RunStatus.SUCCESS and told.output == "The report is ready.", told.error
+    assert recorded(tmp_path)["own"][0]["answer"] == "approve_once"
+    assert ran[-1] == ("Read", told.run_id) and len([r for r in ran if r[0] == "Read"]) == 1
+    events = [e async for e in agent.stream("and?", user=USER, thread=THREAD)]
+    assert events[-1].data["result"] == "next" and warned(events) == []
+    assert len(await own_runs(harness, RunStatus.SUCCESS)) == 1  # told once
+
+
+async def own_runs(h: Harness, *statuses: RunStatus) -> list[Any]:
+    """The runs of the chat no message started (``background.notify``) that are ``statuses``."""
+    found = [s async for s in h.runs.iterate(thread_id=THREAD)]
+    records = [await h.runs.get(s.run_id) for s in found]
+    own = [r for r in records if r is not None and NOTIFIED in r.metadata]
+    return [r for r in own if r.status in statuses]
+
+
+async def test_a_call_of_kimis_own_turn_that_asks_a_person_pauses_the_chats_own_run(
+    tmp_path: Path,
+) -> None:
+    """A write in the turn Kimi runs by itself asks a person as any turn's does: the chat's own
+    run pauses with it, and goes on with the answer in the session."""
+    write = {"builtin": "Write", "args": {"path": "notes.txt", "content": "x"}}
+    task = {"after": 0.3, "result": "found", "notified": write}
+    script = [{"agent": LOOK, "background": task}, {"text": "started"}, END, write, {"text": "ok"}]
+    catalog = FakeCatalog({"Write": Rule(risk="write", approve_when="true")})
+    async with with_governance(
+        Harness(config=Settings(host_execution="allow")), Governance(catalog)
+    ) as h:
+        agent = h.wrap(fake(tmp_path, script), id="kimi-own-asks")
+        await say(agent, "look, then write")
+        await until(lambda: own_runs(h, RunStatus.PAUSED))
+        [paused] = await own_runs(h, RunStatus.PAUSED)
+        assert paused.awaiting.tool_call.tool == "Write"
+        done = await agent.resume(paused.awaiting.interrupt_id, "approve", reviewer=USER)
+        assert done.status is RunStatus.SUCCESS and done.answer == "ok", done.error
+        assert done.run_id == paused.run_id
+        assert len(await own_runs(h, RunStatus.SUCCESS)) == 1
+
+
+async def test_what_kimi_says_of_a_background_commands_end_reaches_the_chat(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """A command in the background has no run of its own: what Kimi says once it ended is told
+    by a run of the chat's own; before, it reached nobody."""
+    command = {"command": "make build", "run_in_background": True}
+    task = {"after": 0.3, "says": "The build passed."}
+    script = [{"builtin": "Bash", "args": command, "background": task}, {"text": "started"}]
+    agent = harness.wrap(fake(tmp_path, script), id="kimi-build")
+    await say(agent, "build it")
+    await until(lambda: own_runs(harness, RunStatus.SUCCESS))
+    [told] = await own_runs(harness, RunStatus.SUCCESS)
+    assert told.output == "The build passed."
+
+
+async def test_kimis_own_turn_that_ends_with_no_word_ends_the_chats_own_run(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """It made a call and said nothing: its run ends all the same, nothing made up."""
+    task = {"after": 0.3, "result": "x", "notified": {"builtin": "Read", "args": {"path": "a"}}}
+    script = [{"agent": LOOK, "background": task}, {"text": "started"}]
+    agent = harness.wrap(fake(tmp_path, script), id="kimi-silent")
+    await say(agent, "look")
+    done = (RunStatus.SUCCESS, RunStatus.ERROR)
+    await until(lambda: own_runs(harness, *done))
+    [told] = await own_runs(harness, *done)
+    assert told.output is None
+
+
+async def test_the_chats_own_run_fails_when_kimis_session_closes_under_it(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """The session closes in the turn Kimi runs by itself: the run that answers for it ends as
+    an error that says so, never left waiting."""
+    read = {"builtin": "Read", "args": {"path": "a"}}
+    task = {"after": 0.3, "result": "x", "notified": read, "own_turn": 30.0}
+    script = [{"agent": LOOK, "background": task}, {"text": "started"}]
+    agent = harness.wrap(fake(tmp_path, script), id="kimi-closed")
+    await say(agent, "look")
+    await until(lambda: "own" in recorded(tmp_path))
+    assert isinstance(agent.adapter, ACPAdapter)
+    await agent.adapter.live.close(conversation_key("default", USER, THREAD), "a test closed it")
+    await until(lambda: own_runs(harness, RunStatus.ERROR))
+    [told] = await own_runs(harness, RunStatus.ERROR)
+    assert told.error.message == acp.OWN_TURN_LOST

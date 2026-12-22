@@ -525,10 +525,24 @@ turn the session runs by itself (a finished task's notification) is never a user
   run's after a cancel (the run has ended) — never the conversation's next turn's. The
   session's cost charged so far is in the run's journal from the turn's start, so an
   attempt resumed on another worker is charged its own cost only.
-* Any other call made between two turns has no run, so nothing can check it (your hooks,
-  governance, an approval, the budget) or record it: the main agent's own, in the turn
-  the session runs for a finished task, is refused, and the conversation's next run says
-  how many were (`claude_session` warning). A background shell command needs no call to
+* **Claude Code goes on by itself, in a run of the chat's own.** Asked for "an analyst, then a
+  writer", Claude may start the analyst in the background, end its turn, and go on in a turn
+  Claude Code runs by itself once the analyst is done. At that turn's first call the harness
+  begins a run of the chat's own (same user, thread and agent, its own budget and time), which
+  answers for the rest of the turn: its calls are decided, run and recorded as any turn's, a
+  call may pause it for a person, the files it leaves in `outputs/` are the user's, and what
+  Claude says is its answer, delivered by the chat's thread stream. Nothing more is asked of
+  the model, and Claude Code's turn is not changed. The finished subagent's run ends first, so
+  what its session spent and no result had told yet is on the chat's run. After a background
+  shell command too, which has no run of its own: there also when Claude only says something.
+* **When no run can answer**, the call is refused, never run unchecked, and the conversation's
+  next run says how many were (`claude_session` warning). It is so while the chat waits for a
+  person's answer; when a message of the user's holds the chat already (it goes first, and
+  Claude, told the call did not run, can make it again there); past 4 outcomes in a row that
+  each led to the next with no message of the user's; and with no room in the server
+  (`background.AT_WORK`). A run whose session closed before it served it resumes the
+  conversation in a new process and is told the task's end as its prompt. A call of a
+  subagent that has no run is refused too. A background shell command needs no call to
   go on (its `Bash` call was decided when it was made) and has no run; what it and
   injected turns cost with no background run to charge — their tokens as well as their
   cost — is on the next turn.
@@ -573,8 +587,8 @@ turn the session runs by itself (a finished task's notification) is never a user
   bundled CLI, 2.1.325): a background subagent's `SubagentStop`, then, for the turn the
   session runs by itself once a task ended, `UserPromptSubmit` (the task's notification as
   the prompt), the hooks of its calls and `Stop`. With no run under way they run in no run's
-  context (`trellis.current()` is `None`), once each; a tool call of such a turn is still
-  refused, since no run can decide or record it.
+  context (`trellis.current()` is `None`), once each; from such a turn's first call, in that
+  of the chat's own run.
 * A message is sent into the process once no turn is under way in it: sent during one, Claude
   Code may hand it to that turn at its next tool call, and it gets no answer of its own.
 * The process is one per conversation, in one server process, at most 8 in that server

@@ -329,9 +329,12 @@ that ends with nothing at work ends it, as ever.
   request: Kimi logs a sub-agent's spawn (`subagent.spawned`, saying it runs in the
   background) before that request, and its task's start, the launch the turn takes, can come
   after its usage; from the spawn the turn counts none of it, and its run is charged it once.
-* **No run, no call.** A call Kimi asks about while no run is under way — the main agent's, in the
-  turn Kimi runs for a task's end — is refused, and the conversation's next run says how many
-  were (`acp_session`). Its reads Kimi runs without asking, as always; what its own turns spend is
+* **Kimi goes on by itself, in a run of the chat's own.** A call the main agent asks about in the
+  turn Kimi runs for a task's end begins a run of the chat's own, which answers for that turn:
+  the call is decided and recorded in it, may pause it for a person, and what Kimi said (read
+  from its log) is its answer. The rules are Claude Code's
+  ([there](claude-agent-sdk.md)): with no run to be had the call is refused, and the
+  conversation's next run says how many were (`acp_session`). Its reads Kimi runs without asking, as always; what its own turns spend is
   on the next turn.
 * **One prompt at a time.** A prompt sent while Kimi runs a turn of its own is queued behind it:
   Kimi answers it `end_turn` at once and runs it later, unseen. So a prompt waits until Kimi's log

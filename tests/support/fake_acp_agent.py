@@ -946,6 +946,8 @@ class FakeAgent:
                 call_id = f"call_own_{info['taskId']}"
                 chosen = await self.unseen(session_id, "main", call_id, task["notified"])
                 record("own", {"task": info["taskId"], "answer": chosen})
+                asked = task["notified"]
+                await self.ran_asked(session_id, "main", call_id, asked, chosen, step=task)
             await asyncio.sleep(task.get("own_turn", 0))
             if "says" in task:
                 part = {"type": "text", "text": task["says"]}

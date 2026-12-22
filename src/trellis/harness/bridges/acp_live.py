@@ -474,6 +474,8 @@ class ACPSession(Keeper[Background]):
         #: what Kimi's own turn for its end said (nothing: the user's turn's answer)
         self._ended: dict[str, tuple[str, str]] = {}
         self._told: dict[str, str] = {}
+        #: the calls a turn of Kimi's own ran, as its log tells them (ACP shows none)
+        self._own_calls = Calls(self._asked)
         #: the sub-agents the log says were launched in the background, by the raw id of the
         #: ``Agent`` call each is the task of: its task's id and its own, until the turn
         #: takes them (:meth:`launches`)
@@ -661,6 +663,7 @@ class ACPSession(Keeper[Background]):
         import contextvars
 
         turn = Turn(attempt.runtime, attempt, attempt.served, contextvars.copy_context())
+        turn.own = attempt.own
         attempt.bind(self)
         self._attach(turn)
         try:
@@ -672,6 +675,7 @@ class ACPSession(Keeper[Background]):
             if attempt.served is not None:  # its calls under way: told it ended first
                 await attempt.served.stopped()
             await attempt.stopped()
+            self.left_own = self.injected and turn.own is not None and not turn.answered
             self._detach(turn)
             if under_way:
                 await asyncio.wait(under_way)
@@ -781,7 +785,7 @@ class ACPSession(Keeper[Background]):
         kind = entry.get("type")
         info = entry.get("info") or {}
         if kind == "task.started" and info.get("detached"):
-            self.working[str(info.get("taskId"))] = str(info.get("description") or "task")
+            self._task_started(str(info.get("taskId")), str(info.get("description") or "task"))
             if info.get("agentId"):  # a sub-agent's: the ``Agent`` call it is the task of
                 launch = (str(info.get("taskId")), str(info.get("agentId")))
                 self._launches[str(info.get("parentToolCallId"))] = launch
@@ -798,6 +802,9 @@ class ACPSession(Keeper[Background]):
             await self._spawned(entry)
         elif agent == "main":
             self._turned(kind, entry)
+            ran = self._own_calls.ran(entry) if self._carrying is not None else None
+            if ran is not None and self.turn is not None and self.turn.own is not None:
+                self.turn.queue.put_nowait(ran)
         else:
             await self._of_sub_agent(agent, entry)
 
@@ -867,12 +874,14 @@ class ACPSession(Keeper[Background]):
             steered = str(entry.get("promptId")) in self._steered
             self._carrying, self._carried = str(entry.get("turnId")), []
             self._for = (str(origin.get("taskId")), steered)
+            if self.turn is None and not steered:  # its calls are a run's of the chat's own
+                self.owned()
         elif kind == "prompt.steered" and str(entry.get("activePromptId")) == self._prompt:
             self._steered.update(str(p) for p in entry.get("promptIds") or ())
         elif kind == LOOP_EVENT:
             self._carried_on(entry.get("event") or {})
         elif kind == "turn.ended":
-            self.injected = self.due = False
+            self.injected = self.due = self.left_own = False
             self._settled.set()
             if self._carrying is not None and str(entry.get("turnId")) == self._carrying:
                 self._own_turn_ended()
@@ -885,6 +894,13 @@ class ACPSession(Keeper[Background]):
         task, steered = self._for
         if steered:  # the user's turn's answer: no turn of the chat's own repeats it
             self._answered, said = said, ""
+        turn = self.turn
+        if turn is not None and turn.own is not None and not turn.answered:
+            turn.answered = True  # the answer of the run that serves it
+            turn.queue.put_nowait(said)
+            said = ""
+        elif self._own_ended(said or None):  # a run of the chat's own tells it
+            said = ""
         self._told[task] = said
         found = self.background.get(task)
         if found is not None:
@@ -961,6 +977,8 @@ class ACPSession(Keeper[Background]):
             tool_call = tool_call.model_copy(update={"raw_input": shown})
         if found is not None and name.startswith(HARNESS_PREFIX):  # its harness tool's call
             self._calling.setdefault(name.removeprefix(HARNESS_PREFIX), []).append(found)
+        if found is None and self.injected and self._main(tool_call.tool_call_id):
+            await self.answering()  # a call of Kimi's own turn: its run's
         answer = await self._relayed(
             found, lambda to: to.request_permission(options, session_id, tool_call)
         )
@@ -989,6 +1007,10 @@ class ACPSession(Keeper[Background]):
             with contextlib.suppress(Left):
                 await turn.within(turn.options.launched())
         return self._working_as(agent), shown
+
+    def _main(self, call_id: str) -> bool:
+        """Whether Kimi's log says the call ``call_id`` asked about is the main agent's."""
+        return (self._asked.get(_raw(call_id)) or (None, None))[0] == "main"
 
     async def _relayed(
         self, found: Background | None, asked: Callable[[Any], Coroutine[Any, Any, Any]]

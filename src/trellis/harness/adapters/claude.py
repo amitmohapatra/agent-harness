@@ -898,7 +898,14 @@ class ClaudeAdapter(Keeps):
             if kept:
                 assert key is not None
                 live = await self._live(
-                    key, options, run, session, spending, unsent=first, plugins=written
+                    key,
+                    options,
+                    run,
+                    session,
+                    spending,
+                    unsent=first,
+                    plugins=written,
+                    turn=turn,
                 )
             elif key is not None:
                 await self.live.close(key, OWN_PROCESS)
@@ -944,7 +951,7 @@ class ClaudeAdapter(Keeps):
         """The query's messages: its prompt sent to the live session serving it, or to a
         process of its own — the first attempt's after what the session was never told of its
         background runs that ended (:meth:`_with_ended`)."""
-        if first:
+        if first and turn.own is None:
             prompt = await self._with_ended(prompt, run.runtime, live)
         return _queried(prompt, options) if live is None else live.served(turn, prompt)
 
@@ -983,6 +990,7 @@ class ClaudeAdapter(Keeps):
         *,
         unsent: bool,
         plugins: Sequence[Path] = (),
+        turn: Turn,
     ) -> LiveSession | None:
         """The conversation's live session for this query: the one kept, when it was started
         with these options, holds the session the query continues and owes no earlier turn's
@@ -990,8 +998,11 @@ class ClaudeAdapter(Keeps):
         skills ``plugins`` it reads (``skills.held``) while it lives. ``None``: there is no
         room for one (``live.KEPT``). ``unsent``: the turn's own prompt is still to send — what
         the session's background runs wait to ask a person is asked first, in this run
-        (``live.Keeper.asks``)."""
+        (``live.Keeper.asks``). ``turn``: given the turn of the session's own its run
+        answers for (``live.Own``), if any, which is under way: it is not waited for, and
+        nothing is asked before it."""
         runtime = run.runtime
+        own = self.live.own.pop(runtime.run_id, None)
         shape = _shape(options)
         found = cast("LiveSession | None", self.live.get(key))
         if found is not None:
@@ -1006,7 +1017,7 @@ class ClaudeAdapter(Keeps):
                 why = "this turn does not continue the session it holds"
             elif _went_on_elsewhere(found, runtime.replay.journal.transcripts, session):
                 why = "the session went on elsewhere since this process served it"
-            elif not await found.settled():
+            elif shared.still(own, found) is None and not await found.settled():
                 why = "an earlier turn's result never came"
             if why is not None:
                 await self.live.close(key, why)
@@ -1031,7 +1042,8 @@ class ClaudeAdapter(Keeps):
         else:  # the session's running cost is the one its process has been charged from
             spending.cost = found.cost
         shared.said(self.live, runtime, CODE)
-        if found is not None and unsent:
+        turn.own = shared.still(own, found)
+        if found is not None and unsent and turn.own is None:
             await found.asks(runtime)
         return found
 

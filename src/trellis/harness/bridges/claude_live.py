@@ -34,8 +34,9 @@ life — is ``bridges.live``'s.
   (``local_workflow``) is kept so too: its agents name only their kind
   (:data:`WORKFLOW_AGENT`), so their calls are its run's while it is the one workflow at
   work, and those of a run the workflows share while several are (:data:`SHARED`).
-* **No run.** Any other call made between two turns — the main agent's in a turn the
-  session injected, a subagent's with no run — has no run under way: nothing can decide it
+* **No run.** The main agent's calls in a turn the session injected are those of a run of the
+  chat's own (``live.Own``). Any other call made between two turns — a subagent's with no
+  run, or when no such run can be begun — has no run under way: nothing can decide it
   (the run's hooks, governance, a person's approval, its budget) or record it. Such a call is
   refused (``live.UNATTENDED``), never run unchecked, and the conversation's next run says
   how many were. Messages that arrive then are nobody's answer; Claude's own session holds
@@ -216,8 +217,6 @@ class Background(Kept):
     ) -> None:
         super().__init__(session, task_id, call_id, helper, turn)
         self.session: LiveSession = session
-        #: what the subagent said last
-        self.said = ""
         #: the tokens its replies used since the process's cost was last shared out
         self.unbilled = 0
         #: its task ended while a caller's turn was served: the CLI runs its turn of its own
@@ -488,6 +487,9 @@ class LiveSession(Keeper[Background]):
                     return answer
             # a subagent whose run has ended (cancelled, out of time) has none to decide it
             turn = self.turn if found is None else None
+            who = given.get("agent_id")
+            if found is None and event == "PreToolUse" and not who and not self._ends(who):
+                turn = await self.answering()
             if turn is not None:
                 try:
                     own = turn.options.hooks[event][matcher].hooks[callback]
@@ -590,7 +592,7 @@ class LiveSession(Keeper[Background]):
     def _ends(self, agent_id: Any) -> bool:
         """Whether a call no turn can take ends the CLI's turn: the main agent's own
         (a subagent's names it), in a turn that was left and whose result is still to come."""
-        return bool(self.owed) and not agent_id
+        return bool(self.owed or self.left_own) and not agent_id
 
     async def _can_use_tool(self, name: str, args: dict[str, Any], context: Any) -> Any:
         from claude_agent_sdk import PermissionResultDeny
@@ -653,7 +655,7 @@ class LiveSession(Keeper[Background]):
         self._ended()
 
     def _took(self, message: Any) -> None:
-        from claude_agent_sdk import AssistantMessage, ResultMessage, SystemMessage
+        from claude_agent_sdk import ResultMessage
 
         found = getattr(message, "session_id", None)
         if isinstance(found, str) and found:
@@ -665,6 +667,31 @@ class LiveSession(Keeper[Background]):
             return
         result = isinstance(message, ResultMessage)
         own = caller_sent(message)
+        self._injects(message, own=own, result=result)
+        turn = self.turn
+        mine = turn is not None and turn.listening and not turn.answered
+        if turn is not None and turn.own is not None:  # it answers for the session's own turn
+            takes = not (result and own)
+        else:
+            takes = own if result else not self.injected
+        if turn is not None and mine and takes:
+            turn.answered = result
+            charged = self.charged(message, taken=True) if result else message
+            if result and not own:  # the answer of the run that serves it
+                charged = dataclasses.replace(charged, origin=None)
+            turn.queue.put_nowait(charged)
+        else:
+            self._unserved(message, own=own, result=result)
+        if result:
+            self.left_own = False
+        if result and not self.owed and not self.injected:
+            self._settled.set()
+
+    def _injects(self, message: Any, *, own: bool, result: bool) -> None:
+        """Whether a turn of the session's own is under way, once ``message`` came (``own``:
+        of a turn a caller sent)."""
+        from claude_agent_sdk import AssistantMessage, SystemMessage
+
         # a turn of the session's own (a task's notification) began: a message that names it
         # (a CLI that sends its prompt), or the main agent at work with no prompt owed — a
         # turn's ``init``, its reply (the bundled CLI sends no prompt for such a turn)
@@ -676,27 +703,29 @@ class LiveSession(Keeper[Background]):
             self.injected = True
             self.due = False
             self._settled.clear()
-        turn = self.turn
-        mine = turn is not None and turn.listening and not turn.answered
         if result and own:  # a prompt is sent once the one before has its result
             self.owed = 0
         if result:  # a turn of the session's own ended with it (one of a caller's, never)
             self.injected = self.injected and own
-        if turn is not None and mine and (own if result else not self.injected):
-            turn.answered = result
-            charged = self.charged(message, own=own, taken=True) if result else message
-            turn.queue.put_nowait(charged)
-        elif result and own and self.left is not None:  # the result of the turn left
-            left, self.left = self.left, None
+
+    def _unserved(self, message: Any, *, own: bool, result: bool) -> None:
+        """A message no turn being served takes: the result of the turn left (a prompt's, or
+        of a turn of the session's own), or of a turn of the session's own, kept for the run
+        that may answer for it (``live.Own``)."""
+        turn, left = self.turn, self.left
+        if result and left is not None and own is (left.own is None):
+            self.left = None
             left.answered = True
-            left.queue.put_nowait(self.charged(message, own=own, taken=True))
-        else:
-            if result:
-                self.charged(message, own=own, taken=False)
-            if turn is None:
-                self._rest()
-        if result and not self.owed and not self.injected:
-            self._settled.set()
+            left.queue.put_nowait(self.charged(message, taken=True))
+            return
+        if self.injected and not self.left_own and (turn is None or turn.answered):
+            self.owned().messages.append(message)
+        if result:
+            told = not own and self._own_ended(message if message.result else None)
+            # not a background run's to tell, when a run of the chat's own does or did
+            self.charged(message, own=own or told or self.left_own, taken=False)
+        if turn is None:
+            self._rest()
 
     def _tracked(self, message: Any) -> None:
         """The background tasks under way, as the stream says (``task_said``): started, or
@@ -704,7 +733,7 @@ class LiveSession(Keeper[Background]):
         comes)."""
         said = task_said(message)
         if isinstance(said, TaskStarted):
-            self.working[said.task_id] = said.described
+            self._task_started(said.task_id, said.described)
             self._launched(said)
         elif isinstance(said, TaskEnded):
             self._task_ended(said.task_id, said.status, said.summary)
@@ -713,7 +742,8 @@ class LiveSession(Keeper[Background]):
         found = self.background.get(task_id)
         if found is not None:  # the CLI tells its session itself (a turn of its own)
             self.told.add(found.run_id)
-            found.told_after = self.turn is not None and not self.injected
+            served = self.turn is not None and self.turn.own is not None
+            found.told_after = served or (self.turn is not None and not self.injected)
         super()._task_ended(task_id, status, summary)
         self._unshared()
 
@@ -747,21 +777,31 @@ class LiveSession(Keeper[Background]):
 
     # ------------------------------------------------------------------ a turn
     async def served(self, turn: Turn, prompt: str) -> AsyncGenerator[Any, None]:
-        """``turn`` served: its prompt sent, then its own messages up to its own result. Left
+        """``turn`` served: its prompt sent — or, a run of the chat's own for a turn the
+        session runs by itself (``live.Own``), what that turn said so far taken and nothing
+        sent —, then its own messages up to its own result. Left
         before that (the run paused, was cancelled, stopped reading), the CLI's turn is
         interrupted — the session and what works in its background stay."""
+        from claude_agent_sdk import ResultMessage
+
         self._attach(turn)
         try:
-            await self._send(turn, prompt)
+            if turn.own is None:
+                await self._send(turn, prompt)
+            else:
+                turn.listening = True
+                for message in turn.own.messages:
+                    turn.queue.put_nowait(message)
             while True:
                 message = await turn.queue.get()
                 if message is None:  # the process ended
                     raise self.error or RuntimeError(ENDED)
                 yield message
-                if turn.answered:
+                if isinstance(message, ResultMessage):  # its own: no other is given to it
                     return
         finally:
             left = turn.listening and not turn.answered
+            self.left_own = self.left_own or (left and turn.own is not None)
             under_way = list(turn.calls)
             self._detach(turn)
             # an interrupt stops the background work too (the CLI's own rule): with any

@@ -563,7 +563,9 @@ class Cli:
                     item["text"] = item["text"].replace("{summary}", summary)
                 said, read_, _, interrupted, _ = self.step(self.session, n, item, read_, "")
                 last = said if said is not None else last
-                if interrupted:
+                if interrupted:  # paused at the call: a person's answer goes on there
+                    at = {"done": n, "turn": state.get("turn", 0), "script": script}
+                    (SESSIONS / f"{self.session}.paused").write_text(json.dumps(at))
                     break
         except Interrupted:
             pass
@@ -995,7 +997,7 @@ class Cli:
             done, turn = 0, turn + 1  # the conversation's next turn, in the same session
             kept.write_text(json.dumps({"done": 0, "turn": turn}))
             mirror(session, 0, turn, prompt=str(prompt))
-        scripted = turn  # the turn whose script it plays
+        scripted, own = turn, None  # the turn whose script it plays
         paused = SESSIONS / f"{session}.paused"
         if str(prompt).startswith(ANSWERED_PROMPT) and paused.exists():
             # told a person answered the call it paused at: it goes on there, whatever turns
@@ -1003,7 +1005,9 @@ class Cli:
             at = json.loads(paused.read_text())
             paused.unlink()
             done, scripted = at["done"], at["turn"]
-        by_turn = json.loads(os.environ.get("FAKE_CLAUDE_TURNS") or "[]")
+            own = at.get("script")  # paused in a turn of the session's own
+        by_turn = json.loads(os.environ.get("FAKE_CLAUDE_TURNS") or "[]") if own is None else []
+        script = own or script
         if by_turn:
             script = by_turn[min(scripted, len(by_turn) - 1)]
         script = keyed_script(session, str(prompt), script)
