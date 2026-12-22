@@ -1,0 +1,178 @@
+From 31b697f609138b3a49dcf48b898d63867a3f054c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 18:22:31 +0000
+Subject: [PATCH 42/43] fix(harness): a chat's turn keeps its folder while the
+ reaper deletes the old one
+
+LocalFolders.delete removed the files in a thread, then the label: a turn of the same
+conversation that began meanwhile made the folder again at the same path, and the removal
+took it (FileNotFoundError, or its files gone). The folder is now moved aside and its label
+removed in one step, before the files go.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                         |  7 +++++
+ src/trellis/harness/sandbox/local.py | 12 +++++++-
+ tests/integration/test_store_life.py | 42 ++++++++++++++++++++++++++++
+ tests/unit/test_sandbox_local.py     | 12 +++++++-
+ 4 files changed, 71 insertions(+), 2 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index b524335f..4b6c3bf8 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,13 @@ tested with are in [docs/versioning.md](docs/versioning.md).
+ 
+ ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
+ 
++### Fixed: a chat's turn keeps its folder when the reaper is still deleting the old one
++
++A chat idle past its days (`IDLE_DAYS`) whose next turn began while the reaper was removing its working folder
++made the folder again at the same path, and the removal then took the new one too: the turn
++failed (`FileNotFoundError`), or lost what it had written. `LocalFolders.delete` now moves the
++folder aside and removes its label in one step, then deletes the files.
++
+ ### Fixed: an OpenAI agent's `apply_patch` call with no such tool no longer ends the run
+ 
+ A `SandboxAgent` built without `Filesystem` is still told by the SDK's prompt to use
+diff --git a/src/trellis/harness/sandbox/local.py b/src/trellis/harness/sandbox/local.py
+index 32c0d07f..41652753 100644
+--- a/src/trellis/harness/sandbox/local.py
++++ b/src/trellis/harness/sandbox/local.py
+@@ -34,6 +34,7 @@ import signal
+ import site
+ import tempfile
+ import time
++import uuid
+ from collections.abc import Callable, Mapping
+ from pathlib import Path
+ from typing import Any, Final
+@@ -68,6 +69,8 @@ ROOT: Final = "trellis-runs"
+ RESULTS: Final = ".results"
+ #: Where the labels of the runs' folders are kept, under the root.
+ LABELS: Final = ".labels"
++#: What the name of a folder being removed starts with (:meth:`LocalFolders.delete`).
++GONE: Final = ".gone-"
+ #: ``OUTPUTS_PATH`` in a command's text, not the start of another name (``/outputs_v2``,
+ #: ``/outputs.old``); :func:`starts_path` says whether it is a path of its own there.
+ NAMED_OUTPUTS: Final = re.compile(rf"{re.escape(OUTPUTS_PATH)}(?![\w.-])")
+@@ -297,10 +300,17 @@ class LocalFolders:
+         return box
+ 
+     async def delete(self, ref: SandboxRef) -> None:
+-        await asyncio.to_thread(shutil.rmtree, self._home(ref), ignore_errors=True)
++        """Gone at once: the folder moved aside and its label removed with no ``await`` between,
++        and only then its files, which takes a while. A conversation's next turn may make the
++        folder again meanwhile, at the same path: that one is not this delete's. The files a
++        process that died was removing go with the next delete's."""
++        with contextlib.suppress(FileNotFoundError):  # gone already
++            self._home(ref).rename(self.root / f"{GONE}{uuid.uuid4().hex}")
+         name = f"{Path(ref.id).name}.json"  # its tenant's folder's, or a flat one's (older)
+         for label in (self._labels(ref), *(self.root / LABELS).glob(f"*/{name}")):
+             label.unlink(missing_ok=True)
++        for left in list(self.root.glob(f"{GONE}*")):
++            await asyncio.to_thread(shutil.rmtree, left, ignore_errors=True)
+ 
+     async def labelled(self, labels: Mapping[str, str]) -> list[SandboxRef]:
+         """The folders whose labels hold ``labels``: given a tenant, read in that tenant's
+diff --git a/tests/integration/test_store_life.py b/tests/integration/test_store_life.py
+index da1ba743..c73bb508 100644
+--- a/tests/integration/test_store_life.py
++++ b/tests/integration/test_store_life.py
+@@ -8,6 +8,8 @@ from __future__ import annotations
+ import asyncio
+ import json
+ import logging
++import shutil
++import threading
+ import time
+ from datetime import UTC, datetime
+ from pathlib import Path
+@@ -297,6 +299,10 @@ def _resolved(path: str) -> Path:
+     return Path(path).resolve()
+ 
+ 
++def _names(path: str) -> list[str]:
++    return [p.name for p in Path(path).iterdir()]
++
++
+ def _is_dir(path: str) -> bool:
+     return Path(path).is_dir()
+ 
+@@ -419,6 +425,42 @@ async def test_a_target_naming_no_folder_with_no_sessions_kept_gets_its_chats_fo
+     assert again == first and _is_dir(again)
+ 
+ 
++async def test_a_turn_that_begins_while_its_chats_idle_folder_is_deleted_keeps_its_own(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """The reaper's removal of the old files goes on beside the chat's next turn: the folder the
++    turn made meanwhile, its file and its label are not the reaper's."""
++    folders = _folders(monkeypatch, tmp_path)
++    deleting, goes_on, remove = threading.Event(), threading.Event(), shutil.rmtree
++
++    def slowly(path: Any, **options: Any) -> None:
++        deleting.set()
++        goes_on.wait(10)
++        remove(path, **options)
++
++    async def work(input: str, agent: Runtime) -> Any:
++        folder = Path(agent.framework_options["cwd"])
++        (folder / f"{input}.txt").write_text(input)
++        return str(folder)
++
++    work.cwd = None  # type: ignore[attr-defined]
++    async with Harness(config=Settings()) as h:
++        agent = h.wrap(work, id="named")
++        first = await agent.run("old", user="ada", thread="t1")
++        await h.writes.drain()  # the reaper's pass the turn began is over
++        _idle(monkeypatch)
++        monkeypatch.setattr(shutil, "rmtree", slowly)
++        reaping = asyncio.create_task(reap(folders, h.runs, tenant="default"))
++        assert await asyncio.to_thread(deleting.wait, 10)
++        again = await agent.run("new", user="ada", thread="t1")
++        goes_on.set()
++        assert [r.id for r in await reaping] == [Path(first.answer).name]
++    assert (again.status, again.answer) == (RunStatus.SUCCESS, first.answer), again.error
++    assert sorted(name for name in _names(again.answer) if name.endswith(".txt")) == ["new.txt"]
++    [label] = await folders.labelled({TENANT: "default"})
++    assert label.labels[RUN] == again.run_id
++
++
+ async def test_a_runs_folder_on_this_machine_is_counted_in_a_disk_budget(tmp_path: Path) -> None:
+     """D (5b): the runs' folders given a budget say a command that leaves one past it failed,
+     as the isolation layer's workspace does (``limit: "disk"``); under it, as it ran."""
+diff --git a/tests/unit/test_sandbox_local.py b/tests/unit/test_sandbox_local.py
+index 218cb773..5f141833 100644
+--- a/tests/unit/test_sandbox_local.py
++++ b/tests/unit/test_sandbox_local.py
+@@ -15,7 +15,7 @@ from trellis.contracts import ToolError
+ from trellis.harness.sandbox import SandboxLost, SandboxRef, SandboxSpec
+ from trellis.harness.sandbox.base import RUN, SKILLS, SKILLS_PATH, TENANT
+ from trellis.harness.sandbox.isolation import READ_MAX_BYTES, RESULTS_PATH
+-from trellis.harness.sandbox.local import RESULTS, ROOT, LocalFolders, default_root
++from trellis.harness.sandbox.local import GONE, LABELS, RESULTS, ROOT, LocalFolders, default_root
+ 
+ 
+ def ref(name: str = "trellis-run-1", **labels: str) -> SandboxRef:
+@@ -247,6 +247,16 @@ async def test_folders_are_found_by_their_labels_and_removed_with_their_run(
+         await one.exec("ls")
+ 
+ 
++async def test_what_a_dead_process_was_removing_goes_with_the_next_delete(
++    folders: LocalFolders,
++) -> None:
++    left = folders.root / f"{GONE}left" / "outputs"
++    left.mkdir(parents=True)
++    await folders.create(ref())
++    await folders.delete(ref())
++    assert [p.name for p in folders.root.iterdir()] == [LABELS]
++
++
+ async def test_a_name_never_leaves_the_root(folders: LocalFolders) -> None:
+     box = await folders.create(ref("../../outside"))
+     assert box.home == folders.root / "outside"
+-- 
+2.43.0
+

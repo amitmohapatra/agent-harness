@@ -1,7 +1,7 @@
 From a923fc5e277df87e2f47066a43c06021230dfbba Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 08:43:38 +0000
-Subject: [PATCH 34/41] fix(harness): the skills record is the agent's own, not
+Subject: [PATCH 34/43] fix(harness): the skills record is the agent's own, not
  its public API
 
 Agent._skills_by_tool and Agent._works_for are private: the inventory of

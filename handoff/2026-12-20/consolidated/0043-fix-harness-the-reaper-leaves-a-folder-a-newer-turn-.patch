@@ -1,0 +1,196 @@
+From 64c1badbd8b2dff466e2d8f1c926ed0964015e96 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 18:41:19 +0000
+Subject: [PATCH 43/43] fix(harness): the reaper leaves a folder a newer turn
+ has taken since it was listed
+
+A reaper's pass lists a chat's idle folder, then reads its run: a turn that began meanwhile
+(another worker's on the same root, or one that waited for room in the write queue) had its
+new folder deleted under it. LocalFolders.delete now leaves a folder whose label no longer
+says what the listed one did, and a label is put in place whole, so no worker reads half.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                         |  3 ++-
+ src/trellis/harness/sandbox/local.py | 40 +++++++++++++++++++++-------
+ tests/integration/test_store_life.py | 40 ++++++++++++++++++++++++++++
+ tests/unit/test_sandbox_local.py     | 25 +++++++++++++++++
+ 4 files changed, 98 insertions(+), 10 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 4b6c3bf8..c061a7eb 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -10,7 +10,8 @@ tested with are in [docs/versioning.md](docs/versioning.md).
+ A chat idle past its days (`IDLE_DAYS`) whose next turn began while the reaper was removing its working folder
+ made the folder again at the same path, and the removal then took the new one too: the turn
+ failed (`FileNotFoundError`), or lost what it had written. `LocalFolders.delete` now moves the
+-folder aside and removes its label in one step, then deletes the files.
++folder aside and removes its label in one step, then deletes the files; and it leaves a folder
++whose label a newer turn has written since the reaper listed it (several workers on one root).
+ 
+ ### Fixed: an OpenAI agent's `apply_patch` call with no such tool no longer ends the run
+ 
+diff --git a/src/trellis/harness/sandbox/local.py b/src/trellis/harness/sandbox/local.py
+index 41652753..8a5121c8 100644
+--- a/src/trellis/harness/sandbox/local.py
++++ b/src/trellis/harness/sandbox/local.py
+@@ -287,7 +287,10 @@ class LocalFolders:
+         (home / RESULTS).mkdir(exist_ok=True)
+         (home / OUTPUTS).mkdir(exist_ok=True)  # where the model is told the user's files go
+         self._labels(ref).parent.mkdir(parents=True, exist_ok=True)
+-        self._labels(ref).write_text(json.dumps(dict(ref.labels)), encoding="utf-8")
++        label = self._labels(ref)  # put in place whole: another worker may be reading it
++        part = label.with_suffix(f".{uuid.uuid4().hex}")
++        part.write_text(json.dumps(dict(ref.labels)), encoding="utf-8")
++        part.replace(label)
+         box = Folder(ref, home, self.limits)
+         files = spec.files if spec is not None and made else {}
+         for path, content in files.items():
+@@ -302,8 +305,14 @@ class LocalFolders:
+     async def delete(self, ref: SandboxRef) -> None:
+         """Gone at once: the folder moved aside and its label removed with no ``await`` between,
+         and only then its files, which takes a while. A conversation's next turn may make the
+-        folder again meanwhile, at the same path: that one is not this delete's. The files a
+-        process that died was removing go with the next delete's."""
++        folder again meanwhile, at the same path: that one is not this delete's. Nor is one
++        whose label no longer says what ``ref``'s did: a turn took it since it was listed (in
++        this process or another worker's), so it is left. The files a process that died was
++        removing go with the next delete's."""
++        held = _read(self._labels(ref))
++        if held is not None and not _holds(held, ref.labels):
++            log.info("the folder %s is a newer turn's: not deleted", ref.id)
++            return
+         with contextlib.suppress(FileNotFoundError):  # gone already
+             self._home(ref).rename(self.root / f"{GONE}{uuid.uuid4().hex}")
+         name = f"{Path(ref.id).name}.json"  # its tenant's folder's, or a flat one's (older)
+@@ -320,12 +329,8 @@ class LocalFolders:
+         where = "*.json" if tenant is None else f"{_tenant_folder(tenant)}/*.json"
+         named = [*(self.root / LABELS).glob(where), *(self.root / LABELS).glob("*.json")]
+         for kept in sorted(set(named)):
+-            try:
+-                held = json.loads(kept.read_text(encoding="utf-8"))
+-            except (OSError, ValueError) as exc:  # cut short by a crash: passed over
+-                log.warning("the label of %s was not read: %s", kept.stem, type(exc).__name__)
+-                continue
+-            if all(held.get(k) == v for k, v in labels.items()):
++            held = _read(kept)
++            if held is not None and _holds(held, labels):
+                 found.append(SandboxRef(provider=self.name, id=kept.stem, labels=held))
+         return found
+ 
+@@ -340,6 +345,23 @@ class LocalFolders:
+         return folder / f"{Path(ref.id).name}.json"
+ 
+ 
++def _read(label: Path) -> dict[str, str] | None:
++    """What a folder's label file says; ``None``: there is none, or it was cut short by a
++    crash."""
++    try:
++        held: dict[str, str] = json.loads(label.read_text(encoding="utf-8"))
++    except FileNotFoundError:
++        return None
++    except (OSError, ValueError) as exc:
++        log.warning("the label of %s was not read: %s", label.stem, type(exc).__name__)
++        return None
++    return held
++
++
++def _holds(held: Mapping[str, str], labels: Mapping[str, str]) -> bool:
++    return all(held.get(k) == v for k, v in labels.items())
++
++
+ def _tenant_folder(tenant: str) -> str:
+     """The folder of a tenant's labels: its id quoted, never a path of its own (``..``, ``/``)."""
+     return "t-" + quote(tenant, safe="")
+diff --git a/tests/integration/test_store_life.py b/tests/integration/test_store_life.py
+index c73bb508..9cb79ec9 100644
+--- a/tests/integration/test_store_life.py
++++ b/tests/integration/test_store_life.py
+@@ -425,6 +425,46 @@ async def test_a_target_naming_no_folder_with_no_sessions_kept_gets_its_chats_fo
+     assert again == first and _is_dir(again)
+ 
+ 
++async def test_a_turn_keeps_its_folder_from_a_pass_that_listed_its_chats_last_one(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """The reaper's pass began as the turn waited for room in the write queue, and listed the
++    chat's idle folder under its last turn's label: by its delete the folder is the turn's."""
++    folders = _folders(monkeypatch, tmp_path)
++    listed, goes_on, passes = asyncio.Event(), asyncio.Event(), []
++
++    async def work(input: str, agent: Runtime) -> Any:
++        folder = Path(agent.framework_options["cwd"])
++        (folder / f"{input}.txt").write_text(input)
++        return str(folder)
++
++    work.cwd = None  # type: ignore[attr-defined]
++    async with Harness(config=Settings()) as h:
++
++        class Slow:
++            async def get(self, run_id: str, *, tenant: str) -> Any:
++                listed.set()
++                await goes_on.wait()
++                return await h.runs.get(run_id, tenant=tenant)
++
++        async def waits(self: Any, provider: Any, runtime: Runtime) -> None:
++            passes.append(asyncio.create_task(reap(provider, Slow(), tenant=runtime.tenant)))  # type: ignore[arg-type]
++            await listed.wait()
++
++        agent = h.wrap(work, id="named")
++        await agent.run("old", user="ada", thread="t1")
++        await h.writes.drain()
++        _idle(monkeypatch)
++        monkeypatch.setattr(sandbox_module.SandboxSource, "_reaping", waits)
++        again = await agent.run("new", user="ada", thread="t1")
++        goes_on.set()
++        await asyncio.gather(*passes)
++    assert again.status is RunStatus.SUCCESS, again.error
++    assert "new.txt" in _names(again.answer)
++    [label] = await folders.labelled({TENANT: "default"})
++    assert label.labels[RUN] == again.run_id
++
++
+ async def test_a_turn_that_begins_while_its_chats_idle_folder_is_deleted_keeps_its_own(
+     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+ ) -> None:
+diff --git a/tests/unit/test_sandbox_local.py b/tests/unit/test_sandbox_local.py
+index 5f141833..83eecb6e 100644
+--- a/tests/unit/test_sandbox_local.py
++++ b/tests/unit/test_sandbox_local.py
+@@ -247,6 +247,31 @@ async def test_folders_are_found_by_their_labels_and_removed_with_their_run(
+         await one.exec("ls")
+ 
+ 
++async def test_a_delete_leaves_a_folder_made_again_since_it_was_listed(tmp_path: Path) -> None:
++    """Two workers on one root: one listed the folder, then the other's turn took it."""
++    one, other = LocalFolders(tmp_path), LocalFolders(tmp_path)
++    await one.create(ref())
++    [listed] = await one.labelled({TENANT: "acme"})
++    newer = ref(**{RUN: "run-2"})
++    box = await other.create(newer)
++    await box.write("kept.txt", b"the turn's")
++    await one.delete(listed)
++    assert await box.read("kept.txt") == b"the turn's"
++    assert await one.labelled({TENANT: "acme"}) == [newer]
++    await one.delete(newer)
++    assert await one.labelled({TENANT: "acme"}) == [] and not box.home.exists()
++
++
++async def test_a_folder_whose_label_was_cut_short_is_still_removed_with_its_run(
++    folders: LocalFolders,
++) -> None:
++    box = await folders.create(ref())
++    [label] = (folders.root / LABELS).glob("*/*.json")
++    label.write_text('{"cut')
++    await folders.delete(ref())
++    assert not box.home.exists() and not label.exists()
++
++
+ async def test_what_a_dead_process_was_removing_goes_with_the_next_delete(
+     folders: LocalFolders,
+ ) -> None:
+-- 
+2.43.0
+

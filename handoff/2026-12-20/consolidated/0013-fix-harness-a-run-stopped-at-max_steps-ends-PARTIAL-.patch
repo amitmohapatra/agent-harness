@@ -1,7 +1,7 @@
 From 24bf8f8cd884147bd01b37c9f92633182448885d Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 05:58:12 +0000
-Subject: [PATCH 13/41] fix(harness): a run stopped at max_steps ends PARTIAL,
+Subject: [PATCH 13/43] fix(harness): a run stopped at max_steps ends PARTIAL,
  as at every framework's own limit
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>

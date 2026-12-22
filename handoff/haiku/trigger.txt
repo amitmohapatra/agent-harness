@@ -1,57 +1,17 @@
-parallel: 10
+parallel: 8
+stage: 6
+args: --rounds 1 --arms claude_agent_sdk,react,react-deep,langgraph,middleware --code consolidated
+stage: 6
+args: --rounds 1 --arms kimi,graph,deepagents,openai_agents,openai-sandbox,function --code consolidated
 stage: 1b
-args: --code consolidated
-stage: 2
-args: --code consolidated
-stage: 4
-args: --parts A --code consolidated
-stage: 5
-args: --arms claude_agent_sdk,react,react-deep,langgraph,middleware --code consolidated
-stage: 5
-args: --arms kimi,graph,deepagents,openai_agents,openai-sandbox,function --code consolidated
-stage: 2b
-args: --sizes medium --arms claude_agent_sdk,react,react-deep,langgraph,middleware --code consolidated
-stage: 2b
-args: --sizes medium --arms kimi,graph,deepagents,openai_agents,openai-sandbox,function --code consolidated
-stage: 2b
-args: --sizes small --arms claude_agent_sdk,react,react-deep,langgraph,middleware --code consolidated
-stage: 2b
-args: --sizes small --arms kimi,graph,deepagents,openai_agents,openai-sandbox,function --code consolidated
-stage: 2b
-args: --sizes large --arms claude_agent_sdk,react,react-deep,langgraph,middleware --code consolidated
-stage: 2b
-args: --sizes large --arms kimi,graph,deepagents,openai_agents,openai-sandbox,function --code consolidated
-stage: 6
-args: --arms claude_agent_sdk,react,react-deep,langgraph,middleware --code consolidated
-stage: 6
-args: --arms kimi,graph,deepagents,openai_agents,openai-sandbox,function --code consolidated
-stage: 7
-args: --arms claude_agent_sdk,react,react-deep,langgraph,middleware --code consolidated
-stage: 7
-args: --arms kimi,graph,deepagents,openai_agents,openai-sandbox --code consolidated
-stage: 7b
-args: --arms claude_agent_sdk,react,react-deep,langgraph,middleware --code consolidated
-stage: 7b
-args: --arms kimi,graph,deepagents,openai_agents,openai-sandbox --code consolidated
+args: --arms kimi,langgraph,middleware,openai-sandbox,openai_agents,react,react-deep --code consolidated
 stage: 8
-args: --arms claude_agent_sdk,react,react-deep,langgraph,middleware --code consolidated
+args: --cases S1,S3 --arms claude_agent_sdk,kimi --code consolidated
 stage: 8
-args: --arms kimi,graph,deepagents,openai_agents,openai-sandbox --code consolidated
-stage: 9
-args: --arms claude_agent_sdk,react,react-deep,langgraph,middleware --code consolidated
-stage: 9
-args: --arms kimi,graph,deepagents,openai_agents,openai-sandbox --code consolidated
-stage: 10
-args: --cases M1,M2,M3,M4,M5 --arms claude_agent_sdk,react,react-deep --code consolidated
-stage: 10
-args: --cases M1,M2,M3,M4,M5 --arms kimi,middleware,deepagents --code consolidated
-stage: 10
-args: --cases M1 --arms langgraph,graph,openai_agents,openai-sandbox --code consolidated
-stage: 10
-args: --cases M6,M6T,M6L --arms langgraph,graph,openai_agents,openai-sandbox --cap 40 --code consolidated
-stage: 10
-args: --cases M1R --arms react,react-deep,middleware --cap 40 --code consolidated
-stage: 10
-args: --cases M1R --arms deepagents,claude_agent_sdk,kimi --cap 40 --code consolidated
+args: --cases H1 --arms openai_agents,openai-sandbox --code consolidated
 stage: 5
 args: --arms openai-sandbox --max-turns 0 --runs 3 --code consolidated
+stage: 9
+args: --arms graph,claude_agent_sdk,react --code consolidated
+stage: 3
+args: --code consolidated

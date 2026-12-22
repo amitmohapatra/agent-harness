@@ -1,7 +1,7 @@
 From c9f062c2752bd0f74a5df4b0fe1d562b783e16b3 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 03:38:47 +0000
-Subject: [PATCH 30/41] test(harness): the real-model stage 6 cases, scripted:
+Subject: [PATCH 30/43] test(harness): the real-model stage 6 cases, scripted:
  Kimi's Write and Bash, Claude in a cwd of yours, a desktop report, the
  warning over AG-UI
 

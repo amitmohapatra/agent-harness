@@ -1,7 +1,7 @@
 From 16ee4f552ea883b244ea655af3dff6495750079b Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 07:19:13 +0000
-Subject: [PATCH 21/41] fix(harness): the turn Claude Code or Kimi Code runs by
+Subject: [PATCH 21/43] fix(harness): the turn Claude Code or Kimi Code runs by
  itself after background work can act
 
 Claude started an analyst in the background, promised a file and ended its turn;

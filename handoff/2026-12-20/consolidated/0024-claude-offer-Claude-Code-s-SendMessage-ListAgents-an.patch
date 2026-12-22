@@ -1,7 +1,7 @@
 From cdac4b585adf6814c7a08fe91d3db9a00a500b7d Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 20 Dec 2026 09:02:41 +0000
-Subject: [PATCH 24/41] claude: offer Claude Code's SendMessage, ListAgents and
+Subject: [PATCH 24/43] claude: offer Claude Code's SendMessage, ListAgents and
  agent teams
 
 The harness added SendMessage, ListAgents, TeamCreate and TeamDelete to every

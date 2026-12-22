@@ -1,7 +1,7 @@
 From 75d412d50b8196d6935c3e62a2489e3821883dcc Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Mon, 21 Dec 2026 21:04:44 +0000
-Subject: [PATCH 08/41] fix(files): stream a file where gcsfs's signing raises
+Subject: [PATCH 08/43] fix(files): stream a file where gcsfs's signing raises
  ValueError
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
