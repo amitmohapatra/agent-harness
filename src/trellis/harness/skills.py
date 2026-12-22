@@ -57,7 +57,7 @@ import tempfile
 import time
 import weakref
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -522,11 +522,11 @@ class SkillSet:
         runtime = current()
         if runtime is None:
             return await self._outside_pinned(scope or Scope())
-        found = self._runs.get(runtime)
+        found = self._runs.get(runtime) or self._shared(runtime)
         if found is not None:
             return found
         async with runtime.replay.exclusive(EVENT):
-            found = self._runs.get(runtime)
+            found = self._runs.get(runtime) or self._shared(runtime)
             if found is not None:
                 return found
             listed = await journaled(
@@ -537,11 +537,21 @@ class SkillSet:
                 load=lambda kept: {c["name"]: Chosen.of_record(c) for c in kept},
             )
             self._runs[runtime] = listed
+            runtime.skill_sets.append(self)
         versions = {c.name: c.version for c in listed.values()}
-        runtime.skill_versions = versions  # which of them it uses, kept past its end (trail)
+        runtime.skill_versions |= versions  # which of them it uses, kept past its end (trail)
         runtime.events.custom(EVENT, versions=versions)
         telemetry.attribute("trellis.skills", ",".join(f"{n}@{v}" for n, v in versions.items()))
         return listed
+
+    def _shared(self, runtime: Runtime) -> dict[str, Chosen] | None:
+        """What another set of the same sources pinned for the run (two agents of a team, each
+        given the source): the one pin, never two versions of a skill in a run."""
+        same = next((s for s in runtime.skill_sets if same_sources(s, self)), None)
+        if same is None:
+            return None
+        self._runs[runtime] = same._runs[runtime]
+        return self._runs[runtime]
 
     async def listed(self) -> tuple[list[Chosen], list[Chosen]]:
         """What a listing of the run's skills shows with what each is for, and the others,
@@ -559,13 +569,16 @@ class SkillSet:
         """The skills a framework's own slot lists in the run, by name: every one where the
         framework lists them its own way, however many (``Adapter.lists_every_skill``: Claude
         Code, Kimi Code, a Deep Agent's route); else :meth:`listed`'s, and its run takes the
-        skill tools for the rest (:func:`told`). Outside a run, every one."""
+        skill tools for the rest (:func:`told`) — every one of an agent's own in a team, whose
+        run takes no tools for them. Outside a run, every one."""
         runtime = current()
         if runtime is None:  # outside a run: the default tenant's, every one
             return await self.pinned()
         found = self._shown.get(runtime)
         if found is None:
-            if runtime.agent.adapter.lists_every_skill:
+            given = runtime.agent.skills
+            told_rest = given is not None and same_sources(given, self)  # :func:`_rest`
+            if runtime.agent.adapter.lists_every_skill or not told_rest:
                 shown = list((await self.pinned()).values())
             else:
                 shown, _ = await self.listed()
@@ -803,9 +816,23 @@ def one(sets: Sequence[SkillSet]) -> SkillSet | None:
     if not sets:
         return None
     first = sets[0]
-    if any([*map(id, s.sources)] != [*map(id, first.sources)] for s in sets[1:]):
+    if not all(same_sources(s, first) for s in sets[1:]):
         raise ConfigurationError(TWO_SETS)
     return first
+
+
+def same_sources(a: SkillSet, b: SkillSet) -> bool:
+    return [*map(id, a.sources)] == [*map(id, b.sources)]
+
+
+def team(carried: Sequence[Sequence[SkillSet]]) -> None:
+    """Refused where a run of a team, each agent carrying skills of its own (``carried``: each
+    one's sets), could not tell them apart: two sets on one agent (:func:`one`), or two
+    sources of one label, which a resumed run finds its pinned skills by (:class:`SkillSet`)."""
+    found = [s for sets in carried if (s := one(sets)) is not None]
+    sources = {id(source): source for s in found for source in s.sources}
+    if sources:
+        SkillSet([*sources.values()])
 
 
 def give(agent: Any) -> None:
@@ -824,8 +851,8 @@ def give(agent: Any) -> None:
     whose own slot is where it belongs. So is a graph whose tools are fixed when it is built
     that binds neither skill tool (:data:`UNBOUND`): its model would be told to call a tool it
     does not have."""
-    target, sets = agent.adapter.carried_skills(agent.target)
     try:
+        target, sets = agent.adapter.carried_skills(agent.target)
         found = agent.skills = one(sets)
     except ConfigurationError as exc:
         raise ConfigurationError(f"{agent.id}: {exc}") from None
@@ -1307,9 +1334,10 @@ class SkillTools:
         ]
 
     def of_run(self) -> SkillSet | None:
-        """The skills these tools read: their own, else the calling run's."""
-        if self.skills is not None:
-            return self.skills
+        """The skills these tools read: their own, else those of the agent they are bound to (one
+        of a team carries its own), else the calling run's."""
+        if self.skills is not None or self.carried is not None:
+            return self.skills or self.carried
         runtime = current()
         return runtime.agent.skills if runtime is not None else None
 
@@ -1445,6 +1473,16 @@ async def told(runtime: Runtime) -> list[Tool]:
     add_context(runtime, said)
     runtime.skills_said = said  # said after the instructions where the context is moved
     return added
+
+
+async def listing_for(runtime: Runtime, runs: Iterable[Any]) -> str | None:
+    """The listing an agent of a team is told, by what its tools run (``runs``): that of the
+    skills it carries itself, the run's (:func:`told`) where the harness gave it the skill
+    tools, ``None`` for one offered neither."""
+    behind = next((s for run in runs if (s := _behind(run)) is not None), None)
+    if behind is None:
+        return None
+    return runtime.skills_said if behind.carried is None else await _listing(behind)
 
 
 def apart(context: str, listing: str | None) -> str:

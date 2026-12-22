@@ -555,14 +555,23 @@ class SandboxSource:
         skill has it (``SkillSet.files_of``) — before a command runs or a file is read there, so
         a skill's script runs by the path Deep Agents' listing and ``load_skill`` name, and
         finds the files beside it. Each once per attempt; a name the run has no skill of is
-        left (the command says what it finds)."""
-        skills = getattr(runtime.agent, "skills", None)
-        if skills is None:
-            return
+        left (the command says what it finds); one that is two skills of its team is refused."""
+        given = getattr(runtime.agent, "skills", None)
         written = self._skills.setdefault(runtime, set())
         asked = _SKILLS_READ.get(runtime, set()) | set(NAMED_SKILL.findall(named))
-        pinned = await skills.pinned() if asked - written else {}
-        for name in sorted(n for n in asked - written if n in pinned):
+        if not asked - written:
+            return
+        if given is not None:
+            await given.pinned()
+        # the agent's, and those the agents of its team that ran carry (``Runtime.skill_sets``)
+        held = [(s, await s.pinned()) for s in runtime.skill_sets]
+        for name in sorted(asked - written):
+            having = [s for s, pinned in held if name in pinned]
+            if not having:
+                continue
+            if len(having) > 1:
+                raise ToolError(TWO_SKILLS.format(name=name), source="tools")
+            [skills] = having
             try:
                 files = await skills.files_of(name)
             except ToolError:
@@ -1071,6 +1080,11 @@ def code_of(runtime: Runtime | None) -> SandboxSource | None:
     return getattr(runtime.agent, "code", None)
 
 
+#: What a command is refused with where two agents of its team carry different skills of one name.
+TWO_SKILLS: Final = (
+    f"two agents of this team carry different skills named {{name}}: {SKILLS_PATH}/{{name}} "
+    "holds one, so rename one of them"
+)
 #: A skill's folder named in a command or a path (``SandboxSource.with_skills``): its name.
 NAMED_SKILL: Final = re.compile(rf"{re.escape(SKILLS_PATH)}/([a-z0-9][a-z0-9-]*)")
 #: The skills each attempt's model read (:func:`read_skill`).

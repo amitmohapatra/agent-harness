@@ -104,7 +104,7 @@ from trellis.harness.gateways import Capability, per_loop
 from trellis.harness.history import MEMORY_THREAD, Called, Said, Speaker, answered, marked
 from trellis.harness.journal import Pending, governance_held
 from trellis.harness.runtime import Runtime, current, reason_of
-from trellis.harness.skills import apart, carried, carried_by_tool
+from trellis.harness.skills import SkillSet, apart, carried, carried_by_tool, listing_for, team
 from trellis.harness.tools import bridge, query, results
 from trellis.harness.tools.base import arguments_of
 from trellis.harness.tools.convert.openai_local import through
@@ -269,19 +269,17 @@ class OpenAIAgentsAdapter(Keeps):
 
     def carried_skills(self, target: Any) -> tuple[Any, list[Any]]:
         """A ``SandboxAgent``'s ``Skills`` capability's (``skills.openai``), then the skill
-        tools' (``skills.function_tools``), of every agent the run can reach
-        (:func:`reachable`: one handed off to, one an agent tool runs): the first agent's
-        skill tools taken off a copy of it, the harness giving each run the two as its own
-        tools are given (``give``); another agent's left on it, reading the run's skills."""
-        found: list[Any] = []
-        for agent in reachable(target):
-            capabilities = getattr(agent, "capabilities", None) or ()
-            found += [s for c in capabilities if (s := carried(getattr(c, "lazy_from", None)))]
-            found += [s for t in agent.tools if (s := carried_by_tool(_invoked(t)))]
+        tools' (``skills.function_tools``): taken off a copy of the agent, the harness giving
+        each run the two as its own tools are given (``give``). Another agent's the run can
+        reach (:func:`reachable`) are its own: its tools stay on it, reading its skills, and it
+        is told them (:func:`_skilled`); only what no run could tell apart is refused
+        (``skills.team``)."""
+        found = [_carried(agent) for agent in reachable(target)]
+        team(found)
         bound = [(t, carried_by_tool(_invoked(t))) for t in target.tools]
         if any(s is not None for _, s in bound):
             target = target.clone(tools=[t for t, s in bound if s is None])
-        return target, found
+        return target, found[0]
 
     def give_skills(self, target: Any, given: Any) -> Any | None:
         """A ``SandboxAgent``'s slot, the SDK's ``Skills`` capability (``skills_openai``, added
@@ -1360,6 +1358,13 @@ def _codes(agent: Any) -> bool:
     )
 
 
+def _carried(agent: Any) -> list[SkillSet]:
+    """The skills one agent carries: its ``Skills`` capability's, then its skill tools'."""
+    slots = (getattr(c, "lazy_from", None) for c in getattr(agent, "capabilities", None) or ())
+    found = [*map(carried, slots), *(carried_by_tool(_invoked(t)) for t in agent.tools)]
+    return [s for s in found if s is not None]
+
+
 def _invoked(tool: Any) -> Any:
     """What a tool runs when it is called (a ``FunctionTool``'s), else ``None``."""
     return getattr(tool, "on_invoke_tool", None)
@@ -1539,8 +1544,8 @@ def _options(runtime: Runtime, target: Any, native_input: Any) -> dict[str, Any]
     made the SDK's ``RunConfig`` as ``Runner.run`` makes it (:func:`_coerced`), a ``session``
     the agent was wrapped with made the conversation's own (:func:`per_conversation`) — with
     the memory service's thread as the session (``bridges.session``) when the run keeps no
-    thread of its own and memory is on, the run's skills listing (``Runtime.skills_said``)
-    after each agent's instructions and before the day — where the SDK's own ``Skills``
+    thread of its own and memory is on, the skills' listing after the instructions of each
+    agent that carries some (:func:`_skilled`) and before the day — where the SDK's own ``Skills``
     capability puts its listing, never beside the question —, the rest of the pushed context
     said in the user's turn (:func:`_asked_with`) — or, with a session of the developer's own
     (:func:`_yours`), after the instructions and the day (:func:`_instructed`; its input is
@@ -1561,7 +1566,7 @@ def _options(runtime: Runtime, target: Any, native_input: Any) -> dict[str, Any]
     skills = runtime.skills_said
     # what it is told of schedules, then the day (``schedules.dated``): the run's own agent's
     told = _instructed(
-        _instructed(_told_unknown_tools(options, given), skills),
+        _skilled(runtime, _told_unknown_tools(options, given)),
         schedules.dated(runtime),
         schedules.dated(runtime, commands=False),
     )
@@ -1726,7 +1731,8 @@ def _child_config(runtime: Runtime, agent: Any, own: Any) -> Any:
     """The run config of an agent tool's child run (``Agent.as_tool``): the tool's own
     ``run_config`` — else the calling run's as it was given, as the SDK passes it on — with
     what the harness gives every model call of the run that is not the calling conversation's:
-    the model route (:func:`_routed`), the day (:func:`_dated`) and a made-up tool's error
+    the model route (:func:`_routed`), the skills of an agent that carries some
+    (:func:`_skilled`), the day (:func:`_dated`) and a made-up tool's error
     (:func:`_told_unknown_tools`, unless it says its own). The messages steered into the
     conversation, the memory context the run was pushed and why a computer action did not run
     are the calling run's, and are not given to the child (its helper is given its own
@@ -1735,7 +1741,7 @@ def _child_config(runtime: Runtime, agent: Any, own: Any) -> Any:
 
     theirs = runtime.framework_options.get("run_config") if own is None else own
     options: dict[str, Any] = {"run_config": RunConfig() if theirs is None else _coerced(theirs)}
-    told = _told_unknown_tools(options, theirs)
+    told = _skilled(runtime, _told_unknown_tools(options, theirs))
     return _answering(_routed(runtime, agent, _usage_asked(_dated(runtime, told), agent)))[
         "run_config"
     ]
@@ -1757,7 +1763,8 @@ def _filtered(options: dict[str, Any], change: Callable[[Any, Any], Any]) -> dic
             given = theirs(data)
             if inspect.isawaitable(given):
                 given = await given
-        return change(given, data.agent)
+        made = change(given, data.agent)
+        return await made if inspect.isawaitable(made) else made
 
     return {**options, "run_config": dataclasses.replace(config, call_model_input_filter=changed)}
 
@@ -1904,6 +1911,21 @@ def _dated(runtime: Runtime, options: dict[str, Any]) -> dict[str, Any]:
     (``snapshots.today``: the run's start, the same line for every model call of the run, the
     instructions before it the same from day to day, as a prompt cache keeps them)."""
     return _instructed(options, snapshots.today(runtime))
+
+
+def _skilled(runtime: Runtime, options: dict[str, Any]) -> dict[str, Any]:
+    """The options with the skills' listing after the instructions of each agent that is offered
+    the harness's skill tools, on every model call: the first agent's the run's
+    (``Runtime.skills_said``), another's the skills it carries (``skills.listing_for``). An agent
+    that carries none is told none, whatever the rest of its team carries."""
+    from agents.run_config import ModelInputData
+
+    async def skilled(given: Any, agent: Any) -> Any:
+        said = await listing_for(runtime, [_invoked(t) for t in agent.tools])
+        told = "\n\n".join(part for part in (given.instructions, said) if part)
+        return ModelInputData(input=given.input, instructions=told) if said else given
+
+    return _filtered(options, skilled)
 
 
 def _instructed(

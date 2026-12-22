@@ -236,10 +236,13 @@ whole-result route serves it.
 ### Fixed: skills on an OpenAI agent reached by a handoff or an agent tool are found
 
 The harness looked for an OpenAI run's skills on its first agent only, so an agent it handed
-off to (or one an agent tool ran) that carried `skills.function_tools(src)` or
-`skills.openai(src)` was answered "this run has no skills" by its own `load_skill`. Every agent
-the run can reach is now read (handoffs and agent tools, a cycle each agent once): its skills
-are the run's. Two different sets across a team are refused at `h.wrap`, as on one agent.
+off to (or one an agent tool ran) that carried `skills.function_tools(src)` was answered "this
+run has no skills" by its own `load_skill`, and told no listing. Each agent of a team now has
+the skills it carries itself: its tools read them, its instructions are followed by their
+listing, and its commands find their folders; an agent that carries none is offered no skill
+tool and told none, the first agent's included (whose listing every agent was told). Agents
+of a team may carry different sets; two different sources of one label are refused at
+`h.wrap`, as is a second set on any one agent of the team.
 
 ### Fixed: Kimi Code's model reads why a sandbox call failed
 

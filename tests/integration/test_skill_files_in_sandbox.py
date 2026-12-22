@@ -172,6 +172,39 @@ async def test_a_graphs_sandbox_exec_runs_a_skills_script(
 
 
 # --------------------------------------------------------------------------- OpenAI Agents
+@pytest.mark.parametrize("first", [None, "tone", "report"])
+async def test_an_openai_specialists_command_finds_the_skill_it_carries(
+    folders: LocalFolders, tmp_path: Path, first: str | None
+) -> None:
+    """A team where each agent carries skills of its own: a specialist's skill is at its folder
+    for its command, though the first agent carries none, or others. Where both carry one of that name
+    the folder would hold either: the command is refused, saying so."""
+    from agents import Agent
+
+    from tests.integration.test_openai_agents_features import shell_call, shell_said
+    from tests.support.openai_model import Items
+
+    other = SkillStore("other")
+    other.put(first or "", "Be brief.", description="How we write.")
+    model = ScriptedModel(
+        [
+            ("transfer_to_sales", {}),
+            ("load_skill", {"name": "report"}),
+            Items(shell_call(RUN.replace(SKILL, "/skills/report"))),
+            "done",
+        ]
+    )
+    theirs = sk.function_tools(sk.directory(skill_folder(tmp_path)))
+    sales = Agent(name="sales", model=model, tools=theirs)
+    given = sk.function_tools(other) if first else []
+    desk = Agent(name="desk", model=model, tools=given, handoffs=[sales])
+    async with harness(tmp_path) as h:
+        done = await h.wrap(desk, id=f"team-{first}").run("total the sales", user="u1")
+    assert done.status is RunStatus.SUCCESS, done.error
+    ran = shell_said(model)[-1]
+    assert ("different skills named report" in ran) if first == "report" else (TOTAL in ran), ran
+
+
 async def test_an_openai_agents_sandbox_exec_runs_a_skills_script(
     folders: LocalFolders, tmp_path: Path
 ) -> None:

@@ -25,7 +25,15 @@ from tests.support.skills import SkillStore
 from trellis import Harness, Runtime, skills, tool
 from trellis.contracts import ConfigurationError, RunEventType, RunStatus
 from trellis.harness.adapters.claude import SKILLS_BUDGET, SKILLS_BUDGET_ENV, SKILLS_FRACTION
-from trellis.harness.skills import LISTING_CHARS, NOTE_CHARS, REMOVED, SkillSet, SkillTools, combine
+from trellis.harness.skills import (
+    LISTING_CHARS,
+    NOTE_CHARS,
+    REMOVED,
+    SKILL_TOOLS,
+    SkillSet,
+    SkillTools,
+    combine,
+)
 
 #: Adapters with no skills slot the harness can fill at run time: the skill tools and the
 #: listing with the run's context.
@@ -763,28 +771,160 @@ async def test_with_5000_skills_a_run_is_told_the_capped_listing_and_finds_the_r
     assert again.status is RunStatus.SUCCESS and store.lists == 1  # unchanged: not listed again
 
 
+def one_skill(name: str, body: str, label: str = "store") -> SkillSet:
+    store = SkillStore(label)
+    store.put(name, body, description=f"What {name} is for.")
+    return combine(store)
+
+
+def offered(model: Any, call: int) -> tuple[bool, str]:
+    """Whether a model call was offered the skill tools (both or neither), and its instructions."""
+    names = set(model.tools[call])
+    assert not names & set(SKILL_TOOLS) or names >= set(SKILL_TOOLS), names
+    return bool(names & set(SKILL_TOOLS)), model.system[call] or ""
+
+
 @pytest.mark.parametrize("reached", ["handoff", "agent_tool"])
-async def test_skills_on_an_openai_agent_reached_from_the_first_are_the_runs(
+async def test_only_the_openai_agent_that_carries_skills_is_given_them(
     harness: Harness, reached: str
 ) -> None:
-    """Skill tools bound to an agent the run reaches — one handed off to, or one an agent tool
-    runs, a handoff leading back (a cycle) — carry the run's skills as the first agent's do:
-    its ``load_skill`` reads them, never "this run has no skills"."""
+    """A team where the specialist alone carries skills — handed off to (and handing back, a
+    cycle), or run by an agent tool: its ``load_skill`` reads them, and it is told their listing.
+    The first agent carries none: offered no skill tool and told of no skill, before and after
+    the specialist ran. Given them, a triage agent did the specialist's work itself."""
     from agents import Agent
 
     from tests.support.openai_model import ScriptedModel
 
-    call = ("transfer_to_inventory", {}) if reached == "handoff" else ("ask_inventory", {})
-    inner = {"input": "review"} if reached == "agent_tool" else {}
-    model = ScriptedModel([(call[0], inner), ("load_skill", {"name": "sql-review"}), "done", "ok"])
+    load = ("load_skill", {"name": "sql-review"})
+    if reached == "handoff":
+        turns: list[Any] = [("transfer_to_inventory", {}), load, ("transfer_to_desk", {}), "done"]
+    else:
+        turns = [("ask_inventory", {"input": "review"}), load, "reviewed", "done"]
+    model = ScriptedModel(turns)
     inventory = Agent(name="inventory", model=model, tools=skills.function_tools(source()))
-    desk = Agent(name="desk", model=model)
+    desk = Agent(name="desk", model=model, instructions="Route.")
     if reached == "handoff":
         desk.handoffs = [inventory]
-        inventory.handoffs = [desk]  # back to the first: a cycle
+        inventory.handoffs = [desk]
     else:
         desk.tools = [inventory.as_tool(tool_name="ask_inventory", tool_description="Ask.")]
-    events = [e async for e in harness.wrap(desk, id=f"reached-{reached}").stream("go", user="u")]
+    agent = harness.wrap(desk, id=f"reached-{reached}")
+    events = [e async for e in agent.stream("go", user="u")]
     assert events[-1].error is None, events[-1].error
-    loaded = [r for r in results_of(events) if "JOIN" in r or "no skills" in r]
-    assert loaded and "Check every JOIN." in loaded[0], results_of(events)
+    assert any("Check every JOIN." in r for r in results_of(events)), results_of(events)
+    for call in (0, 3):  # the first agent, before and after
+        given, said = offered(model, call)
+        assert not given and "sql-review" not in said and "load_skill" not in said, said
+    given, said = offered(model, 1)
+    assert given and said.count("- sql-review: Reviews SQL.") == 1, said
+
+
+async def test_the_first_openai_agents_skills_are_not_told_an_agent_that_carries_none(
+    harness: Harness,
+) -> None:
+    from agents import Agent
+
+    from tests.support.openai_model import ScriptedModel
+
+    model = ScriptedModel([("transfer_to_writer", {}), "done"])
+    writer = Agent(name="writer", model=model)
+    tools = skills.function_tools(source())
+    desk = Agent(name="desk", model=model, tools=tools, handoffs=[writer])
+    done = await harness.wrap(desk, id="first-carries").run("go", user="u")
+    assert done.status is RunStatus.SUCCESS, done.error
+    given, said = offered(model, 0)
+    assert given and "- sql-review: Reviews SQL." in said
+    given, said = offered(model, 1)
+    assert not given and "sql-review" not in said, said
+
+
+async def test_two_openai_specialists_of_different_skills_each_have_their_own(
+    harness: Harness,
+) -> None:
+    from agents import Agent
+
+    from tests.support.openai_model import ScriptedModel
+
+    model = ScriptedModel(
+        [
+            ("transfer_to_sales", {}),
+            ("load_skill", {"name": "review"}),
+            ("transfer_to_stock", {}),
+            ("load_skill", {"name": "review"}),
+            ("load_skill", {"name": "reorder"}),
+            "done",
+        ]
+    )
+    reorder = skills.function_tools(one_skill("reorder", "Order 10.", "stock"))
+    stock = Agent(name="stock", model=model, tools=reorder)
+    review = skills.function_tools(one_skill("review", "Sum paid.", "sales"))
+    sales = Agent(name="sales", model=model, tools=review, handoffs=[stock])
+    agent = harness.wrap(Agent(name="desk", model=model, handoffs=[sales, stock]), id="two-sets")
+    events = [e async for e in agent.stream("go", user="u")]
+    assert events[-1].error is None, events[-1].error
+    read = [r for r in results_of(events) if "assistant" not in r]
+    assert "Sum paid." in read[0] and "no skill 'review'" in read[1] and "Order 10." in read[2]
+    _, sales_told = offered(model, 1)
+    _, stock_told = offered(model, 3)
+    assert "- review:" in sales_told and "- reorder:" not in sales_told
+    assert "- reorder:" in stock_told and "- review:" not in stock_told
+
+
+async def test_an_openai_sandbox_specialists_slot_lists_every_skill_it_carries(
+    harness: Harness,
+) -> None:
+    """A ``SandboxAgent`` handed off to carries its skills in the SDK's own slot: every one is
+    listed there, however many — the run's tools for the rest are the first agent's, which
+    is told none."""
+    from agents import Agent, RunConfig
+    from agents.sandbox import SandboxAgent, SandboxRunConfig
+    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+
+    from tests.support.openai_model import ScriptedModel
+
+    held = thousands()
+    model = ScriptedModel([("transfer_to_box", {}), "done"])
+    slot = [skills.openai(combine(held))]
+    box = SandboxAgent(name="box", instructions="Work.", model=model, capabilities=slot)
+    desk = Agent(name="desk", model=model, handoffs=[box])
+    config = RunConfig(sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()))
+    agent = harness.wrap(desk, id="box-carries", framework_options={"run_config": config})
+    done = await agent.run("go", user="u")
+    assert done.status is RunStatus.SUCCESS, done.error
+    first, last = (min(held.kept)[0], max(held.kept)[0])
+    assert first not in offered(model, 0)[1]
+    said = model.system[1] or ""
+    assert first in said and last in said
+
+
+async def test_openai_agents_given_one_source_share_the_runs_one_pin(harness: Harness) -> None:
+    """The source given to two agents, each with tools of its own made from it: one listing
+    and one version of each skill in the run."""
+    from agents import Agent
+
+    from tests.support.openai_model import ScriptedModel
+
+    store = SkillStore()
+    store.put("review", "Sum paid.", description="Reviews.")
+    model = ScriptedModel([("transfer_to_b", {}), ("load_skill", {"name": "review"}), "done"])
+    b = Agent(name="b", model=model, tools=skills.function_tools(store))
+    a = Agent(name="a", model=model, tools=skills.function_tools(store), handoffs=[b])
+    events = [e async for e in harness.wrap(a, id="one-pin").stream("go", user="u")]
+    assert events[-1].error is None, events[-1].error
+    assert "Sum paid." in results_of(events)[1] and store.lists == 1
+    assert "- review: Reviews." in offered(model, 1)[1]
+
+
+def test_an_openai_team_whose_skills_cannot_be_told_apart_is_refused(harness: Harness) -> None:
+    """Two sets on one agent of the team, and two agents' different sources of one label (a
+    resumed run reads its skills back by it)."""
+    from agents import Agent
+
+    a, b = (skills.function_tools(one_skill(n, "x")) for n in ("a", "b"))
+    twice = Agent(name="desk", handoffs=[Agent(name="both", tools=[*a, *b])])
+    with pytest.raises(ConfigurationError, match="two different sets of skills"):
+        harness.wrap(twice, id="twice")
+    alike = Agent(name="desk", handoffs=[Agent(name="a", tools=a), Agent(name="b", tools=b)])
+    with pytest.raises(ConfigurationError, match="labelled store"):
+        harness.wrap(alike, id="alike")

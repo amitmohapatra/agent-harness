@@ -73,6 +73,7 @@ if TYPE_CHECKING:
     from trellis.harness.prompts import ResolvedPrompt
     from trellis.harness.sandbox.base import Sandbox
     from trellis.harness.schedules import Fired, ScheduleLimits
+    from trellis.harness.skills import SkillSet
     from trellis.harness.tools.base import Tool
     from trellis.memory import MemoryContext
     from trellis.memory.models import ToolHints
@@ -323,6 +324,9 @@ class Runtime:
     children_made: dict[str, str] = field(default_factory=dict)
     #: the skills the run was given, by name, and the version of each (``skills.pinned``)
     skill_versions: dict[str, str] = field(default_factory=dict)
+    #: the sets of skills pinned for the run (``SkillSet.pinned``): its agent's, and those of
+    #: each agent of its team that carries its own
+    skill_sets: list[SkillSet] = field(default_factory=list, repr=False)
     #: whether the run was given an earlier run's addresses (``list_runs``, a starting note:
     #: ``tools.past_runs``): ``read_file`` and ``query_result`` are offered from then on
     runs_told: bool = False
