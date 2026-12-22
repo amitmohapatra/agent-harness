@@ -1,7 +1,7 @@
 From 4c773d232bf6e820d801fffb527a8ebdef66d282 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Mon, 21 Dec 2026 21:07:27 +0000
-Subject: [PATCH 10/43] fix(sandbox): a hand-built graph given a sandbox of its
+Subject: [PATCH 10/44] fix(sandbox): a hand-built graph given a sandbox of its
  own runs its bound shell there
 
 A graph binding h.harness_tools() and given sandbox().tools() had two

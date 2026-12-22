@@ -1,7 +1,7 @@
 From 8a19ffeb4500c9dd40e581ac8b4186651510162a Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 12:16:59 +0000
-Subject: [PATCH 37/43] refactor(openai): the run's agent copies live beside
+Subject: [PATCH 37/44] refactor(openai): the run's agent copies live beside
  the SDK's subclasses; lazy imports back in budget
 
 142 imports of another package sat inside functions, over the budget of 139: 137 now. The governed

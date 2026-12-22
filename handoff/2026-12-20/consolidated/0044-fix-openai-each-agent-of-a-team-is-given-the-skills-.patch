@@ -1,0 +1,644 @@
+From c0a337e15288ec05132b17c6e779e0f307a593a1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 20:13:34 +0000
+Subject: [PATCH 44/44] fix(openai): each agent of a team is given the skills
+ it carries, and no other's
+
+The skills of every agent a run could reach were given to its first agent,
+so a triage agent that carries none was offered list_skills and load_skill,
+told to load a skill before its other tools, and did its specialists' work
+itself. Each agent's skill tools now read the skills it carries, and the
+listing follows the instructions of an agent offered them alone, in a
+handoff and an agent tool. Agents of a team may carry different sets.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                                  |  11 +-
+ docs/skills.md                                |  12 +-
+ src/trellis/harness/adapters/openai_agents.py |  56 ++++--
+ src/trellis/harness/runtime.py                |   4 +
+ src/trellis/harness/sandbox/__init__.py       |  26 ++-
+ src/trellis/harness/skills.py                 |  60 +++++--
+ .../test_skill_files_in_sandbox.py            |  33 ++++
+ tests/integration/test_skills_given_once.py   | 166 ++++++++++++++++--
+ 8 files changed, 312 insertions(+), 56 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index c061a7eb..5bdc3aed 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -236,10 +236,13 @@ whole-result route serves it.
+ ### Fixed: skills on an OpenAI agent reached by a handoff or an agent tool are found
+ 
+ The harness looked for an OpenAI run's skills on its first agent only, so an agent it handed
+-off to (or one an agent tool ran) that carried `skills.function_tools(src)` or
+-`skills.openai(src)` was answered "this run has no skills" by its own `load_skill`. Every agent
+-the run can reach is now read (handoffs and agent tools, a cycle each agent once): its skills
+-are the run's. Two different sets across a team are refused at `h.wrap`, as on one agent.
++off to (or one an agent tool ran) that carried `skills.function_tools(src)` was answered "this
++run has no skills" by its own `load_skill`, and told no listing. Each agent of a team now has
++the skills it carries itself: its tools read them, its instructions are followed by their
++listing, and its commands find their folders; an agent that carries none is offered no skill
++tool and told none, the first agent's included (whose listing every agent was told). Agents
++of a team may carry different sets; two different sources of one label are refused at
++`h.wrap`, as is a second set on any one agent of the team.
+ 
+ ### Fixed: Kimi Code's model reads why a sandbox call failed
+ 
+diff --git a/docs/skills.md b/docs/skills.md
+index e7c0ad07..2b8a5573 100644
+--- a/docs/skills.md
++++ b/docs/skills.md
+@@ -31,11 +31,13 @@ agent:
+ | a function | `@skills.given(src)` on `async def work(input, agent)` |
+ 
+ An agent takes one set: build the source once (`skills.combine(...)` makes one of several) and
+-give that object; two different sets on one agent are refused at `h.wrap`. An OpenAI agent's
+-team is one agent here: skills on an agent it hands off to, or one an agent tool runs, are the
+-run's (each finds them with its own `load_skill`; two different sets across the team are
+-refused the same way). An agent given none
+-is told none, whatever another agent of the harness carries. Each run is told the skills of its
++give that object; two different sets on one agent are refused at `h.wrap`. An agent given none
++is told none, whatever another agent of the harness carries — nor, in an OpenAI team, what an
++agent it hands off to or runs as a tool carries: each agent of the team that carries skills is
++offered the skill tools, told the listing and loads from its own set, and each may carry a
++different one. Two different sources of one label in a team are refused at `h.wrap` (a resumed
++run finds its skills by the label), and a command is refused where two agents' skills of one
++name would share a folder in the sandbox. Each run is told the skills of its
+ scope, loads the one a task needs and reads its body and files. `Harness(skills=)` and
+ `h.wrap(skills=)` are removed: either raises a `TypeError` naming the place for each framework.
+ 
+diff --git a/src/trellis/harness/adapters/openai_agents.py b/src/trellis/harness/adapters/openai_agents.py
+index 77cbb751..1f013069 100644
+--- a/src/trellis/harness/adapters/openai_agents.py
++++ b/src/trellis/harness/adapters/openai_agents.py
+@@ -104,7 +104,7 @@ from trellis.harness.gateways import Capability, per_loop
+ from trellis.harness.history import MEMORY_THREAD, Called, Said, Speaker, answered, marked
+ from trellis.harness.journal import Pending, governance_held
+ from trellis.harness.runtime import Runtime, current, reason_of
+-from trellis.harness.skills import apart, carried, carried_by_tool
++from trellis.harness.skills import SkillSet, apart, carried, carried_by_tool, listing_for, team
+ from trellis.harness.tools import bridge, query, results
+ from trellis.harness.tools.base import arguments_of
+ from trellis.harness.tools.convert.openai_local import through
+@@ -269,19 +269,17 @@ class OpenAIAgentsAdapter(Keeps):
+ 
+     def carried_skills(self, target: Any) -> tuple[Any, list[Any]]:
+         """A ``SandboxAgent``'s ``Skills`` capability's (``skills.openai``), then the skill
+-        tools' (``skills.function_tools``), of every agent the run can reach
+-        (:func:`reachable`: one handed off to, one an agent tool runs): the first agent's
+-        skill tools taken off a copy of it, the harness giving each run the two as its own
+-        tools are given (``give``); another agent's left on it, reading the run's skills."""
+-        found: list[Any] = []
+-        for agent in reachable(target):
+-            capabilities = getattr(agent, "capabilities", None) or ()
+-            found += [s for c in capabilities if (s := carried(getattr(c, "lazy_from", None)))]
+-            found += [s for t in agent.tools if (s := carried_by_tool(_invoked(t)))]
++        tools' (``skills.function_tools``): taken off a copy of the agent, the harness giving
++        each run the two as its own tools are given (``give``). Another agent's the run can
++        reach (:func:`reachable`) are its own: its tools stay on it, reading its skills, and it
++        is told them (:func:`_skilled`); only what no run could tell apart is refused
++        (``skills.team``)."""
++        found = [_carried(agent) for agent in reachable(target)]
++        team(found)
+         bound = [(t, carried_by_tool(_invoked(t))) for t in target.tools]
+         if any(s is not None for _, s in bound):
+             target = target.clone(tools=[t for t, s in bound if s is None])
+-        return target, found
++        return target, found[0]
+ 
+     def give_skills(self, target: Any, given: Any) -> Any | None:
+         """A ``SandboxAgent``'s slot, the SDK's ``Skills`` capability (``skills_openai``, added
+@@ -1360,6 +1358,13 @@ def _codes(agent: Any) -> bool:
+     )
+ 
+ 
++def _carried(agent: Any) -> list[SkillSet]:
++    """The skills one agent carries: its ``Skills`` capability's, then its skill tools'."""
++    slots = (getattr(c, "lazy_from", None) for c in getattr(agent, "capabilities", None) or ())
++    found = [*map(carried, slots), *(carried_by_tool(_invoked(t)) for t in agent.tools)]
++    return [s for s in found if s is not None]
++
++
+ def _invoked(tool: Any) -> Any:
+     """What a tool runs when it is called (a ``FunctionTool``'s), else ``None``."""
+     return getattr(tool, "on_invoke_tool", None)
+@@ -1539,8 +1544,8 @@ def _options(runtime: Runtime, target: Any, native_input: Any) -> dict[str, Any]
+     made the SDK's ``RunConfig`` as ``Runner.run`` makes it (:func:`_coerced`), a ``session``
+     the agent was wrapped with made the conversation's own (:func:`per_conversation`) — with
+     the memory service's thread as the session (``bridges.session``) when the run keeps no
+-    thread of its own and memory is on, the run's skills listing (``Runtime.skills_said``)
+-    after each agent's instructions and before the day — where the SDK's own ``Skills``
++    thread of its own and memory is on, the skills' listing after the instructions of each
++    agent that carries some (:func:`_skilled`) and before the day — where the SDK's own ``Skills``
+     capability puts its listing, never beside the question —, the rest of the pushed context
+     said in the user's turn (:func:`_asked_with`) — or, with a session of the developer's own
+     (:func:`_yours`), after the instructions and the day (:func:`_instructed`; its input is
+@@ -1561,7 +1566,7 @@ def _options(runtime: Runtime, target: Any, native_input: Any) -> dict[str, Any]
+     skills = runtime.skills_said
+     # what it is told of schedules, then the day (``schedules.dated``): the run's own agent's
+     told = _instructed(
+-        _instructed(_told_unknown_tools(options, given), skills),
++        _skilled(runtime, _told_unknown_tools(options, given)),
+         schedules.dated(runtime),
+         schedules.dated(runtime, commands=False),
+     )
+@@ -1726,7 +1731,8 @@ def _child_config(runtime: Runtime, agent: Any, own: Any) -> Any:
+     """The run config of an agent tool's child run (``Agent.as_tool``): the tool's own
+     ``run_config`` — else the calling run's as it was given, as the SDK passes it on — with
+     what the harness gives every model call of the run that is not the calling conversation's:
+-    the model route (:func:`_routed`), the day (:func:`_dated`) and a made-up tool's error
++    the model route (:func:`_routed`), the skills of an agent that carries some
++    (:func:`_skilled`), the day (:func:`_dated`) and a made-up tool's error
+     (:func:`_told_unknown_tools`, unless it says its own). The messages steered into the
+     conversation, the memory context the run was pushed and why a computer action did not run
+     are the calling run's, and are not given to the child (its helper is given its own
+@@ -1735,7 +1741,7 @@ def _child_config(runtime: Runtime, agent: Any, own: Any) -> Any:
+ 
+     theirs = runtime.framework_options.get("run_config") if own is None else own
+     options: dict[str, Any] = {"run_config": RunConfig() if theirs is None else _coerced(theirs)}
+-    told = _told_unknown_tools(options, theirs)
++    told = _skilled(runtime, _told_unknown_tools(options, theirs))
+     return _answering(_routed(runtime, agent, _usage_asked(_dated(runtime, told), agent)))[
+         "run_config"
+     ]
+@@ -1757,7 +1763,8 @@ def _filtered(options: dict[str, Any], change: Callable[[Any, Any], Any]) -> dic
+             given = theirs(data)
+             if inspect.isawaitable(given):
+                 given = await given
+-        return change(given, data.agent)
++        made = change(given, data.agent)
++        return await made if inspect.isawaitable(made) else made
+ 
+     return {**options, "run_config": dataclasses.replace(config, call_model_input_filter=changed)}
+ 
+@@ -1906,6 +1913,21 @@ def _dated(runtime: Runtime, options: dict[str, Any]) -> dict[str, Any]:
+     return _instructed(options, snapshots.today(runtime))
+ 
+ 
++def _skilled(runtime: Runtime, options: dict[str, Any]) -> dict[str, Any]:
++    """The options with the skills' listing after the instructions of each agent that is offered
++    the harness's skill tools, on every model call: the first agent's the run's
++    (``Runtime.skills_said``), another's the skills it carries (``skills.listing_for``). An agent
++    that carries none is told none, whatever the rest of its team carries."""
++    from agents.run_config import ModelInputData
++
++    async def skilled(given: Any, agent: Any) -> Any:
++        said = await listing_for(runtime, [_invoked(t) for t in agent.tools])
++        told = "\n\n".join(part for part in (given.instructions, said) if part)
++        return ModelInputData(input=given.input, instructions=told) if said else given
++
++    return _filtered(options, skilled)
++
++
+ def _instructed(
+     options: dict[str, Any], said: str | None, uncommanded: str | None = None
+ ) -> dict[str, Any]:
+diff --git a/src/trellis/harness/runtime.py b/src/trellis/harness/runtime.py
+index 9efe3ff6..559d84e1 100644
+--- a/src/trellis/harness/runtime.py
++++ b/src/trellis/harness/runtime.py
+@@ -73,6 +73,7 @@ if TYPE_CHECKING:
+     from trellis.harness.prompts import ResolvedPrompt
+     from trellis.harness.sandbox.base import Sandbox
+     from trellis.harness.schedules import Fired, ScheduleLimits
++    from trellis.harness.skills import SkillSet
+     from trellis.harness.tools.base import Tool
+     from trellis.memory import MemoryContext
+     from trellis.memory.models import ToolHints
+@@ -323,6 +324,9 @@ class Runtime:
+     children_made: dict[str, str] = field(default_factory=dict)
+     #: the skills the run was given, by name, and the version of each (``skills.pinned``)
+     skill_versions: dict[str, str] = field(default_factory=dict)
++    #: the sets of skills pinned for the run (``SkillSet.pinned``): its agent's, and those of
++    #: each agent of its team that carries its own
++    skill_sets: list[SkillSet] = field(default_factory=list, repr=False)
+     #: whether the run was given an earlier run's addresses (``list_runs``, a starting note:
+     #: ``tools.past_runs``): ``read_file`` and ``query_result`` are offered from then on
+     runs_told: bool = False
+diff --git a/src/trellis/harness/sandbox/__init__.py b/src/trellis/harness/sandbox/__init__.py
+index 3af6bd28..ee7aca26 100644
+--- a/src/trellis/harness/sandbox/__init__.py
++++ b/src/trellis/harness/sandbox/__init__.py
+@@ -555,14 +555,23 @@ class SandboxSource:
+         skill has it (``SkillSet.files_of``) — before a command runs or a file is read there, so
+         a skill's script runs by the path Deep Agents' listing and ``load_skill`` name, and
+         finds the files beside it. Each once per attempt; a name the run has no skill of is
+-        left (the command says what it finds)."""
+-        skills = getattr(runtime.agent, "skills", None)
+-        if skills is None:
+-            return
++        left (the command says what it finds); one that is two skills of its team is refused."""
++        given = getattr(runtime.agent, "skills", None)
+         written = self._skills.setdefault(runtime, set())
+         asked = _SKILLS_READ.get(runtime, set()) | set(NAMED_SKILL.findall(named))
+-        pinned = await skills.pinned() if asked - written else {}
+-        for name in sorted(n for n in asked - written if n in pinned):
++        if not asked - written:
++            return
++        if given is not None:
++            await given.pinned()
++        # the agent's, and those the agents of its team that ran carry (``Runtime.skill_sets``)
++        held = [(s, await s.pinned()) for s in runtime.skill_sets]
++        for name in sorted(asked - written):
++            having = [s for s, pinned in held if name in pinned]
++            if not having:
++                continue
++            if len(having) > 1:
++                raise ToolError(TWO_SKILLS.format(name=name), source="tools")
++            [skills] = having
+             try:
+                 files = await skills.files_of(name)
+             except ToolError:
+@@ -1071,6 +1080,11 @@ def code_of(runtime: Runtime | None) -> SandboxSource | None:
+     return getattr(runtime.agent, "code", None)
+ 
+ 
++#: What a command is refused with where two agents of its team carry different skills of one name.
++TWO_SKILLS: Final = (
++    f"two agents of this team carry different skills named {{name}}: {SKILLS_PATH}/{{name}} "
++    "holds one, so rename one of them"
++)
+ #: A skill's folder named in a command or a path (``SandboxSource.with_skills``): its name.
+ NAMED_SKILL: Final = re.compile(rf"{re.escape(SKILLS_PATH)}/([a-z0-9][a-z0-9-]*)")
+ #: The skills each attempt's model read (:func:`read_skill`).
+diff --git a/src/trellis/harness/skills.py b/src/trellis/harness/skills.py
+index f35640da..7a50def3 100644
+--- a/src/trellis/harness/skills.py
++++ b/src/trellis/harness/skills.py
+@@ -57,7 +57,7 @@ import tempfile
+ import time
+ import weakref
+ from collections import Counter
+-from collections.abc import Callable, Iterator, Mapping, Sequence
++from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+ from contextlib import contextmanager
+ from dataclasses import dataclass
+ from datetime import UTC, datetime
+@@ -522,11 +522,11 @@ class SkillSet:
+         runtime = current()
+         if runtime is None:
+             return await self._outside_pinned(scope or Scope())
+-        found = self._runs.get(runtime)
++        found = self._runs.get(runtime) or self._shared(runtime)
+         if found is not None:
+             return found
+         async with runtime.replay.exclusive(EVENT):
+-            found = self._runs.get(runtime)
++            found = self._runs.get(runtime) or self._shared(runtime)
+             if found is not None:
+                 return found
+             listed = await journaled(
+@@ -537,12 +537,22 @@ class SkillSet:
+                 load=lambda kept: {c["name"]: Chosen.of_record(c) for c in kept},
+             )
+             self._runs[runtime] = listed
++            runtime.skill_sets.append(self)
+         versions = {c.name: c.version for c in listed.values()}
+-        runtime.skill_versions = versions  # which of them it uses, kept past its end (trail)
++        runtime.skill_versions |= versions  # which of them it uses, kept past its end (trail)
+         runtime.events.custom(EVENT, versions=versions)
+         telemetry.attribute("trellis.skills", ",".join(f"{n}@{v}" for n, v in versions.items()))
+         return listed
+ 
++    def _shared(self, runtime: Runtime) -> dict[str, Chosen] | None:
++        """What another set of the same sources pinned for the run (two agents of a team, each
++        given the source): the one pin, never two versions of a skill in a run."""
++        same = next((s for s in runtime.skill_sets if same_sources(s, self)), None)
++        if same is None:
++            return None
++        self._runs[runtime] = same._runs[runtime]
++        return self._runs[runtime]
++
+     async def listed(self) -> tuple[list[Chosen], list[Chosen]]:
+         """What a listing of the run's skills shows with what each is for, and the others,
+         told by name only: the pinned skills by name, as many as their lines fit
+@@ -559,13 +569,16 @@ class SkillSet:
+         """The skills a framework's own slot lists in the run, by name: every one where the
+         framework lists them its own way, however many (``Adapter.lists_every_skill``: Claude
+         Code, Kimi Code, a Deep Agent's route); else :meth:`listed`'s, and its run takes the
+-        skill tools for the rest (:func:`told`). Outside a run, every one."""
++        skill tools for the rest (:func:`told`) — every one of an agent's own in a team, whose
++        run takes no tools for them. Outside a run, every one."""
+         runtime = current()
+         if runtime is None:  # outside a run: the default tenant's, every one
+             return await self.pinned()
+         found = self._shown.get(runtime)
+         if found is None:
+-            if runtime.agent.adapter.lists_every_skill:
++            given = runtime.agent.skills
++            told_rest = given is not None and same_sources(given, self)  # :func:`_rest`
++            if runtime.agent.adapter.lists_every_skill or not told_rest:
+                 shown = list((await self.pinned()).values())
+             else:
+                 shown, _ = await self.listed()
+@@ -803,11 +816,25 @@ def one(sets: Sequence[SkillSet]) -> SkillSet | None:
+     if not sets:
+         return None
+     first = sets[0]
+-    if any([*map(id, s.sources)] != [*map(id, first.sources)] for s in sets[1:]):
++    if not all(same_sources(s, first) for s in sets[1:]):
+         raise ConfigurationError(TWO_SETS)
+     return first
+ 
+ 
++def same_sources(a: SkillSet, b: SkillSet) -> bool:
++    return [*map(id, a.sources)] == [*map(id, b.sources)]
++
++
++def team(carried: Sequence[Sequence[SkillSet]]) -> None:
++    """Refused where a run of a team, each agent carrying skills of its own (``carried``: each
++    one's sets), could not tell them apart: two sets on one agent (:func:`one`), or two
++    sources of one label, which a resumed run finds its pinned skills by (:class:`SkillSet`)."""
++    found = [s for sets in carried if (s := one(sets)) is not None]
++    sources = {id(source): source for s in found for source in s.sources}
++    if sources:
++        SkillSet([*sources.values()])
++
++
+ def give(agent: Any) -> None:
+     """The skills ``agent`` carries where its framework takes them (``trellis.skills``:
+     ``ReAct(skills=)``, ``deep_agent(skills=)``, ``skills.tools``, ``skills.openai``,
+@@ -824,8 +851,8 @@ def give(agent: Any) -> None:
+     whose own slot is where it belongs. So is a graph whose tools are fixed when it is built
+     that binds neither skill tool (:data:`UNBOUND`): its model would be told to call a tool it
+     does not have."""
+-    target, sets = agent.adapter.carried_skills(agent.target)
+     try:
++        target, sets = agent.adapter.carried_skills(agent.target)
+         found = agent.skills = one(sets)
+     except ConfigurationError as exc:
+         raise ConfigurationError(f"{agent.id}: {exc}") from None
+@@ -1307,9 +1334,10 @@ class SkillTools:
+         ]
+ 
+     def of_run(self) -> SkillSet | None:
+-        """The skills these tools read: their own, else the calling run's."""
+-        if self.skills is not None:
+-            return self.skills
++        """The skills these tools read: their own, else those of the agent they are bound to (one
++        of a team carries its own), else the calling run's."""
++        if self.skills is not None or self.carried is not None:
++            return self.skills or self.carried
+         runtime = current()
+         return runtime.agent.skills if runtime is not None else None
+ 
+@@ -1447,6 +1475,16 @@ async def told(runtime: Runtime) -> list[Tool]:
+     return added
+ 
+ 
++async def listing_for(runtime: Runtime, runs: Iterable[Any]) -> str | None:
++    """The listing an agent of a team is told, by what its tools run (``runs``): that of the
++    skills it carries itself, the run's (:func:`told`) where the harness gave it the skill
++    tools, ``None`` for one offered neither."""
++    behind = next((s for run in runs if (s := _behind(run)) is not None), None)
++    if behind is None:
++        return None
++    return runtime.skills_said if behind.carried is None else await _listing(behind)
++
++
+ def apart(context: str, listing: str | None) -> str:
+     """``context`` without the run's skills ``listing`` (:func:`told`: ``Runtime.skills_said``),
+     for an adapter that says the listing after the instructions and moves the rest of the
+diff --git a/tests/integration/test_skill_files_in_sandbox.py b/tests/integration/test_skill_files_in_sandbox.py
+index 9f2d13e7..8fc8317f 100644
+--- a/tests/integration/test_skill_files_in_sandbox.py
++++ b/tests/integration/test_skill_files_in_sandbox.py
+@@ -172,6 +172,39 @@ async def test_a_graphs_sandbox_exec_runs_a_skills_script(
+ 
+ 
+ # --------------------------------------------------------------------------- OpenAI Agents
++@pytest.mark.parametrize("first", [None, "tone", "report"])
++async def test_an_openai_specialists_command_finds_the_skill_it_carries(
++    folders: LocalFolders, tmp_path: Path, first: str | None
++) -> None:
++    """A team where each agent carries skills of its own: a specialist's skill is at its folder
++    for its command, though the first agent carries none, or others. Where both carry one of that name
++    the folder would hold either: the command is refused, saying so."""
++    from agents import Agent
++
++    from tests.integration.test_openai_agents_features import shell_call, shell_said
++    from tests.support.openai_model import Items
++
++    other = SkillStore("other")
++    other.put(first or "", "Be brief.", description="How we write.")
++    model = ScriptedModel(
++        [
++            ("transfer_to_sales", {}),
++            ("load_skill", {"name": "report"}),
++            Items(shell_call(RUN.replace(SKILL, "/skills/report"))),
++            "done",
++        ]
++    )
++    theirs = sk.function_tools(sk.directory(skill_folder(tmp_path)))
++    sales = Agent(name="sales", model=model, tools=theirs)
++    given = sk.function_tools(other) if first else []
++    desk = Agent(name="desk", model=model, tools=given, handoffs=[sales])
++    async with harness(tmp_path) as h:
++        done = await h.wrap(desk, id=f"team-{first}").run("total the sales", user="u1")
++    assert done.status is RunStatus.SUCCESS, done.error
++    ran = shell_said(model)[-1]
++    assert ("different skills named report" in ran) if first == "report" else (TOTAL in ran), ran
++
++
+ async def test_an_openai_agents_sandbox_exec_runs_a_skills_script(
+     folders: LocalFolders, tmp_path: Path
+ ) -> None:
+diff --git a/tests/integration/test_skills_given_once.py b/tests/integration/test_skills_given_once.py
+index 51f15c2f..6fbb656a 100644
+--- a/tests/integration/test_skills_given_once.py
++++ b/tests/integration/test_skills_given_once.py
+@@ -25,7 +25,15 @@ from tests.support.skills import SkillStore
+ from trellis import Harness, Runtime, skills, tool
+ from trellis.contracts import ConfigurationError, RunEventType, RunStatus
+ from trellis.harness.adapters.claude import SKILLS_BUDGET, SKILLS_BUDGET_ENV, SKILLS_FRACTION
+-from trellis.harness.skills import LISTING_CHARS, NOTE_CHARS, REMOVED, SkillSet, SkillTools, combine
++from trellis.harness.skills import (
++    LISTING_CHARS,
++    NOTE_CHARS,
++    REMOVED,
++    SKILL_TOOLS,
++    SkillSet,
++    SkillTools,
++    combine,
++)
+ 
+ #: Adapters with no skills slot the harness can fill at run time: the skill tools and the
+ #: listing with the run's context.
+@@ -763,28 +771,160 @@ async def test_with_5000_skills_a_run_is_told_the_capped_listing_and_finds_the_r
+     assert again.status is RunStatus.SUCCESS and store.lists == 1  # unchanged: not listed again
+ 
+ 
++def one_skill(name: str, body: str, label: str = "store") -> SkillSet:
++    store = SkillStore(label)
++    store.put(name, body, description=f"What {name} is for.")
++    return combine(store)
++
++
++def offered(model: Any, call: int) -> tuple[bool, str]:
++    """Whether a model call was offered the skill tools (both or neither), and its instructions."""
++    names = set(model.tools[call])
++    assert not names & set(SKILL_TOOLS) or names >= set(SKILL_TOOLS), names
++    return bool(names & set(SKILL_TOOLS)), model.system[call] or ""
++
++
+ @pytest.mark.parametrize("reached", ["handoff", "agent_tool"])
+-async def test_skills_on_an_openai_agent_reached_from_the_first_are_the_runs(
++async def test_only_the_openai_agent_that_carries_skills_is_given_them(
+     harness: Harness, reached: str
+ ) -> None:
+-    """Skill tools bound to an agent the run reaches — one handed off to, or one an agent tool
+-    runs, a handoff leading back (a cycle) — carry the run's skills as the first agent's do:
+-    its ``load_skill`` reads them, never "this run has no skills"."""
++    """A team where the specialist alone carries skills — handed off to (and handing back, a
++    cycle), or run by an agent tool: its ``load_skill`` reads them, and it is told their listing.
++    The first agent carries none: offered no skill tool and told of no skill, before and after
++    the specialist ran. Given them, a triage agent did the specialist's work itself."""
+     from agents import Agent
+ 
+     from tests.support.openai_model import ScriptedModel
+ 
+-    call = ("transfer_to_inventory", {}) if reached == "handoff" else ("ask_inventory", {})
+-    inner = {"input": "review"} if reached == "agent_tool" else {}
+-    model = ScriptedModel([(call[0], inner), ("load_skill", {"name": "sql-review"}), "done", "ok"])
++    load = ("load_skill", {"name": "sql-review"})
++    if reached == "handoff":
++        turns: list[Any] = [("transfer_to_inventory", {}), load, ("transfer_to_desk", {}), "done"]
++    else:
++        turns = [("ask_inventory", {"input": "review"}), load, "reviewed", "done"]
++    model = ScriptedModel(turns)
+     inventory = Agent(name="inventory", model=model, tools=skills.function_tools(source()))
+-    desk = Agent(name="desk", model=model)
++    desk = Agent(name="desk", model=model, instructions="Route.")
+     if reached == "handoff":
+         desk.handoffs = [inventory]
+-        inventory.handoffs = [desk]  # back to the first: a cycle
++        inventory.handoffs = [desk]
+     else:
+         desk.tools = [inventory.as_tool(tool_name="ask_inventory", tool_description="Ask.")]
+-    events = [e async for e in harness.wrap(desk, id=f"reached-{reached}").stream("go", user="u")]
++    agent = harness.wrap(desk, id=f"reached-{reached}")
++    events = [e async for e in agent.stream("go", user="u")]
++    assert events[-1].error is None, events[-1].error
++    assert any("Check every JOIN." in r for r in results_of(events)), results_of(events)
++    for call in (0, 3):  # the first agent, before and after
++        given, said = offered(model, call)
++        assert not given and "sql-review" not in said and "load_skill" not in said, said
++    given, said = offered(model, 1)
++    assert given and said.count("- sql-review: Reviews SQL.") == 1, said
++
++
++async def test_the_first_openai_agents_skills_are_not_told_an_agent_that_carries_none(
++    harness: Harness,
++) -> None:
++    from agents import Agent
++
++    from tests.support.openai_model import ScriptedModel
++
++    model = ScriptedModel([("transfer_to_writer", {}), "done"])
++    writer = Agent(name="writer", model=model)
++    tools = skills.function_tools(source())
++    desk = Agent(name="desk", model=model, tools=tools, handoffs=[writer])
++    done = await harness.wrap(desk, id="first-carries").run("go", user="u")
++    assert done.status is RunStatus.SUCCESS, done.error
++    given, said = offered(model, 0)
++    assert given and "- sql-review: Reviews SQL." in said
++    given, said = offered(model, 1)
++    assert not given and "sql-review" not in said, said
++
++
++async def test_two_openai_specialists_of_different_skills_each_have_their_own(
++    harness: Harness,
++) -> None:
++    from agents import Agent
++
++    from tests.support.openai_model import ScriptedModel
++
++    model = ScriptedModel(
++        [
++            ("transfer_to_sales", {}),
++            ("load_skill", {"name": "review"}),
++            ("transfer_to_stock", {}),
++            ("load_skill", {"name": "review"}),
++            ("load_skill", {"name": "reorder"}),
++            "done",
++        ]
++    )
++    reorder = skills.function_tools(one_skill("reorder", "Order 10.", "stock"))
++    stock = Agent(name="stock", model=model, tools=reorder)
++    review = skills.function_tools(one_skill("review", "Sum paid.", "sales"))
++    sales = Agent(name="sales", model=model, tools=review, handoffs=[stock])
++    agent = harness.wrap(Agent(name="desk", model=model, handoffs=[sales, stock]), id="two-sets")
++    events = [e async for e in agent.stream("go", user="u")]
++    assert events[-1].error is None, events[-1].error
++    read = [r for r in results_of(events) if "assistant" not in r]
++    assert "Sum paid." in read[0] and "no skill 'review'" in read[1] and "Order 10." in read[2]
++    _, sales_told = offered(model, 1)
++    _, stock_told = offered(model, 3)
++    assert "- review:" in sales_told and "- reorder:" not in sales_told
++    assert "- reorder:" in stock_told and "- review:" not in stock_told
++
++
++async def test_an_openai_sandbox_specialists_slot_lists_every_skill_it_carries(
++    harness: Harness,
++) -> None:
++    """A ``SandboxAgent`` handed off to carries its skills in the SDK's own slot: every one is
++    listed there, however many — the run's tools for the rest are the first agent's, which
++    is told none."""
++    from agents import Agent, RunConfig
++    from agents.sandbox import SandboxAgent, SandboxRunConfig
++    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
++
++    from tests.support.openai_model import ScriptedModel
++
++    held = thousands()
++    model = ScriptedModel([("transfer_to_box", {}), "done"])
++    slot = [skills.openai(combine(held))]
++    box = SandboxAgent(name="box", instructions="Work.", model=model, capabilities=slot)
++    desk = Agent(name="desk", model=model, handoffs=[box])
++    config = RunConfig(sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()))
++    agent = harness.wrap(desk, id="box-carries", framework_options={"run_config": config})
++    done = await agent.run("go", user="u")
++    assert done.status is RunStatus.SUCCESS, done.error
++    first, last = (min(held.kept)[0], max(held.kept)[0])
++    assert first not in offered(model, 0)[1]
++    said = model.system[1] or ""
++    assert first in said and last in said
++
++
++async def test_openai_agents_given_one_source_share_the_runs_one_pin(harness: Harness) -> None:
++    """The source given to two agents, each with tools of its own made from it: one listing
++    and one version of each skill in the run."""
++    from agents import Agent
++
++    from tests.support.openai_model import ScriptedModel
++
++    store = SkillStore()
++    store.put("review", "Sum paid.", description="Reviews.")
++    model = ScriptedModel([("transfer_to_b", {}), ("load_skill", {"name": "review"}), "done"])
++    b = Agent(name="b", model=model, tools=skills.function_tools(store))
++    a = Agent(name="a", model=model, tools=skills.function_tools(store), handoffs=[b])
++    events = [e async for e in harness.wrap(a, id="one-pin").stream("go", user="u")]
+     assert events[-1].error is None, events[-1].error
+-    loaded = [r for r in results_of(events) if "JOIN" in r or "no skills" in r]
+-    assert loaded and "Check every JOIN." in loaded[0], results_of(events)
++    assert "Sum paid." in results_of(events)[1] and store.lists == 1
++    assert "- review: Reviews." in offered(model, 1)[1]
++
++
++def test_an_openai_team_whose_skills_cannot_be_told_apart_is_refused(harness: Harness) -> None:
++    """Two sets on one agent of the team, and two agents' different sources of one label (a
++    resumed run reads its skills back by it)."""
++    from agents import Agent
++
++    a, b = (skills.function_tools(one_skill(n, "x")) for n in ("a", "b"))
++    twice = Agent(name="desk", handoffs=[Agent(name="both", tools=[*a, *b])])
++    with pytest.raises(ConfigurationError, match="two different sets of skills"):
++        harness.wrap(twice, id="twice")
++    alike = Agent(name="desk", handoffs=[Agent(name="a", tools=a), Agent(name="b", tools=b)])
++    with pytest.raises(ConfigurationError, match="labelled store"):
++        harness.wrap(alike, id="alike")
+-- 
+2.43.0
+

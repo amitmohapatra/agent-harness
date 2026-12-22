@@ -1,7 +1,7 @@
 From 6e6e9b4c10a538d63314d7a01c309fe9cf09d0fd Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 06:32:37 +0000
-Subject: [PATCH 17/43] fix(harness): the replay stays under where ReAct on
+Subject: [PATCH 17/44] fix(harness): the replay stays under where ReAct on
  Deep Agents summarizes; a fit that narrowed only tools says so
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>

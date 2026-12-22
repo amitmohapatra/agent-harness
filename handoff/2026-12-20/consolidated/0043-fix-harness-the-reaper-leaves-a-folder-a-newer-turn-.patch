@@ -1,7 +1,7 @@
 From 64c1badbd8b2dff466e2d8f1c926ed0964015e96 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 18:41:19 +0000
-Subject: [PATCH 43/43] fix(harness): the reaper leaves a folder a newer turn
+Subject: [PATCH 43/44] fix(harness): the reaper leaves a folder a newer turn
  has taken since it was listed
 
 A reaper's pass lists a chat's idle folder, then reads its run: a turn that began meanwhile

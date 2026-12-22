@@ -1,7 +1,7 @@
 From 61d4a8aea78f57f8c0641c4a61c54bb68b473f95 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Mon, 21 Dec 2026 20:31:54 +0000
-Subject: [PATCH 01/43] fix(sandbox): the shared Docker sandbox probes its
+Subject: [PATCH 01/44] fix(sandbox): the shared Docker sandbox probes its
  container once and says why it cannot launch a command
 
 Docker's default AppArmor profile denies the mounts each command's

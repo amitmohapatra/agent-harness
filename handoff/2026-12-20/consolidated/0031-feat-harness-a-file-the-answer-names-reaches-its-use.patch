@@ -1,7 +1,7 @@
 From 20730bd9378dce373359fe8846eeb85bffcc7866 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 04:17:43 +0000
-Subject: [PATCH 31/43] feat(harness): a file the answer names reaches its user
+Subject: [PATCH 31/44] feat(harness): a file the answer names reaches its user
  by itself, on every arm
 
 As a run succeeds, each file it wrote beside outputs/, in the place it

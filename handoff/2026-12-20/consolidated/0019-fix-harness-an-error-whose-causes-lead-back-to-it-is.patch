@@ -1,7 +1,7 @@
 From b2961fd496c725bf0239ef0ad90ccf7b2982bb40 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 07:14:23 +0000
-Subject: [PATCH 19/43] fix(harness): an error whose causes lead back to it is
+Subject: [PATCH 19/44] fix(harness): an error whose causes lead back to it is
  read once round, not without end
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>

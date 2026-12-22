@@ -1,7 +1,7 @@
 From c3514faff341ed674a7fdb735a3dd872e7eb69b4 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 09:38:01 +0000
-Subject: [PATCH 26/43] fix(harness): a sub-agent stopped at its step limit
+Subject: [PATCH 26/44] fix(harness): a sub-agent stopped at its step limit
  gives its caller its answer
 
 A run stopped at max_steps now ends PARTIAL, and a sub-agent's call took any run but a SUCCESS
