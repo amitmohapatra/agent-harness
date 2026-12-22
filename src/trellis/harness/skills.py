@@ -159,6 +159,12 @@ UNBOUND: Final = (
     "skills.tools(src) into the graph, or build a Deep Agent with "
     "create_deep_agent(model, **deep_agent(skills=src)) (Deep Agents' own skills)"
 )
+#: Why a run of an agent given skills through the skill tools has neither (:func:`told`).
+REMOVED: Final = (
+    f"it was given skills, but {LIST_SKILLS} and {LOAD_SKILL}, the tools its model reads them "
+    "with, were removed from its sources (agent.sources replaced after h.wrap): add tools with "
+    "agent.tools.use(...), or where the framework takes them, and keep the sources h.wrap gave"
+)
 #: Why a Deep Agent whose skills middleware reads skills of its own only takes none of the
 #: run's (:class:`SlotOfItsOwn`): how to build it so it reads both.
 SLOT_OF_ITS_OWN: Final = (
@@ -809,7 +815,8 @@ def give(agent: Any) -> None:
     them), given once: in its framework's own skills slot where the harness fills one
     (``Adapter.give_skills``: Claude's plugin, Kimi's skills folder, an OpenAI
     ``SandboxAgent``'s ``Skills``, a Deep Agent's route), else :data:`LIST_SKILLS` and
-    :data:`LOAD_SKILL` among its tools and the listing with each run's context (:func:`told`).
+    :data:`LOAD_SKILL` among its tools and the listing with each run's context (:func:`told`),
+    which the agent then says (``Agent.skills_by_tool``): a run with neither tool is refused.
 
     A slot that cannot take the run's skills — one holding skills of its own only
     (:class:`SlotOfItsOwn`), one the options turn off (:class:`SlotClosed`) — is refused: never
@@ -834,7 +841,20 @@ def give(agent: Any) -> None:
         return
     if agent.adapter.fixed_tools and not agent.adapter.binds(agent.target, SKILL_TOOLS):
         raise ConfigurationError(f"{agent.id}: {UNBOUND}")
+    agent.skills_by_tool = True
     agent.sources.append(SkillTools())
+
+
+def share(parent: Any, child: Any) -> None:
+    """``child`` — a sub-agent ``parent``'s framework runs, at work as an agent of its own
+    (``background.agent_for``) — has ``parent``'s tool sources, and its skills through the skill
+    tools: its own where it carries some (their tools kept, whatever ``parent`` was given),
+    else ``parent``'s."""
+    own = [s for s in child.sources if isinstance(s, SkillTools)]
+    held = any(isinstance(s, SkillTools) for s in parent.sources)
+    child.sources = [*parent.sources, *(() if held else own)]
+    if child.skills is None and parent.skills_by_tool:
+        child.skills, child.skills_by_tool = parent.skills, True
 
 
 def deep_agent(backend: Any = None, *, skills: Any = None) -> dict[str, Any]:
@@ -1404,7 +1424,9 @@ async def told(runtime: Runtime) -> list[Tool]:
     harness's ``list_skills`` and wraps ``load_skill`` in a tool of its own - to log the
     load, to add a line - is told as one that wraps neither. A run with no skill is told
     nothing; so is one whose ``load_skill`` has nothing of the harness's behind it (the name,
-    not the tool), and that is logged: its skills are listed only when the model asks."""
+    not the tool), and that is logged: its skills are listed only when the model asks. A run
+    whose agent's skills go through the two tools (``Agent.skills_by_tool``) and has neither
+    is a :class:`ConfigurationError` (:data:`REMOVED`): never a run that lost them unsaid."""
     runtime.skills_said = None
     tools = [t for name in (LOAD_SKILL, LIST_SKILLS) if (t := runtime.toolbox.get(name))]
     behind = next((s for t in tools if (s := _behind(t.run)) is not None), None)
@@ -1414,6 +1436,8 @@ async def told(runtime: Runtime) -> list[Tool]:
         said, added = await _listing(behind), []
     elif tools:
         return []
+    elif runtime.agent.skills_by_tool:
+        raise ConfigurationError(f"{runtime.agent.id}: {REMOVED}")
     else:
         said, added = await _rest(runtime)
     if not said:

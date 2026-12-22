@@ -141,6 +141,12 @@ through a decorator's `__wrapped__`, a `partial`, or what the wrapper's closure 
 `load_skill` with nothing of the harness's behind it is not the harness's to list (the
 `trellis.skills` log says `skills.not_told`).
 
+**Never lost unsaid.** Where the skills reach the model through the two tools (the last three
+rows above), a run that would start with neither — the agent's `sources` replaced after
+`h.wrap` — fails with `ConfigurationError`, naming the agent and the cause, before the model is
+asked. Tools added with `agent.tools.use(...)` go beside them. A framework with a skills slot of
+its own does not depend on them.
+
 A framework's own native skills that you set up in the library yourself (`create_deep_agent(
 skills=[...])` on your own backend, `ClaudeAgentOptions(skills=[...])` over the CLI's folders,
 a `SandboxAgent`'s `Skills(from_=LocalDir(...))`) are the framework's; the harness does not

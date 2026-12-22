@@ -70,6 +70,20 @@ run can answer (the chat waits for a person, a message came first, more than 4 o
 row, no room) the call is refused and the next run says so, as before. How the frameworks run
 their background work is unchanged. A turn of a live Claude session whose reply and result
 came together while the run was busy no longer ends without its answer.
+### Fixed: skills given to an agent are never lost unsaid
+
+Where a framework has no skills slot of its own, the harness gives an agent's skills as two
+tools, `list_skills` and `load_skill`, among its sources. An agent whose `sources` were replaced
+after `h.wrap` lost them: its runs succeeded with no skill offered or listed, and nothing said
+so. `h.wrap` now records that the skills go through the tools (`Agent.skills_by_tool`), and a
+run that has neither fails with `ConfigurationError`, saying they were removed, before the model
+is asked. One check for every adapter (`skills.told`); an agent with no skills, or whose
+framework has its own slot, is as before.
+
+The harness did this itself to a `ReAct`'s Deep Agents sub-agent working in the background: it
+was given its parent's sources in place of its own, so a compiled sub-agent with skills
+(`ReAct(skills=)`) lost them, and one with none was offered its parent's `load_skill` but told
+"this run has no skills". It now keeps its own skills, else has its parent's (`skills.share`).
 
 ### Added: `without={"results"}`, the framework's own handling of a large result
 

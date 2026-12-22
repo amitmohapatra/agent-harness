@@ -26,6 +26,7 @@ from langchain_core.messages import BaseMessage, HumanMessage, ToolMessage
 
 from tests.integration.test_react_async_subagent import RISKS, Model
 from tests.support.arm import arm
+from tests.support.skills import SkillStore
 from trellis import Harness, ReAct, Runtime, Settings, tool
 from trellis.contracts import (
     ConfigurationError,
@@ -46,6 +47,7 @@ from trellis.harness.harness import LOCAL_TENANT
 from trellis.harness.result import Result
 from trellis.harness.runs import LocalRuns
 from trellis.harness.sandbox import default_files
+from trellis.harness.skills import combine
 from trellis.harness.tools.base import max_age
 
 USER: Final = "ada"
@@ -845,6 +847,63 @@ async def test_a_deep_agents_sub_agent_runs_in_the_background_too(harness: Harne
         RunStatus.SUCCESS,
         "NOTES: lighthouses",
     )
+
+
+def reviewing(name: str) -> Any:
+    """A skill source with the one skill ``name``."""
+    store = SkillStore()
+    store.put(name, f"Follow {name}.", description=f"What {name} is for.")
+    return combine(store)
+
+
+@pytest.mark.parametrize("parents", [None, "tone"], ids=["parent-without", "parent-with"])
+async def test_a_sub_agent_in_the_background_keeps_the_skills_it_carries(
+    harness: Harness, parents: str | None
+) -> None:
+    """A compiled sub-agent with skills of its own (``ReAct(skills=)``) works in the background
+    with them, listed and loaded, whatever its parent was given."""
+    helper = Model(turns=[("load_skill", {"name": "sql-review"}), "reviewed"])
+    reviewer = {
+        "name": "reviewer",
+        "description": "Reviews SQL.",
+        "runnable": ReAct("You review.", helper, skills=reviewing("sql-review")),
+    }
+    start = ("start_async_task", {"description": "a query", "subagent_type": "reviewer"})
+    given = reviewing(parents) if parents else None
+    react = ReAct("You help.", Model(turns=[start, "ok"]), subagents=[reviewer], skills=given)
+    agent = harness.wrap(react, id="chat")
+    sources = list(agent.sources)
+    first = await chatted(agent, "review it")
+    assert first.status is RunStatus.SUCCESS, first.error
+    task = await task_run(harness, first.run_id)
+    await until(lambda: _final(harness, task.run_id))
+    ended = await harness.runs.get(task.run_id)
+    assert ended is not None and ended.status is RunStatus.SUCCESS, ended
+    assert "- sql-review: What sql-review is for." in str(helper.seen[0])
+    [loaded] = results(helper.seen[1])
+    assert "Follow sql-review." in loaded
+    assert agent.sources == sources  # the parent's own are as they were
+
+
+async def test_a_sub_agent_in_the_background_has_its_parents_skills(harness: Harness) -> None:
+    """``ReAct(skills=)`` gives its helpers the skills too: one that carries none of its own is
+    told them and loads one in the background, as in the turn itself."""
+    helper = Model(turns=[("load_skill", {"name": "tone"}), "noted"])
+    notes = {
+        "name": "notes",
+        "description": "Takes notes.",
+        "system_prompt": "You take notes.",
+        "model": helper,
+    }
+    start = ("start_async_task", {"description": "tides", "subagent_type": "notes"})
+    model = Model(turns=[start, "ok"])
+    react = ReAct("You help.", model, subagents=[notes], skills=reviewing("tone"))
+    first = await chatted(harness.wrap(react, id="chat"), "take notes")
+    task = await task_run(harness, first.run_id)
+    await until(lambda: _final(harness, task.run_id))
+    assert "- tone: What tone is for." in str(helper.seen[0])
+    [loaded] = results(helper.seen[1])
+    assert "Follow tone." in loaded
 
 
 # --------------------------------------------------------------------------- a task that asks

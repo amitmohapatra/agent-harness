@@ -479,6 +479,9 @@ class Agent:
     #: whether its declared ``ask_user`` taking the place of its framework's own question tool
     #: was said (``_one_ask``: once, then set on the agent)
     _one_ask_said: bool = False
+    #: whether its skills reach its model through the skill tools among ``sources``
+    #: (``skills.give``): a run with neither tool is refused (``skills.told``)
+    skills_by_tool: bool = False
 
     def __init__(
         self,

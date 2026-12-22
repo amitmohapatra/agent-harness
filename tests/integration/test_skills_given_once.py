@@ -18,13 +18,14 @@ from typing import Any
 
 import pytest
 
-from tests.support.adapters import BUILDERS
+from tests.support.adapters import ARMS, BUILDERS, options_of
 from tests.support.arm import arm, declaring
+from tests.support.kimi import needs_kimi
 from tests.support.skills import SkillStore
 from trellis import Harness, Runtime, skills, tool
 from trellis.contracts import ConfigurationError, RunEventType, RunStatus
 from trellis.harness.adapters.claude import SKILLS_BUDGET, SKILLS_BUDGET_ENV, SKILLS_FRACTION
-from trellis.harness.skills import LISTING_CHARS, NOTE_CHARS, SkillSet, SkillTools, combine
+from trellis.harness.skills import LISTING_CHARS, NOTE_CHARS, REMOVED, SkillSet, SkillTools, combine
 
 #: Adapters with no skills slot the harness can fill at run time: the skill tools and the
 #: listing with the run's context.
@@ -123,6 +124,63 @@ async def test_an_agent_armed_with_its_tools_keeps_its_skills_on_every_adapter(
     assert events[-1].error is None, events[-1].error
     loaded, file = results_of(events)
     assert "Check every JOIN." in loaded and file == "No SELECT *."
+
+
+#: The arms whose framework has a skills slot of its own, which no tool source fills.
+SLOTTED = {"claude_agent_sdk", "kimi", "openai-sandbox"}
+
+
+@pytest.mark.parametrize("arm_name", [a for a in ARMS if a not in SLOTTED])
+async def test_a_run_whose_skill_tools_were_removed_fails_saying_so_on_every_arm(
+    harness: Harness, tmp_path: Path, arm_name: str
+) -> None:
+    """``agent.sources`` replaced after ``h.wrap``: the skills given would reach no model, so
+    the run fails before the model is asked, never a success that lost them."""
+    seen: list[Any] = []
+    target, _ = await ARMS[arm_name](harness, [], tmp_path, [], seen=seen, skills=source())
+    agent = harness.wrap(target, id=f"removed-{arm_name}")
+    agent.sources = []
+    result = await agent.run("review my SQL", user="ada")
+    assert result.status is RunStatus.ERROR, result
+    assert result.error is not None and result.error.code == ConfigurationError.code
+    assert f"removed-{arm_name}: {REMOVED}" in result.error.message
+    assert not any(getattr(m, "requests", None) for m in seen)  # no model was asked
+
+
+@pytest.mark.parametrize(
+    "arm_name",
+    [
+        "claude_agent_sdk",
+        pytest.param("openai-sandbox", marks=pytest.mark.host_execution),
+        pytest.param("kimi", marks=[needs_kimi, pytest.mark.host_execution]),
+    ],
+)
+async def test_an_arm_with_its_own_skills_slot_needs_no_skill_tools(
+    harness: Harness, tmp_path: Path, arm_name: str
+) -> None:
+    target, _ = await ARMS[arm_name](harness, [], tmp_path, [], skills=source())
+    agent = harness.wrap(target, id=f"slot-{arm_name}", framework_options=options_of(target))
+    agent.sources = []
+    result = await agent.run("review my SQL", user="ada")
+    assert result.status is RunStatus.SUCCESS, result.error
+
+
+async def test_tools_a_run_adds_are_beside_its_skill_tools(harness: Harness) -> None:
+    @tool(name="open_orders", side_effects="read")
+    def open_orders() -> str:
+        """The open orders."""
+        return "none"
+
+    @skills.given(source())
+    async def work(input: str, agent: Runtime) -> list[str]:
+        await agent.tools.use(open_orders)
+        loaded = await agent.tools.call("load_skill", name="sql-review")
+        return [str(loaded), str(await agent.tools.call("open_orders"))]
+
+    result = await harness.wrap(work, id="added").run("go", user="ada")
+    assert result.status is RunStatus.SUCCESS, result.error
+    loaded, orders = result.answer
+    assert "Check every JOIN." in loaded and orders == "none"
 
 
 async def test_a_function_given_skills_is_told_them(tmp_path: Path) -> None:
