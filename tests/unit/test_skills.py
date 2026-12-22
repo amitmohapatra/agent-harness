@@ -542,7 +542,7 @@ async def test_a_run_is_told_nothing_without_the_skill_tools_or_without_a_skill(
         run = SimpleNamespace(
             toolbox=toolbox,
             pushed_context="kept",
-            agent=SimpleNamespace(skills=None, skills_by_tool=False),
+            agent=SimpleNamespace(skills=None, _skills_by_tool=False),
         )
         assert await module.told(run) == []  # type: ignore[arg-type]
         assert not hasattr(run, "context")

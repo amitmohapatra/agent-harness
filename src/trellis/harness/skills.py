@@ -816,7 +816,7 @@ def give(agent: Any) -> None:
     (``Adapter.give_skills``: Claude's plugin, Kimi's skills folder, an OpenAI
     ``SandboxAgent``'s ``Skills``, a Deep Agent's route), else :data:`LIST_SKILLS` and
     :data:`LOAD_SKILL` among its tools and the listing with each run's context (:func:`told`),
-    which the agent then says (``Agent.skills_by_tool``): a run with neither tool is refused.
+    which the agent then says (``Agent._skills_by_tool``): a run with neither tool is refused.
 
     A slot that cannot take the run's skills — one holding skills of its own only
     (:class:`SlotOfItsOwn`), one the options turn off (:class:`SlotClosed`) — is refused: never
@@ -841,7 +841,7 @@ def give(agent: Any) -> None:
         return
     if agent.adapter.fixed_tools and not agent.adapter.binds(agent.target, SKILL_TOOLS):
         raise ConfigurationError(f"{agent.id}: {UNBOUND}")
-    agent.skills_by_tool = True
+    agent._skills_by_tool = True
     agent.sources.append(SkillTools())
 
 
@@ -853,8 +853,8 @@ def share(parent: Any, child: Any) -> None:
     own = [s for s in child.sources if isinstance(s, SkillTools)]
     held = any(isinstance(s, SkillTools) for s in parent.sources)
     child.sources = [*parent.sources, *(() if held else own)]
-    if child.skills is None and parent.skills_by_tool:
-        child.skills, child.skills_by_tool = parent.skills, True
+    if child.skills is None and parent._skills_by_tool:
+        child.skills, child._skills_by_tool = parent.skills, True
 
 
 def deep_agent(backend: Any = None, *, skills: Any = None) -> dict[str, Any]:
@@ -1425,7 +1425,7 @@ async def told(runtime: Runtime) -> list[Tool]:
     load, to add a line - is told as one that wraps neither. A run with no skill is told
     nothing; so is one whose ``load_skill`` has nothing of the harness's behind it (the name,
     not the tool), and that is logged: its skills are listed only when the model asks. A run
-    whose agent's skills go through the two tools (``Agent.skills_by_tool``) and has neither
+    whose agent's skills go through the two tools (``Agent._skills_by_tool``) and has neither
     is a :class:`ConfigurationError` (:data:`REMOVED`): never a run that lost them unsaid."""
     runtime.skills_said = None
     tools = [t for name in (LOAD_SKILL, LIST_SKILLS) if (t := runtime.toolbox.get(name))]
@@ -1436,7 +1436,7 @@ async def told(runtime: Runtime) -> list[Tool]:
         said, added = await _listing(behind), []
     elif tools:
         return []
-    elif runtime.agent.skills_by_tool:
+    elif runtime.agent._skills_by_tool:
         raise ConfigurationError(f"{runtime.agent.id}: {REMOVED}")
     else:
         said, added = await _rest(runtime)

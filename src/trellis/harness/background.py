@@ -1064,9 +1064,8 @@ def agent_for(parent: Agent, name: str, target: Any) -> Agent:
     sub-agent: ``target``, its compiled graph) works as in the background: one per parent and
     name, kept with the harness's agents — a replica that built the same parent finds its runs
     again — with the parent's tools (a sub-agent that names none has the run's), skills
-    (``skills.share``: its own where it carries some), budget, time limit, what it is without
+    (``Agent._works_for``: its own where it carries some), budget, time limit, what it is without
     and framework options."""
-    from trellis.harness import skills  # noqa: PLC0415 - it imports the runtime
     from trellis.harness.agent import Agent  # noqa: PLC0415 - it imports this module
 
     ident = _agent_id(parent.id, name)
@@ -1082,7 +1081,7 @@ def agent_for(parent: Agent, name: str, target: Any) -> Agent:
             without=parent.without,
             framework_options=parent.framework_options,
         )
-        skills.share(parent, found)
+        found._works_for(parent)
         harness.agents[ident] = found
     return found
 

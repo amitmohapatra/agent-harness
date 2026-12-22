@@ -482,7 +482,7 @@ class Agent:
     _one_ask_said: bool = False
     #: whether its skills reach its model through the skill tools among ``sources``
     #: (``skills.give``): a run with neither tool is refused (``skills.told``)
-    skills_by_tool: bool = False
+    _skills_by_tool: bool = False
 
     def __init__(
         self,
@@ -1389,6 +1389,12 @@ class Agent:
             return None
         await self.harness._registered(memory, identity, self.model or self.called)
         return memory.bind(identity)
+
+    def _works_for(self, parent: Agent) -> None:
+        """This agent is a sub-agent ``parent``'s framework runs, at work as an agent of its own
+        (``background.agent_for``): it has ``parent``'s tool sources and, carrying no skills of
+        its own, its skills (``skills.share``)."""
+        skills.share(parent, self)
 
     async def tools_for(self, runtime: Runtime) -> list[Tool]:
         """The toolbox (kept fresh per tenant: ``tools/toolbox.py``), the memory pull
