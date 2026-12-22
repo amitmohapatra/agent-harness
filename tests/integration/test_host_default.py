@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import socket
+import tempfile
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -264,9 +266,11 @@ async def test_deny_switches_the_isolation_layers_commands_off(
 
 
 @pytest.fixture
-def daemon(tmp_path: Path) -> Iterator[str]:
-    """A Docker daemon's ``/_ping`` on a unix socket: ``OK``."""
-    path = str(tmp_path / "docker.sock")
+def daemon() -> Iterator[str]:
+    """A Docker daemon's ``/_ping`` on a unix socket: ``OK``. In a short folder of its own: a
+    socket's path is at most 107 bytes, which ``tmp_path`` under a long ``TMPDIR`` passes."""
+    folder = tempfile.mkdtemp(dir="/tmp")
+    path = f"{folder}/docker.sock"
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server.bind(path)
     server.listen()
@@ -280,6 +284,7 @@ def daemon(tmp_path: Path) -> Iterator[str]:
     threading.Thread(target=answer, daemon=True).start()
     yield path
     server.close()
+    shutil.rmtree(folder)
 
 
 def test_docker_answers_where_its_daemon_does(
