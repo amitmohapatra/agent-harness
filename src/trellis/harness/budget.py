@@ -356,14 +356,23 @@ def refused_size(exc: BaseException) -> int | None:
     refusal is read only where LangChain is loaded: nothing raised it otherwise."""
     loaded = sys.modules.get("langchain_core.exceptions")
     typed: Any = getattr(loaded, "ContextOverflowError", ())
-    seen: BaseException | None = exc
-    while seen is not None:
+    for seen in causes(exc):
         text = str(seen)
         if isinstance(seen, typed) or _OVERFLOW.search(text):
             said = _OVERFLOW_SIZE.search(text)
             return int(said.group(1)) if said else 0
-        seen = seen.__cause__
     return None
+
+
+def causes(exc: BaseException) -> Iterator[BaseException]:
+    """``exc`` and what caused it, each once: a chain may lead back to itself (an ACP client's
+    error is raised from its own)."""
+    met: set[int] = set()
+    seen: BaseException | None = exc
+    while seen is not None and id(seen) not in met:
+        met.add(id(seen))
+        yield seen
+        seen = seen.__cause__
 
 
 def _over(run: Runtime) -> str | None:
@@ -399,6 +408,7 @@ __all__ = [
     "account",
     "account_reply",
     "cache_written",
+    "causes",
     "checked",
     "count_tool_call",
     "gateway_cost",

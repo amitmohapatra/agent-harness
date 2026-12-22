@@ -115,3 +115,16 @@ async def test_any_other_failure_keeps_its_own_code(
 
     done = await harness.wrap(fails, id="other").run("x", user="u1")
     assert done.error is not None and done.error.code == code, done.error
+
+
+async def test_an_error_whose_causes_lead_back_to_it_still_ends_the_run(harness: Harness) -> None:
+    """Every failed run's causes are read for a refusal: a chain that is a circle (an ACP
+    client's error is) is read once round, never without end."""
+
+    async def fails(input: str, agent: Runtime) -> str:
+        first, second = RuntimeError("the agent went away"), RuntimeError("its client")
+        second.__cause__ = first
+        raise first from second
+
+    done = await harness.wrap(fails, id="circle").run("x", user="u1")
+    assert done.error is not None and done.error.code == "RuntimeError", done.error

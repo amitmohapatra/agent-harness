@@ -160,7 +160,7 @@ from trellis.harness.adapters.langgraph import (
 )
 from trellis.harness.bounded import LRU, SAID_ONCE, Attached, LRUSet
 from trellis.harness.bridges.helpers import Kind, inside
-from trellis.harness.budget import refused_size
+from trellis.harness.budget import causes, refused_size
 from trellis.harness.clients.memory import TOOL_SEARCH
 from trellis.harness.conversation import question_id
 from trellis.harness.gateways import Capability, route_now, routed
@@ -4562,12 +4562,12 @@ def _calibrated(name: str, counted: int, reply: Any) -> None:
 def _refused_limit(exc: BaseException) -> int | None:
     """The window a model server named in refusing a request as over it, or ``None``: ``exc``
     is no such refusal (:func:`refused_size`), or names none."""
-    seen: BaseException | None = exc if refused_size(exc) is not None else None
-    while seen is not None:
+    if refused_size(exc) is None:
+        return None
+    for seen in causes(exc):
         said = _OVERFLOW_LIMIT.search(str(seen))
         if said is not None:
             return int(next(n for n in said.groups() if n))
-        seen = seen.__cause__
     return None
 
 
