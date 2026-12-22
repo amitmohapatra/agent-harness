@@ -37,6 +37,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: handoff
+      - name: The model answers (one token; a billing or key refusal stops the run here)
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          [ -n "${ANTHROPIC_API_KEY:-}" ] || { echo "::error::the secret ANTHROPIC_API_KEY is not set"; exit 1; }
+          code=$(curl -sS -o reply.json -w '%{http_code}' --max-time 60 https://api.anthropic.com/v1/messages \
+            -H "x-api-key: $ANTHROPIC_API_KEY" -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' \
+            -d '{"model":"claude-haiku-5-5","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}')
+          if [ "$code" != 200 ]; then
+            echo "::error::the model refused the key (HTTP $code): $(python3 -c 'import json; e=json.load(open("reply.json")).get("error",{}); print(e.get("type"), "-", e.get("message","")[:200])' 2>/dev/null)"
+            exit 1
+          fi
+          echo "the model answered (HTTP 200)"
       - id: t
         run: |
           bash handoff/handoff/services/trigger.sh handoff/handoff/services/trigger.txt | tee -a "$GITHUB_OUTPUT"

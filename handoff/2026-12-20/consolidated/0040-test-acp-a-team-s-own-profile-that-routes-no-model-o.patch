@@ -1,0 +1,53 @@
+From a67023e4d26642c5135e62b6d4b229600ec11282 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 16:52:15 +0000
+Subject: [PATCH 40/41] test(acp): a team's own profile that routes no model,
+ or names no swarm variable
+
+A Profile is the team's to give (ACPAgent(profile=)) and both fields may be left out, but no test
+left them out: the two branches that then set nothing were not covered.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/integration/test_acp.py | 24 ++++++++++++++++++++++++
+ 1 file changed, 24 insertions(+)
+
+diff --git a/tests/integration/test_acp.py b/tests/integration/test_acp.py
+index bcc644c9..de332abc 100644
+--- a/tests/integration/test_acp.py
++++ b/tests/integration/test_acp.py
+@@ -1961,6 +1961,30 @@ async def test_an_acp_agent_without_a_profile_runs_unchecked(
+     assert result.status is RunStatus.SUCCESS and result.answer == "plain"
+ 
+ 
++@pytest.mark.parametrize(
++    ("without", "named", "capped"), [("routed", False, True), ("swarm_limit", True, False)]
++)
++async def test_a_teams_own_profile_that_leaves_something_out_is_given_nothing_for_it(
++    harness: Harness,
++    tmp_path: Path,
++    monkeypatch: pytest.MonkeyPatch,
++    without: str,
++    named: bool,
++    capped: bool,
++) -> None:
++    """A profile of the team's own (``ACPAgent(profile=)``) may route no model of its agent's or
++    name no variable for its swarms (``Profile.routed``, ``Profile.swarm_limit``): the harness
++    sets nothing for the one left out, the other as ever, and the run answers."""
++    monkeypatch.delenv(SWARM_LIMIT, raising=False)
++    monkeypatch.delenv("KIMI_MODEL_NAME", raising=False)
++    profile = dataclasses.replace(KIMI, **{without: None})
++    target = fake(tmp_path, [{"text": "ok"}], profile=profile, model="k3")
++    result = await harness.wrap(target, id=f"own-{without}").run("x", user="u1")
++    assert result.status is RunStatus.SUCCESS and result.answer == "ok", result.error
++    env = recorded(tmp_path)["started"][0]["env"]
++    assert ("KIMI_MODEL_NAME" in env) is named and (SWARM_LIMIT in env) is capped
++
++
+ # --------------------------------------------------------------------------- options
+ async def test_framework_options_add_env_and_servers_and_replace_the_rest(
+     harness: Harness, tmp_path: Path
+-- 
+2.43.0
+

@@ -1,7 +1,7 @@
 From cb83431972482248ef78601d2bc1d57721670fd5 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 08:47:00 +0000
-Subject: [PATCH 25/39] test(host): the fake Docker daemon's socket has a short
+Subject: [PATCH 25/41] test(host): the fake Docker daemon's socket has a short
  path whatever TMPDIR is
 
 A unix socket's path is at most 107 bytes; under a long TMPDIR tmp_path

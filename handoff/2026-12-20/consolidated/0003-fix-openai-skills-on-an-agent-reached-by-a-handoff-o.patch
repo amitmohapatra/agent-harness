@@ -1,7 +1,7 @@
 From 21c0297af619537aa9d0943b93b45f4ecd27a8a8 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Mon, 21 Dec 2026 20:44:16 +0000
-Subject: [PATCH 03/39] fix(openai): skills on an agent reached by a handoff or
+Subject: [PATCH 03/41] fix(openai): skills on an agent reached by a handoff or
  an agent tool are the run's
 
 carried_skills read only the entry agent's tools, so a specialist's own
