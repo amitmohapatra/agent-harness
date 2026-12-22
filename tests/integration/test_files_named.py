@@ -41,6 +41,7 @@ from trellis.harness import sandbox as boxes
 from trellis.harness.agui.sse import decode
 from trellis.harness.sandbox.local import LocalFolders
 from trellis.harness.sandbox.shared import SharedDockerSandbox
+from trellis.runs import LeaseLostError
 
 EVERY: Final = [*BUILDERS, *MORE_ARMS]
 #: The tool each arm's own shell is (the harness's, for a framework with none): with the name of
@@ -758,3 +759,19 @@ async def test_a_file_a_run_is_still_writing_is_left_to_it(
     events = await asyncio.wait_for(at_work, 60)
     succeeded(events)
     assert files(events) == ["ada.csv"]
+
+
+async def test_a_lease_lost_as_its_files_are_kept_is_no_failure_of_the_run(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another worker has the run by then: nothing is recorded of it here, not a failure either."""
+
+    async def lost(*_: Any) -> None:
+        raise LeaseLostError("another worker has it", code="LEASE_LOST", status=409)
+
+    async def answers_it(input: str, agent: Any) -> str:
+        return "done"
+
+    monkeypatch.setattr(boxes, "delivered", lost)
+    with pytest.raises(LeaseLostError):
+        await harness.wrap(answers_it, id="lost").run("go", user="u")
