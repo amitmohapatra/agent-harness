@@ -569,3 +569,24 @@ async def test_a_sandbox_failure_reaches_the_agent_with_its_own_words() -> None:
     made = await boxed.create("echo", ["hi"], {}, None)
     await boxed.wait(made.terminal_id)
     assert broken in boxed.output(made.terminal_id).output
+
+
+def test_kimis_own_turn_that_goes_on_in_the_users_prompt_ended() -> None:
+    """Kimi says its own turn goes on in another, and what comes is a prompt of the user's
+    queued behind it: its own turn ended there, with what it said, and the session is free."""
+    from trellis.harness.bridges import acp_live
+    from trellis.harness.bridges.live import LiveSessions
+
+    session = acp_live.ACPSession("chat", "form", LiveSessions(), owner="u", keeps=True, model="m")
+    task = {"kind": "task", "taskId": "a1"}
+    said = {"type": "content.part", "turnId": "1", "part": {"type": "text", "text": "Noted."}}
+    ended = {"turnId": 1, "continuation": "turn"}
+    session._turned("turn.prompt", {"origin": task, "promptId": "p1", "turnId": 1})
+    session._turned("context.append_loop_event", {"event": said})
+    session._turned("turn.ended", ended)
+    assert session.injected and not session._settled.is_set()  # it goes on
+    session._turned("turn.prompt", {"origin": {"kind": "user"}, "promptId": "p2", "turnId": 2})
+    assert not session.injected and session._settled.is_set() and session._told == {"a1": "Noted."}
+    # the user's own turn that ends so is no turn of Kimi's own
+    session._turned("turn.ended", {"turnId": 2, "continuation": "turn"})
+    assert session._settled.is_set() and not session.injected

@@ -80,6 +80,14 @@ run can answer (the chat waits for a person, a message came first, more than 4 o
 row, no room) the call is refused and the next run says so, as before. How the frameworks run
 their background work is unchanged. A turn of a live Claude session whose reply and result
 came together while the run was busy no longer ends without its answer.
+
+When a second background sub-agent ends while Kimi's own turn for a first one is under way,
+Kimi ends that turn after its step and goes on in another that answers for both. The two are
+one run of the chat's own: before, the first was a run that failed with "the run ended with no
+answer". And with runs kept in process, a turn that began and ended between two looks of the
+chat's thread stream showed its answer and not the file it kept: its files are announced at its
+end, from the file store, once each.
+
 ### Fixed: skills given to an agent are never lost unsaid
 
 Where a framework has no skills slot of its own, the harness gives an agent's skills as two

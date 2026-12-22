@@ -2292,6 +2292,46 @@ async def test_the_turn_the_session_runs_by_itself_is_a_governed_run_of_the_chat
     assert one["pid"] == two["pid"]
 
 
+async def test_two_subagents_that_end_together_are_each_answered_once_and_nothing_fails(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """The second ends while Claude Code's own turn for the first is under way: Claude Code
+    ends that turn with its answer and runs one more for the second. Each is one run of the
+    chat's own, its calls and its answer its own; none ends as an error, and both subagents'
+    runs end with their results."""
+    held = tmp_path / "go"
+    injected = json.dumps([READS, {"held": str(held)}, {"text": "Noted: {summary}"}])
+    other = {"background": {"id": "t2", "agent": "writer", "prompt": "write the review"}}
+    scripts = [[BACKGROUND, other, {"text": "both at work"}], [{"text": "ok"}]]
+    target = options(tmp_path, scripts, env={"FAKE_CLAUDE_INJECTED": injected})
+    agent = harness.wrap(target, id="together")
+    first = await agent.run("research and write", user="u1", thread="t1")
+    live = live_of(agent)
+    assert live is not None
+    (tmp_path / "tasks" / "t1.done").write_text("researched")
+    await until(lambda: live.turn is not None and live.turn.own is not None)
+    (tmp_path / "tasks" / "t2.done").write_text("written")
+    held.touch()
+    await until(lambda: len(own_turns(tmp_path)) == 2)
+
+    async def both() -> list[RunRecord]:
+        return [r for r in await chats_own_turns(harness) if r.final]
+
+    async with asyncio.timeout(5):
+        while len(told := await both()) < 2:  # noqa: ASYNC110 - a task's
+            await asyncio.sleep(0.02)
+    assert [(r.status, r.output) for r in told] == [
+        (RunStatus.SUCCESS, "Noted: researched"),
+        (RunStatus.SUCCESS, "Noted: written"),
+    ]
+    assert len(built_ins(tmp_path)) == 2
+    children = [r async for r in harness.runs.iterate(parent_run_id=first.run_id)]
+    assert len(children) == 2
+    for child in children:
+        await when(harness, child.run_id, RunStatus.SUCCESS)
+    assert (await agent.run("and?", user="u1", thread="t1")).answer == "ok"
+
+
 async def test_a_file_the_sessions_own_turn_writes_in_outputs_reaches_the_user(
     tmp_path: Path,
 ) -> None:

@@ -22,6 +22,7 @@ from trellis import Harness, Runtime, Settings
 from trellis.harness.agui import threads as threads_module
 from trellis.harness.agui.sse import decode
 from trellis.harness.agui.threads import Threads
+from trellis.harness.files import FileStore
 from trellis.harness.harness import LOCAL_TENANT
 from trellis.harness.schedules import NO_REPORT
 
@@ -34,10 +35,16 @@ class Desk:
 
     def __init__(self) -> None:
         self.fired: deque[str] = deque()
+        self.go: asyncio.Event | None = None
 
     async def __call__(self, input: str, agent: Runtime) -> str:
         if input.startswith("Scheduled task:"):
             return self.fired.popleft()
+        if input == "save it":
+            if self.go is not None:
+                await self.go.wait()
+            await agent.save_file("report.csv", b"n\n1\n", source="test")
+            return "saved"
         args = {"task": "check stock", "when": "0 8 * * 1", "condition": "under 5"}
         await agent.tools.call("schedule_task", **args)
         return "scheduled"
@@ -93,6 +100,7 @@ def texts(found: list[tuple[str, dict[str, Any]]]) -> list[str]:
 async def chat(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Chat]:
     monkeypatch.setattr(threads_module, "POLL_SECONDS", 0.01)
     made = Chat()
+    made.harness.files = FileStore(f"memory://threads-{id(made)}")
     yield made
     await made.harness.aclose()
 
@@ -252,6 +260,62 @@ async def test_a_run_followed_live_is_held_until_it_ends(chat: Chat) -> None:
     said = await reading
     assert texts(said) == ["Only 5 left."] and {e.get("runId") for _, e in said} == {fired.run_id}
     await stream.aclose()
+
+
+async def test_a_file_of_a_turn_that_ended_before_the_stream_saw_it_is_announced(
+    chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In process nothing keeps a run's events: a turn that begins and ends between two looks
+    (a turn of the chat's own that only writes the file) said its answer and not its file. What
+    the run kept is announced from the file store, with the link it is fetched at — once, for
+    one the stream followed too, and to its own user alone."""
+    stream = Threads(chat.agent, files="/agui").stream(LOCAL_TENANT, "u1", THREAD, None)
+    reading = asyncio.create_task(events(stream, 5))
+    await asyncio.sleep(0.05)  # the stream is open, its thread empty
+    looks = asyncio.Event()
+    looked = Threads._look
+
+    async def later(self: Threads, tenant: str) -> None:
+        await looks.wait()
+        await looked(self, tenant)
+
+    monkeypatch.setattr(Threads, "_look", later)
+    await asyncio.sleep(0.05)
+    done = await chat.agent.run("save it", user="u1", thread=THREAD)
+    looks.set()  # it is over before the stream's next look
+    said = await reading
+    [file] = [e["value"] for _, e in said if e.get("name") == "file"]
+    assert (file["file"], file["size"], file["source"]) == ("report.csv", 4, "test")
+    assert file["content_type"] == "text/csv"
+    assert file["url"] == f"/agui/runs/{done.run_id}/files/report.csv"
+    assert texts(said) == ["saved"] and said[-1][1]["type"] == "RUN_FINISHED"
+    await stream.aclose()
+    # followed as it ran: announced as it was kept, and not again at its end
+    chat.desk.go = asyncio.Event()
+    stream = chat.stream()
+    await events(stream, 5)
+    running = asyncio.create_task(chat.agent.run("save it", user="u1", thread=THREAD))
+    reading = asyncio.create_task(events(stream, 5))
+    async with asyncio.timeout(5):
+        while not chat.agent._watching:  # noqa: ASYNC110 - the stream's follow
+            await asyncio.sleep(0.01)
+    chat.desk.go.set()
+    await running
+    assert len([e for _, e in await reading if e.get("name") == "file"]) == 1
+    await stream.aclose()
+
+
+async def test_a_file_store_that_fails_costs_the_stream_no_answer(
+    chat: Chat, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    await chat.agent.run("save it", user="u1", thread=THREAD)
+
+    async def failed(folder: str) -> Any:
+        raise OSError("the store is down")
+
+    monkeypatch.setattr(chat.harness.files, "files", failed)
+    said = await events(chat.stream(), 4)
+    assert texts(said) == ["saved"] and "the files of run" in caplog.text
 
 
 async def test_the_poller_survives_a_failed_look(

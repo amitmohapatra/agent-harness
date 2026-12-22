@@ -1269,6 +1269,38 @@ async def test_the_turn_kimi_runs_by_itself_is_a_governed_run_of_the_chat(
     assert len(await own_runs(harness, RunStatus.SUCCESS)) == 1  # told once
 
 
+@pytest.mark.parametrize("calls", [True, False], ids=["with-calls", "words-alone"])
+async def test_two_tasks_that_end_together_are_one_turn_of_the_chats_own(
+    harness: Harness, tmp_path: Path, calls: bool
+) -> None:
+    """The second of two background sub-agents ends while Kimi's own turn for the first is
+    under way: Kimi steers it into that turn, ends it after its step with no answer
+    (``continuation: turn``) and goes on in another, which answers for both (Kimi 2.8.1's log).
+    The chat gets one run, one answer, no error. Before, the first of the two turns was a run
+    that failed (``the run ended with no answer``)."""
+    read = {"builtin": "Read", "args": {"path": "notes.txt"}}
+    asks = {"notified": read} if calls else {}
+    first = {"after": 0.3, "result": "a", "joined": True, **asks}
+    second = {"after": 0.6, "result": "b", "joins": True, **asks, "says": "Both are done."}
+    script = [
+        {"agent": LOOK, "background": first},
+        {"agent": {**LOOK, "prompt": "other"}, "background": second},
+        {"text": "started"},
+        END,
+        {"text": "next"},
+    ]
+    agent = harness.wrap(fake(tmp_path, script), id="kimi-together")
+    done = await say(agent, "look twice")
+    ended_runs = (RunStatus.SUCCESS, RunStatus.ERROR)
+    await until(lambda: own_runs(harness, *ended_runs))
+    [told] = await own_runs(harness, *ended_runs)
+    assert told.status is RunStatus.SUCCESS and told.output == "Both are done.", told.error
+    for child in await children(harness, done.run_id):
+        assert (await ended(harness, child.run_id)).status is RunStatus.SUCCESS
+    assert (await say(agent, "and?")).answer == "next"
+    assert len(await own_runs(harness, *ended_runs, RunStatus.RUNNING)) == 1
+
+
 async def own_runs(h: Harness, *statuses: RunStatus) -> list[Any]:
     """The runs of the chat no message started (``background.notify``) that are ``statuses``."""
     found = [s async for s in h.runs.iterate(thread_id=THREAD)]

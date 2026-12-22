@@ -462,6 +462,8 @@ class ACPSession(Keeper[Background]):
         self._carrying: str | None = None
         self._for: tuple[str, bool] = ("", False)
         self._carried: list[str] = []
+        #: a turn of Kimi's own ended to go on in another at once (:meth:`_turned`)
+        self._goes_on = False
         #: what that turn answered, once it ended, until the turn it carries on takes it
         self._answered: str | None = None
         #: each permission request as Kimi logs it (``interaction.request``), by call id:
@@ -868,9 +870,15 @@ class ACPSession(Keeper[Background]):
         a turn takes what came while it ran). What it says is read (:meth:`_carried_on`): for
         a notification steered into the user's turn (``prompt.steered``), that turn's answer;
         else what it said of its task's end, which that task's run tells the chat
-        (:meth:`Background.told`)."""
+        (:meth:`Background.told`). Another task that ends while it is under way is handed to
+        it, and Kimi ends it after its step to go on in a turn that answers for both
+        (``turn.ended``'s ``continuation``: ``turn``): they are one, its answer the last's."""
         origin = entry.get("origin") or {}
         if kind == "turn.prompt" and origin.get("kind") == "user":
+            if self._goes_on:  # what it went on in is the user's prompt: it ended
+                self.injected = False
+                self._settled.set()
+                self._own_turn_ended()
             self._prompt = str(entry.get("promptId"))
             self._steered.clear()
         elif kind == "turn.prompt":
@@ -878,25 +886,38 @@ class ACPSession(Keeper[Background]):
             self.own_turns += 1
             self._settled.clear()
             steered = str(entry.get("promptId")) in self._steered
-            self._carrying, self._carried = str(entry.get("turnId")), []
-            self._for = (str(origin.get("taskId")), steered)
+            self._carrying = str(entry.get("turnId"))
+            if self._goes_on:
+                steered = steered or self._for[1]
+                self._tells(self._for[0], "")  # this one says it, for both
+            else:
+                self._carried = []
+            self._goes_on, self._for = False, (str(origin.get("taskId")), steered)
             if self.turn is None and not steered:  # its calls are a run's of the chat's own
                 self.owned()
         elif kind == "prompt.steered" and str(entry.get("activePromptId")) == self._prompt:
             self._steered.update(str(p) for p in entry.get("promptIds") or ())
         elif kind == LOOP_EVENT:
             self._carried_on(entry.get("event") or {})
+        elif kind == "turn.ended" and self._continues(entry):
+            self._goes_on = True
         elif kind == "turn.ended":
             self.injected = self.due = self.left_own = False
             self._settled.set()
             if str(entry.get("turnId")) == self._carrying:  # never ``None``: none is carried
                 self._own_turn_ended()
 
+    def _continues(self, entry: Mapping[str, Any]) -> bool:
+        """Whether the turn that ended (``entry``) is one of Kimi's own that goes on in another
+        at once — not one its run left (cancelled): what comes then is another's."""
+        carrying = str(entry.get("turnId")) == self._carrying and not self.left_own
+        return carrying and entry.get("continuation") == "turn"
+
     def _own_turn_ended(self) -> None:
         """A turn of Kimi's own ended: what it said answers the user's turn its notification
         was steered into (:meth:`carried_on`), or is told by its task's run
         (:meth:`Background.told`, kept by task for a run whose launch is read after)."""
-        said, self._carrying = "".join(self._carried), None
+        said, self._carrying, self._goes_on = "".join(self._carried), None, False
         task, steered = self._for
         if steered:  # the user's turn's answer: no turn of the chat's own repeats it
             self._answered, said = said, ""
@@ -907,6 +928,10 @@ class ACPSession(Keeper[Background]):
             said = ""
         elif self._own_ended(said or None):  # a run of the chat's own tells it
             said = ""
+        self._tells(task, said)
+
+    def _tells(self, task: str, said: str) -> None:
+        """What Kimi said of ``task``'s end (nothing: another tells it), to its run."""
         self._told[task] = said
         found = self.background.get(task)
         if found is not None:

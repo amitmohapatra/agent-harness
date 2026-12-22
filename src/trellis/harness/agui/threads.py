@@ -11,9 +11,10 @@ a new run to the streams of its thread; nothing polls while no stream is open.
 A run's events come from agent-runs' event log (``RUNS_URL``), numbered by position, so a
 reconnect anywhere resumes where it left off. In process (``LocalRuns``) they are the events of
 its attempts from when the stream follows it, its reply said in full from its record when it
-ends. A scheduled run's events are held until it ends: one that answered ``NO_REPORT`` (its
-condition did not hold, or it was reported already) is not delivered; a pause (a question, an
-approval) is delivered at once, so the user answers it in the chat.
+ends, and the files it kept that the stream did not see announced (it began before the stream
+looked) from the file store. A scheduled run's events are held until it ends: one that answered
+``NO_REPORT`` (its condition did not hold, or it was reported already) is not delivered; a
+pause (a question, an approval) is delivered at once, so the user answers it in the chat.
 """
 
 from __future__ import annotations
@@ -22,14 +23,16 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Collection
 from typing import TYPE_CHECKING, Final, cast
 
 from trellis.contracts import RunEvent, RunEventType, RunRecord, RunStatus
 from trellis.harness.agui.events import AGUIEvent, AGUIEventType, Outcome, OutcomeType
-from trellis.harness.agui.translate import translate
+from trellis.harness.agui.translate import file_url, translate
 from trellis.harness.background import NOTIFIED
 from trellis.harness.bounded import LRU
+from trellis.harness.files import EVENT as FILE_EVENT
+from trellis.harness.files import StoredFile, scope
 from trellis.harness.identity import Identity
 from trellis.harness.runlog import event_log
 from trellis.harness.schedules import NO_REPORT, Fired
@@ -171,6 +174,7 @@ class Threads:
             return
         # in process: what its attempts emit from now, its reply said from its record
         number, finished = 0, None
+        announced: set[str] = set()
         if not record.final:
             followed = cast("AsyncGenerator[RunEvent]", agent.events(record.run_id, tenant=tenant))
             async with contextlib.aclosing(followed) as live:
@@ -183,13 +187,40 @@ class Threads:
                     if _ends(translated):
                         finished = translated
                         continue
+                    if translated.name == FILE_EVENT:
+                        announced.add(str((translated.value or {}).get("file")))
                     yield number, translated
                     number += 1
         ended = await agent.harness.runs.get(record.run_id, tenant=tenant)
-        replied = _reply(ended, finished) if ended is not None and ended.final else []
-        for said in replied:
+        if ended is None or not ended.final:
+            return
+        for said in [*await self._files_of(ended, announced), *_reply(ended, finished)]:
             yield number, said
             number += 1
+
+    async def _files_of(self, record: RunRecord, announced: Collection[str]) -> list[AGUIEvent]:
+        """The ``file`` events of the files ``record``'s run kept, but for those ``announced``:
+        as the file store has them now, oldest first."""
+        who, files = Identity.of(record), self.agent.harness.files
+        folder = scope(who.tenant, who.user, who.conversation, record.run_id)
+        try:
+            kept = [
+                (name, size, await files.record(folder, name) or {})
+                for where, name, size in await files.files(folder)
+                if where == folder and size is not None and name not in announced
+            ]
+        except Exception:  # its answer is said all the same
+            log.warning("the files of run %s were not listed", record.run_id, exc_info=True)
+            return []
+        said: list[AGUIEvent] = []
+        for name, size, made in kept[::-1]:
+            value = {"file": name, "size": size, "content_type": StoredFile.kind_of(name)}
+            value |= {"source": str(made.get("source") or "")}
+            if self.files is not None:
+                value |= {"url": file_url(self.files, record.run_id, name)}
+            ids = {"thread_id": record.thread_id, "run_id": record.run_id}
+            said.append(AGUIEvent(type=AGUIEventType.CUSTOM, name=FILE_EVENT, value=value, **ids))
+        return said
 
 
 async def _delivered(

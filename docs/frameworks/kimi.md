@@ -334,8 +334,11 @@ that ends with nothing at work ends it, as ever.
   the call is decided and recorded in it, may pause it for a person, and what Kimi said (read
   from its log) is its answer. The rules are Claude Code's
   ([there](claude-agent-sdk.md)): with no run to be had the call is refused, and the
-  conversation's next run says how many were (`acp_session`). Its reads Kimi runs without asking, as always; what its own turns spend is
-  on the next turn.
+  conversation's next run says how many were (`acp_session`). A sub-agent that ends while that
+  turn is under way is handed to it: Kimi ends the turn after its step (its log's `turn.ended`
+  says `continuation: turn`) and goes on in another that answers for both, and one run of the
+  chat's own answers for the two. Its reads Kimi runs without asking, as always; what its own
+  turns spend with no run to answer for them is on the next turn.
 * **One prompt at a time.** A prompt sent while Kimi runs a turn of its own is queued behind it:
   Kimi answers it `end_turn` at once and runs it later, unseen. So a prompt waits until Kimi's log
   shows it idle (30 seconds at most; past that the process is replaced), and a prompt Kimi

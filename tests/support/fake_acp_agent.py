@@ -345,16 +345,23 @@ def call_ended(
 
 
 def logged_end(
-    session_id: str, reason: str, error: dict[str, Any] | None = None, turn: Any = 0
+    session_id: str,
+    reason: str,
+    error: dict[str, Any] | None = None,
+    turn: Any = 0,
+    *,
+    continuation: str = "none",
 ) -> None:
     """The turn's end, as Kimi logs every turn's after its usage (its durable ``TurnEnded``:
     ``reason`` completed, cancelled or failed, a failed one with its ``error``: at its step
-    limit ``loop.max_steps_exceeded``, a provider's ``provider.api_error``)."""
+    limit ``loop.max_steps_exceeded``, a provider's ``provider.api_error``; ``continuation``:
+    ``turn`` when it goes on in another turn at once, as 2.8.1 says it)."""
     line: dict[str, Any] = {
         "type": "turn.ended",
         "agentId": "main",
         "turnId": turn,
         "reason": reason,
+        "continuation": continuation,
     }
     if error is not None:
         line["error"] = error
@@ -376,6 +383,9 @@ class FakeAgent:
         self.tasks: set[asyncio.Task[None]] = set()
         #: a turn of its own is under way (a prompt now is queued behind it)
         self.busy = False
+        #: its own turn's prompt, by id; a task's end was steered into it; it ended
+        self.own_prompt = ""
+        self.steered, self.own_ended = asyncio.Event(), asyncio.Event()
         #: its main agent's turns so far
         self.turns = 0
         #: the sessions closed in this process (``session/close``), until opened again
@@ -939,8 +949,16 @@ class FakeAgent:
         self.busy = True  # Kimi's own turn for the task's end: the client sees none of it
         own, origin = f"own-{info['taskId']}", {"kind": "task", "taskId": info["taskId"]}
         prompt_id = f"task:{info['taskId']}:{status}"
+        if "joins" in task:  # it ended in Kimi's own turn for another task's end: steered into it
+            steered = {"activePromptId": self.own_prompt, "promptIds": [prompt_id]}
+            logged(session_id, "main", {"type": "prompt.steered", "agentId": "main", **steered})
+            self.steered.set()
+            await self.own_ended.wait()
+            self.busy = True
+        self.own_prompt = prompt_id
         line = {"type": "turn.prompt", "origin": {**origin, "status": status}, "turnId": own}
         logged(session_id, "main", {**line, "promptId": prompt_id})
+        continuation = "none"
         try:
             if "notified" in task:
                 call_id = f"call_own_{info['taskId']}"
@@ -948,6 +966,9 @@ class FakeAgent:
                 record("own", {"task": info["taskId"], "answer": chosen})
                 asked = task["notified"]
                 await self.ran_asked(session_id, "main", call_id, asked, chosen, step=task)
+            if "joined" in task:  # that turn ends after its step, and goes on in another one
+                await self.steered.wait()
+                continuation = "turn"
             await asyncio.sleep(task.get("own_turn", 0))
             if "says" in task:
                 part = {"type": "text", "text": task["says"]}
@@ -955,7 +976,9 @@ class FakeAgent:
                 logged(session_id, "main", {"type": "context.append_loop_event", "event": event})
         finally:
             self.busy = False
-            logged_end(session_id, "completed", turn=own)
+            logged_end(session_id, "completed", turn=own, continuation=continuation)
+            if continuation == "turn":
+                self.own_ended.set()
 
     async def asked(self, session_id: str, info: dict[str, Any], task: dict[str, Any]) -> None:
         """The call a background sub-agent asks permission for (its task's ``asks``), its
