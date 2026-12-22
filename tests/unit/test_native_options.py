@@ -186,6 +186,28 @@ OPENAI_OWN: Final = {"starting_agent", "input"}
 OPENAI_WRAPPED: Final = {"hooks"}
 
 
+#: What the harness's copy of the team's model object, and of its model provider, does itself.
+#: The SDK calls the object ``Agent.model`` holds with nothing between, and raises for some calls
+#: of a tool the model was not given before anything of the harness's reads the reply
+#: (``openai_sdk.answering``): the reply is read in the model's own two methods, or not at all.
+ANSWERED: Final = {"get_response", "stream_response"}
+GIVEN: Final = {"get_model"}
+
+
+def is_theirs_but(copy: Any, theirs: Any, done_here: set[str]) -> None:
+    """``copy`` is the team's object ``theirs`` in all but the methods ``done_here``: its class,
+    each attribute the same object, every other method run on ``theirs`` itself — which is as the
+    team made it."""
+    assert type(copy) is type(theirs)
+    now, own = vars(copy), vars(theirs)
+    assert not done_here & own.keys()  # the team's object is not changed
+    for name, value in own.items():
+        assert now[name] is value, name
+    assert done_here <= now.keys()
+    for name in now.keys() - own.keys() - done_here:
+        assert now[name] == getattr(theirs, name), name  # bound to the team's object
+
+
 def openai_samples() -> tuple[Any, dict[str, Any]]:
     from agents import (
         Agent,
@@ -277,11 +299,16 @@ async def test_every_openai_option_reaches_the_runner_as_the_team_set_it(
     for field in dataclasses.fields(agents.Agent):
         if field.name in OPENAI_CHANGED_AGENT:
             continue
+        if field.name == "model":
+            is_theirs_but(copy.model, agent.model, ANSWERED)
+            continue
         assert getattr(copy, field.name) == getattr(agent, field.name), field.name
     assert [t.name for t in copy.tools][:1] == ["stock"]  # the team's tool first
     config, team = kw["run_config"], options["run_config"]
     for field in dataclasses.fields(agents.RunConfig):
-        if field.name not in OPENAI_CHANGED_CONFIG:
+        if field.name == "model_provider":
+            is_theirs_but(config.model_provider, team.model_provider, GIVEN)
+        elif field.name not in OPENAI_CHANGED_CONFIG:
             assert getattr(config, field.name) == getattr(team, field.name), field.name
     # the team's model settings, a streamed reply asked for its usage besides (H16)
     assert config.model_settings.include_usage is True
@@ -294,6 +321,70 @@ async def test_every_openai_option_reaches_the_runner_as_the_team_set_it(
         if name in options:
             assert kw[name] is options[name] or kw[name] == options[name], name
     assert kw["hooks"] is not options["hooks"]  # the harness's, around the team's
+
+
+@pytest.mark.parametrize("own", [None, "team-model", "object"])
+@pytest.mark.parametrize("over", [None, "run-model", "object"])
+async def test_an_openai_model_reaches_the_runner_as_the_team_gave_it(
+    harness: Any, monkeypatch: pytest.MonkeyPatch, own: str | None, over: str | None
+) -> None:
+    """The model of an agent, of one it hands off to and of the run's config: a name, or none,
+    stays what it is, for the SDK to resolve with the team's provider, asked for that name; an
+    object is the team's in all but what it answers, and every call reaches the team's object."""
+    import agents
+    from agents import ModelSettings, ModelTracing
+
+    from tests.support.planned import PlannedModel
+
+    objects = {"own": PlannedModel([]), "over": PlannedModel([]), "named": PlannedModel([])}
+    asked: list[str | None] = []
+
+    class Provider(agents.ModelProvider):
+        def get_model(self, model_name: str | None) -> Any:
+            asked.append(model_name)
+            return objects["named"]
+
+    mine: Any = objects["own"] if own == "object" else own
+    runs: Any = objects["over"] if over == "object" else over
+    provider = Provider()
+    second = agents.Agent(name="second", model=mine)
+    agent = agents.Agent(name="first", model=mine, handoffs=[second])
+    config = agents.RunConfig(model=runs, model_provider=provider)
+    handed: list[tuple[Any, dict[str, Any]]] = []
+
+    async def run(starting: Any, given: Any, **kw: Any) -> Any:
+        handed.append((starting, kw))
+        raise Stop
+
+    h = harness()
+    try:
+        wrapped = h.wrap(agent, id="models", framework_options={"run_config": config})
+        monkeypatch.setattr(agents.Runner, "run", run)
+        await wrapped.run("hi", user="u")
+    finally:
+        await h.aclose()
+    [(copy, kw)] = handed[:1]
+    onward = copy.handoffs[0]._agent_ref()
+    told = kw["run_config"]
+    is_theirs_but(told.model_provider, provider, GIVEN)
+    found = [(copy.model, mine), (onward.model, mine), (told.model, runs)]
+    asked.clear()
+    found.append((told.model_provider.get_model("a-name"), objects["named"]))
+    assert asked == ["a-name"]  # the team's provider, asked for the name as it is
+    for model, theirs in found:
+        if not isinstance(theirs, PlannedModel):
+            assert model is theirs
+        else:
+            is_theirs_but(model, theirs, ANSWERED)
+    for model, theirs in ((m, t) for m, t in found if isinstance(t, PlannedModel)):
+        before = len(theirs.inputs)
+        call: Any = (None, "q", ModelSettings(), [], None, [], ModelTracing.DISABLED)
+        ids: Any = {"previous_response_id": None, "conversation_id": None, "prompt": None}
+        reply = await model.get_response(*call, **ids)
+        assert reply.output[0].type == "message"
+        events = [e async for e in model.stream_response(*call, **ids)]
+        assert events[-1].type == "response.completed"
+        assert theirs.inputs[before:] == ["q", "q"]  # each call made once, by the team's object
 
 
 async def test_openai_arguments_the_harness_gives_itself_are_refused(harness: Any) -> None:
