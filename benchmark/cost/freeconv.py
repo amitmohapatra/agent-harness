@@ -2611,7 +2611,13 @@ def _calls(rows: Sequence[Mapping[str, Any]]) -> tuple[fr.Call, ...]:
     return tuple(fr.Call(c["tool"], dict(c.get("args") or {}), c.get("status", "ok")) for c in rows)
 
 
-FINAL: Final = (RunStatus.SUCCESS, RunStatus.ERROR, RunStatus.CANCELLED, RunStatus.TIMEOUT)
+FINAL: Final = (
+    RunStatus.SUCCESS,
+    RunStatus.PARTIAL,
+    RunStatus.ERROR,
+    RunStatus.CANCELLED,
+    RunStatus.TIMEOUT,
+)
 
 
 async def _until(

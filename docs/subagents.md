@@ -196,6 +196,9 @@ on the chat of the run that called it.
 * A child that fails (an error, its time out) is an error the parent's model reads
   (`"<tool> failed: the <child> agent's run ended ERROR: ..."`), and decides what to do; it is
   not run again.
+* A child stopped at a limit (`PARTIAL`: its `max_steps`, its budget) that answered gives its
+  answer, followed by why it stopped (`The agent stopped before it was done: ...`); with no
+  answer it is an error as above.
 * The parent running out of time stops its children with it.
 * A child that cannot be started (the run store refuses it) is the call's error, like any tool
   call's.

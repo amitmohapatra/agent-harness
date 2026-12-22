@@ -55,7 +55,9 @@ recorded as a success: a schedule, a calling agent and the UI read unfinished wo
 limit is now the run's spent budget of steps (`Runtime.budget_spent`, set by
 `middleware.AnswerAtLimit`), so the run ends `PARTIAL` with `BUDGET_EXCEEDED` naming the limit,
 as at the OpenAI Agents SDK's, Claude Code's, Kimi Code's and LangGraph's own limits. The answer
-and the `step_limit` warning are as before. A sub-agent's limit does not end its caller's run.
+and the `step_limit` warning are as before. A sub-agent's limit does not end its caller's run:
+the caller's model reads the answer it gave there, and why it stopped, where the run of any
+agent stopped at a limit was an error in its answer's place.
 ### Fixed: the turn Claude Code or Kimi Code runs by itself after background work can act
 
 Asked for "an analyst, then a writer", Claude started the analyst in the background, promised

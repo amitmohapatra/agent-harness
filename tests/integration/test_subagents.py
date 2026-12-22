@@ -729,3 +729,41 @@ async def test_a_file_a_sub_agent_keeps_reaches_the_user_and_its_path_the_parent
     assert theirs.status_code == 404
     told = [str(e["content"]) for e in events if e["type"] == "TOOL_CALL_RESULT"]
     assert any(f"/files/{run_id}/sub.csv" in t for t in told), told
+
+
+async def test_a_sub_agent_stopped_at_its_step_limit_still_gives_its_caller_what_it_found(
+    harness: Harness,
+) -> None:
+    """A sub-agent's run that stopped at a limit (``PARTIAL``) has an answer: its caller's model
+    reads it, and that it was cut short and why — not an error in its place. The caller's run,
+    within its own limit, ends ``SUCCESS``."""
+
+    @tool(side_effects="read")
+    def look(topic: str) -> str:
+        """Look a topic up."""
+        return f"seen {topic}"
+
+    inner = ScriptedChat([("look", {"topic": "a"}), "a was seen; b was not looked up"])
+    research = harness.wrap(ReAct("You research.", inner, tools=[look], max_steps=1), id="research")
+    model = ScriptedChat([("research", {"message": "a and b"}), "a only"])
+    agent = harness.wrap(ReAct("You help.", model, subagents=[research]), id="caller")
+    done = await agent.run("look up a and b", user="u")
+    assert done.status is RunStatus.SUCCESS and done.answer == "a only", done.error
+    read = model.requests[1]["messages"][-1]["content"]
+    assert read.startswith("a was seen; b was not looked up")
+    assert "stopped before it was done" in read and "the step limit (1) was reached" in read
+
+
+async def test_a_sub_agent_stopped_with_no_answer_is_an_error_its_caller_reads(
+    harness: Harness,
+) -> None:
+    async def silent(input: str, agent: Runtime) -> None:
+        """Say nothing."""
+        agent.budget_spent = "the step limit (1) was reached"
+
+    helper = harness.wrap(silent, id="silent")
+    model = ScriptedChat([("silent", {"message": "go"}), "it said nothing"])
+    agent = harness.wrap(ReAct("You help.", model, subagents=[helper]), id="caller")
+    done = await agent.run("go", user="u")
+    assert done.answer == "it said nothing", done.error
+    assert "run ended PARTIAL" in model.requests[1]["messages"][-1]["content"]

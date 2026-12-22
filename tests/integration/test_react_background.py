@@ -41,6 +41,7 @@ from trellis.harness.adapters.langgraph import notified
 from trellis.harness.agent import Agent
 from trellis.harness.agui import threads as threads_module
 from trellis.harness.agui.threads import Threads
+from trellis.harness.budget import LIMIT
 from trellis.harness.conversation import Live, Mode, Turns
 from trellis.harness.frontend import Frontend
 from trellis.harness.harness import LOCAL_TENANT
@@ -759,7 +760,8 @@ class Waits(Model):
 
 async def test_the_extra_model_turn_counts_against_max_steps(harness: Harness, gate: Gate) -> None:
     """An outcome after the final answer gives the model another turn — a model call as any:
-    past ``max_steps`` it is not made, and the run ends with the answer it had."""
+    past ``max_steps`` it is not made, and the run ends with the answer it had — the step
+    limit's own (the model told the limit is reached), so ``PARTIAL``."""
 
     async def ended() -> None:
         gate.opened.set()
@@ -768,7 +770,8 @@ async def test_the_extra_model_turn_counts_against_max_steps(harness: Harness, g
     model = Waits(turns=[START, "Started; I will tell you.", "never said"], before_second=ended)
     agent = chat(harness, gate, model, max_steps=1)
     first = await chatted(agent, "research lighthouses")
-    assert first.status is RunStatus.SUCCESS, first.error
+    assert LIMIT.format(limit=1) in str(model.seen[1][-1].content)
+    assert first.status is RunStatus.PARTIAL, first.error
     assert first.answer == "Started; I will tell you."
     assert not told(model.seen[1])  # its last read before the answer: the task still worked
     assert model.turns == ["never said"]  # no turn was left for it
@@ -798,7 +801,8 @@ async def test_the_extra_model_turn_tells_the_outcome_within_max_steps(
 
 async def test_a_task_keeps_to_its_own_sub_agents_max_steps(harness: Harness) -> None:
     """The task is a run of its sub-agent, with its sub-agent's limits: a ``ReAct`` sub-agent
-    with ``max_steps=1`` answers after one step, and that answer is the task's result."""
+    with ``max_steps=1`` answers after one step, told it reached its limit, and that answer is
+    the task's result — a run stopped at its limit (``PARTIAL``), not one that finished."""
 
     @tool(side_effects="read")
     def look(topic: str) -> str:
@@ -813,7 +817,7 @@ async def test_a_task_keeps_to_its_own_sub_agents_max_steps(harness: Harness) ->
     task = await task_run(harness, first.run_id)
     await until(lambda: _final(harness, task.run_id))
     ended = await harness.runs.get(task.run_id)
-    assert ended is not None and (ended.status, ended.output) == (RunStatus.SUCCESS, "AT THE LIMIT")
+    assert ended is not None and (ended.status, ended.output) == (RunStatus.PARTIAL, "AT THE LIMIT")
     assert inner.turns == [("look", {"topic": "b"})]  # never a second step
 
 

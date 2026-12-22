@@ -129,8 +129,9 @@ class SubAgent:
         return [Tool(spec, self._run, resumable=True, confined=True)]
 
     async def _run(self, args: dict[str, Any]) -> Any:
-        """The child run for this call (:func:`child_run`, its id the call's): its output, or
-        its failure as the tool's error the parent's model reads."""
+        """The child run for this call (:func:`child_run`, its id the call's): its output — that
+        of a run stopped at a limit too, said to be cut short (:data:`STOPPED_SHORT`) — or its
+        failure as the tool's error the parent's model reads."""
         parent = current()
         assert parent is not None  # the bridge runs a tool inside a run
         child = self.agent
@@ -139,14 +140,17 @@ class SubAgent:
         watched = _watched(parent)
         before = {id(f) for f in watched.replay.journal.files}
         result = await child_run(child, parent, args["message"], user=parent.user, run_id=run_id)
-        if result.status is not RunStatus.SUCCESS:
-            why = f": {result.error.message}" if result.error is not None else ""
+        why = f": {result.error.message}" if result.error is not None else ""
+        stopped = result.status is RunStatus.PARTIAL and result.answer is not None
+        if result.status is not RunStatus.SUCCESS and not stopped:
             raise ToolError(
                 f"the {child.id} agent's run ended {result.status.value}{why}",
                 source="tools",
                 retryable=False,
             )
         answer = pipeline.jsonable(result.answer)
+        if stopped:
+            answer = f"{text_of(answer)}\n\n{STOPPED_SHORT.format(why=why)}"
         kept = [f for f in watched.replay.journal.files if id(f) not in before]
         if not kept:
             return answer
@@ -155,6 +159,8 @@ class SubAgent:
         return f"{text_of(answer)}\n\n{KEPT_FILES.format(files=named)}"
 
 
+#: What the answer of a sub-agent's run that stopped at a limit (``PARTIAL``) adds.
+STOPPED_SHORT: Final = "The agent stopped before it was done{why}."
 #: What a sub-agent's answer adds when its run kept files for the user (``Runtime.save_file``:
 #: the run the user watches keeps them): the paths its parent's readers take them by.
 KEPT_FILES: Final = "Files it kept for the user: {files}."

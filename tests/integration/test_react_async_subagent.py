@@ -74,6 +74,7 @@ from trellis.harness.agui.sse import decode
 from trellis.harness.agui.threads import Threads
 from trellis.harness.bridges import async_tasks
 from trellis.harness.bridges.helpers import HELPER
+from trellis.harness.budget import LIMIT
 from trellis.harness.harness import LOCAL_TENANT
 from trellis.harness.identity import conversation_key
 from trellis.harness.runs import LocalRuns
@@ -1910,11 +1911,14 @@ async def test_g_a_task_that_ends_while_the_turn_works_gives_the_model_another_t
 
 async def test_g_the_extra_turn_counts_against_max_steps(harness: Harness, server: StandIn) -> None:
     """That extra turn is a model call as any: past ``max_steps`` it is not made, and the run
-    ends with the answer it had — not LangChain's "Model call limits exceeded"."""
+    ends with the answer it had — not LangChain's "Model call limits exceeded". That answer is
+    the step limit's own (its one step started the task; the model was then told the limit is
+    reached and offered no tool), so the run is ``PARTIAL``, as any stopped at its limit."""
     model = Model(turns=[START, ends_in(server, "Started."), says_the_update])
     done = await say(chat(harness, server, model, max_steps=1), "run the optimization")
-    assert done.status is RunStatus.SUCCESS and done.answer == "Started.", done.error
     assert len(model.seen) == 2
+    assert LIMIT.format(limit=1) in str(model.seen[1][-1].content)
+    assert done.status is RunStatus.PARTIAL and done.answer == "Started.", done.error
 
 
 # --------------------------------------------------------------------------- h. what a spec carries
