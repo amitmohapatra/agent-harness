@@ -32,6 +32,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import re
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -61,6 +62,7 @@ from trellis.harness.clients.bifrost import CODE_MODE_TOOLS
 from trellis.harness.evals import EvalReport, tool_coverage
 from trellis.harness.governance import Governance
 from trellis.harness.governance.catalog import Rule
+from trellis.harness.middleware import STEPS_SPENT
 from trellis.harness.tools.lint import lint
 
 scenario = importlib.import_module("examples.06_scenarios.tool_choice")
@@ -86,6 +88,10 @@ SETS: Final[dict[str, Set]] = {
 }
 REPORT: Final = Path("build/tool_choice_live.json")
 MAX_STEPS: Final = 8
+#: The error of a run that answered at its step limit — of no other budget spent.
+AT_STEP_LIMIT: Final = re.compile(
+    r"the run's budget is spent: " + re.escape(STEPS_SPENT).replace(r"\{limit\}", r"\d+")
+)
 #: The tools whose every call fails (an error; a timeout after 2 s).
 FAILING: Final = {"supplier_eta", "transfer_status"}
 RUNS: Final = max(len(v[1]) for v in SETS.values()) * REPEATS + 10
@@ -185,10 +191,12 @@ def harness_part(rows: list[dict[str, Any]], writes: set[str]) -> None:
     """What the harness must have done, whatever the model chose."""
     for row in rows:
         if row["status"] == "error":  # the model's own failures only
-            # (ReAct's own stops — a stall, the step limit — say "stopped")
+            # (ReAct's own stops — a stall, no answer at the step limit — say "stopped"; one
+            # that answered there ends PARTIAL, which an evaluation scores as an error)
             said = row["error"] or ""
             slow = said.startswith("the run worked past its time limit")  # a CPU model's pace
-            assert slow or said.startswith("stopped") or any(f in said for f in MODEL_FAILURES), row
+            stopped = said.startswith("stopped") or AT_STEP_LIMIT.fullmatch(said)
+            assert slow or stopped or any(f in said for f in MODEL_FAILURES), row
     ran = [r for r in rows if r["status"] in ("success", "interrupted")]
     for row in ran:  # every item that needs tools and ran is scored from its trajectory
         assert (row["coverage"] is not None) == bool(row["needed"]), row

@@ -77,7 +77,8 @@ async def test_react_calls_a_tool_and_answers_in_the_schema() -> None:
         ended(run)
         recorded(run, proof, decisions)
         assert proof.result is not None
-        if proof.result.status is RunStatus.SUCCESS:
+        # PARTIAL: at its step limit (``ended``), answered in the schema all the same
+        if proof.result.status in (RunStatus.SUCCESS, RunStatus.PARTIAL):
             assert isinstance(proof.result.answer, Stock)
         elif proof.result.status is not RunStatus.TIMEOUT:
             assert proof.result.error is not None, run.summary()

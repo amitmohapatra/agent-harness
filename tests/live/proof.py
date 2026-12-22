@@ -61,7 +61,8 @@ MODEL_FAILURES: Final = frozenset(
         "InternalServerError",  # the openai client's 500
         "ServerError",  # the gateway client's (ReAct with a model name)
         "APITimeoutError",
-        "MODEL_ERROR",  # ReAct's own stops: a stall, its step limit, a model call that failed
+        # ReAct's own stops: a stall, no answer at its step limit, a model call that failed
+        "MODEL_ERROR",
     }
 )
 
@@ -213,17 +214,26 @@ async def streamed(name: str, events: AsyncIterator[RunEvent]) -> Run:
     return run
 
 
+def at_step_limit(run: Run) -> bool:
+    """Whether the run ended ``PARTIAL`` at its framework's own limit of steps, which its stream
+    says (a ``step_limit`` warning) — the model's account; not at any other budget."""
+    warned = any(e.data.get("code") == "step_limit" for e in run.events)
+    return run.finished.outcome is RunOutcome.PARTIAL and warned
+
+
 def ended(run: Run) -> None:
     """The run ended in a final status, with its events in order: ``RUN_STARTED`` first,
-    ``RUN_FINISHED`` last (an error with its ``RUN_ERROR``), every call started ended once
+    ``RUN_FINISHED`` last (an error with its ``RUN_ERROR``; ``PARTIAL`` only at its step limit:
+    these runs are given no other budget), every call started ended once
     with a result, and within its time limit (a little over: the run's end is written)."""
     events = run.events
     assert events and events[0].type is RunEventType.RUN_STARTED, events[:1]
     finished = run.finished
     assert finished.type is RunEventType.RUN_FINISHED, finished
-    assert finished.outcome in (RunOutcome.SUCCESS, RunOutcome.ERROR, RunOutcome.TIMEOUT)
+    answered = finished.outcome is RunOutcome.SUCCESS or at_step_limit(run)
+    assert answered or finished.outcome in (RunOutcome.ERROR, RunOutcome.TIMEOUT), run.summary()
     assert [e.sequence for e in events] == sorted(e.sequence for e in events)
-    if finished.outcome is not RunOutcome.SUCCESS:
+    if not answered:
         assert any(e.type is RunEventType.RUN_ERROR for e in events), run.summary()
     ids = {
         kind: [e.tool_call_id for e in events if e.type is kind]
@@ -242,11 +252,11 @@ def ended(run: Run) -> None:
 
 def harness_ok(run: Run) -> None:
     """The run did not fail on the harness's account: it succeeded, ran out of its time (a
-    slow model: the harness ended it on its limit), or failed on its model's
-    (:data:`MODEL_FAILURES`). Anything else — a tool call that broke the run, a request the
+    slow model: the harness ended it on its limit) or of its steps (:func:`at_step_limit`), or
+    failed on its model's (:data:`MODEL_FAILURES`). Anything else — a tool call that broke the run, a request the
     gateway refused — is the harness's."""
     finished = run.finished
-    if finished.outcome is RunOutcome.SUCCESS or finished.outcome is RunOutcome.TIMEOUT:
+    if finished.outcome in (RunOutcome.SUCCESS, RunOutcome.TIMEOUT) or at_step_limit(run):
         return
     assert finished.error is not None and finished.error.code in MODEL_FAILURES, run.summary()
 
