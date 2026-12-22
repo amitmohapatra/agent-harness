@@ -287,7 +287,10 @@ class LocalFolders:
         (home / RESULTS).mkdir(exist_ok=True)
         (home / OUTPUTS).mkdir(exist_ok=True)  # where the model is told the user's files go
         self._labels(ref).parent.mkdir(parents=True, exist_ok=True)
-        self._labels(ref).write_text(json.dumps(dict(ref.labels)), encoding="utf-8")
+        label = self._labels(ref)  # put in place whole: another worker may be reading it
+        part = label.with_suffix(f".{uuid.uuid4().hex}")
+        part.write_text(json.dumps(dict(ref.labels)), encoding="utf-8")
+        part.replace(label)
         box = Folder(ref, home, self.limits)
         files = spec.files if spec is not None and made else {}
         for path, content in files.items():
@@ -302,8 +305,14 @@ class LocalFolders:
     async def delete(self, ref: SandboxRef) -> None:
         """Gone at once: the folder moved aside and its label removed with no ``await`` between,
         and only then its files, which takes a while. A conversation's next turn may make the
-        folder again meanwhile, at the same path: that one is not this delete's. The files a
-        process that died was removing go with the next delete's."""
+        folder again meanwhile, at the same path: that one is not this delete's. Nor is one
+        whose label no longer says what ``ref``'s did: a turn took it since it was listed (in
+        this process or another worker's), so it is left. The files a process that died was
+        removing go with the next delete's."""
+        held = _read(self._labels(ref))
+        if held is not None and not _holds(held, ref.labels):
+            log.info("the folder %s is a newer turn's: not deleted", ref.id)
+            return
         with contextlib.suppress(FileNotFoundError):  # gone already
             self._home(ref).rename(self.root / f"{GONE}{uuid.uuid4().hex}")
         name = f"{Path(ref.id).name}.json"  # its tenant's folder's, or a flat one's (older)
@@ -320,12 +329,8 @@ class LocalFolders:
         where = "*.json" if tenant is None else f"{_tenant_folder(tenant)}/*.json"
         named = [*(self.root / LABELS).glob(where), *(self.root / LABELS).glob("*.json")]
         for kept in sorted(set(named)):
-            try:
-                held = json.loads(kept.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as exc:  # cut short by a crash: passed over
-                log.warning("the label of %s was not read: %s", kept.stem, type(exc).__name__)
-                continue
-            if all(held.get(k) == v for k, v in labels.items()):
+            held = _read(kept)
+            if held is not None and _holds(held, labels):
                 found.append(SandboxRef(provider=self.name, id=kept.stem, labels=held))
         return found
 
@@ -338,6 +343,23 @@ class LocalFolders:
         if tenant is not None:
             folder /= _tenant_folder(tenant)
         return folder / f"{Path(ref.id).name}.json"
+
+
+def _read(label: Path) -> dict[str, str] | None:
+    """What a folder's label file says; ``None``: there is none, or it was cut short by a
+    crash."""
+    try:
+        held: dict[str, str] = json.loads(label.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        log.warning("the label of %s was not read: %s", label.stem, type(exc).__name__)
+        return None
+    return held
+
+
+def _holds(held: Mapping[str, str], labels: Mapping[str, str]) -> bool:
+    return all(held.get(k) == v for k, v in labels.items())
 
 
 def _tenant_folder(tenant: str) -> str:

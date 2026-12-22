@@ -10,7 +10,8 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 A chat idle past its days (`IDLE_DAYS`) whose next turn began while the reaper was removing its working folder
 made the folder again at the same path, and the removal then took the new one too: the turn
 failed (`FileNotFoundError`), or lost what it had written. `LocalFolders.delete` now moves the
-folder aside and removes its label in one step, then deletes the files.
+folder aside and removes its label in one step, then deletes the files; and it leaves a folder
+whose label a newer turn has written since the reaper listed it (several workers on one root).
 
 ### Fixed: an OpenAI agent's `apply_patch` call with no such tool no longer ends the run
 

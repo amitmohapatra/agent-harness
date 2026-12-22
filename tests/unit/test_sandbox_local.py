@@ -247,6 +247,31 @@ async def test_folders_are_found_by_their_labels_and_removed_with_their_run(
         await one.exec("ls")
 
 
+async def test_a_delete_leaves_a_folder_made_again_since_it_was_listed(tmp_path: Path) -> None:
+    """Two workers on one root: one listed the folder, then the other's turn took it."""
+    one, other = LocalFolders(tmp_path), LocalFolders(tmp_path)
+    await one.create(ref())
+    [listed] = await one.labelled({TENANT: "acme"})
+    newer = ref(**{RUN: "run-2"})
+    box = await other.create(newer)
+    await box.write("kept.txt", b"the turn's")
+    await one.delete(listed)
+    assert await box.read("kept.txt") == b"the turn's"
+    assert await one.labelled({TENANT: "acme"}) == [newer]
+    await one.delete(newer)
+    assert await one.labelled({TENANT: "acme"}) == [] and not box.home.exists()
+
+
+async def test_a_folder_whose_label_was_cut_short_is_still_removed_with_its_run(
+    folders: LocalFolders,
+) -> None:
+    box = await folders.create(ref())
+    [label] = (folders.root / LABELS).glob("*/*.json")
+    label.write_text('{"cut')
+    await folders.delete(ref())
+    assert not box.home.exists() and not label.exists()
+
+
 async def test_what_a_dead_process_was_removing_goes_with_the_next_delete(
     folders: LocalFolders,
 ) -> None:

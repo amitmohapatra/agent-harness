@@ -425,6 +425,46 @@ async def test_a_target_naming_no_folder_with_no_sessions_kept_gets_its_chats_fo
     assert again == first and _is_dir(again)
 
 
+async def test_a_turn_keeps_its_folder_from_a_pass_that_listed_its_chats_last_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reaper's pass began as the turn waited for room in the write queue, and listed the
+    chat's idle folder under its last turn's label: by its delete the folder is the turn's."""
+    folders = _folders(monkeypatch, tmp_path)
+    listed, goes_on, passes = asyncio.Event(), asyncio.Event(), []
+
+    async def work(input: str, agent: Runtime) -> Any:
+        folder = Path(agent.framework_options["cwd"])
+        (folder / f"{input}.txt").write_text(input)
+        return str(folder)
+
+    work.cwd = None  # type: ignore[attr-defined]
+    async with Harness(config=Settings()) as h:
+
+        class Slow:
+            async def get(self, run_id: str, *, tenant: str) -> Any:
+                listed.set()
+                await goes_on.wait()
+                return await h.runs.get(run_id, tenant=tenant)
+
+        async def waits(self: Any, provider: Any, runtime: Runtime) -> None:
+            passes.append(asyncio.create_task(reap(provider, Slow(), tenant=runtime.tenant)))  # type: ignore[arg-type]
+            await listed.wait()
+
+        agent = h.wrap(work, id="named")
+        await agent.run("old", user="ada", thread="t1")
+        await h.writes.drain()
+        _idle(monkeypatch)
+        monkeypatch.setattr(sandbox_module.SandboxSource, "_reaping", waits)
+        again = await agent.run("new", user="ada", thread="t1")
+        goes_on.set()
+        await asyncio.gather(*passes)
+    assert again.status is RunStatus.SUCCESS, again.error
+    assert "new.txt" in _names(again.answer)
+    [label] = await folders.labelled({TENANT: "default"})
+    assert label.labels[RUN] == again.run_id
+
+
 async def test_a_turn_that_begins_while_its_chats_idle_folder_is_deleted_keeps_its_own(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
