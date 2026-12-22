@@ -53,7 +53,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import copy
 import dataclasses
 import functools
 import inspect
@@ -679,11 +678,12 @@ def governed_agents(
     its input filter, its callback — and hands off to the governed copy of its agent
     (:func:`_handed`). With ``helpers``, each agent tool's call is a helper of the run; its
     child run's config is the one ``nested`` makes of its agent and its own
-    (:func:`_child_config`), and its model calls are watched (:func:`_running`). The function
+    (:func:`_child_config`), and its model calls are watched (``openai_sdk._running``). The function
     tools ``gated`` names (those governance may ask about, :func:`_gated`) are held at the
     SDK's own approval gate when it asks (``tools.convert.openai_agents.held``). An agent's own
     model object answers its calls to unknown tools (``openai_sdk.answering``). The agents you
     wrapped are not changed."""
+    from trellis.harness.adapters.openai_sdk import Copies
     from trellis.harness.tools.convert.openai_agents import sdk_shell
 
     onward = list(shared if handed is None else handed)
@@ -691,74 +691,8 @@ def governed_agents(
         theirs = sdk_shell(helpers)
         added = [theirs if t.name == shell else t for t in added]
         onward = [theirs if t.name == shell else t for t in onward]
-    copies = _Copies(agent_id, shared, helpers, gated or {}, nested)
+    copies = Copies(agent_id, shared, helpers, gated or {}, nested)
     return copies.copied(target, added, onward)
-
-
-@dataclass(slots=True)
-class _Copies:
-    """The governed copies :func:`governed_agents` makes, each agent's once."""
-
-    agent_id: str
-    shared: Sequence[Any]
-    helpers: Helpers | None
-    gates: Mapping[str, ToolSpec]
-    nested: Callable[[Any, Any], Any]
-    #: by the ``id`` of the agent copied
-    made: dict[int, Any] = field(default_factory=dict)
-
-    def gate(self, tool: Any) -> Any:
-        """``tool``, held at the SDK's own approval gate where governance may ask about it."""
-        from trellis.harness.tools.convert.openai_agents import held
-
-        spec = self.gates.get(getattr(tool, "name", ""))
-        return tool if spec is None else held(tool, spec)
-
-    def copied(self, agent: Any, extra: Sequence[Any], onward: Sequence[Any]) -> Any:
-        """``agent``'s governed copy, ``extra`` after its own tools, and ``onward`` after those of
-        every agent a handoff leads to from it."""
-        from agents import Agent
-        from agents import handoff as sdk_handoff
-        from agents.models.interface import Model
-
-        from trellis.harness.adapters.openai_sdk import answering
-        from trellis.harness.tools.convert.openai_agents import AGENT_OF_TOOL, governed, reads_kept
-
-        found = self.made.get(id(agent))
-        if found is not None:
-            return found
-        copy = self.made[id(agent)] = agent.clone()
-        if isinstance(agent.model, Model):  # a name's is the run config's provider's
-            copy.model = answering(agent.model)
-        own = []
-        for tool in agent.tools:
-            inner = getattr(tool, AGENT_OF_TOOL, None)
-            ran = (
-                _running(tool, self.copied(inner, self.shared, self.shared), self.nested)
-                if isinstance(inner, Agent)
-                else None
-            )
-            if inner is not None and ran is None:
-                _ungoverned_inside(self.agent_id, tool)
-            own.append(self.gate(governed(ran or tool, self.helpers)))
-        carried = {getattr(t, "name", None) for t in agent.tools}
-        copy.tools = [*own, *(self.gate(t) for t in extra if t.name not in carried)]
-        paged = any(map(reads_kept, copy.tools))
-        copy.mcp_servers = [GovernedServer.of(s, paged=paged) for s in agent.mcp_servers]
-        capabilities = getattr(agent, "capabilities", None)
-        if capabilities is not None:  # a SandboxAgent's
-            copy.capabilities = [governed_capability(c) for c in capabilities]
-        # every handoff a ``Handoff`` object (an ``Agent`` as the SDK makes it one each turn:
-        # ``handoff(agent)``), so that each is decided where it is made (:func:`_handed`)
-        copy.handoffs = [
-            _handed(
-                sdk_handoff(h) if isinstance(h, Agent) else h,
-                lambda a: self.copied(a, onward, onward),
-                self.agent_id,
-            )
-            for h in agent.handoffs
-        ]
-        return copy
 
 
 def governed_capability(capability: Any) -> Any:
@@ -1317,54 +1251,6 @@ def _governed_server() -> type:
 
     _wraps_failure_function(MCPServer)
     return GovernedMCPServer
-
-
-#: The name of the agent an agent tool's (``Agent.as_tool``) invoke runs, in its code.
-RUNS_AGENT: Final = "self"
-#: The names of the run config and the ``RunHooks`` its child run is given, in its code.
-CHILD_CONFIG: Final = "run_config"
-CHILD_HOOKS: Final = "hooks"
-
-
-def _running(tool: Any, agent: Any, nested: Callable[[Any, Any], Any]) -> Any | None:
-    """An agent tool (``Agent.as_tool``) as a copy that runs ``agent`` — the governed copy of
-    its own — with everything else as it was given (its input, its run options, its output
-    extractor): ``None`` when its invoke is not of the shape this SDK release builds (its own
-    agent then runs as it is, said once). Its child run is given the config ``nested`` makes
-    of ``agent`` and the tool's own ``run_config`` (:func:`_child_config`) in place of the
-    calling run's, and the harness's ``RunHooks`` around its own ``hooks`` —
-    every model call of the child watched for a stall (its usage the agent tool's helper
-    counts: ``tools.convert.openai_agents._helped``)."""
-    from agents import FunctionTool
-
-    from trellis.harness.hooks.openai_agents import ChildModelHooks
-    from trellis.harness.tools.convert.openai_agents import AGENT_OF_TOOL, AGENT_TOOL
-
-    invoker = tool.on_invoke_tool
-    impl = getattr(invoker, "_invoke_tool_impl", None)
-    code = getattr(impl, "__code__", None)
-    closes = {RUNS_AGENT, CHILD_CONFIG, CHILD_HOOKS}
-    if not isinstance(tool, FunctionTool) or code is None or not closes <= set(code.co_freevars):
-        return None
-    assert impl is not None
-    cells = dict(zip(code.co_freevars, impl.__closure__ or (), strict=True))
-    given = {
-        RUNS_AGENT: agent,
-        CHILD_CONFIG: nested(agent, cells[CHILD_CONFIG].cell_contents),
-        CHILD_HOOKS: ChildModelHooks(cells[CHILD_HOOKS].cell_contents),
-    }
-    closure = tuple(
-        types.CellType(given[name]) if name in given else cell for name, cell in cells.items()
-    )
-    running = types.FunctionType(code, impl.__globals__, impl.__name__, impl.__defaults__, closure)
-    running.__kwdefaults__ = impl.__kwdefaults__
-    copied_invoker = copy.copy(invoker)
-    copied_invoker._invoke_tool_impl = running
-    made = dataclasses.replace(tool, on_invoke_tool=copied_invoker)
-    copied_invoker._function_tool = made
-    setattr(made, AGENT_TOOL, True)
-    setattr(made, AGENT_OF_TOOL, agent)
-    return made
 
 
 #: The field of the SDK's ``Handoff`` that holds the agent a ``handoff(agent, ...)`` hands off

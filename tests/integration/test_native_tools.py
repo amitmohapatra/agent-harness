@@ -609,7 +609,8 @@ async def test_an_agent_tool_of_an_unknown_shape_runs_its_agent_as_it_is(
 
     from agents import FunctionTool
 
-    from trellis.harness.adapters.openai_agents import _running, governed_agents
+    from trellis.harness.adapters.openai_agents import governed_agents
+    from trellis.harness.adapters.openai_sdk import _running
     from trellis.harness.tools.convert.openai_agents import AGENT_OF_TOOL, AGENT_TOOL
 
     @function_tool

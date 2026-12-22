@@ -109,7 +109,7 @@ from trellis.harness.bridges.live import (
     apart,
 )
 from trellis.harness.journal import Journal
-from trellis.harness.tools.convert import NO_TOOL
+from trellis.harness.tools.convert import NO_TOOL, WAITING
 
 if TYPE_CHECKING:
     from trellis.contracts import RunRecord
@@ -285,8 +285,6 @@ class Background(Kept):
         """Whether a relayed request was answered that its run pauses on it — the adapter's
         hook (its ``stopReason``), its permission check (its message), a harness tool (its
         result)."""
-        from trellis.harness.tools.convert import WAITING
-
         if not isinstance(answer, dict):
             return getattr(answer, "message", None) == WAITING
         content = answer.get("content")
