@@ -121,8 +121,9 @@ The names are Deep Agents' where both have one. In four tiers:
 * `max_steps` (12), `max_repeats` (3, at least 2), `call_timeout` — the loop's bounds: model
   calls the run makes that may call tools (LangChain's `ModelCallLimitMiddleware` counts them;
   at the limit the model is called once more, told the limit is reached and offered no tool, and
-  its answer — what it found, what is left — is the run's, a `step_limit` warning on the
-  stream), identical calls in a row that stop the run, the
+  its answer — what it found, what is left — is the run's, which ends `PARTIAL`
+  (`BUDGET_EXCEEDED`, naming the limit) with a `step_limit` warning on the stream, as at every
+  framework's own limit; a sub-agent's limit is its own, and the run goes on), identical calls in a row that stop the run, the
   most one model call may take (within what is left of the run's `run_timeout=`/`deadline=`; a
   tool's own `call_timeout` bounds a tool call). A cap on the whole run's tool calls, across
   its attempts and sub-agents, is `Budget(max_tool_calls=)` ([runs.md](../runs.md)); a spent

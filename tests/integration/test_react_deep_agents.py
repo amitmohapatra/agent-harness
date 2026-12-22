@@ -599,3 +599,24 @@ async def test_a_sub_agent_that_names_no_tools_has_the_runs(harness: Harness) ->
         "pay", user="u"
     )
     assert "wire" in own.requests[0]["tools"] and "stock" not in own.requests[0]["tools"]
+
+
+async def test_a_helpers_step_limit_is_its_own_and_not_the_runs(harness: Harness) -> None:
+    """A Deep Agents sub-agent stopped at its step limit answers its caller, which goes on: its
+    limit is not the run's, so the run that answered within its own ends ``SUCCESS``."""
+
+    @tool(side_effects="read")
+    def stock(sku: str) -> int:
+        """Units of a SKU in stock."""
+        return 7
+
+    looks: list[Any] = [("stock", {"sku": sku}) for sku in "ab"]
+    helper = ScriptedChatModel(turns=[*looks, "a and b: 7 each; c not looked up"])
+    counter = {"name": "counter", "description": "Counts stock.", "model": helper}
+    model = ScriptedChatModel(
+        turns=[("task", {"description": "count", "subagent_type": "counter"}), "done"]
+    )
+    target = ReAct("s", model, tools=[stock], subagents=[counter], max_steps=2)
+    result = await harness.wrap(target, id="helper-limit").run("how many?", user="u")
+    assert len(helper.requests) == 3 and helper.requests[-1]["tool_choice"] == "none"
+    assert result.status is RunStatus.SUCCESS and result.answer == "done", result.error

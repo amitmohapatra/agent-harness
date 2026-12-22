@@ -3279,7 +3279,9 @@ class AnswerAtLimit(ModelCallLimitMiddleware):
     sub-agents, the harness's own tasks) counts as any call, and past the limit it is not made:
     the run ends with the answer it has, where LangChain's limit, one call past ``max_steps``,
     would put its message in the answer's place. Named as LangChain's (a ``ReAct(middleware=)``
-    of that name is refused, naming ``max_steps=``)."""
+    of that name is refused, naming ``max_steps=``). The limit is the run's budget of steps
+    (``Runtime.budget_spent``), so the run ends ``PARTIAL``, as at every framework's own limit; a
+    sub-agent's is its own: its answer goes to the run, which goes on."""
 
     def __init__(self, max_steps: int, *, scoped: bool) -> None:
         self.max_steps = max_steps
@@ -3304,13 +3306,17 @@ class AnswerAtLimit(ModelCallLimitMiddleware):
     ) -> ModelResponse[Any]:
         if request.state.get(self.counted, 0) < self.max_steps:
             return await handler(request)
-        return await _answer_now(
+        reply = await _answer_now(
             request,
             handler,
             budget.LIMIT.format(limit=self.max_steps),
             STEP_STOPPED.format(limit=self.max_steps),
             warning="step_limit",
         )
+        runtime = current()
+        if runtime is not None and inside(runtime) is None:
+            runtime.budget_spent = STEPS_SPENT.format(limit=self.max_steps)
+        return reply
 
 
 def _unread(state: Mapping[str, Any]) -> dict[str, Any]:
@@ -3556,9 +3562,11 @@ def _results_of(history: Sequence[AnyMessage], key: str) -> list[ToolMessage | N
 ANSWER_CUT: Final = "the model's answer reached its output limit: it may stop before its end"
 #: Why a run whose model's reply reached its output limit with no answer, twice, stopped.
 CUT_STOPPED: Final = "stopped: the model's reply reached its output limit before it gave an answer"
+#: The budget a run stopped at its step limit spent (``Runtime.budget_spent``).
+STEPS_SPENT: Final = "the step limit ({limit}) was reached"
 #: Why a run stopped at its step limit: its model, asked to answer then, did not (a
 #: ``step_limit`` warning says it when it does).
-STEP_STOPPED: Final = "stopped: the step limit ({limit}) was reached"
+STEP_STOPPED: Final = f"stopped: {STEPS_SPENT}"
 
 
 async def answered_in_full(

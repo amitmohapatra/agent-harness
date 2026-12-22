@@ -483,13 +483,14 @@ async def test_the_step_limit_is_langchains_model_call_limit_and_one_layer(
 ) -> None:
     """``max_steps`` is counted by LangChain's ``ModelCallLimitMiddleware`` (duplication audit
     A7), and at the limit the model is called once more, told so and offered no tool: the run
-    ends with its answer, one call past ``max_steps`` at most."""
+    ends with its answer, one call past ``max_steps`` at most — ``PARTIAL``, as every other
+    framework's own limit ends a run."""
     model = ScriptedChatModel(turns=[("look", {"item": "a"}), ("look", {"item": "b"}), "partial"])
     target = graph(
         model, HarnessTools(), step_limit(2, scoped=True), checkpointer=RunCheckpointer()
     )
     result = await arm(harness.wrap(target, id="limit"), [look]).run("x", user="u")
-    assert result.status is RunStatus.SUCCESS, result.error
+    assert result.status is RunStatus.PARTIAL, result.error
     assert result.answer == "partial"
     assert len(model.requests) == 3 and model.requests[-1]["tool_choice"] == "none"
     assert not hasattr(ours, "StepLimit") and not hasattr(ours, "LAST_STEP")
@@ -519,7 +520,7 @@ async def test_the_step_limit_given_no_number_is_twelve_steps(harness: Harness) 
     model = ScriptedChatModel(turns=[*calls, "partial"])
     target = graph(model, HarnessTools(), step_limit(), checkpointer=RunCheckpointer())
     result = await arm(harness.wrap(target, id="default-limit"), [look]).run("x", user="u")
-    assert result.status is RunStatus.SUCCESS, result.error
+    assert result.status is RunStatus.PARTIAL, result.error
     assert len(model.requests) == 13 and model.requests[-1]["tool_choice"] == "none"
 
 

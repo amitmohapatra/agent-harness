@@ -439,7 +439,10 @@ async def test_at_the_step_limit_the_run_ends_with_one_answer_and_no_tool(
 ) -> None:
     """``max_steps`` calls that may call tools, then one more, told the limit is reached and
     offered no tool: the run's answer says what was found and what is left — never LangChain's
-    bare "Model call limits exceeded" (the step limit's last answer, as a stall's: #76)."""
+    bare "Model call limits exceeded" (the step limit's last answer, as a stall's: #76). The
+    run is ``PARTIAL``, the limit the budget it spent, as at the OpenAI Agents SDK's, Claude
+    Code's, Kimi Code's and LangGraph's own limits: it was reported ``SUCCESS``, so a schedule,
+    a calling agent and the UI read an unfinished run as done."""
 
     @tool(side_effects="read")
     def search(query: str) -> str:
@@ -453,14 +456,15 @@ async def test_at_the_step_limit_the_run_ends_with_one_answer_and_no_tool(
     )
     events = [e async for e in agent.stream("x", user="u")]
     finished = events[-1]
-    assert finished.outcome is RunOutcome.SUCCESS
+    assert finished.outcome is RunOutcome.PARTIAL
     assert finished.data["result"] == "found a and b; c is left"
     assert len(model.requests) == 3  # one call past the limit, at most
     last = model.requests[-1]
     assert last["tool_choice"] == "none"
     assert last["messages"][-1]["content"] == budget.LIMIT.format(limit=2)
     warned = [e.data for e in events if e.type is RunEventType.CUSTOM and e.data.get("code")]
-    assert {"name": "warning", "code": "step_limit"}.items() <= warned[-1].items()
+    assert [w["code"] for w in warned[-2:]] == ["step_limit", "budget"], warned
+    assert "the step limit (2) was reached" in warned[-1]["message"]
 
 
 async def test_a_model_that_will_not_answer_at_the_step_limit_ends_the_run_saying_so(

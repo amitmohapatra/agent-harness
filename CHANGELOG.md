@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a run stopped at `max_steps` ends `PARTIAL`, not `SUCCESS`
+
+`ReAct` and `middleware()` at their step limit answer with one more call, and the run was
+recorded as a success: a schedule, a calling agent and the UI read unfinished work as done. The
+limit is now the run's spent budget of steps (`Runtime.budget_spent`, set by
+`middleware.AnswerAtLimit`), so the run ends `PARTIAL` with `BUDGET_EXCEEDED` naming the limit,
+as at the OpenAI Agents SDK's, Claude Code's, Kimi Code's and LangGraph's own limits. The answer
+and the `step_limit` warning are as before. A sub-agent's limit does not end its caller's run.
+
 ### Added: `without={"results"}`, the framework's own handling of a large result
 
 An eleventh `without=` name, per agent or per run, on every adapter: the harness keeps no tool
