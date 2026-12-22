@@ -147,6 +147,11 @@ def current() -> Runtime | None:
     return _current.get()
 
 
+def add_context(runtime: Runtime, said: str | None) -> None:
+    """``said`` after what ``runtime``'s context says already."""
+    runtime.context = "\n\n".join(p for p in (runtime.pushed_context, said) if p)
+
+
 class Paused(AgentPaused):
     """Raised by :meth:`Runtime.ask` to stop the run until a person answers. Frameworks that
     swallow it do not keep the run going: the harness checks the runtime, not the exception."""

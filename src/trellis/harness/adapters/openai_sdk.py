@@ -252,10 +252,8 @@ def answering(model: Model) -> Model:
     decide. A copy, so the developer's object is not changed and its class is what the SDK reads;
     every method is still the object's own, which keeps its state (its client, a socket)."""
     made = copy.copy(model)
-    for name in dir(type(model)):
-        if not name.startswith("__") and inspect.isfunction(
-            inspect.getattr_static(type(model), name)
-        ):
+    for name, _ in inspect.getmembers(type(model), inspect.isfunction):
+        if not name.startswith("__"):
             setattr(made, name, getattr(model, name))
     offered = inspect.signature(Model.get_response)  # ``stream_response`` takes the same
 
@@ -264,18 +262,9 @@ def answering(model: Model) -> Model:
         asked = offered.bind(model, *args, **kwargs).arguments
         return dataclasses.replace(response, output=_plain(response.output, asked))
 
-    async def stream_response(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+    def stream_response(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
         asked = offered.bind(model, *args, **kwargs).arguments
-        async with contextlib.aclosing(cast(Any, model.stream_response(*args, **kwargs))) as events:
-            async for event in events:
-                if isinstance(event, ResponseCompletedEvent):
-                    output = _plain(event.response.output, asked)
-                    said = event.response.model_copy(update={"output": output})
-                    yield event.model_copy(update={"response": said})
-                elif isinstance(event, ResponseOutputItemDoneEvent):
-                    yield event.model_copy(update={"item": _plain([event.item], asked)[0]})
-                else:
-                    yield event
+        return _plain_events(cast(Any, model.stream_response(*args, **kwargs)), asked)
 
     cast(Any, made).get_response = get_response
     cast(Any, made).stream_response = stream_response
@@ -298,31 +287,45 @@ def answering_provider(provider: ModelProvider) -> ModelProvider:
     return made
 
 
+async def _plain_events(events: Any, asked: Mapping[str, Any]) -> AsyncIterator[Any]:
+    """A streamed reply's ``events``, the items they carry as :func:`_plain` has them."""
+    async with contextlib.aclosing(events):
+        async for event in events:
+            if isinstance(event, ResponseCompletedEvent):
+                output = _plain(event.response.output, asked)
+                said = event.response.model_copy(update={"output": output})
+                yield event.model_copy(update={"response": said})
+            elif isinstance(event, ResponseOutputItemDoneEvent):
+                yield event.model_copy(update={"item": _plain([event.item], asked)[0]})
+            else:
+                yield event
+
+
 def _plain(output: Sequence[Any], asked: Mapping[str, Any]) -> list[Any]:
-    """A reply's items, each call the SDK would raise for — a custom tool's, or one named as
-    its patch tool, no tool of the name among the ones the call was ``asked`` with — as a
-    function call the SDK looks up and does not find: its name kept, but one the SDK reads as
-    its patch tool's, which is marked with a ``_`` before it."""
-    tools = asked["tools"]
-    given = {t.name for t in tools}
-    patches = any(isinstance(t, ApplyPatchTool) for t in tools)
+    """A reply's items (:func:`_plain_item`), by the tools the call was ``asked`` with."""
+    return [_plain_item(item, asked["tools"]) for item in output]
 
-    def plain(item: Any) -> Any:
-        custom = isinstance(item, ResponseCustomToolCall)
-        if not (custom or isinstance(item, ResponseFunctionToolCall)) or item.name in given:
-            return item
-        patch = item.name.strip().lower().startswith(PATCH_NAME)
-        if patch and patches:
+
+def _plain_item(item: Any, tools: Sequence[Any]) -> Any:
+    """An item of a reply, a call the SDK would raise for — a custom tool's, or one named as its
+    patch tool, no tool of the name among ``tools`` — as a function call the SDK looks up and
+    does not find: its name kept, but one the SDK reads as its patch tool's, which is marked
+    with a ``_`` before it."""
+    if not isinstance(item, ResponseCustomToolCall | ResponseFunctionToolCall):
+        return item
+    if item.name in {t.name for t in tools}:
+        return item
+    name = item.name
+    if name.strip().lower().startswith(PATCH_NAME):
+        if any(isinstance(t, ApplyPatchTool) for t in tools):
             return item  # the SDK's to match to the patch tool it was given
-        name = f"_{item.name.strip()}" if patch else item.name
-        if not custom:
-            return item.model_copy(update={"name": name}) if patch else item
-        return ResponseFunctionToolCall(
-            type="function_call",
-            id=item.id,
-            call_id=item.call_id,
-            name=name,
-            arguments=json.dumps({"input": item.input}),
-        )
-
-    return [plain(item) for item in output]
+        name = f"_{name.strip()}"
+    if isinstance(item, ResponseFunctionToolCall):
+        return item.model_copy(update={"name": name})
+    return ResponseFunctionToolCall(
+        type="function_call",
+        id=item.id,
+        call_id=item.call_id,
+        name=name,
+        arguments=json.dumps({"input": item.input}),
+    )

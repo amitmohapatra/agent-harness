@@ -366,21 +366,28 @@ async def earlier(
             turns[-1].insert(len(turns[-1]) - 1, asked)
             continue
         turns.append([asked])
+        previous = None
         if answer not in (None, ""):
             turns[-1].append(
                 Said(Speaker.ASSISTANT, text_of(answer), id=answer_id(conversation, record.run_id))
             )
-        previous = record if answer not in (None, "") else None
+            previous = record
     budget = replay_budget(runtime)
     fitted = _fitted(turns, budget, spare)
     # ``held``: the caller has the turns before these (memory's window)
     if replayed and (len(fitted) < len(turns) or (past.dropped and not held)):
-        window = runtime.agent.model_window
-        why = WINDOW_UNKNOWN if window is None else WINDOW_KNOWN.format(window=window)
-        said = LEFT_OUT.format(kept=len(fitted), budget=budget, why=why)
-        if runtime.events.warned.get("earlier_turns") != said:  # once a run
-            runtime.events.warning("earlier_turns", said)
+        _left_out(runtime, len(fitted), budget)
     return [s for turn in fitted for s in turn]
+
+
+def _left_out(runtime: Runtime, kept: int, budget: int) -> None:
+    """The run's stream says, once, that the conversation's oldest turns are left out of its
+    replay (:data:`LEFT_OUT`): its newest ``kept`` are within ``budget``."""
+    window = runtime.agent.model_window
+    why = WINDOW_UNKNOWN if window is None else WINDOW_KNOWN.format(window=window)
+    said = LEFT_OUT.format(kept=kept, budget=budget, why=why)
+    if runtime.events.warned.get("earlier_turns") != said:
+        runtime.events.warning("earlier_turns", said)
 
 
 def replay_budget(runtime: Runtime) -> int:
@@ -424,7 +431,7 @@ async def ended(runtime: Runtime) -> Ended:
             asked, (older, bound) = _ending(together[0], ASKED), together[1:]
         # the replay's budget is the asked turns' alone: a turn that failed or ran out of
         # time is never replayed, and is said when it is not older than the replay's oldest
-        fits = len(_fitted([_text(turn) for turn in asked], budget)) if asked else 0
+        fits = len(_fitted([_text(turn) for turn in asked], budget))
         replayed = asked[len(asked) - fits :]
         since = replayed[0].created_at if replayed else None
         if together is None:
@@ -432,9 +439,10 @@ async def ended(runtime: Runtime) -> Ended:
         else:
             unanswered, cut = _not_older(_ending(together[0], ENDED - ASKED), since)
         turns = sorted([*replayed, *unanswered], key=lambda turn: turn.created_at)
-        # a listing stopped at one turn over the budget by itself did not see what is before it
-        unseen = older and len(asked) == 1 and await _has_others(runtime, asked[0].run_id)
-        dropped = fits < len(asked) or bound or unseen
+        dropped = fits < len(asked) or bound
+        if older and len(asked) == 1:
+            # a listing stopped at one turn over the budget by itself did not see those before it
+            dropped = dropped or await _has_others(runtime, asked[0].run_id)
         runtime.turns = Ended(tuple(turns), older or cut or dropped, dropped)
     return runtime.turns
 

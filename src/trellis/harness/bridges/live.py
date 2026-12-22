@@ -731,15 +731,12 @@ class Keeper[K: Kept]:
         """``turn`` is served now: the session's timer stops, and the run is told of the calls
         refused since the last turn."""
         self.turn = turn
-        if self.own is not None:  # its calls are the turn's from here
-            self.own.decided.set()
+        self._own_decided()  # its calls are the turn's from here
         if turn.own is not None:
             self.own = None
         self.kept_in = turn.runtime.agent.sessions
         self.due = False  # a turn is served: what is due is handed to it
-        if self._timer is not None:
-            self._timer.cancel()
-            self._timer = None
+        self._untimed()
         if self.refused:
             calls = ", ".join(f"{tool} x{n}" for tool, n in sorted(self.refused.items()))
             self.refused.clear()
@@ -759,13 +756,23 @@ class Keeper[K: Kept]:
             self._rested = asyncio.get_running_loop().time()
             self._rest()
 
+    def _own_decided(self) -> None:
+        """What waits to know which run answers for the session's own turn goes on."""
+        if self.own is not None:
+            self.own.decided.set()
+
+    def _untimed(self) -> None:
+        """The session's rest is over: nothing closes it when its time is out."""
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+
     async def settled(self) -> bool:
         """Whether the session can take a prompt: no turn of the session's own is under way
         (and, the framework's, the result of the one before came) — waited for,
         :data:`SETTLE_SECONDS` (a prompt sent meanwhile is not a turn of its own)."""
         self.waiting += 1
-        if self.own is not None:  # its run is behind the turn that waits: it cannot serve it
-            self.own.decided.set()
+        self._own_decided()  # its run is behind the turn that waits: it cannot serve it
         try:
             async with asyncio.timeout(SETTLE_SECONDS):
                 await self._settled.wait()
@@ -871,11 +878,11 @@ class Keeper[K: Kept]:
             said, task_id, run_id = "", work.task_id, work.run_id
         told = OUTCOMES.get(status, "cancelled")
         update = {"task_id": task_id, "agent_name": work.what, "status": told, "run_id": run_id}
-        if told == "success":
-            update["result"] = said or summary or COMPLETED
-        elif told == "error":
-            update["error"] = summary or FAILED
-        return work, update
+        why = {
+            "success": {"result": said or summary or COMPLETED},
+            "error": {"error": summary or FAILED},
+        }
+        return work, update | why.get(told, {})
 
     def at_work(self) -> bool:
         """Whether work goes on in its background, which the end of its process would end
@@ -991,11 +998,8 @@ class Keeper[K: Kept]:
             return
         self.closed = True
         self._settled.set()
-        if self.own is not None:
-            self.own.decided.set()
-        if self._timer is not None:
-            self._timer.cancel()
-            self._timer = None
+        self._own_decided()
+        self._untimed()
         self._closing()
         runs = list(self.background.values())
         try:  # each ends saying why

@@ -36,7 +36,7 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 from urllib.parse import quote
 
 from trellis.contracts import ToolError
@@ -175,15 +175,8 @@ class Folder:
             start_new_session=True,  # its own process group: killed whole past its time
         )
         out, err = _Tail(OUTPUT_BYTES), _Tail(OUTPUT_BYTES)
-        assert proc.stdout is not None and proc.stderr is not None
-
-        async def ran() -> int:
-            assert proc.stdout is not None and proc.stderr is not None
-            await asyncio.gather(_drain(proc.stdout, out), _drain(proc.stderr, err))
-            return await proc.wait()
-
         try:
-            code = await asyncio.wait_for(ran(), timeout)
+            code = await asyncio.wait_for(_ended(proc, out, err), timeout)
         except BaseException:  # past its time, or its call cancelled: every process of it
             _killed(proc)
             await _exited(proc)
@@ -255,6 +248,12 @@ def _killed(proc: asyncio.subprocess.Process) -> None:
             killpg(proc.pid, signal.SIGKILL)
         else:
             proc.kill()
+
+
+async def _ended(proc: Any, out: _Tail, err: _Tail) -> int:
+    """The command's exit code once it ended, the end of what it printed in ``out`` and ``err``."""
+    await asyncio.gather(_drain(proc.stdout, out), _drain(proc.stderr, err))
+    return int(await proc.wait())
 
 
 async def _exited(proc: asyncio.subprocess.Process) -> None:

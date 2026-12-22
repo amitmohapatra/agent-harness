@@ -28,7 +28,7 @@ from typing import Any, Final, cast
 from trellis.contracts import ToolError
 from trellis.harness import snapshots
 from trellis.harness.files import FileStore, file_name, part
-from trellis.harness.runtime import Runtime, current
+from trellis.harness.runtime import Runtime, add_context, current
 from trellis.harness.tools import query, results
 
 #: Where the model reads the files kept for its user.
@@ -293,7 +293,7 @@ def told(runtime: Runtime, said: str | None) -> None:
     if said is None:
         return
     runtime.files_note = said
-    runtime.context = "\n\n".join(p for p in (runtime.pushed_context, said) if p)
+    add_context(runtime, said)
 
 
 async def read(path: str, offset: int = 0, limit: int = results.READ_LINES) -> str:

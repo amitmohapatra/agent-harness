@@ -682,52 +682,65 @@ def governed_agents(
     SDK's own approval gate when it asks (``tools.convert.openai_agents.held``). An agent's own
     model object answers its calls to unknown tools (``openai_sdk.answering``). The agents you
     wrapped are not changed."""
-    from agents import Agent
-    from agents import handoff as sdk_handoff
-    from agents.models.interface import Model
-
-    from trellis.harness.adapters.openai_sdk import answering
-    from trellis.harness.tools.convert.openai_agents import (
-        AGENT_OF_TOOL,
-        governed,
-        held,
-        reads_kept,
-        sdk_shell,
-    )
+    from trellis.harness.tools.convert.openai_agents import sdk_shell
 
     onward = list(shared if handed is None else handed)
     if shell is not None:  # the SDK's own ``ShellTool``, in the place of the harness's shell
         theirs = sdk_shell(helpers)
         added = [theirs if t.name == shell else t for t in added]
         onward = [theirs if t.name == shell else t for t in onward]
-    gates = gated or {}
+    copies = _Copies(agent_id, shared, helpers, gated or {}, nested)
+    return copies.copied(target, added, onward)
 
-    def gate(tool: Any) -> Any:
-        spec = gates.get(getattr(tool, "name", ""))
+
+@dataclass(slots=True)
+class _Copies:
+    """The governed copies :func:`governed_agents` makes, each agent's once."""
+
+    agent_id: str
+    shared: Sequence[Any]
+    helpers: Helpers | None
+    gates: Mapping[str, ToolSpec]
+    nested: Callable[[Any, Any], Any]
+    #: by the ``id`` of the agent copied
+    made: dict[int, Any] = field(default_factory=dict)
+
+    def gate(self, tool: Any) -> Any:
+        """``tool``, held at the SDK's own approval gate where governance may ask about it."""
+        from trellis.harness.tools.convert.openai_agents import held
+
+        spec = self.gates.get(getattr(tool, "name", ""))
         return tool if spec is None else held(tool, spec)
 
-    copies: dict[int, Any] = {}
+    def copied(self, agent: Any, extra: Sequence[Any], onward: Sequence[Any]) -> Any:
+        """``agent``'s governed copy, ``extra`` after its own tools, and ``onward`` after those of
+        every agent a handoff leads to from it."""
+        from agents import Agent
+        from agents import handoff as sdk_handoff
+        from agents.models.interface import Model
 
-    def copied(agent: Any, extra: Sequence[Any], onward: Sequence[Any]) -> Any:
-        found = copies.get(id(agent))
+        from trellis.harness.adapters.openai_sdk import answering
+        from trellis.harness.tools.convert.openai_agents import AGENT_OF_TOOL, governed, reads_kept
+
+        found = self.made.get(id(agent))
         if found is not None:
             return found
-        copy = copies[id(agent)] = agent.clone()
+        copy = self.made[id(agent)] = agent.clone()
         if isinstance(agent.model, Model):  # a name's is the run config's provider's
             copy.model = answering(agent.model)
         own = []
         for tool in agent.tools:
             inner = getattr(tool, AGENT_OF_TOOL, None)
             ran = (
-                _running(tool, copied(inner, shared, shared), nested)
+                _running(tool, self.copied(inner, self.shared, self.shared), self.nested)
                 if isinstance(inner, Agent)
                 else None
             )
             if inner is not None and ran is None:
-                _ungoverned_inside(agent_id, tool)
-            own.append(gate(governed(ran or tool, helpers)))
+                _ungoverned_inside(self.agent_id, tool)
+            own.append(self.gate(governed(ran or tool, self.helpers)))
         carried = {getattr(t, "name", None) for t in agent.tools}
-        copy.tools = [*own, *(gate(t) for t in extra if t.name not in carried)]
+        copy.tools = [*own, *(self.gate(t) for t in extra if t.name not in carried)]
         paged = any(map(reads_kept, copy.tools))
         copy.mcp_servers = [GovernedServer.of(s, paged=paged) for s in agent.mcp_servers]
         capabilities = getattr(agent, "capabilities", None)
@@ -738,14 +751,12 @@ def governed_agents(
         copy.handoffs = [
             _handed(
                 sdk_handoff(h) if isinstance(h, Agent) else h,
-                lambda a: copied(a, onward, onward),
-                agent_id,
+                lambda a: self.copied(a, onward, onward),
+                self.agent_id,
             )
             for h in agent.handoffs
         ]
         return copy
-
-    return copied(target, added, onward)
 
 
 def governed_capability(capability: Any) -> Any:

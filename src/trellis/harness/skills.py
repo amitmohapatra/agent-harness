@@ -81,7 +81,7 @@ from trellis.harness.repository import (
     inside,
     journaled,
 )
-from trellis.harness.runtime import Runtime, current
+from trellis.harness.runtime import Runtime, add_context, current
 from trellis.harness.sandbox import SandboxSource, holds_skills, read_skill, skills_read
 from trellis.harness.sandbox.base import SKILLS_PATH, runnable
 from trellis.harness.tools.base import FRESHNESS, STATIC, Tool
@@ -1442,7 +1442,7 @@ async def told(runtime: Runtime) -> list[Tool]:
         said, added = await _rest(runtime)
     if not said:
         return []
-    runtime.context = "\n\n".join(part for part in (runtime.pushed_context, said) if part)
+    add_context(runtime, said)
     runtime.skills_said = said  # said after the instructions where the context is moved
     return added
 

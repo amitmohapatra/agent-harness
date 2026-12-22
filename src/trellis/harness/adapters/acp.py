@@ -1348,11 +1348,11 @@ class ACPAdapter(Keeps):
         home = await RunHome.of(target, runtime)
         boxed = Sandboxed(target, runtime, home) if home is not None and target.sandbox else None
         env = home.env() if home is not None else {**os.environ, **target.env}
-        if profile is not None and profile.routed is not None:
-            profile.routed(env, runtime, target.model)
-        if profile is not None and profile.swarm_limit is not None:
-            env.setdefault(profile.swarm_limit, str(admission.ADMISSION.limit))
         if profile is not None:
+            if profile.routed is not None:
+                profile.routed(env, runtime, target.model)
+            if profile.swarm_limit is not None:
+                env.setdefault(profile.swarm_limit, str(admission.ADMISSION.limit))
             _overridden(profile, target.env, runtime)
             env.update(profile.env)
         cwd = _works_in(runtime, target, boxed)
@@ -1871,13 +1871,12 @@ class Attempt(_Records):
         """The turn's updates and its answer, then — when the run stopped it to tell the agent
         something (a rejection's reason, an edit) — the next turn's, until one ends on its own
         or the run pauses."""
-        own = self.own is not None
-        prompt = None if own else self._first(native_input)
+        first = self._own_turn() if self.own is not None else self._turn(self._first(native_input))
+        source: AsyncGenerator[Any, None] | None = first
         asked_once = False
-        while own or prompt is not None:
+        while source is not None:
             self.cancelled = False
             answered = False
-            source, own = self._own_turn() if own else self._turn(prompt), False
             async with contextlib.aclosing(source) as items:
                 async for item in items:
                     answered = _answers(item, answered)
@@ -1891,6 +1890,7 @@ class Attempt(_Records):
             told = None if prompt is not None or asked_once else self._unanswered(answered)
             if told is not None:  # the turn ended with no answer: asked once more
                 asked_once, prompt = True, told
+            source = None if prompt is None else self._turn(prompt)
 
     async def _own_turn(self) -> AsyncGenerator[Any, None]:
         """The turn Kimi runs by itself that the run answers for, to its end: ACP shows none

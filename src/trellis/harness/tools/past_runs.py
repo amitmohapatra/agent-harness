@@ -33,7 +33,7 @@ from trellis.harness.history import notification_in
 from trellis.harness.identity import run_user
 from trellis.harness.journal import OBSERVED, RAN
 from trellis.harness.redaction import DEFAULT as REDACTOR
-from trellis.harness.runtime import Runtime, current
+from trellis.harness.runtime import Runtime, add_context, current
 from trellis.harness.tools import query, results, stored
 
 #: Where the model reads an earlier run's.
@@ -170,7 +170,7 @@ def told(runtime: Runtime, said: str | None) -> None:
     """The run told ``said`` (``own_runs.note``: its schedule's previous fire) in its context,
     after the files it is told of (``tools.stored.told``)."""
     if said is not None:
-        runtime.context = "\n\n".join(p for p in (runtime.pushed_context, said) if p)
+        add_context(runtime, said)
 
 
 def earlier(runtime: Runtime) -> str | None:

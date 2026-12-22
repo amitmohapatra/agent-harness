@@ -129,6 +129,7 @@ from trellis.harness.result import Result
 from trellis.harness.runlog import event_log
 from trellis.harness.runtime import (
     Runtime,
+    add_context,
     current,
     named_in,
     principal,
@@ -1488,16 +1489,16 @@ class Agent:
         self.freshness_noted(runtime, [*stale, *listed])
         await self.waiting_noted(runtime)
         if said is not None:
-            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, said) if p)
+            add_context(runtime, said)
         if app:
-            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, app) if p)
+            add_context(runtime, app)
         asking = asking_note(self.asks_user(runtime))
         if asking not in (runtime.pushed_context or "") and self.offers_a_question(runtime):
             # when to ask reaches the model wherever it has a question tool, memory or none
-            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, asking) if p)
+            add_context(runtime, asking)
         bound = self._bound_said(runtime)
         if bound is not None and bound not in (runtime.pushed_context or ""):
-            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, bound) if p)
+            add_context(runtime, bound)
         return pushed
 
     def _bound_said(self, runtime: Runtime) -> str | None:
@@ -1546,7 +1547,7 @@ class Agent:
         (``snapshots.with_note``, where the note is said after the question)."""
         note = snapshots.note(dict.fromkeys(stale), kept=runtime.kept_from.values())
         if note is not None and _NOTE_START not in str(runtime.pushed_context):
-            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, note) if p)
+            add_context(runtime, note)
 
     async def waiting_noted(self, runtime: Runtime) -> None:
         """The run's context names what an earlier turn of its conversation still waits on a
@@ -1564,7 +1565,7 @@ class Agent:
             return
         line = conversation.waits_said(runtime.awaited)
         if line is not None:
-            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, line) if p)
+            add_context(runtime, line)
 
     async def chats_said(self, runtime: Runtime, early: Any = None) -> tuple[str | None, list[str]]:
         """What the run's context says of where its message stands among its user's chats

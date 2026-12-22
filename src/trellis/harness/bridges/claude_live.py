@@ -76,6 +76,7 @@ import asyncio
 import contextlib
 import contextvars
 import dataclasses
+import functools
 import logging
 from collections import Counter
 from collections.abc import AsyncGenerator, Awaitable, Callable, Hashable, Mapping, Sequence
@@ -469,49 +470,52 @@ class LiveSession(Keeper[Background]):
         runs as Claude Code runs it, in no run's context — it is the library's, never
         suppressed, and run once; the harness's own has no run to decide or record for: a
         tool call is refused (:data:`UNATTENDED`) and any other event passes."""
+        return functools.partial(self._relayed, (event, matcher, callback), theirs)
+
+    async def _relayed(
+        self,
+        place: tuple[str, int, int],
+        theirs: Any,
+        given: Any,
+        tool_use_id: str | None,
+        hook: Any,
+    ) -> Any:
+        """One call of the hook :meth:`_hook` relays, at its ``place`` in the options: its event,
+        its matcher and which of that matcher's hooks it is."""
         from trellis.harness.tools.convert import claude as convert
 
-        async def relay(given: Any, tool_use_id: str | None, hook: Any) -> Any:
-            found = await self._working(given.get("agent_id"), given.get("agent_type"))
-            if found is not None and found is self.shared and event == "PreToolUse":
-                tool = str(given.get("tool_name") or "")
-                self._owned[convert.bare(tool) or tool] += 1
-            if found is not None:
-                answer = await found.asked(
-                    lambda at: at.options.hooks[event][matcher].hooks[callback](
-                        given, tool_use_id, hook
-                    )
-                )
-                if answer is not OVER:
-                    self._noted(event, given, answer, found)
-                    return answer
-            # a subagent whose run has ended (cancelled, out of time) has none to decide it
-            turn = self.turn if found is None else None
-            who = given.get("agent_id")
-            if found is None and event == "PreToolUse" and not who and not self._ends(who):
-                turn = await self.answering()
-            if turn is not None:
-                try:
-                    own = turn.options.hooks[event][matcher].hooks[callback]
-                    return await turn.within(own(given, tool_use_id, hook))
-                except Left:
-                    pass
-            elif theirs is not None:
-                return await theirs(given, tool_use_id, hook)
-            if event != "PreToolUse":
-                return {}
-            self.refused[str(given.get("tool_name") or "")] += 1
-            ends = self._ends(given.get("agent_id"))
-            denied = {
-                "hookEventName": event,
-                "permissionDecision": "deny",
-                "permissionDecisionReason": LEFT if ends else UNATTENDED,
-            }
-            if ends:
-                return {"hookSpecificOutput": denied, "continue_": False, "stopReason": LEFT}
-            return {"hookSpecificOutput": denied}
+        event, matcher, callback = place
 
-        return relay
+        def own(at: Turn) -> Any:
+            return at.options.hooks[event][matcher].hooks[callback](given, tool_use_id, hook)
+
+        deciding = event == "PreToolUse"
+        tool, who = str(given.get("tool_name") or ""), given.get("agent_id")
+        found = await self._working(who, given.get("agent_type"))
+        turn = self.turn
+        if found is not None:
+            if found is self.shared and deciding:
+                self._owned[convert.bare(tool) or tool] += 1
+            answer = await found.asked(own)
+            if answer is not OVER:
+                self._noted(event, given, answer, found)
+                return answer
+            turn = None  # a subagent whose run has ended (cancelled, out of time) has none
+        elif deciding and not who and not self._ends(who):
+            turn = await self.answering()
+        if turn is not None:
+            with contextlib.suppress(Left):
+                return await turn.within(own(turn))
+        elif theirs is not None:
+            return await theirs(given, tool_use_id, hook)
+        if not deciding:
+            return {}
+        self.refused[tool] += 1
+        denied = {"hookEventName": event, "permissionDecision": "deny"}
+        if self._ends(who):
+            left = {**denied, "permissionDecisionReason": LEFT}
+            return {"hookSpecificOutput": left, "continue_": False, "stopReason": LEFT}
+        return {"hookSpecificOutput": {**denied, "permissionDecisionReason": UNATTENDED}}
 
     def _noted(self, event: str, given: Any, answer: Any, found: Background) -> None:
         """Whose a harness tool's call is, once its hook let it through, by Claude's id of
@@ -676,22 +680,28 @@ class LiveSession(Keeper[Background]):
             takes = own if result else not self.injected
         if turn is not None and mine and takes:
             turn.answered = result
-            charged = self.charged(message, taken=True) if result else message
-            if result and not own:  # the answer of the run that serves it
-                charged = dataclasses.replace(charged, origin=None)
-            turn.queue.put_nowait(charged)
+            if result:
+                message = self.charged(message, taken=True)
+                if not own:  # the answer of the run that serves it
+                    message = dataclasses.replace(message, origin=None)
+            turn.queue.put_nowait(message)
         else:
             self._unserved(message, own=own, result=result)
         if result:
             self.left_own = False
-        if result and not self.owed and not self.injected:
-            self._settled.set()
+            if not self.owed and not self.injected:
+                self._settled.set()
 
     def _injects(self, message: Any, *, own: bool, result: bool) -> None:
         """Whether a turn of the session's own is under way, once ``message`` came (``own``:
         of a turn a caller sent)."""
         from claude_agent_sdk import AssistantMessage, SystemMessage
 
+        if result:  # a turn of the session's own ended with it (one of a caller's, never)
+            if own:  # a prompt is sent once the one before has its result
+                self.owed = 0
+            self.injected = self.injected and own
+            return
         # a turn of the session's own (a task's notification) began: a message that names it
         # (a CLI that sends its prompt), or the main agent at work with no prompt owed — a
         # turn's ``init``, its reply (the bundled CLI sends no prompt for such a turn)
@@ -699,14 +709,10 @@ class LiveSession(Keeper[Background]):
         began = isinstance(message, AssistantMessage) or (
             isinstance(message, SystemMessage) and message.subtype == "init"
         )
-        if main and not result and (not own or (began and not self.owed)):
+        if main and (not own or (began and not self.owed)):
             self.injected = True
             self.due = False
             self._settled.clear()
-        if result and own:  # a prompt is sent once the one before has its result
-            self.owed = 0
-        if result:  # a turn of the session's own ended with it (one of a caller's, never)
-            self.injected = self.injected and own
 
     def _unserved(self, message: Any, *, own: bool, result: bool) -> None:
         """A message no turn being served takes: the result of the turn left (a prompt's, or
@@ -776,6 +782,18 @@ class LiveSession(Keeper[Background]):
         self._aside_run(self.close())
 
     # ------------------------------------------------------------------ a turn
+    def _left_early(self, turn: Turn) -> None:
+        """``turn`` was left before its result, its session open: its work is stopped."""
+        # an interrupt stops the background work too (the CLI's own rule): with any under way,
+        # the turn ends at its next tool call instead (:meth:`_ends`)
+        turn.stopped = not self.working
+        if turn.stopped:
+            self._aside_run(self._interrupt())
+        # its result, when it comes, is its own (:meth:`outcome`); one that comes after its run
+        # went on with a pause is the resumed attempt's, as a process's that resumes the session
+        if turn.stopped or turn.runtime.pending is None:
+            self.left = turn
+
     async def served(self, turn: Turn, prompt: str) -> AsyncGenerator[Any, None]:
         """``turn`` served: its prompt sent — or, a run of the chat's own for a turn the
         session runs by itself (``live.Own``), what that turn said so far taken and nothing
@@ -804,16 +822,8 @@ class LiveSession(Keeper[Background]):
             self.left_own = self.left_own or (left and turn.own is not None)
             under_way = list(turn.calls)
             self._detach(turn)
-            # an interrupt stops the background work too (the CLI's own rule): with any
-            # under way, the turn ends at its next tool call instead (:meth:`_ends`)
-            turn.stopped = left and not self.closed and not self.working
-            if turn.stopped:
-                self._aside_run(self._interrupt())
-            # its result, when it comes, is its own (:meth:`outcome`); one that comes after
-            # its run went on with a pause is the resumed attempt's, as a process's that
-            # resumes the session
-            if left and not self.closed and (turn.stopped or turn.runtime.pending is None):
-                self.left = turn
+            if left and not self.closed:
+                self._left_early(turn)
             # the calls it left under way end with it (cancelled above), as a query's own
             # process ends its calls when it is closed: what one says as it ends (a helper's
             # run: ``helper_finished``) is on the run's stream before the run's end

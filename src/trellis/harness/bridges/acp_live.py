@@ -802,9 +802,8 @@ class ACPSession(Keeper[Background]):
             await self._spawned(entry)
         elif agent == "main":
             self._turned(kind, entry)
-            ran = self._own_calls.ran(entry) if self._carrying is not None else None
-            if ran is not None and self.turn is not None and self.turn.own is not None:
-                self.turn.queue.put_nowait(ran)
+            if self._carrying is not None:
+                self._ran_itself(entry)
         else:
             await self._of_sub_agent(agent, entry)
 
@@ -855,6 +854,13 @@ class ACPSession(Keeper[Background]):
         one."""
         return next((b for b in self.background.values() if b.agent_id == agent), None)
 
+    def _ran_itself(self, entry: Mapping[str, Any]) -> None:
+        """A line of a turn of Kimi's own: a call it ran itself is told to the run that serves
+        the turn (:class:`Ran`), to record."""
+        ran = self._own_calls.ran(entry)
+        if ran is not None and self.turn is not None and self.turn.own is not None:
+            self.turn.queue.put_nowait(ran)
+
     def _turned(self, kind: Any, entry: Mapping[str, Any]) -> None:
         """A turn of the main agent began or ended: one of Kimi's own (its ``turn.prompt``
         comes from a task's notification, not from the ``user``) is under way until it ends;
@@ -883,7 +889,7 @@ class ACPSession(Keeper[Background]):
         elif kind == "turn.ended":
             self.injected = self.due = self.left_own = False
             self._settled.set()
-            if self._carrying is not None and str(entry.get("turnId")) == self._carrying:
+            if str(entry.get("turnId")) == self._carrying:  # never ``None``: none is carried
                 self._own_turn_ended()
 
     def _own_turn_ended(self) -> None:

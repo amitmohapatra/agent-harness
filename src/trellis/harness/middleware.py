@@ -4445,10 +4445,13 @@ class FitWindow(AgentMiddleware):
         """``request`` made to fit ``budget``; ``final``: as the model is sent it, a summary
         already made (:meth:`_sending`), none after it to make it fit."""
         runtime = current()
-        before = self._kept.get(runtime, frozenset()) if runtime is not None else frozenset()
-        held = self._held.get(runtime, frozenset()) if runtime is not None else frozenset()
+        before: frozenset[str] = frozenset()
+        held: frozenset[str] = frozenset()
+        if runtime is not None:
+            before, held = self._kept.get(runtime, before), self._held.get(runtime, held)
         given = request.tools
-        taken: list[str] = []
+        taken: dict[str, None] = {}  # in order, each once
+        whole = self.turns or final  # no summarization after it to make the request fit
         steps: tuple[Callable[[ModelRequest[Any], int], ModelRequest[Any]], ...] = (
             lambda r, b: self._narrowing(
                 r,
@@ -4462,22 +4465,20 @@ class FitWindow(AgentMiddleware):
             lambda r, b: self._results(r, b, refit=refit or final),
             lambda r, b: self._turns(r, b, runtime, (before, held), given, refit=refit),
             lambda r, b: _steps_said(r, b) if self.turns else r,
-            lambda r, b: _remembered_less(r, b, after=None if self.turns or final else _latest),
+            lambda r, b: _remembered_less(r, b, after=None if whole else _latest),
         )
         for name, step in zip(FIT_STEPS, steps, strict=True):
-            if name == "memory" and not (self.turns or final) and _size(_latest(request)) <= budget:
+            if name == "memory" and not whole and _size(_latest(request)) <= budget:
                 break  # the summarization after it makes it fit: memory stays whole
             smaller = step(request, budget)
             if smaller is not request:
                 # with a summarization after it this step leaves no turn out: tools alone
-                done = "tools" if name == "turns" and not self.turns else name
-                if done not in taken:
-                    taken.append(done)
+                taken["tools" if name == "turns" and not self.turns else name] = None
                 FITTED[name] += 1
                 request = smaller
             if _size(request) <= budget:
                 break
-        size = _size(request if self.turns or final else _latest(request))
+        size = _size(request if whole else _latest(request))
         alone, said = _bare(request), "the instructions and the user's message"
         if final:  # the summary made before it is sent whole: nothing after it to fit it
             summary = [m for m in request.messages if _summary(m)]
@@ -4491,7 +4492,7 @@ class FitWindow(AgentMiddleware):
                 source="langgraph",
                 details={"budget": budget, "size": size},
             )
-        if runtime is not None and ("tools" in taken or "turns" in taken):
+        if runtime is not None and taken.keys() & {"tools", "turns"}:
             self._kept[runtime] = frozenset(_named(t) for t in request.tools if _whole(t))
             offered = {_named(t) for t in request.tools}
             self._held[runtime] = frozenset(_named(t) for t in given) - offered
