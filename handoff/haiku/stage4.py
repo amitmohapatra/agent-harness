@@ -221,7 +221,8 @@ def run_unit(
         was = c["r10"][arm]["passed"]
         now = passed(suite, r) if r is not None else None
         ledger.record(
-            mark, case=c["case"], adapter=arm, variant=variant, suite=suite, group=c["group"],
+            mark, raw=json.dumps(r, default=str) if r is not None else (out / "log.txt").read_text(),
+            case=c["case"], adapter=arm, variant=variant, suite=suite, group=c["group"],
             category=c["category"], r10_passed=was, outcome="ran" if r is not None else "missing",
             passed=now, exit=code, r10_usd=c["r10"][arm]["usd"],
             # a row r10's judging called a TEST fault (a known-bad scorer) is no regression

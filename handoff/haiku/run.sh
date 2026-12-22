@@ -58,6 +58,15 @@ if [ -n "$CODE" ] && [ "$CODE" != main ]; then
   git -C "$ROOT" log --oneline -1 "HEAD~$(ls "$PATCHES/$CODE"/*.patch | wc -l)"..HEAD | cat
 fi
 export HAIKU_CODE=${CODE:-main}
+# a stage the model API refused for billing leaves this file (lib.py): the job stops there, with
+# exit 75 and the runs it cut marked VOID, instead of scoring what follows as failures
+export HAIKU_VOID=$out/VOID
+rm -f "$HAIKU_VOID"
+void() {
+  [ -e "$HAIKU_VOID" ] || return 0
+  echo "::error::stopped: $(cat "$HAIKU_VOID")"
+  exit 75
+}
 # the agent-tools parts (stage 3, stage 8's S3) run on --code's own tree when it holds that
 # change, else on claude-agent-tools, and their records name the one they ran on
 TOOLS_CODE=claude-agent-tools
@@ -68,7 +77,10 @@ fi
 # the trigger's args
 inside() {
   local code=$1; shift
-  (cd "$code" && PYTHONPATH="$code/src:$code" "$PY" "$@" ${EXTRA[@]+"${EXTRA[@]}"})
+  local rc=0
+  (cd "$code" && PYTHONPATH="$code/src:$code" "$PY" "$@" ${EXTRA[@]+"${EXTRA[@]}"}) || rc=$?
+  [ "$stage" = 6 ] || void  # stage 6 sums up the rounds it has first
+  return $rc
 }
 spent() { python3 -c 'import json,sys; print(sum(json.loads(l)["usd"] for l in open(sys.argv[1]) if l.strip()) if __import__("os").path.exists(sys.argv[1]) else 0)' "$1"; }
 left() { python3 -c "import sys; print(max(0.0, float(sys.argv[1]) - sum(float(x) for x in sys.argv[2:])))" "$@"; }
@@ -117,8 +129,10 @@ case "$stage" in
        was=0; for q in "${parts[@]+"${parts[@]}"}"; do was="$was $(spent "$q")"; done
        inside "$ROOT" "$H/stage6.py" --out "$p" --runs 1 --cap "$(left "$c" $was)" || echo "round $round: exit $?"
        parts+=("$p/stage6.jsonl")
+       if [ -e "$HAIKU_VOID" ]; then break; fi
      done
-     (cd "$ROOT" && PYTHONPATH="$ROOT/src:$ROOT" "$PY" "$H/stage6.py" --summary "$out") ;;
+     (cd "$ROOT" && PYTHONPATH="$ROOT/src:$ROOT" "$PY" "$H/stage6.py" --summary "$out")
+     void ;;
   7) inside "$ROOT" "$H/stage7.py" --out "$out" --runs 3 --cap "$(cap 12)" ;;
   7b) # one skill from every source, run in every place commands run (Docker: the runner's daemon)
       inside "$ROOT" "$H/stage7b.py" --out "$out" --runs 3 --cap "$(cap 15)" ;;
@@ -131,6 +145,7 @@ case "$stage" in
      if ! given --arms || [[ " ${EXTRA[*]:-} " == *claude_agent_sdk* ]]; then
        (cd "$AGENTS" && HAIKU_CODE=$TOOLS_CODE PYTHONPATH="$AGENTS/src:$AGENTS" "$PY" "$H/stage8.py" --out "$out/agent-tools" --runs 3 \
          --arms claude_agent_sdk --cases S3 --cap "$(left "$c" "$(spent "$out/main/stage8.jsonl")")")
+       void
      fi ;;
   9) # the cases that create schedules 5 runs, the date cases 3
      c=$(cap 6)

@@ -353,12 +353,16 @@ def tables(records: list[dict[str, Any]]) -> str:
 def summary(out: Path) -> None:
     records = [json.loads(line) for p in sorted(out.glob("*/stage6.jsonl"))
                for line in p.read_text().splitlines() if line.strip()]  # fmt: skip
+    spent = sum(r["usd"] for r in records)
+    voids = [r for r in records if r.get("void")]
+    records = [r for r in records if not r.get("void")]
     rows = counts(records)
     text = "\n".join([
         "## Stage 6 summary: every part (codes and rounds) together", "",
         "| " + " | ".join(COLUMNS) + " |", "|" + "---|" * len(COLUMNS),
         *("| " + " | ".join(str(c) for c in row) + " |" for row in rows), "",
-        f"Spent ${sum(r['usd'] for r in records):.4f} over {len(records)} runs.", "",
+        f"Spent ${spent:.4f} over {len(records)} runs"
+        + (f", and {len(voids)} VOID (a billing refusal; not counted)." if voids else "."), "",
     ]) + tables(records)  # fmt: skip
     print(text, flush=True)
     (out / "stage6-summary.md").write_text(text)

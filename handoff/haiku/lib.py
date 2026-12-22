@@ -45,6 +45,29 @@ RATE: dict[str, float] = {"retries": 0, "wait": 0.0}
 #: a run that ended on a rate limit after those retries
 RATE_LIMITED: Final = re.compile(r"\b429\b|\b529\b|rate[_ ]?limit|overloaded", re.I)
 
+#: the model API refusing the account itself (its credit or its spend limit), as each client words
+#: it: Anthropic's own message, Claude Code's, the API's error type. No run can work after it
+BILLING: Final = re.compile(
+    r"credit balance is too low|reached your specified API usage limits|\bbilling_error\b", re.I
+)
+#: the file a stage leaves when it stopped on that (run.sh stops the job on it)
+VOID: Final = "HAIKU_VOID"
+#: such refusals in the harness's own log ("run ... failed: ...", every adapter's) since the last
+#: record: a row keeps a run's last error, not each sub-agent's or earlier turn's
+REFUSED: list[str] = []
+
+
+def _watch_refusals() -> None:
+    import logging
+
+    def seen(record: logging.LogRecord) -> bool:
+        said = record.getMessage() + (f" {record.exc_info[1]}" if record.exc_info else "")
+        REFUSED.extend(m.group(0) for m in [BILLING.search(said)] if m)
+        return True  # a filter, not a handler: the log goes where it went
+
+    for name in ("trellis.run", "trellis.harness"):  # the pipeline's log, and the rest's
+        logging.getLogger(name).addFilter(seen)
+
 
 def _count_retries() -> None:
     import logging
@@ -74,6 +97,8 @@ class Ledger:
     calls: int = 0
     stopped: str = ""
     records: list[dict[str, Any]] = field(default_factory=list)
+    #: runs a billing refusal cut: in the records file (``void``), in no table and no count
+    voids: list[dict[str, Any]] = field(default_factory=list)
     reported: bool = False
     #: seconds to wait before the next run after one ended on a rate limit (doubling, bounded)
     backoff: float = 0.0
@@ -84,6 +109,7 @@ class Ledger:
 
         self.isolation = Isolation(keep=[self.out])
         _count_retries()
+        _watch_refusals()
         self.rate_mark = dict(RATE)
 
         self.price = prices.PRICES[MODEL]
@@ -142,7 +168,10 @@ class Ledger:
         self.peak = 0
         return self.usd, self.tokens_in, self.tokens_out, time.monotonic(), self.calls
 
-    def record(self, mark: tuple[float, int, int, float, int], **row: Any) -> dict[str, Any]:
+    def record(self, mark: tuple[float, int, int, float, int], *, raw: str = "", **row: Any) -> dict[str, Any]:
+        """One run's record, kept. A run the model API refused for billing (said anywhere in the
+        row, or in ``raw``: what the row was made of) or in the harness's log (:data:`REFUSED`), is
+        VOID, not a failure, and no other starts."""
         usd, tin, tout, began, calls = mark
         spent = self.usd - usd
         self.dearest = max(self.dearest, spent)
@@ -164,11 +193,20 @@ class Ledger:
         row["rate_limited"] = bool(RATE_LIMITED.search(said))
         # the next run waits after a rate limit the SDKs' own retries did not ride out
         self.backoff = min(240.0, max(30.0, self.backoff * 2)) if row["rate_limited"] else 0.0
-        self.records.append(row)
+        found = BILLING.search(json.dumps(row, default=str) + raw)
+        refused = found.group(0) if found else next(iter(REFUSED), "")
+        REFUSED.clear()
+        if refused:
+            row["void"] = refused
+            row["failure"] = f"VOID (the model API refused the account: {refused}), was: {row.get('failure') or 'pass'}"
+            self.stopped = f"billing: the model API said {refused!r}; no further run started"
+            if marker := os.environ.get(VOID):
+                Path(marker).write_text(f"{self.stage}: {self.stopped}\n")
+        (self.voids if refused else self.records).append(row)
         with self.path.open("a") as f:
             f.write(json.dumps(row, default=str) + "\n")
         brief = {k: row[k] for k in ("case", "adapter", "variant", "outcome", "usd") if k in row}
-        print(f"run {len(self.records)}: {json.dumps(brief)} {row.get('failure') or ''}", flush=True)
+        print(f"run {len(self.records) + len(self.voids)}: {json.dumps(brief)} {row.get('failure') or ''}", flush=True)
         return row
 
     def report(self, title: str, columns: list[str], rows: list[list[Any]], notes: list[str]) -> str:
@@ -185,6 +223,9 @@ class Ledger:
                      f"{sum(r.get('rate_retries', 0) for r in self.records)}, waiting "
                      f"{sum(r.get('rate_wait_s', 0) for r in self.records):.0f} s; runs that ended on a "
                      f"rate limit: {hit} (each followed by a wait before the next run).")  # fmt: skip
+        if self.voids:
+            cut = ", ".join(f"{r.get('case') or r.get('question')}/{r.get('adapter')}" for r in self.voids)
+            lines.append(f"**VOID (billing refusal; in no count above):** {len(self.voids)} runs: {cut}")
         if self.stopped:
             lines.append(f"**Stopped early:** {self.stopped}")
         lines += [f"- {n}" for n in notes]
@@ -204,8 +245,9 @@ class Ledger:
         fully pass (``failure`` set), the first :data:`DETAILS` of them, then the records file
         whole in a collapsed group when it is small enough."""
         failed = [r for r in self.records if r.get("failure")]
-        print(f"\n## Details: {len(failed)} of {len(self.records)} runs not a full pass",
-              flush=True)  # fmt: skip
+        print(f"\n## Details: {len(failed)} of {len(self.records)} runs not a full pass"
+              + (f"; {len(self.voids)} VOID" if self.voids else ""), flush=True)  # fmt: skip
+        failed = [*self.voids, *failed]
         for i, r in enumerate(failed[:DETAILS], 1):
             print(redacted(block(i, r)), flush=True)
         if len(failed) > DETAILS:
@@ -294,7 +336,7 @@ def block(i: int, r: dict[str, Any]) -> str:
                 "offered_first", "prompt_skills", "prompt_outputs", "asked", "how", "ui_failed",
                 "ui_other_results", "own", "harness", "stream_warnings", "request_chars",
                 "last_request", "notes", "file_lines", "tools_after", "window_said", "problems", "runner", "asked_in_reply", "open_question", "first_failed_command", "kpi_found",
-                "user_got", "per_turn", "left_out"):  # fmt: skip
+                "user_got", "per_turn", "left_out", "followed"):  # fmt: skip
         if r.get(key) not in (None, [], ""):
             out.append(f"  {key}: {cut(json.dumps(r[key], default=str), 4000 if key == 'per_turn' else 600)}")
     out.append(f"  model_calls={r.get('model_calls')} tokens={r.get('tokens_in')}/"

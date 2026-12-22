@@ -42,6 +42,12 @@ is under 300 KB. The model is
 read 2026-10-21 / 2026-12-06, not re-read); a run is not started once spent plus the estimated
 run reaches the cap.
 
+A run the model API refuses for billing (credit or spend limit) is VOID: in the records file and
+the Details, in no table and no pass count (the index shows it apart); the stage starts no other
+run, and `run.sh` stops the job with exit 75.
+S1/S3: after the user's turn the rig holds the chat's thread stream open, as a UI does, until an
+.html file comes, nothing works for the chat any more, or 900 s; each record's `followed` says which.
+
 Model-free rehearsal, from a checkout of the stage's code (no key, no network):
 
     DRY=1 PY=<venv>/bin/python bash handoff/haiku/run.sh <stage> <main> <agent-tools> <out>

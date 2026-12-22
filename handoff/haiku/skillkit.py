@@ -328,72 +328,161 @@ class Chat:
             if zone:
                 body["forwardedProps"] = {"timezone": zone}
             events = [e for _, e in decode((await client.post("/agui/run", json=body)).text)]
-            asked: list[dict[str, Any]] = []
-            for _ in range(8):  # a pause answered as a front end does: a question once, approvals
-                last = events[-1] if events else {}
-                interrupts = ((last.get("outcome") or {}).get("interrupts") or []) \
-                    if last.get("type") == "RUN_FINISHED" else []  # fmt: skip
-                if not interrupts:
-                    break
-                entry = interrupts[0]
-                # the harness says "approval" (an approval is answered yes, as a person who
-                # asked for the work would; any other pause is a question)
-                question = str(entry.get("reason") or "").lower() != "approval"
-                payload: Any = True
-                if question:  # the case's own answer first, once; then the button it chooses
-                    said = str(entry.get("message") or "")
-                    label = next((x for start, x in (choose or {}).items() if said.startswith(start)), None)
-                    options = (entry.get("metadata") or {}).get("options") or []
-                    payload = next((o.get("value") for o in options if label and o.get("label") == label), None)
-                    if answer is not None and not any(a["question"] and a["answer"] == answer for a in asked):
-                        payload = answer
-                    if payload is None:
-                        break  # a question this case does not answer: left open
-                asked.append({"reason": entry.get("reason"), "message": str(entry.get("message"))[:300],
-                              "question": question, "answer": payload})  # fmt: skip
-                if at_pause is not None:
-                    at_pause()
-                resume = {"threadId": self.thread, "messages": [],
-                          "resume": [{"interruptId": entry["id"],
-                                      "payload": payload}]}  # fmt: skip
-                if zone:
-                    resume["forwardedProps"] = {"timezone": zone}
-                events += [e for _, e in decode((await client.post("/agui/run", json=resume)).text)]
+            events, asked = await self._answered(client, events, answer=answer, zone=zone,
+                                                 at_pause=at_pause, choose=choose)  # fmt: skip
             self.last_runs = {str(e.get("runId")) for e in events if e.get("runId")}
             return await self._read(client, events, asked)
 
-    async def follow(self, seconds: float = 600.0) -> dict[str, Any] | None:
-        """The chat's next turn of its own, as a UI on the thread's stream gets it: a run the
-        harness starts in this thread after the last turn (a background sub-agent's end told,
-        ``background.notify``), once it finished; read as a turn is (``_read``). None when none
-        finished within ``seconds``. (The thread's stream, ``/agui/threads/{id}/events``, never
-        ends; its runs are found in the run store and each run's finished events read whole at
-        ``/agui/runs/{id}/events``.)"""
+    async def _answered(self, client: Any, events: list[dict[str, Any]], *, answer: str | None = None,
+                        zone: str | None = None, at_pause: Any = None,
+                        choose: dict[str, str] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:  # fmt: skip
+        """The turn whose events so far are ``events``, each pause it ends on answered as a front
+        end does (:meth:`turn` says which): its events to the end, and what was asked."""
+        from trellis.harness.agui.sse import decode
+
+        asked: list[dict[str, Any]] = []
+        for _ in range(8):  # a pause answered as a front end does: a question once, approvals
+            last = events[-1] if events else {}
+            interrupts = ((last.get("outcome") or {}).get("interrupts") or []) \
+                if last.get("type") == "RUN_FINISHED" else []  # fmt: skip
+            if not interrupts:
+                break
+            entry = interrupts[0]
+            # the harness says "approval" (an approval is answered yes, as a person who
+            # asked for the work would; any other pause is a question)
+            question = str(entry.get("reason") or "").lower() != "approval"
+            payload: Any = True
+            if question:  # the case's own answer first, once; then the button it chooses
+                said = str(entry.get("message") or "")
+                label = next((x for start, x in (choose or {}).items() if said.startswith(start)), None)
+                options = (entry.get("metadata") or {}).get("options") or []
+                payload = next((o.get("value") for o in options if label and o.get("label") == label), None)
+                if answer is not None and not any(a["question"] and a["answer"] == answer for a in asked):
+                    payload = answer
+                if payload is None:
+                    break  # a question this case does not answer: left open
+            asked.append({"reason": entry.get("reason"), "message": str(entry.get("message"))[:300],
+                          "question": question, "answer": payload})  # fmt: skip
+            if at_pause is not None:
+                at_pause()
+            resume = {"threadId": self.thread, "messages": [],
+                      "resume": [{"interruptId": entry["id"],
+                                  "payload": payload}]}  # fmt: skip
+            if zone:
+                resume["forwardedProps"] = {"timezone": zone}
+            events = events + [e for _, e in decode((await client.post("/agui/run", json=resume)).text)]
+        return events, asked
+
+    def at_work(self) -> list[str]:
+        """What still works for this chat, by the harness's own records: runs not ended (the
+        chat's, its sub-agents'), and a Claude Code or Kimi Code session with work in its
+        background (a task, or the framework's own turn for one that ended: ``at_work``). Not
+        what waits for a person once a question of the chat was left open (nobody answers it)."""
+        runs = [r for r in list(self.runs._runs.values()) if not r.status.final]
+        waits = lambda r: r.status.value.lower() == "paused"  # noqa: E731
+        left_open = any(waits(r) and r.run_id in self.last_runs for r in runs)
+        left = [f"{r.agent_id} {r.status.value}" for r in runs if not (left_open and waits(r))]
+        left += [f"{type(s).__name__} at work" for s in getattr(self.agent.adapter, "live", ()) if s.at_work()]
+        return left
+
+    @contextlib.asynccontextmanager
+    async def _thread_stream(self) -> Any:
+        """The chat's thread stream (``GET /agui/threads/{id}/events``) as a UI holds it open: a
+        queue of ``(run id, event)``, ``None`` once the stream ended. Called as a server calls the
+        app: httpx's ASGITransport gives a response only once it is whole, and this one never
+        ends."""
+        import asyncio
+        import codecs
+
+        got: asyncio.Queue[Any] = asyncio.Queue()
+        gone = asyncio.Event()
+        text, asked = "", False
+        utf8 = codecs.getincrementaldecoder("utf-8")()
+
+        async def receive() -> dict[str, Any]:
+            nonlocal asked
+            if not asked:
+                asked = True
+                return {"type": "http.request", "body": b"", "more_body": False}
+            await gone.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict[str, Any]) -> None:
+            nonlocal text
+            if message["type"] == "http.response.start" and message["status"] != 200:
+                raise RuntimeError(f"the thread's stream answered HTTP {message['status']}")
+            text += utf8.decode(message.get("body") or b"")
+            while "\n\n" in text:
+                chunk, text = text.split("\n\n", 1)
+                lines = chunk.splitlines()
+                run = next((x[3:].strip().rpartition(":")[0] for x in lines if x.startswith("id:")), "")
+                for x in lines:
+                    if x.startswith("data:"):
+                        got.put_nowait((run, json.loads(x[5:])))
+
+        path = f"/agui/threads/{self.thread}/events"
+        scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1",
+                 "method": "GET", "scheme": "http", "path": path, "raw_path": path.encode(),
+                 "query_string": b"", "root_path": "", "server": ("agui", 80), "client": ("127.0.0.1", 1),
+                 "headers": [(b"host", b"agui"), (b"x-user", b"owner"), (b"accept", b"text/event-stream")]}  # fmt: skip
+        serving = asyncio.create_task(self.app(scope, receive, send))
+        serving.add_done_callback(lambda _: got.put_nowait(None))
+        try:
+            yield got, serving
+        finally:
+            gone.set()
+            serving.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await serving
+
+    async def follow(self, want: str, seconds: float = 900.0, quiet: float = 10.0) -> dict[str, Any]:
+        """After the last turn, the chat's own turns (a background sub-agent's end told: a run
+        the harness starts, ``background.notify``) as a UI holding the thread's stream open gets
+        them, each read as a turn is, its pauses answered: until one gave a file whose name ends
+        with ``want``, or nothing has worked for the chat (:meth:`at_work`) nor come for
+        ``quiet`` seconds (an outcome is told a moment after its run ended), or ``seconds`` have
+        passed. ``{"turns", "ended": "file" | "no work left" | "timeout", "at_work", "seconds"}``."""
         import asyncio
         import time
 
         import httpx
 
-        from trellis.harness.agui.sse import decode
-
-        end = time.monotonic() + seconds
-        known = set(getattr(self, "last_runs", set()))
-        while time.monotonic() < end:
-            later = [r for r in list(self.runs._runs.values())
-                     if r.run_id not in known and str(r.thread_id or "").endswith(self.thread)
-                     and r.parent_run_id is None
-                     and str(getattr(r.status, "value", r.status)) not in ("QUEUED", "RUNNING", "PAUSED")]  # fmt: skip
-            if later:
-                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),
-                                             base_url="http://agui", timeout=120) as client:  # fmt: skip
-                    events: list[dict[str, Any]] = []
-                    for r in later:
-                        got = await client.get(f"/agui/runs/{r.run_id}/events", headers={"x-user": "owner"})
-                        events += [e for _, e in decode(got.text)]
-                    self.last_runs = known | {r.run_id for r in later}
-                    return await self._read(client, events, []) if events else None
-            await asyncio.sleep(5)
-        return None
+        began = last = time.monotonic()
+        coming: dict[str, list[dict[str, Any]]] = {}
+        turns: list[dict[str, Any]] = []
+        ended = ""
+        async with (
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://agui",
+                              timeout=1500) as client,
+            self._thread_stream() as (got, serving),
+        ):  # fmt: skip
+            while not ended:
+                try:
+                    entry = await asyncio.wait_for(got.get(), 1)
+                except TimeoutError:
+                    now = time.monotonic()
+                    if self.at_work():
+                        last = now
+                    ended = "no work left" if now - last > quiet else "timeout" if now - began > seconds else ""
+                    continue
+                if entry is None:  # it never ends by itself: said, not taken for "no more work"
+                    raise RuntimeError(f"the thread's stream ended: {serving.exception() or 'no error'}")
+                run, event = entry
+                if run in self.last_runs:  # the turns already read, replayed
+                    continue
+                last = time.monotonic()
+                coming.setdefault(run, []).append(event)
+                if event.get("type") not in ("RUN_FINISHED", "RUN_ERROR"):
+                    continue
+                events, asked = await self._answered(client, coming.pop(run))
+                self.last_runs |= {run, *(str(e["runId"]) for e in events if e.get("runId"))}
+                turns.append(await self._read(client, events, asked))
+                if any(str(f["name"]).endswith(want) for f in turns[-1]["files"]):
+                    ended = "file"
+                elif time.monotonic() - began > seconds:
+                    ended = "timeout"
+        return {"turns": turns, "ended": ended, "at_work": self.at_work(),
+                "seconds": round(time.monotonic() - began, 1)}  # fmt: skip
 
     async def _read(self, client: Any, events: list[dict[str, Any]], asked: Any) -> dict[str, Any]:
         last = events[-1] if events else {}

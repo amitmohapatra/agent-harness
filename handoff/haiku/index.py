@@ -4,7 +4,8 @@
     python3 index.py all <artifacts> <jobs.json> -> one table (stage | args | job | conclusion |
                                                      spend | pass/total | rate-limit retries)
 
-A record passes when it names no failure (``failure`` empty); stage 4's rows say ``passed``.
+A record passes when it names no failure (``failure`` empty); stage 4's rows say ``passed``. A run
+a billing refusal cut (``void``) is in neither number: it is counted apart.
 """
 
 from __future__ import annotations
@@ -20,9 +21,12 @@ def job(out: Path, stage: str, args: str) -> None:
     # (stage 4's stage4-runs/*/run.jsonl: counted, they doubled its rows and its spend)
     for p in sorted(out.rglob("stage*.jsonl")):
         rows += [json.loads(line) for line in p.read_text().splitlines() if line.strip()]
+    usd = round(sum(float(r.get("usd") or 0) for r in rows), 4)
+    void = sum(1 for r in rows if r.get("void"))
+    rows = [r for r in rows if not r.get("void")]
     passed = sum(1 for r in rows if (not r["failure"] if "failure" in r else r.get("passed") is True))
-    summary = {"stage": stage, "args": args, "usd": round(sum(float(r.get("usd") or 0) for r in rows), 4),
-               "passed": passed, "total": len(rows),
+    summary = {"stage": stage, "args": args, "usd": usd,
+               "passed": passed, "total": len(rows), "void": void,
                "rate_retries": sum(int(r.get("rate_retries") or 0) for r in rows),
                "rate_limited": sum(1 for r in rows if r.get("rate_limited"))}  # fmt: skip
     out.mkdir(parents=True, exist_ok=True)
@@ -50,7 +54,8 @@ def index(artifacts: Path, jobs_file: Path) -> None:
         total_usd += float(s.get("usd") or 0)
         lines.append(f"| {number} | {s.get('stage', '?')} | {s.get('args') or '-'} | {j.get('id', '?')} | "
                      f"{j.get('conclusion') or j.get('status') or '?'} | {s.get('usd', '?')} | "
-                     f"{s.get('passed', '?')}/{s.get('total', '?')} | "
+                     f"{s.get('passed', '?')}/{s.get('total', '?')}"
+                     f"{' + ' + str(s['void']) + ' VOID (billing)' if s.get('void') else ''} | "
                      f"{s.get('rate_retries', 0)} ({s.get('rate_limited', 0)}) |")  # fmt: skip
     for number, j in sorted(by_number.items()):
         if number not in done:  # a job that left no artifact

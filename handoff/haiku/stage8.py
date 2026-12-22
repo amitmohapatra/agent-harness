@@ -28,6 +28,7 @@ import asyncio
 import csv
 import dataclasses
 import io
+import json
 import re
 import sys
 import tempfile
@@ -181,9 +182,18 @@ async def target_of(case: str, name: str, h: Any, tools: list[Any], work: Path, 
     if name == "claude_agent_sdk":
         from claude_agent_sdk import AgentDefinition
 
+        if lib.dry() and case in ("S1", "S3"):
+            (work / "tasks").mkdir()
+            target = dataclasses.replace(target, env={**target.env, "FAKE_CLAUDE_TASKS": str(work / "tasks"),
+                                                      "FAKE_CLAUDE_INJECTED": json.dumps(DRY_OWN_TURN)})  # fmt: skip
         target = dataclasses.replace(target, agents={
             "data-analyst": AgentDefinition(description=analyst_about, prompt=analyst_about),
             "report-writer": AgentDefinition(description=writer_about, prompt=writer_about)})
+    if name == "kimi" and lib.dry() and case in ("S1", "S3"):
+        from tests.support.kimi import attached_endpoints
+
+        endpoint = attached_endpoints()[-1]  # the one just built: scripted by what it is asked
+        endpoint.turns, endpoint.stall = dry_kimi_turn, dry_kimi_stall
     return target, built, SUBAGENTS[name] or NOT_BUILT
 
 
@@ -315,6 +325,52 @@ PASS: Final = ("correct", "no_skill", "no_needless_tool", "right_tool", "no_repo
 
 
 # --------------------------------------------------------------------------- a run
+#: S1/S3 with a scripted model, as Haiku went on Claude: the analyst and the writer started in
+#: the background and the turn ended; the framework's own turn for the first one's end gives no
+#: file, the one for the second's writes it (each of a few seconds: a turn that ends within the
+#: thread stream's one-second look is shown without its file, in process)
+DRY_SAVE: Final = ("if [ -e analysed ]; then mkdir -p outputs && echo '<table><tr><td>1</td></tr></table>' "
+                   "> outputs/review.html; else touch analysed; fi")  # fmt: skip
+DRY_OWN_TURN: Final = [{"stall": 2}, {"builtin": "Bash", "args": {"command": DRY_SAVE}, "run": True},
+                       {"stall": 2}, {"text": "Noted: {summary}"}]  # fmt: skip
+DRY_BACKGROUND: Final = (("t1", "data-analyst", "compute the totals"), ("t2", "report-writer", "write the review"))
+
+
+async def dry_ends(work: Path) -> None:
+    """The scripted Claude's two background sub-agents end, one after the other."""
+    for task, agent, _ in DRY_BACKGROUND:
+        await asyncio.sleep(3 if task == "t1" else 8)
+        (work / "tasks" / f"{task}.done").write_text(f"{agent} is done")
+
+
+def _has_agent_tool(body: dict[str, Any]) -> bool:
+    return "Agent" in {t["function"]["name"] for t in body.get("tools") or ()}
+
+
+def dry_kimi_stall(body: dict[str, Any]) -> float:
+    """The analyst works 3 s and the writer 12 s; Kimi's own turns 2 s a reply."""
+    if _has_agent_tool(body):
+        return 2.0
+    return 12.0 if DRY_BACKGROUND[1][2] in json.dumps(body["messages"]) else 3.0
+
+
+def dry_kimi_turn(body: dict[str, Any]) -> Any:
+    """The same on Kimi Code: its ``Agent`` in the background twice, then its own turns."""
+    from tests.support.kimi import text_of
+
+    if not _has_agent_tool(body):  # a sub-agent's request
+        return "the sub-agent is done"
+    last = body["messages"][-1]
+    said = [text_of(m.get("content")) for m in body["messages"] if m.get("role") == "user"]
+    said = [s for s in said if not s.startswith("<system-reminder>")]
+    if "<notification" in said[-1]:
+        return "Noted." if last.get("role") == "tool" else ("Bash", {"command": DRY_SAVE})
+    if last.get("role") == "tool":
+        return "Both are at work; the file follows."
+    return [("Agent", {"description": agent, "prompt": prompt, "run_in_background": True})
+            for _, agent, prompt in DRY_BACKGROUND]  # fmt: skip
+
+
 def dry(case: str, name: str) -> tuple[list[Any], list[Any], str]:
     """The planned calls of a case (what a scripted model can do here: the A files written with
     the arm's shell, the skills' steps of stage 7; no real sub-agent is started)."""
@@ -335,6 +391,9 @@ def dry(case: str, name: str) -> tuple[list[Any], list[Any], str]:
         return plan, [*script, {"text": "Here they are."}], "Here they are."
     answers = {"Q1": "Canberra; six; 144.", "Q2": f"{STOCK_A17} units.",
                "Q3": "Attainment is revenue over target."}  # fmt: skip
+    if case in ("S1", "S3") and name == "claude_agent_sdk":
+        return [], [*({"background": {"id": i, "agent": n, "prompt": p}} for i, n, p in DRY_BACKGROUND),
+                    {"text": "Both are at work; the file follows."}], "Done."  # fmt: skip
     text = answers.get(case, "Done.")
     plan = [("stock_levels", {})] if case == "Q2" else []
     script = [{"tool": "stock_levels", "args": {}}] if case == "Q2" else []
@@ -362,12 +421,19 @@ async def one_run(ledger: lib.Ledger, name: str, case: str, tmp: Path) -> dict[s
             turns.append(await chat.turn(text, answer=spec.get("answer")))
         # a sub-agent run in the background (Claude Code's Agent: "async_launched") ends after
         # the turn: its result reaches the person in a turn of the chat's own, which a UI gets
-        # on the thread's stream; wait for it as the UI does, then judge (S1/S3 want a file)
+        # on the thread's stream; follow it as the UI does until the file came or nothing works
+        # for the chat any more, then judge what the person got (S1/S3 want a file)
         if case in ("S1", "S3") and not any(f["name"].endswith(".html") for f in turns[-1]["files"]):
-            later = await chat.follow(seconds=600 if not lib.dry() else 5)
-            row["followed_background_turn"] = later is not None
-            if later is not None:
-                turns.append(later)
+            if lib.dry() and name == "claude_agent_sdk":
+                ending = asyncio.create_task(dry_ends(work))  # noqa: F841 (held while followed)
+            later = await chat.follow(".html")
+            turns += later["turns"]
+            shown = {f["name"] for t in turns for f in t["files"]}
+            row["followed"] = {"ended": later["ended"], "own_turns": [t["outcome"] for t in later["turns"]],
+                               "still_at_work": later["at_work"], "seconds": later["seconds"],
+                               # kept for the user and not on the stream they saw (still a failure)
+                               "kept_not_shown": sorted({p.name for p in (work / "files").rglob("*.html")}
+                                                        - shown)}  # fmt: skip
     except Exception as exc:  # recorded, never skipped
         turns.append({"outcome": "exception", "error": f"{type(exc).__name__}: {str(exc)[:500]}",
                       "calls": [], "files": [], "ui": [], "stream_tools": [], "reply": "",
