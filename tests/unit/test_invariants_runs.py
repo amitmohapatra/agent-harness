@@ -8,7 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from tests.support.invariants import Exchange, Invariants
+from tests.support.invariants import Exchange, Invariants, left_in
 
 
 def _exchange(path: str, response: Any, status: int = 200) -> Exchange:
@@ -180,3 +180,16 @@ def test_a_second_tenants_key_reading_its_own_tenant_crosses_no_boundary(tmp_pat
     assert inv._inv5() == [
         "INV-5 memory GET /v1/threads answered tenant scen2 to a key of tenant scen"
     ]
+
+
+def test_what_is_left_in_the_temporary_directory_is_ours_but_for_the_systems(
+    tmp_path: Path,
+) -> None:
+    """INV-9: a folder systemd made for a service of the machine's meanwhile is not the test's;
+    every other new name is, whoever gave it (the harness's, ``mkdtemp``'s, a CLI's)."""
+    ours = ["claude-0", "my-systemd-private-x", "tmpabc123", "trellis-query-x"]
+    system = "systemd-private-0a1b-systemd-timedated.service-GomLZJ"
+    for name in [*ours, system, "old", "pytest-of-ada"]:
+        (tmp_path / name).mkdir()
+    base = str(tmp_path / "pytest-of-ada" / "pytest-0")
+    assert left_in(tmp_path, {"old"}, base) == ours

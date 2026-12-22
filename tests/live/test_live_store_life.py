@@ -26,6 +26,9 @@ from trellis.memory.models import KeyInfo
 
 pytestmark = [pytest.mark.live, needs_docker]
 
+#: A stock host's AppArmor denies the shared sandbox's mounts (docs/sandbox.md).
+UNCONFINED: Final = "unconfined"
+
 #: The workspaces' volume, the run's budget, and what one run writes, in MiB.
 VOLUME_MIB: Final = 8
 BUDGET_MIB: Final = 3
@@ -81,12 +84,11 @@ async def _ran(input: str, agent: Runtime) -> Any:
 async def test_a_tenants_container_returns_to_its_disk_after_each_run_and_a_full_one_recovers(
     tenant: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    unconfined = "unconfined"  # a stock host's AppArmor denies the layer's mounts (docs/sandbox.md)
     provider = SharedDockerSandbox(
-        limits=Limits(cpu_seconds=10, workspace_mib=BUDGET_MIB), apparmor=unconfined
+        limits=Limits(cpu_seconds=10, workspace_mib=BUDGET_MIB), apparmor=UNCONFINED
     )
     roomy = SharedDockerSandbox(
-        limits=Limits(cpu_seconds=10, workspace_mib=4 * VOLUME_MIB), apparmor=unconfined
+        limits=Limits(cpu_seconds=10, workspace_mib=4 * VOLUME_MIB), apparmor=UNCONFINED
     )
     write = (
         f"head -c {WRITES_MIB * 1024 * 1024} /dev/zero > outputs/out.bin && cp outputs/out.bin x"
@@ -149,7 +151,7 @@ async def test_a_tenant_that_never_returns_leaves_nothing_once_its_container_is_
     behind — nothing it held is mounted from the host."""
     from trellis.harness.sandbox.base import RUN, TENANT
 
-    provider = SharedDockerSandbox()
+    provider = SharedDockerSandbox(apparmor=UNCONFINED)
     ref = SandboxRef(
         provider=provider.name, id="trellis-gone1", labels={RUN: "gone1", TENANT: plain_tenant}
     )

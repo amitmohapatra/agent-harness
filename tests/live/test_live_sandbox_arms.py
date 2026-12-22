@@ -157,16 +157,21 @@ async def test_react_and_a_deep_agents_graph_in_a_docker_sandbox_give_outputs_an
     assert (DELIVERS in model.described[0]["execute"]) is (way == "react")
 
 
+@pytest.mark.parametrize("named", [True, False], ids=["named", "not-named"])
 @pytest.mark.parametrize("framework", list(BUILDERS))
 async def test_every_adapters_calls_to_a_docker_sandbox_give_outputs_and_keep_it_in(
-    framework: str, tmp_path: Path
+    framework: str, named: bool, tmp_path: Path
 ) -> None:
     """Each adapter's model calling the run's sandbox tools (``sandbox().tools()``), the
     sandbox a Docker container: the command runs there, what it writes in ``outputs/`` is given
     to the user, nothing it writes reaches this machine, it reaches no network, and the tool
-    says what is given to the user."""
+    says what is given to the user. The file it writes beside ``outputs/`` is given too when the
+    answer names it (the scripted answer is the last result, whose note names it), and only
+    then: with another command run last, the answer does not name it."""
     escape = Path(f"/tmp/trellis-escape-{uuid.uuid4().hex}")  # on this machine
     plan: list[Any] = [("sandbox_exec", {"command": _work(escape)})]
+    if not named:
+        plan.append(("sandbox_exec", {"command": "echo over"}))
     tools = sandbox(DockerSandbox()).tools()
     store = (tmp_path / "files").as_uri()
     async with Harness(config=Settings(host_execution="allow", files_url=store)) as h:
@@ -177,8 +182,11 @@ async def test_every_adapters_calls_to_a_docker_sandbox_give_outputs_and_keep_it
         described = {t.spec.name: t.spec.description for t in await tools.resolve()}
     await detached()
     assert events[-1].type is RunEventType.RUN_FINISHED, events[-1]
-    assert kept == ["report.csv"]
+    assert ("beside.txt" in str(events[-1].data["result"])) is named, events[-1]
+    assert kept == (["beside.txt", "report.csv"] if named else ["report.csv"])
     assert not escape.exists()  # noqa: ASYNC240
-    [ran] = [e.data["output"] for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
+    results = [e.data["output"] for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
+    assert len(results) == len(plan), results
+    ran = results[0]
     assert ran["exit_code"] == 0 and _offline(ran["stdout"]), ran
     assert DELIVERS in described["sandbox_exec"]

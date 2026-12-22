@@ -31,7 +31,8 @@ fixture reads it back. At teardown:
 * **INV-8** no key (the environment's, or any credential header the harness sent) appears in a
   log record, a request body (events, memory records), an answer, or a log file of the test's.
 * **INV-9** no process the test started outlives it, and nothing new is left in the temporary
-  directory outside the test's own folder.
+  directory outside the test's own folder (a folder the system's own services make there,
+  :data:`SYSTEM_FOLDER`, is none of the test's).
 * **INV-10** each run's events are well formed: per attempt, ``RUN_STARTED`` first, numbered in
   order, one end; one ``TOOL_CALL_START`` per tool call across the run, each with its end (a
   call its graph's ``RetryPolicy`` tries again after its error is the same call).
@@ -913,6 +914,23 @@ def _fields(value: Any, names: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
             yield from _fields(v, names)
 
 
+#: What systemd names the temporary folder of a service of the machine's (``PrivateTmp``), made
+#: whenever that service starts; the one name INV-9 passes over: whatever else is new is the test's.
+SYSTEM_FOLDER: Final = "systemd-private-"
+
+
+def left_in(temp: Path, before: set[str], base: str) -> list[str]:
+    """INV-9: the names new in ``temp`` since ``before``, but for the folder that holds ``base``
+    (the test's own) and the system's (:data:`SYSTEM_FOLDER`)."""
+    return sorted(
+        p.name
+        for p in temp.iterdir()
+        if p.name not in before
+        and not base.startswith(str(p))
+        and not p.name.startswith(SYSTEM_FOLDER)
+    )
+
+
 @pytest.fixture(autouse=True)
 def invariants(
     request: pytest.FixtureRequest,
@@ -962,11 +980,9 @@ def invariants(
         )
     if temp.is_dir() and "INV-9" not in inv.waived:
         base = str(request.config._tmp_path_factory.getbasetemp())  # type: ignore[attr-defined]
-        new = [
-            p for p in temp.iterdir() if p.name not in temp_before and not base.startswith(str(p))
-        ]
+        new = left_in(temp, temp_before, base)
         if new:
-            violations.append(f"INV-9 left in {temp}: {sorted(p.name for p in new)[:5]}")
+            violations.append(f"INV-9 left in {temp}: {new[:5]}")
     _UNDER_WAY.clear()
     assert not violations, "invariants broken:\n" + "\n".join(dict.fromkeys(violations))
 
