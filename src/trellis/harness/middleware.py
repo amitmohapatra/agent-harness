@@ -4469,7 +4469,10 @@ class FitWindow(AgentMiddleware):
                 break  # the summarization after it makes it fit: memory stays whole
             smaller = step(request, budget)
             if smaller is not request:
-                taken.append(name)
+                # with a summarization after it this step leaves no turn out: tools alone
+                done = "tools" if name == "turns" and not self.turns else name
+                if done not in taken:
+                    taken.append(done)
                 FITTED[name] += 1
                 request = smaller
             if _size(request) <= budget:

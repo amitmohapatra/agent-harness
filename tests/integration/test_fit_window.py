@@ -6,6 +6,7 @@ one whose user message alone cannot fit fails saying so."""
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import pytest
@@ -994,3 +995,24 @@ def test_a_note_of_older_steps_lists_what_fits_and_cuts_each_line() -> None:
     assert ours._steps_said(few, 10) is few  # only the latest steps: nothing to leave out
     unasked = request([question, *steps], []).override(state={"messages": []})
     assert ours._steps_said(unasked, 10) is unasked  # no question of the user's in the state
+
+
+async def test_a_fit_that_leaves_the_turns_to_a_summary_says_only_the_tools_were_narrowed(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """With a summarization after it no turn is left out: the step that then narrows the tools
+    further is said as the tools' (it was said as ``turns``, read as turns the chat lost)."""
+    older = [m for n in range(8) for m in (HumanMessage(f"q{n} " + LONG), AIMessage(LONG))]
+    messages = [*older, HumanMessage("and now?")]
+    given = request(messages, [lc(f"tool_{n}") for n in range(30)])
+    window = int(_size(given.override(tools=[])) / FIT_SHARE)  # full with its turns alone
+    with caplog.at_level(logging.INFO, logger="trellis.run"):
+        fitted = await sent(FitWindow(window, turns=False), given)
+    assert fitted.messages == messages and len(fitted.tools) < len(given.tools)
+    [said] = [r.getMessage() for r in caplog.records if "made to fit" in r.getMessage()]
+    assert said.endswith("tokens): tools, descriptions"), said
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="trellis.run"):
+        left = await sent(FitWindow(window), given)
+    assert len(left.messages) < len(messages)
+    assert "turns" in caplog.text  # turns it did leave out are said

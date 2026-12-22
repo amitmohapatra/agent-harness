@@ -16,7 +16,7 @@ import pytest
 
 from tests.support.models import ScriptedChat
 from tests.support.runlog import LoggedRuns
-from trellis import Harness, ReAct, Runtime, Settings
+from trellis import Harness, Hooks, ReAct, Runtime, Settings
 from trellis.contracts import RunStart, RunStatus
 from trellis.harness import conversation
 from trellis.harness.history import Said, Speaker
@@ -483,3 +483,54 @@ async def test_a_chat_past_the_window_costs_one_model_call_a_turn(
     assert (
         f"turn {turns - 2}: " in sent and "turn 0: " not in sent
     )  # the newest kept, the oldest off
+
+
+@pytest.mark.parametrize("window", [32_000, 200_000, 1_000_000])
+async def test_the_replay_never_reaches_where_the_target_summarizes(
+    harness: Harness, window: int
+) -> None:
+    """One owner of the window: what the harness replays, with all else the request holds, stays
+    under the share of the window at which ``ReAct`` with a Deep Agents capability summarizes
+    its older turns (85%). It was sized to 95% of the window: at 32,000 tokens the rest of the
+    request took the difference, at 200,000 and 1,000,000 the replay alone was past it — a
+    summary call every turn of a long chat, each lost with its run."""
+    from trellis.harness.adapters.base import summarized_at
+    from trellis.harness.automatic import JournalBackend
+
+    budgets: list[int] = []
+
+    class Seen(Hooks):
+        async def on_run_start(self, run: Runtime) -> None:
+            budgets.append(conversation.replay_budget(run))
+
+    target = ReAct(
+        system_prompt="s",
+        model=ScriptedChat(["ok"]),
+        context_window=window,
+        backend=JournalBackend(),
+    )
+    agent = harness.wrap(target, id=f"owner-{window}", without={"memory"}, hooks=[Seen()])
+    await agent.run("and now?", user="ada", thread=THREAD)
+    [budget] = budgets
+    share = summarized_at(agent.target)
+    assert share == 0.85 and 0 < budget < int(window * share)
+
+
+async def test_a_long_chat_at_a_real_window_makes_no_summary_call(harness: Harness) -> None:
+    """The same, by the calls made: a chat past a 200,000-token window, a model call a turn."""
+    from tests.support.planned import SUMMARIZE, PlannedChat
+    from trellis.harness.automatic import JournalBackend
+
+    model = PlannedChat([])
+    target = ReAct(
+        system_prompt="You work.", model=model, context_window=200_000, backend=JournalBackend()
+    )
+    agent = harness.wrap(target, id="real-window", without={"memory"})
+    for n in range(14):
+        question = f"turn {n}: " + "freight lane detail " * 3_400  # about 17,000 tokens
+        done = await agent.run(question, user="ada", thread=THREAD)
+        assert done.status is RunStatus.SUCCESS, done.error
+    assert len(model.requests) == 14
+    assert not any(SUMMARIZE in json.dumps(r, default=str) for r in model.requests)
+    sent = _last_request("react", model)
+    assert "turn 12: " in sent and "turn 0: " not in sent

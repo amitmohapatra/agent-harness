@@ -458,16 +458,19 @@ def asking_notes(context: str, *, asks_user: bool = False) -> str:
     return f"{asking}\n\n{remembered}" if remembered and asking else asking
 
 
-def conversation_budget(window: int | None, *, holds: int, context: int) -> int | None:
+def conversation_budget(
+    window: int | None, *, holds: int, context: int, share: float = FIT_SHARE
+) -> int | None:
     """The tokens the replayed conversation may take of a model reading ``window`` tokens: what
-    one request may hold (:data:`~trellis.harness.adapters.base.FIT_SHARE` of it, as
-    ``FitWindow`` fits it) less what else the request ``holds`` (its instructions, tools and
-    question), the memory context's ``context`` budget and :data:`REPLY_TOKENS`, within what
-    the service takes (:data:`CONVERSATION_TOKENS`); ``None`` when the window is not known."""
+    one request may hold (``share`` of it: :data:`~trellis.harness.adapters.base.FIT_SHARE`, as
+    ``FitWindow`` fits it, or where the target summarizes its older turns itself) less what else
+    the request ``holds`` (its instructions, tools and question), the memory context's
+    ``context`` budget and :data:`REPLY_TOKENS`, within what the service takes
+    (:data:`CONVERSATION_TOKENS`); ``None`` when the window is not known."""
     if not window:
         return None
     low, high = CONVERSATION_TOKENS
-    return max(low, min(high, int(window * FIT_SHARE) - holds - context - REPLY_TOKENS))
+    return max(low, min(high, int(window * share) - holds - context - REPLY_TOKENS))
 
 
 class Agent:
@@ -1896,7 +1899,10 @@ class Agent:
         # the pushed context's: memory's and the front end's (:meth:`push`) — with memory off,
         # the conversation's earlier turns said in memory's part (``chats.facts_budget``)
         context = self.context_budget
-        return conversation_budget(self.model_window, holds=holds, context=context)
+        # under where the target summarizes its own older turns, when that is below what a
+        # request may hold: a summary lives in the run, so a replay past it paid one every turn
+        share = min(FIT_SHARE, summarized_at(self.target) or FIT_SHARE)
+        return conversation_budget(self.model_window, holds=holds, context=context, share=share)
 
     def unreached(self, runtime: Runtime) -> None:
         """The memory context pushed for ``runtime`` reached nothing: the adapter found no

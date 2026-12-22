@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a long chat's replay stays under where `ReAct` on Deep Agents summarizes
+
+With memory off, `ReAct` with a Deep Agents capability summarizes from 85% of the window, and the
+replay of the chat was sized to 95% of it. At 32,000 tokens the rest of the request took the
+difference; from about 200,000 the replay alone was past it, so each turn of a long chat paid for
+a summary that ended with its run. The replay is now sized under the target's own share
+(`summarized_at`). The `context_fit` warning no longer names `turns` where only the tools were
+narrowed (that summarizer's turns are its own).
+
 ### Fixed: an OpenAI agent's chat is kept to its model's window, and turns left out are said
 
 With memory off, an OpenAI Agents SDK chat was replayed within 16,000 tokens (the bound for a
