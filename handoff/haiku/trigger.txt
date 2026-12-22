@@ -1,5 +1,3 @@
-parallel: 2
-stage: 8
-args: --cases S1 --arms claude_agent_sdk --runs 3 --code consolidated
-stage: 8
-args: --cases S1 --arms kimi --runs 3 --code consolidated
+parallel: 1
+stage: 9
+args: --cases C6 --arms react,middleware,react-deep --code consolidated
