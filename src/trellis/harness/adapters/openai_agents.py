@@ -679,11 +679,14 @@ def governed_agents(
     child run's config is the one ``nested`` makes of its agent and its own
     (:func:`_child_config`), and its model calls are watched (:func:`_running`). The function
     tools ``gated`` names (those governance may ask about, :func:`_gated`) are held at the
-    SDK's own approval gate when it asks (``tools.convert.openai_agents.held``). The agents you
+    SDK's own approval gate when it asks (``tools.convert.openai_agents.held``). An agent's own
+    model object answers its calls to unknown tools (``openai_sdk.answering``). The agents you
     wrapped are not changed."""
     from agents import Agent
     from agents import handoff as sdk_handoff
+    from agents.models.interface import Model
 
+    from trellis.harness.adapters.openai_sdk import answering
     from trellis.harness.tools.convert.openai_agents import (
         AGENT_OF_TOOL,
         governed,
@@ -710,6 +713,8 @@ def governed_agents(
         if found is not None:
             return found
         copy = copies[id(agent)] = agent.clone()
+        if isinstance(agent.model, Model):  # a name's is the run config's provider's
+            copy.model = answering(agent.model)
         own = []
         for tool in agent.tools:
             inner = getattr(tool, AGENT_OF_TOOL, None)
@@ -1563,7 +1568,9 @@ def _options(runtime: Runtime, target: Any, native_input: Any) -> dict[str, Any]
     else:
         asked = _asked_with(runtime, told, _question(native_input, runtime.pushed_context))
     again = native_input.told if isinstance(native_input, _Again) else None
-    return _routed(runtime, target, _usage_asked(_steering(runtime, asked, again), target))
+    return _answering(
+        _routed(runtime, target, _usage_asked(_steering(runtime, asked, again), target))
+    )
 
 
 def _coerced(config: Any) -> Any:
@@ -1677,7 +1684,8 @@ def _told_unknown_tools(options: dict[str, Any], given: Any) -> dict[str, Any]:
     that ends it: the SDK's own ``RunConfig.tool_not_found_behavior="return_error_to_model"``
     (its message: ``Tool '<name>' not found.``) — unless the run says its own (``given``: the
     ``run_config`` as it was given; a dict naming the field, or a ``RunConfig`` whose value is
-    not the field's default — the one value a ``RunConfig`` object cannot tell from unset)."""
+    not the field's default — the one value a ``RunConfig`` object cannot tell from unset). The
+    calls that field does not cover: :func:`_answering`."""
     from agents import RunConfig
 
     config = options.get("run_config") or RunConfig()
@@ -1687,6 +1695,24 @@ def _told_unknown_tools(options: dict[str, Any], given: Any) -> dict[str, Any]:
     ) != default:
         return options
     told = dataclasses.replace(config, tool_not_found_behavior="return_error_to_model")
+    return {**options, "run_config": told}
+
+
+def _answering(options: dict[str, Any]) -> dict[str, Any]:
+    """The options (their ``run_config`` set: :func:`_told_unknown_tools`) with the calls the SDK
+    raises for whatever its ``tool_not_found_behavior`` says answered too, in the models the
+    run's config gives (``openai_sdk.answering``; an agent's own model object on its copy,
+    :func:`governed_agents`) — unless the run says such a call ends it."""
+    from agents.models.interface import Model
+
+    from trellis.harness.adapters.openai_sdk import answering, answering_provider
+
+    config = options["run_config"]
+    if getattr(config, UNKNOWN_TOOLS) != "return_error_to_model":
+        return options
+    model = answering(config.model) if isinstance(config.model, Model) else config.model
+    provider = answering_provider(config.model_provider)
+    told = dataclasses.replace(config, model=model, model_provider=provider)
     return {**options, "run_config": told}
 
 
@@ -1708,7 +1734,9 @@ def _child_config(runtime: Runtime, agent: Any, own: Any) -> Any:
     theirs = runtime.framework_options.get("run_config") if own is None else own
     options: dict[str, Any] = {"run_config": RunConfig() if theirs is None else _coerced(theirs)}
     told = _told_unknown_tools(options, theirs)
-    return _routed(runtime, agent, _usage_asked(_dated(runtime, told), agent))["run_config"]
+    return _answering(_routed(runtime, agent, _usage_asked(_dated(runtime, told), agent)))[
+        "run_config"
+    ]
 
 
 def _filtered(options: dict[str, Any], change: Callable[[Any, Any], Any]) -> dict[str, Any]:

@@ -1,20 +1,31 @@
 """The OpenAI adapter's subclasses of the SDK's own classes: an agent's MCP server governed
-(:class:`GovernedMCPServer`) and a model name on Bifrost that learns its route
-(:class:`Learning`). They import the SDK where the module is loaded, so
+(:class:`GovernedMCPServer`), a model name on Bifrost that learns its route
+(:class:`Learning`) and a run's model whose calls to unknown tools are all answered
+(:func:`answering`). They import the SDK where the module is loaded, so
 ``adapters.openai_agents`` — which a harness with no OpenAI agent imports too — loads this
-module only when it first needs one (``_governed_server``, ``_learning_class``)."""
+module only when it first needs one (``_governed_server``, ``_learning_class``, ``_answering``)."""
 
 from __future__ import annotations
 
+import contextlib
+import copy
+import dataclasses
 import inspect
 import json
-from collections.abc import AsyncIterator
-from typing import TYPE_CHECKING, Any
+from collections.abc import AsyncIterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Final, cast
 
 import openai
+from agents import ApplyPatchTool
 from agents.mcp import MCPServer
-from agents.models.interface import Model
+from agents.models.interface import Model, ModelProvider
 from mcp.types import CallToolResult, TextContent
+from openai.types.responses import (
+    ResponseCompletedEvent,
+    ResponseCustomToolCall,
+    ResponseFunctionToolCall,
+    ResponseOutputItemDoneEvent,
+)
 
 from trellis.contracts import ToolError, ToolOutcome, ToolSpec, is_pause_signal
 from trellis.harness.adapters.openai_agents import (
@@ -226,3 +237,92 @@ class Learning(Model):  # type: ignore[misc]
         async for event in self.chat.stream_response(*args, **kwargs):
             self.gateway.served(self.name, responses=False)
             yield event
+
+
+#: What the SDK takes a call of its patch tool by, whatever tools it gave (``is_apply_patch_name``).
+PATCH_NAME: Final = "apply_patch"
+
+
+def answering(model: Model) -> Model:
+    """``model`` for a run in which every call to a tool its model was not given is answered
+    (``openai_agents._told_unknown_tools``). The SDK's ``tool_not_found_behavior`` covers a
+    function call only, and raises whatever it says for a custom tool's call and for one named
+    as its patch tool: each of those a reply holds, when no such tool was offered, reaches the
+    SDK as the plain call of an unknown tool it is (:func:`_plain`), for that behaviour to
+    decide. A copy, so the developer's object is not changed and its class is what the SDK reads;
+    every method is still the object's own, which keeps its state (its client, a socket)."""
+    made = copy.copy(model)
+    for name in dir(type(model)):
+        if not name.startswith("__") and inspect.isfunction(
+            inspect.getattr_static(type(model), name)
+        ):
+            setattr(made, name, getattr(model, name))
+    offered = inspect.signature(Model.get_response)  # ``stream_response`` takes the same
+
+    async def get_response(*args: Any, **kwargs: Any) -> Any:
+        response = await model.get_response(*args, **kwargs)
+        asked = offered.bind(model, *args, **kwargs).arguments
+        return dataclasses.replace(response, output=_plain(response.output, asked))
+
+    async def stream_response(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        asked = offered.bind(model, *args, **kwargs).arguments
+        async with contextlib.aclosing(cast(Any, model.stream_response(*args, **kwargs))) as events:
+            async for event in events:
+                if isinstance(event, ResponseCompletedEvent):
+                    output = _plain(event.response.output, asked)
+                    said = event.response.model_copy(update={"output": output})
+                    yield event.model_copy(update={"response": said})
+                elif isinstance(event, ResponseOutputItemDoneEvent):
+                    yield event.model_copy(update={"item": _plain([event.item], asked)[0]})
+                else:
+                    yield event
+
+    cast(Any, made).get_response = get_response
+    cast(Any, made).stream_response = stream_response
+    return made
+
+
+def answering_provider(provider: ModelProvider) -> ModelProvider:
+    """``provider``, each model it gives :func:`answering`: one for each of its models, as the
+    SDK ends a run with each model it was given."""
+    made = copy.copy(provider)
+    given: dict[int, tuple[Model, Model]] = {}  # each model kept, so its id stays its own
+
+    def get_model(name: str | None) -> Model:
+        model = provider.get_model(name)
+        if id(model) not in given:
+            given[id(model)] = (model, answering(model))
+        return given[id(model)][1]
+
+    cast(Any, made).get_model = get_model
+    return made
+
+
+def _plain(output: Sequence[Any], asked: Mapping[str, Any]) -> list[Any]:
+    """A reply's items, each call the SDK would raise for — a custom tool's, or one named as
+    its patch tool, no tool of the name among the ones the call was ``asked`` with — as a
+    function call the SDK looks up and does not find: its name kept, but one the SDK reads as
+    its patch tool's, which is marked with a ``_`` before it."""
+    tools = asked["tools"]
+    given = {t.name for t in tools}
+    patches = any(isinstance(t, ApplyPatchTool) for t in tools)
+
+    def plain(item: Any) -> Any:
+        custom = isinstance(item, ResponseCustomToolCall)
+        if not (custom or isinstance(item, ResponseFunctionToolCall)) or item.name in given:
+            return item
+        patch = item.name.strip().lower().startswith(PATCH_NAME)
+        if patch and patches:
+            return item  # the SDK's to match to the patch tool it was given
+        name = f"_{item.name.strip()}" if patch else item.name
+        if not custom:
+            return item.model_copy(update={"name": name}) if patch else item
+        return ResponseFunctionToolCall(
+            type="function_call",
+            id=item.id,
+            call_id=item.call_id,
+            name=name,
+            arguments=json.dumps({"input": item.input}),
+        )
+
+    return [plain(item) for item in output]

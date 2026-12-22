@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: an OpenAI agent's `apply_patch` call with no such tool no longer ends the run
+
+A `SandboxAgent` built without `Filesystem` is still told by the SDK's prompt to use
+`apply_patch`, and its call ended the run (`ModelBehaviorError`): the SDK raises for a call of
+that name, and for any unknown custom tool's, before it reads `tool_not_found_behavior`. The
+model a run calls now hands such a call to the SDK as the plain call of an unknown tool
+(`openai_sdk.answering`), so the model reads that it was not found and goes on, as for any other
+made-up tool. No tool is added; `raise_error` still ends the run; your model object is unchanged.
+
 ### Fixed: a long chat's replay stays under where `ReAct` on Deep Agents summarizes
 
 With memory off, `ReAct` with a Deep Agents capability summarizes from 85% of the window, and the

@@ -134,6 +134,10 @@ refused, and so is a name `Runner.run` does not take ([configuration.md](../conf
 A call to a tool the model made up is an error the model reads (`Tool '<name>' not found.`) and
 the run goes on, as on every other adapter: the harness sets the SDK's own
 `RunConfig.tool_not_found_behavior="return_error_to_model"` when your `run_config` does not say.
+The SDK raises for two such calls whatever that field says: a custom tool's, and one named
+`apply_patch` (a `SandboxAgent`'s own prompt tells its model to use it, though only the
+`Filesystem` capability gives it). The harness hands the SDK each as the plain call of an unknown
+tool, so it is answered too (the second is told as `_apply_patch`); it adds no tool.
 Yours is respected: `{"tool_not_found_behavior": "raise_error"}` in a dict ends the run with the
 SDK's `ModelBehaviorError`. A `RunConfig` object cannot tell `"raise_error"` (the field's
 default) from unset, so say it in a dict.

@@ -513,7 +513,8 @@ async def test_the_replay_never_reaches_where_the_target_summarizes(
     await agent.run("and now?", user="ada", thread=THREAD)
     [budget] = budgets
     share = summarized_at(agent.target)
-    assert share == 0.85 and 0 < budget < int(window * share)
+    assert share is not None and share == 0.85
+    assert 0 < budget < int(window * share)
 
 
 async def test_a_long_chat_at_a_real_window_makes_no_summary_call(harness: Harness) -> None:
