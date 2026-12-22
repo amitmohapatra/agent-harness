@@ -1,0 +1,207 @@
+From 7be1a73e4368bd5aed49dc719fc61daa6b874156 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 21:04:36 +0000
+Subject: [PATCH 07/38] fix(sandbox): the harness's own host shell runs with
+ HOME and TMPDIR in the run's folder
+
+A model's cd ~ or ~/review.json left files in the worker's home. HOME is
+now the run's folder and TMPDIR its .tmp; Python's user packages, the
+caches and git's identity still point at the service's own.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                         |  9 ++++++++
+ docs/sandbox.md                      |  8 +++++--
+ src/trellis/harness/sandbox/local.py | 23 +++++++++++++++++++--
+ tests/integration/test_sandbox.py    | 12 +++++------
+ tests/unit/test_sandbox_local.py     | 31 ++++++++++++++++++++++++++++
+ 5 files changed, 73 insertions(+), 10 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index e8e9856b..4fc5abd2 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -31,6 +31,15 @@ search, as a team's own MCP servers' tools are. The harness's own (`list_runs`,
+ tools, `read_file`, `query_result`, memory's) and the app's front-end tools stay listed loaded,
+ up front. A builder-declared `ask_user` is the team's too. No wording changes.
+ 
++### Fixed: `~` in the harness's own host shell is the run's folder, not the service's home
++
++A command of the harness's own shell on this machine (`sandbox.code_for`'s folder) kept the
++service's `HOME` and `TMPDIR`, so a model's `cd ~` or `~/review.json` left files in the
++worker's home (seen: `~/review.json`, `~/Desktop/report.html`). A command's `HOME` is now the
++run's folder and `TMPDIR` its `.tmp`; Python's user packages, the caches and git's identity
++still point at the service's own unless its environment names them. Claude Code's and Kimi
++Code's own shells, and the isolation layer (which already did), are unchanged.
++
+ ### Fixed: a child table of a nested JSON result joins its parent on a column it shows
+ 
+ A child table's `parent` held its parent's row number, which the parent table did not show,
+diff --git a/docs/sandbox.md b/docs/sandbox.md
+index ed51e18c..71fdc0e0 100644
+--- a/docs/sandbox.md
++++ b/docs/sandbox.md
+@@ -52,8 +52,12 @@ have their own:
+ The harness's shell runs where Claude Code's and Kimi Code's do: **on this machine, as the
+ service's own user, with no isolation** — in a working folder made for the run under the
+ system's temporary folder at its first command, and removed with the run (a run that never
+-calls it makes none). `sandbox()` given to an agent is the isolated one where a Docker daemon
+-answers. The tool is one command, described in a few words (`sandbox.CODE`: 93 tokens for
++calls it makes none). A command's `HOME` is that folder and its `TMPDIR` the folder's `.tmp`,
++so `cd ~` or `~/report.html` stays in the run's folder, never the service's home; Python's
++user packages (`PYTHONUSERBASE`), the caches (`XDG_CACHE_HOME`) and git's identity
++(`GIT_CONFIG_GLOBAL`) still point at the service's own, unless its environment names its own.
++Only these two are changed: a script that builds an absolute path elsewhere is not confined.
++`sandbox()` given to an agent is the isolated one where a Docker daemon answers. The tool is one command, described in a few words (`sandbox.CODE`: 93 tokens for
+ `sandbox_exec` with its schema, 139 for ReAct's `execute`). The files a command writes in
+ `outputs/` are given to the user, and the run's kept results are files it reads there, as in
+ any sandbox of the harness's — a result a Deep Agents graph saved in its state
+diff --git a/src/trellis/harness/sandbox/local.py b/src/trellis/harness/sandbox/local.py
+index ec804c86..b29cd37b 100644
+--- a/src/trellis/harness/sandbox/local.py
++++ b/src/trellis/harness/sandbox/local.py
+@@ -1,7 +1,8 @@
+ """A run's working folder on this machine, with no isolation: what the harness gives an agent
+ that has no shell of its own (``sandbox.code_for``), as Claude Code's ``Bash`` and Kimi Code's
+ shell run — a command with ``sh -c`` as the service's own user, with its environment, in a
+-folder made for the run. Nothing confines it: ``sandbox()`` (Docker, the isolation layer the
++folder made for the run, which is its ``HOME`` too (``TMPDIR`` its ``.tmp``: :meth:`Folder.
++_own`). Nothing confines it: ``sandbox()`` (Docker, the isolation layer the
+ deployment installed, a provider of yours) is the isolated one, and works in this folder where
+ there is none of them; ``TRELLIS_HOST_EXECUTION=deny`` is the switch that turns this one off
+ (``host``).
+@@ -30,6 +31,7 @@ import os
+ import re
+ import shutil
+ import signal
++import site
+ import tempfile
+ import time
+ from collections.abc import Callable, Mapping
+@@ -166,7 +168,7 @@ class Folder:
+             "-c",
+             self.placed(command),
+             cwd=self._live(),
+-            env={**os.environ, **(env or {})},
++            env={**os.environ, **self._own(), **(env or {})},
+             stdin=asyncio.subprocess.DEVNULL,
+             stdout=asyncio.subprocess.PIPE,
+             stderr=asyncio.subprocess.PIPE,
+@@ -221,6 +223,23 @@ class Folder:
+         it is (a kept result's in the folder: :meth:`placed`)."""
+         return Path(self._live()) / self.placed(path)
+ 
++    def _own(self) -> dict[str, str]:
++        """A command's ``HOME`` and ``TMPDIR``: the folder and its ``.tmp`` (made), so ``~``
++        is the run's, never the service's home; what reads the service's own there — Python's
++        user packages, the caches (pip, uv), git's identity — pointed at it, unless the
++        service's environment names its own."""
++        tmp = self.home / ".tmp"
++        tmp.mkdir(exist_ok=True)
++        real = Path.home()
++        kept = {"PYTHONUSERBASE": site.getuserbase(), "XDG_CACHE_HOME": str(real / ".cache")}
++        if (real / ".gitconfig").is_file():
++            kept["GIT_CONFIG_GLOBAL"] = str(real / ".gitconfig")
++        return {
++            **{k: v for k, v in kept.items() if k not in os.environ},
++            "HOME": str(self.home),
++            "TMPDIR": str(tmp),
++        }
++
+     def _live(self) -> str:
+         if not self.home.is_dir():
+             raise SandboxLost(f"the working folder {self._ref.id} is gone", source="tools")
+diff --git a/tests/integration/test_sandbox.py b/tests/integration/test_sandbox.py
+index 70aaed61..d7cb9961 100644
+--- a/tests/integration/test_sandbox.py
++++ b/tests/integration/test_sandbox.py
+@@ -144,10 +144,10 @@ async def test_a_file_a_command_writes_outside_its_folder_is_said_not_to_be_the_
+ 
+ @pytest.mark.host_execution
+ async def test_only_a_file_a_command_names_and_changed_outside_its_folder_is_said(
+-    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++    harness: Harness, tmp_path: Path
+ ) -> None:
+     """What a command names outside its working directory is looked at, nothing else: a file
+-    it wrote by its home path is said once, as written; a file it reads that was not changed
++    it wrote by its whole path is said once, as written; a file it reads that was not changed
+     lately, a folder, a path that is no file, the kept folder by its whole path and a file in
+     the working directory named by its whole path (said as the listing says it) are not."""
+     import os
+@@ -163,11 +163,11 @@ async def test_only_a_file_a_command_names_and_changed_outside_its_folder_is_sai
+     old = tmp_path / "old.csv"
+     old.write_text("a,b\n")
+     os.utime(old, (0, 0))
+-    monkeypatch.setenv("HOME", str(home))
++    report = f"{home}/reports/q3.html"  # ``~`` is the run's folder: this one is outside it
+     steps = [
+         ("execute", {"command": "echo first"}),
+-        ("execute", {"command": "echo '<p/>' > ~/reports/q3.html && cat ~/reports/q3.html"}),
+-        ("execute", {"command": f"cat {old} ~/reports/q3.html; ls {tmp_path} /nowhere/x.txt"}),
++        ("execute", {"command": f"echo '<p/>' > {report} && cat {report}"}),
++        ("execute", {"command": f"cat {old} {report}; ls {tmp_path} /nowhere/x.txt"}),
+         ("execute", {"command": 'echo x > "$PWD"/here.txt; echo y > "$PWD/outputs/r.txt"'}),
+         "done",
+     ]
+@@ -178,7 +178,7 @@ async def test_only_a_file_a_command_names_and_changed_outside_its_folder_is_sai
+     told = [m.text for m in model.seen[-1] if isinstance(m, ToolMessage)]
+     beside = OUTPUTS_BESIDE.split("{")[0]
+     assert "not given to the user" not in told[0], told[0]
+-    assert told[1].count(beside) == 1 and "the user: ~/reports/q3.html." in told[1], told[1]
++    assert told[1].count(beside) == 1 and f"the user: {report}." in told[1], told[1]
+     assert "not given to the user" not in told[2], told[2]
+     assert told[3].count(beside) == 1 and "the user: here.txt." in told[3], told[3]
+ 
+diff --git a/tests/unit/test_sandbox_local.py b/tests/unit/test_sandbox_local.py
+index 28447f5a..218cb773 100644
+--- a/tests/unit/test_sandbox_local.py
++++ b/tests/unit/test_sandbox_local.py
+@@ -6,6 +6,7 @@ harness gives an agent that has no shell of its own (``sandbox.local``). A comma
+ from __future__ import annotations
+ 
+ import os
++import site
+ from pathlib import Path
+ 
+ import pytest
+@@ -47,6 +48,36 @@ async def test_a_command_runs_in_the_runs_own_folder_as_the_service(folders: Loc
+     assert (await box.exec("kill -9 $$")).exit_code == 137  # 128 + the signal, as a shell says it
+ 
+ 
++async def test_home_and_the_temporary_folder_are_the_runs_own(
++    folders: LocalFolders, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
++) -> None:
++    """``~`` and ``TMPDIR`` of a command are folders of the run's: a model's ``cd ~`` or
++    ``~/review.json`` stays in the run's folder, never the service's home. What reads the
++    service's own (Python's user packages, the caches, git's identity) still finds it."""
++    real = tmp_path / "service-home"
++    (real / ".cache").mkdir(parents=True)
++    (real / ".gitconfig").write_text("[user]\n\tname = Service\n")
++    monkeypatch.setenv("HOME", str(real))
++    for name in ("XDG_CACHE_HOME", "PYTHONUSERBASE", "GIT_CONFIG_GLOBAL"):
++        monkeypatch.delenv(name, raising=False)
++    box = await folders.create(ref())
++    ran = await box.exec(
++        'cd ~ && pwd && echo x > ~/review.json && mktemp && printf "%s\n" "$XDG_CACHE_HOME" '
++        '"$GIT_CONFIG_GLOBAL" && python3 -c "import site; print(site.getuserbase())"'
++    )
++    assert ran.exit_code == 0, ran.stderr
++    home, made, cache, git, base = ran.stdout.splitlines()
++    assert home == str(box.home) and (box.home / "review.json").is_file()
++    assert Path(made).parent == box.home / ".tmp"
++    assert (cache, git) == (str(real / ".cache"), str(real / ".gitconfig"))
++    assert base == site.getuserbase()  # the service's own
++    assert sorted(p.name for p in real.iterdir()) == [".cache", ".gitconfig"]  # nothing left
++    (real / ".gitconfig").unlink()  # a service with no git identity: none is named
++    assert (await box.exec('printf "%s" "${GIT_CONFIG_GLOBAL-unset}"')).stdout == "unset"
++    given = await box.exec('printf "%s" "$HOME"', env={"HOME": "/given"})
++    assert given.stdout == "/given"  # a caller's own environment stands
++
++
+ async def test_a_folder_made_again_keeps_its_files_and_takes_no_new_ones(
+     folders: LocalFolders,
+ ) -> None:
+-- 
+2.43.0
+

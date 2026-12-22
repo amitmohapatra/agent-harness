@@ -1,0 +1,632 @@
+From 9479ee8600b6abae674f537a64b6e1332a9224e5 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 06:29:59 +0000
+Subject: [PATCH 16/38] fix(openai): a chat is replayed within its model's real
+ window; turns left out are said on the stream
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                                  |  11 +
+ docs/frameworks/openai-agents.md              |   6 +-
+ docs/runs.md                                  |  10 +-
+ src/trellis/harness/adapters/base.py          |   9 +
+ src/trellis/harness/adapters/openai_agents.py |   9 +
+ src/trellis/harness/agent.py                  |  15 +-
+ src/trellis/harness/conversation.py           |  85 ++++++--
+ src/trellis/harness/gateways.py               |  24 ++-
+ tests/integration/test_replayed_window.py     | 189 ++++++++++++++++++
+ 9 files changed, 319 insertions(+), 39 deletions(-)
+ create mode 100644 tests/integration/test_replayed_window.py
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index df68c31f..20cdf61f 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,17 @@ tested with are in [docs/versioning.md](docs/versioning.md).
+ 
+ ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
+ 
++### Fixed: an OpenAI agent's chat is kept to its model's window, and turns left out are said
++
++With memory off, an OpenAI Agents SDK chat was replayed within 16,000 tokens (the bound for a
++model whose window is not known) on a model of 1,000,000: its first turns were gone, unsaid. The
++harness never asked for the window of a model the SDK calls. It now looks it up by name through
++the lookup the LangChain agents use (`gateways.known_window`: LangChain's profile, else the
++harness's own model route), so the replay, the memory context's budget and the replayed
++transcripts are sized by it as on `ReAct`. A long chat's requests are larger for it. On every
++adapter, whenever the chat's oldest turns are left out of the replay, the run gives an
++`earlier_turns` warning, once, naming how many are kept and why.
++
+ ### Fixed: Kimi Code's own compaction is said on the run's stream
+ 
+ Kimi says nothing over ACP when it summarizes its session's history; only its log does
+diff --git a/docs/frameworks/openai-agents.md b/docs/frameworks/openai-agents.md
+index ff6fafa0..65b333bc 100644
+--- a/docs/frameworks/openai-agents.md
++++ b/docs/frameworks/openai-agents.md
+@@ -322,7 +322,11 @@ each side-effecting harness call), `schedule`, `serve_chat`, `serve_a2a`, `a2a(u
+ ## Conversations
+ 
+ With memory off and no `session` of yours, a run of a conversation is given its earlier turns
+-from the run store as input items before the question ([runs.md](../runs.md#earlier-turns-with-memory-off)). `mode="steer"` adds the
++from the run store as input items before the question ([runs.md](../runs.md#earlier-turns-with-memory-off)):
++as many as the model's window leaves room for. The window is looked up by the model's name (the
++agent's, `RunConfig.model`'s, a model object's `model`, else the SDK's default) as `ReAct` looks
++its own up; a `context_window` attribute on the agent or its model object wins. The SDK does not
++fit a request to the window: one over it ends the run `CONTEXT_TOO_LARGE`. `mode="steer"` adds the
+ message as a user item to each later model call's input (`RunConfig.call_model_input_filter`,
+ after yours) ([runs.md](../runs.md#a-message-to-a-busy-conversation-mode)).
+ 
+diff --git a/docs/runs.md b/docs/runs.md
+index b3862793..fa6591ac 100644
+--- a/docs/runs.md
++++ b/docs/runs.md
+@@ -373,14 +373,18 @@ pushed context's budget, what `## This conversation` leaves of it going to the n
+ whole), so the replay alone never sets off a target's own summarization (`ReAct` with a Deep
+ Agents capability, from 85% of its window). The run store is
+ listed 50 runs at a time until the budget is spent or the conversation's start is reached (at
+-most 1,000 runs of an ending), each run read once per agent. `ReAct`, a graph and an OpenAI agent get them as their own
++most 1,000 runs of an ending), each run read once per agent. The window is what the target or its
++model says (`context_window`, a LangChain profile), else, for a model named to `ReAct` or an
++OpenAI agent, LangChain's profile of the name, else the model route's own record of it
++(`gateways.known_window`). When older turns are left out, the run says so on its stream: an
++`earlier_turns` warning, once a run, with how many are kept and why. `ReAct`, a graph and an OpenAI agent get them as their own
+ messages, a function as `agent.history`, Claude and Kimi in the context's text. With memory on,
+ memory's window keeps the conversation as before ([memory.md](memory.md)); where that window
+ comes as messages and lacks the conversation's latest turns (their writes still on their way),
+ those turns come from the run store after it.
+ 
+-A target that takes messages and fits each request to a known window (`ReAct` with
+-`context_window=` or a model profile that says it) gets each earlier turn this process ran
++A target that takes messages and whose model's window is known (`ReAct`, a graph or an OpenAI
++agent) gets each earlier turn this process ran
+ whole: its question, its tool calls and their results (one past its tool's age marked out of
+ date), and its answer — the figures behind an answer, for "why was that?" or "redo it with X",
+ as memory's window gives them with memory on. They are sized for the request they go into, as
+diff --git a/src/trellis/harness/adapters/base.py b/src/trellis/harness/adapters/base.py
+index bb9c943d..32b88117 100644
+--- a/src/trellis/harness/adapters/base.py
++++ b/src/trellis/harness/adapters/base.py
+@@ -209,6 +209,9 @@ class Keeps:
+     def wrapped(self, target: Any, options: Mapping[str, Any], gateway: Any) -> None:
+         return None
+ 
++    def names_model(self, target: Any, options: Mapping[str, Any]) -> str | None:
++        return None  # its builder asked for its window already (``ReAct``), or nothing names it
++
+     async def aclose(self) -> None:
+         return None
+ 
+@@ -319,6 +322,12 @@ class Adapter(Protocol):
+         is given and the harness's model route: what the framework checks of its own."""
+         ...
+ 
++    def names_model(self, target: Any, options: Mapping[str, Any]) -> str | None:
++        """The name of the model the target's runs call, given these options, where the
++        framework names one and says no window of it: the harness looks its window up
++        (``gateways.known_window``). ``None``: it is not known by name here."""
++        ...
++
+     async def aclose(self) -> None:
+         """The agent is closing: what the framework keeps running between runs in this
+         process ends."""
+diff --git a/src/trellis/harness/adapters/openai_agents.py b/src/trellis/harness/adapters/openai_agents.py
+index 4812753d..f16a677e 100644
+--- a/src/trellis/harness/adapters/openai_agents.py
++++ b/src/trellis/harness/adapters/openai_agents.py
+@@ -240,6 +240,15 @@ class OpenAIAgentsAdapter(Keeps):
+         unserved(gateway, target, dict(options))
+         _memory_said(target)
+ 
++    def names_model(self, target: Any, options: Mapping[str, Any]) -> str | None:
++        """The model a run starts with (:func:`_model_of`): its name, a model object's own
++        (the SDK's ``model``), or the SDK's default where none is given."""
++        from agents.models import get_default_model
++
++        model = _model_of(target, options)
++        named = get_default_model() if model is None else getattr(model, "model", model)
++        return named if isinstance(named, str) else None
++
+     def thread_store(self, target: Any, options: Mapping[str, Any]) -> Any | None:
+         """The run's ``session``, or the conversation OpenAI's servers keep
+         (:data:`SERVER_THREAD`) when the run's model route keeps it (:func:`keeps_thread`: a
+diff --git a/src/trellis/harness/agent.py b/src/trellis/harness/agent.py
+index 6722f90c..c6c694a4 100644
+--- a/src/trellis/harness/agent.py
++++ b/src/trellis/harness/agent.py
+@@ -111,6 +111,7 @@ from trellis.harness.evals import (
+ )
+ from trellis.harness.features import COVERS, WITHOUT, Feature, features, run_without
+ from trellis.harness.frontend import FRONTEND, Frontend
++from trellis.harness.gateways import known_window
+ from trellis.harness.governance.decision import chosen as choice
+ from trellis.harness.history import Said, from_window, recorded
+ from trellis.harness.hooks import Chain, Hooks
+@@ -541,9 +542,9 @@ class Agent:
+         self.framework_options = dict(framework_options or {})
+         self.adapter.check_options(self.framework_options)
+         self.adapter.wrapped(target, self.framework_options, harness.model_gateway)
+-        #: the model's window when it is known, and the pushed context's token budget: a share
+-        #: of it
+-        self.model_window = context_window(target)
++        #: the model's window when it is known (the target's word, else its model's by name:
++        #: ``gateways.known_window``), and the pushed context's token budget: a share of it
++        self.model_window = context_window(target) or self._named_window()
+         self.context_budget = context_budget(self.model_window)
+         #: the instructions' text, when the builder says it (``ReAct``): what the replayed
+         #: conversation's budget leaves room for
+@@ -1585,7 +1586,7 @@ class Agent:
+                 return await session.thread(runtime)
+             if self.window(runtime) is Window.MESSAGES:
+                 return []
+-        return await conversation.earlier(runtime, whole=True)
++        return await conversation.earlier(runtime, whole=True, replayed=False)
+ 
+     def offers_a_question(self, runtime: Runtime) -> bool:
+         """Whether the run's model has a question tool: ``ask_user`` (:meth:`asks_user`), or
+@@ -1845,6 +1846,12 @@ class Agent:
+         ]
+         return conversation.latest([s for turn in turns for s in turn]) if turns else ""
+ 
++    def _named_window(self) -> int | None:
++        """The window of the model the target names (``Adapter.names_model``), looked up by the
++        harness's own route."""
++        named = self.adapter.names_model(self.target, self.framework_options)
++        return None if named is None else known_window(named, self.harness.model_gateway)
++
+     def conversation_budget(self, runtime: Runtime) -> int | None:
+         """The tokens the replayed conversation may take — memory's window, or the run store's
+         turns the harness replays itself (``conversation.replay_budget``): what the run's next
+diff --git a/src/trellis/harness/conversation.py b/src/trellis/harness/conversation.py
+index 294fb3b5..beaa5bda 100644
+--- a/src/trellis/harness/conversation.py
++++ b/src/trellis/harness/conversation.py
+@@ -70,6 +70,17 @@ log = logging.getLogger("trellis.harness")
+ #: 32,000), so the request still holds its instructions, tools and reply on any model it runs.
+ #: A chat of short turns (200 tokens each) replays its newest 80.
+ EARLIER_TOKENS: Final = 16_000
++#: What a run's stream says (an ``earlier_turns`` warning) when the conversation's oldest turns
++#: are left out of what the harness replays of it, and why there is no room for them.
++LEFT_OUT: Final = (
++    "the conversation's oldest turns are left out of what the model is given: its newest "
++    "{kept} fit the {budget} tokens earlier turns may take ({why})"
++)
++WINDOW_KNOWN: Final = "what the request leaves of the model's window of {window}"
++WINDOW_UNKNOWN: Final = (
++    "the model's window is not known: ReAct(context_window=), or a context_window attribute on "
++    "the agent or its model, says it"
++)
+ #: How many of the store's newest runs of a thread and an ending one listing page holds
+ #: (:func:`earlier`, :func:`waiting`): other users' threads named alike are among them.
+ EARLIER_PAGE: Final = 50
+@@ -298,6 +309,7 @@ async def earlier(
+     whole: bool = False,
+     held: Set[str] = frozenset(),
+     spare: int = 0,
++    replayed: bool = True,
+ ) -> list[Said]:
+     """The conversation's earlier turns, oldest first, as the run store keeps them: each
+     turn's question and answer (a cancelled turn's question alone), of this agent, tenant,
+@@ -312,8 +324,11 @@ async def earlier(
+     ``held``: the message ids the caller has of the conversation already (memory's window:
+     ``Agent.caught_up``) — only the turns after the newest one among them are given, none
+     when the newest is, or when none of the listed turns is among them (nothing says where
+-    they would go). A run with no conversation of its own, or a sub-agent's call, has none."""
+-    found = [turn for turn in (await ended(runtime)).turns if turn.status in ASKED]
++    they would go). ``replayed``: they are what the run's model is given of the conversation, so
++    the older turns left out are said on the run's stream (:data:`LEFT_OUT`); ``False`` where
++    they are only read. A run with no conversation of its own, or a sub-agent's call, has none."""
++    past = await ended(runtime)
++    found = [turn for turn in past.turns if turn.status in ASKED]
+     if not found:
+         return []
+     conversation = runtime.conversation
+@@ -356,7 +371,16 @@ async def earlier(
+                 Said(Speaker.ASSISTANT, text_of(answer), id=answer_id(conversation, record.run_id))
+             )
+         previous = record if answer not in (None, "") else None
+-    return [s for turn in _fitted(turns, replay_budget(runtime), spare) for s in turn]
++    budget = replay_budget(runtime)
++    fitted = _fitted(turns, budget, spare)
++    # ``held``: the caller has the turns before these (memory's window)
++    if replayed and (len(fitted) < len(turns) or (past.dropped and not held)):
++        window = runtime.agent.model_window
++        why = WINDOW_UNKNOWN if window is None else WINDOW_KNOWN.format(window=window)
++        said = LEFT_OUT.format(kept=len(fitted), budget=budget, why=why)
++        if runtime.events.warned.get("earlier_turns") != said:  # once a run
++            runtime.events.warning("earlier_turns", said)
++    return [s for turn in fitted for s in turn]
+ 
+ 
+ def replay_budget(runtime: Runtime) -> int:
+@@ -375,6 +399,8 @@ class Ended:
+     turns: tuple[Turn, ...] = ()
+     #: older turns are past the budget (or past :data:`EARLIER_PAGES`): not among ``turns``
+     older: bool = False
++    #: some of those are turns a replay would hold (:data:`ASKED`), left out of it
++    dropped: bool = False
+ 
+ 
+ async def ended(runtime: Runtime) -> Ended:
+@@ -393,23 +419,35 @@ async def ended(runtime: Runtime) -> Ended:
+         # one listing of every ending (a store that lists one status at a time: one an ending)
+         together = await _together(runtime, thread, budget)
+         if together is None:
+-            asked, older = await _listed(runtime, thread, ASKED, budget)
++            asked, older, bound = await _listed(runtime, thread, ASKED, budget)
+         else:
+-            asked, older = _ending(together[0], ASKED), together[1]
++            asked, (older, bound) = _ending(together[0], ASKED), together[1:]
+         # the replay's budget is the asked turns' alone: a turn that failed or ran out of
+         # time is never replayed, and is said when it is not older than the replay's oldest
+         fits = len(_fitted([_text(turn) for turn in asked], budget)) if asked else 0
+         replayed = asked[len(asked) - fits :]
+         since = replayed[0].created_at if replayed else None
+         if together is None:
+-            unanswered, cut = await _listed(runtime, thread, ENDED - ASKED, budget, since)
++            unanswered, cut, _ = await _listed(runtime, thread, ENDED - ASKED, budget, since)
+         else:
+             unanswered, cut = _not_older(_ending(together[0], ENDED - ASKED), since)
+         turns = sorted([*replayed, *unanswered], key=lambda turn: turn.created_at)
+-        runtime.turns = Ended(tuple(turns), older or cut or fits < len(asked))
++        # a listing stopped at one turn over the budget by itself did not see what is before it
++        unseen = older and len(asked) == 1 and await _has_others(runtime, asked[0].run_id)
++        dropped = fits < len(asked) or bound or unseen
++        runtime.turns = Ended(tuple(turns), older or cut or dropped, dropped)
+     return runtime.turns
+ 
+ 
++async def _has_others(runtime: Runtime, run_id: str) -> bool:
++    """Whether the conversation has a turn a replay would hold (:data:`ASKED`) beside
++    ``run_id``'s, among its newest (:func:`_turns_of`)."""
++    async for summary in _turns_of(runtime):
++        if summary.status in ASKED and summary.run_id != run_id:
++            return True
++    return False
++
++
+ def _ending(turns: Sequence[Turn], endings: Set[RunStatus]) -> list[Turn]:
+     """Those of ``turns`` that ended one of ``endings``, in their order."""
+     return [turn for turn in turns if turn.status in endings]
+@@ -421,9 +459,11 @@ def _not_older(turns: Sequence[Turn], since: datetime | None) -> tuple[list[Turn
+     return kept, len(kept) < len(turns)
+ 
+ 
+-async def _together(runtime: Runtime, thread: str, budget: int) -> tuple[list[Turn], bool] | None:
++async def _together(
++    runtime: Runtime, thread: str, budget: int
++) -> tuple[list[Turn], bool, bool] | None:
+     """The conversation's turns that ended (:data:`ENDED`), oldest first, in one listing of
+-    every ending (:func:`_asked`), and whether older ones may be past them — ``None`` where
++    every ending (:func:`_asked`, and what it says of older ones) — ``None`` where
+     the run store lists one status at a time (``runs.lists_several``: an agent-runs older than
+     several statuses refuses them before it lists any run, once a client), whose turns are
+     listed an ending at a time (:func:`_listed`)."""
+@@ -431,12 +471,12 @@ async def _together(runtime: Runtime, thread: str, budget: int) -> tuple[list[Tu
+     if not lists_several(runs):
+         return None
+     try:
+-        found, older = await _asked(runtime, thread, ENDED, budget)
++        found, older, bound = await _asked(runtime, thread, ENDED, budget)
+     except Exception as exc:
+         if refused_several(runs, exc):
+             return None
+         raise
+-    return sorted(found, key=lambda turn: turn.created_at), older
++    return sorted(found, key=lambda turn: turn.created_at), older, bound
+ 
+ 
+ async def _listed(
+@@ -445,17 +485,18 @@ async def _listed(
+     endings: Set[RunStatus],
+     budget: int,
+     since: datetime | None = None,
+-) -> tuple[list[Turn], bool]:
++) -> tuple[list[Turn], bool, bool]:
+     """The conversation's turns that ended one of ``endings`` (:func:`_asked`), oldest first,
+-    and whether older ones may be past them."""
++    and what it says of older ones."""
+     found: list[Turn] = []
+-    older = False
++    older = bound = False
+     for status in sorted(endings):
+-        listed, more = await _asked(runtime, thread, {status}, budget, since)
++        listed, more, ended = await _asked(runtime, thread, {status}, budget, since)
+         found += listed
+         older |= more
++        bound |= ended
+     found.sort(key=lambda turn: turn.created_at)
+-    return found, older
++    return found, older, bound
+ 
+ 
+ async def held(runtime: Runtime, runs: Set[str] | None) -> bool:
+@@ -550,13 +591,14 @@ async def _asked(
+     endings: Set[RunStatus],
+     budget: int,
+     since: datetime | None = None,
+-) -> tuple[list[Turn], bool]:
++) -> tuple[list[Turn], bool, bool]:
+     """The conversation's turns that ended one of ``endings``, newest first, in one listing a
+     page of :data:`EARLIER_PAGE` at a time until the questions and answers of those
+     :data:`ASKED` among them (of all, when none is) are past ``budget`` — the older ones would
+     not fit a replay — or one is older than ``since`` (the oldest turn the replay holds: a
+     failed turn older than it is not said), or the conversation's start, at most
+-    :data:`EARLIER_PAGES` pages; and whether older ones may be past them. A turn that failed or
++    :data:`EARLIER_PAGES` pages; whether older ones may be past them, and whether that bound
++    stopped it. A turn that failed or
+     ran out of time listed with asked ones is kept while those kept are within ``budget`` too,
+     as a listing of its own would keep it. Only the endings that are turns are listed: the
+     messages sent after this one, waiting their turn, never are. Each ended run is read once
+@@ -588,7 +630,7 @@ async def _asked(
+                 continue
+             if turn.user == runtime.user and not turn.child and turn.run_id != runtime.run_id:
+                 if since is not None and turn.created_at < since:
+-                    return found, True
++                    return found, True, False
+                 stopping = turn.status in stops
+                 if not stopping and spent[False] > budget:
+                     more = True  # past the budget of its own endings: not said
+@@ -596,8 +638,9 @@ async def _asked(
+                 found.append(turn)
+                 spent[stopping] += _tokens(_text(turn))
+                 if spent[True] > budget:
+-                    return found, True
+-    return found, more or listed >= EARLIER_PAGE * EARLIER_PAGES
++                    return found, True, False
++    bound = listed >= EARLIER_PAGE * EARLIER_PAGES
++    return found, more or bound, bound
+ 
+ 
+ def _listed_as(endings: Set[RunStatus]) -> RunStatus | tuple[RunStatus, ...]:
+diff --git a/src/trellis/harness/gateways.py b/src/trellis/harness/gateways.py
+index b00e2918..371bb2a9 100644
+--- a/src/trellis/harness/gateways.py
++++ b/src/trellis/harness/gateways.py
+@@ -731,12 +731,12 @@ def routed_chat_model(model: str, *, effort: str | None = None) -> Any:
+     environment's), outside a run as the environment does (:func:`model_gateway`) — the name
+     mapped to the route's form. Its ``profile`` is the provider's model's as LangChain knows it
+     (:func:`_profile_of`); where that names no context window — a model newer than the
+-    installed LangChain package, a local one — the route is asked for it (:func:`_window_of`),
++    installed LangChain package, a local one — the route is asked for it (:func:`known_window`),
+     so what is scaled by the window (``FitWindow``, clearing old results, the long-task tools,
+     the memory context's and the replayed conversation's budgets) has one."""
+     profile = _profile_of(model)
+     if not (profile or {}).get("max_input_tokens"):
+-        window = _window_of(model)
++        window = known_window(model)
+         if window is not None:
+             profile = {**(profile or {}), "max_input_tokens": window}
+     return _routed_class()(model_name=model, effort=effort, profile=profile)
+@@ -813,20 +813,24 @@ def _reply_share(package: str) -> float | None:
+     return max(shares, default=None)
+ 
+ 
+-def _window_of(model: str) -> int | None:
+-    """The context window the route a call made now takes says ``model`` has
+-    (:func:`_limits_of`)."""
+-    return _limits_of(model)[0]
++def known_window(model: str, gateway: ModelGateway | None = None) -> int | None:
++    """The context window of the model named ``model``, whichever framework calls it: what
++    LangChain's profile of it says (:func:`_profile_of`), else what its route does
++    (:func:`_limits_of`: ``gateway``, or the one a call made now takes); ``None``: neither."""
++    said: int | None = (_profile_of(model) or {}).get("max_input_tokens")
++    if said:
++        return said
++    return (_limits_of(model) if gateway is None else _limits_of(model, gateway))[0]
+ 
+ 
+-def _limits_of(model: str) -> tuple[int | None, int | None]:
+-    """The context window and the output limit the route a call made now takes
+-    (:func:`route_now`) says ``model`` has (:meth:`ModelGateway.limits`), asked once per route
++def _limits_of(model: str, gateway: ModelGateway | None = None) -> tuple[int | None, int | None]:
++    """The context window and the output limit ``gateway`` (else the route a call made now
++    takes, :func:`route_now`) says ``model`` has (:meth:`ModelGateway.limits`), asked once per route
+     and model: its answer is kept, a number or none. None too when the route cannot be asked —
+     no route configured, no key, no answer within :data:`WINDOW_ASKED` — and the next chat
+     model made of the name asks again."""
+     try:
+-        gateway = route_now()
++        gateway = gateway or route_now()
+         key = (gateway.name, gateway.url, gateway.key, gateway.auth, model)
+         if key not in _LIMITS:
+             _LIMITS[key] = gateway.limits(model)
+diff --git a/tests/integration/test_replayed_window.py b/tests/integration/test_replayed_window.py
+new file mode 100644
+index 00000000..ed20a9ca
+--- /dev/null
++++ b/tests/integration/test_replayed_window.py
+@@ -0,0 +1,189 @@
++"""How much of a chat the harness replays where nothing else keeps it (memory off): what the
++model's window leaves, the window known on the OpenAI Agents SDK as on the LangChain agents —
++their one lookup — and said on the stream whenever the chat's oldest turns are left out."""
++
++from __future__ import annotations
++
++import json
++from typing import Any
++
++import pytest
++from agents import Agent, RunConfig
++from agents.sandbox import SandboxAgent
++
++from tests.support.models import ScriptedChat
++from tests.support.openai_model import ScriptedModel
++from trellis import Harness, ReAct, Runtime, Settings
++from trellis.contracts import RunOutcome
++from trellis.harness import conversation
++
++WINDOW = 1_000_000
++#: a question of about 9,000 tokens: two of them are over ``EARLIER_TOKENS``
++LONG = "freight lane detail " * 1_800
++
++
++class Named(ScriptedModel):
++    """A model object that says its name, as the SDK's own do (``model``)."""
++
++    def __init__(self, turns: list[Any], name: str) -> None:
++        super().__init__(turns)
++        self.model = name
++
++
++@pytest.fixture
++def anthropic_route(anthropic_models: Any) -> Settings:
++    """A harness whose settings, given in code, send its models to Anthropic's API, which alone
++    knows how large ``claude-newer``'s window is (LangChain's table is older)."""
++    anthropic_models.records["claude-newer"] = {
++        "id": "claude-newer",
++        "type": "model",
++        "display_name": "claude-newer",
++        "created_at": "2026-12-01T00:00:00Z",
++        "max_input_tokens": WINDOW,
++        "max_tokens": 128_000,
++    }
++    return Settings(llm_base_url="https://api.anthropic.com/v1", llm_api_key="sk-ant")
++
++
++@pytest.mark.parametrize("kind", ["name", "object", "run_config", "sandbox"])
++async def test_an_openai_agents_window_is_asked_as_a_langchain_agents_is(
++    anthropic_route: Settings, anthropic_models: Any, kind: str
++) -> None:
++    options: dict[str, Any] = {}
++    if kind == "object":
++        target: Any = Agent(name="a", model=Named([], "claude-newer"))
++    elif kind == "run_config":
++        target = Agent(name="a", model="another")
++        options = {"run_config": RunConfig(model="claude-newer")}
++    elif kind == "sandbox":
++        target = SandboxAgent(name="a", model="claude-newer")
++    else:
++        target = Agent(name="a", model="claude-newer")
++    async with Harness(config=anthropic_route) as h:
++        agent = h.wrap(target, id=f"window-{kind}", framework_options=options)
++        assert agent.model_window == WINDOW
++        h.wrap(target, id=f"window-{kind}-again", framework_options=options)
++    assert len(anthropic_models.asked) <= 1  # one question per route and model
++
++
++async def test_an_openai_agents_window_unasked_where_it_is_known_or_cannot_be(
++    harness: Harness, anthropic_models: Any
++) -> None:
++    from agents.models import get_default_model
++
++    from trellis.harness.gateways import known_window
++
++    # the SDK's default model, by LangChain's profile; a name nothing knows; an object of no name
++    default = harness.wrap(Agent(name="a"), id="default").model_window
++    assert default is not None and default == known_window(get_default_model())
++    assert harness.wrap(Agent(name="a", model="nobodys"), id="nobody").model_window is None
++    assert harness.wrap(Agent(name="a", model=ScriptedModel([])), id="noname").model_window is None
++    said = Named([], "nobodys")
++    said.context_window = 50_000  # type: ignore[attr-defined]
++    assert harness.wrap(Agent(name="a", model=said), id="said").model_window == 50_000
++    assert anthropic_models.asked == []
++
++
++def _dropped(events: list[Any]) -> list[str]:
++    return [e.data["message"] for e in events if e.data.get("code") == "earlier_turns"]
++
++
++async def test_an_openai_chat_past_16_000_tokens_keeps_its_first_turn(
++    anthropic_route: Settings,
++) -> None:
++    """The fault: on a model of 1,000,000 tokens the first turn was gone from the third on, the
++    chat at 16,000 (``EARLIER_TOKENS``, the bound of a model whose window is not known)."""
++    model = Named(["Noted."] * 3 + ["HARBOUR"], "claude-newer")
++    async with Harness(config=anthropic_route) as h:
++        agent = h.wrap(Agent(name="a", model=model), id="long", without={"memory"})
++        for n in range(4):
++            said = "The code word is HARBOUR. " if n == 0 else f"turn {n} "
++            asked = agent.stream(said + LONG, user="ada", thread="t")
++            events = [e async for e in asked]
++            assert events[-1].outcome is RunOutcome.SUCCESS
++            assert _dropped(events) == []
++    assert "HARBOUR" in json.dumps(model.inputs[-1], default=str)
++
++
++async def _echo(input: str, agent: Runtime) -> str:
++    return f"re: {input[:20]}"
++
++
++@pytest.mark.parametrize("kind", ["openai_agents", "react", "function"])
++async def test_turns_left_out_of_the_replay_are_said_on_the_stream(
++    harness: Harness, monkeypatch: pytest.MonkeyPatch, kind: str
++) -> None:
++    """The oldest turns that do not fit are left out: the user is told on the stream, once a
++    run, how many are kept — and nothing while the whole chat is replayed."""
++    monkeypatch.setattr(conversation, "EARLIER_TOKENS", 200)
++    answers: list[Any] = ["ok"] * 6
++    target: Any = {
++        "openai_agents": lambda: Agent(name="a", model=ScriptedModel(answers)),
++        "react": lambda: ReAct(system_prompt="s", model=ScriptedChat(answers)),
++        "function": lambda: _echo,
++    }[kind]()
++    agent = harness.wrap(target, id=f"drops-{kind}", without={"memory"})
++    said = []
++    for n in range(4):
++        asked = agent.stream(f"turn {n} " + "word " * 70, user="ada", thread="t")
++        events = [e async for e in asked]
++        assert events[-1].outcome is RunOutcome.SUCCESS
++        said.append(_dropped(events))
++    assert said[:2] == [[], []]  # nothing before, then the one turn before: whole
++    for warned in said[3:]:
++        [message] = warned
++        assert "left out" in message and "context_window" in message
++
++
++async def test_a_framework_that_keeps_the_chat_is_told_of_no_turn_left_out(
++    harness: Harness, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
++) -> None:
++    """A run whose framework keeps the conversation itself (a session of the SDK's) is replayed
++    nothing by the harness: nothing is left out, and nothing is said to be."""
++    from agents import SQLiteSession
++
++    monkeypatch.setattr(conversation, "EARLIER_TOKENS", 200)
++    options = {"session": SQLiteSession("team", tmp_path / "s.db")}
++    model = ScriptedModel(["ok"] * 4)
++    agent = harness.wrap(
++        Agent(name="a", model=model), id="keeps", without={"memory"}, framework_options=options
++    )
++    for n in range(4):
++        asked = agent.stream(f"turn {n} " + "word " * 70, user="ada", thread="t")
++        assert _dropped([e async for e in asked]) == []
++    assert "turn 0" in json.dumps(model.inputs[-1], default=str)
++
++
++async def test_one_earlier_turn_over_the_budget_is_replayed_and_nothing_is_said_left_out(
++    harness: Harness, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """The newest turn is replayed whole however large: the chat's only earlier turn, over the
++    budget by itself, leaves none out; a second one before it is left out, and said."""
++    monkeypatch.setattr(conversation, "EARLIER_TOKENS", 50)
++    agent = harness.wrap(_echo, id="huge")
++    said = []
++    for n in range(3):
++        asked = agent.stream(f"turn {n} " + "word " * 70, user="ada", thread="t")
++        said.append(_dropped([e async for e in asked]))
++    assert said[:2] == [[], []]
++    [message] = said[2]
++    assert "its newest 1 fit" in message
++
++
++async def test_failed_turns_past_the_budget_are_no_turns_left_out_of_the_replay(
++    harness: Harness, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """A failed turn is never replayed: those past the budget are not said to be left out."""
++
++    async def answer(input: str, agent: Runtime) -> str:
++        if input.startswith("fail"):
++            raise RuntimeError("it failed")
++        return "ok"
++
++    monkeypatch.setattr(conversation, "EARLIER_TOKENS", 100)
++    agent = harness.wrap(answer, id="failed")
++    await agent.run("first", user="ada", thread="t")
++    for _ in range(3):
++        await agent.run("fail " + "word " * 90, user="ada", thread="t")
++    asked = agent.stream("and now?", user="ada", thread="t")
++    assert _dropped([e async for e in asked]) == []
+-- 
+2.43.0
+

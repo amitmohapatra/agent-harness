@@ -1,0 +1,104 @@
+From 06d707e26e59a597e865170cbbe528d1b5c13aa8 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 20:53:00 +0000
+Subject: [PATCH 04/38] fix(agui): the tables route says a result read whole
+ has no tables, not that it is gone
+
+Same 404 the UI contract documents; the detail now names the cause and
+the whole-result route that serves it.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                            |  7 +++++++
+ docs/surfaces.md                        |  2 +-
+ src/trellis/harness/agui/__init__.py    | 11 ++++++++++-
+ tests/integration/test_result_routes.py |  8 ++++++--
+ 4 files changed, 24 insertions(+), 4 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index c9ca82ac..e80af044 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -31,6 +31,13 @@ search, as a team's own MCP servers' tools are. The harness's own (`list_runs`,
+ tools, `read_file`, `query_result`, memory's) and the app's front-end tools stay listed loaded,
+ up front. A builder-declared `ask_user` is the team's too. No wording changes.
+ 
++### Fixed: the tables route says a result read whole has no tables, not that it is gone
++
++`GET .../results/{ref}/tables` of a result the model read whole answered `404` "no result X of
++run Y" while the whole-result route served it, so a screen read the result as gone. It stays a
++`404` (nothing was kept to page), now saying the result has no tables and that the
++whole-result route serves it.
++
+ ### Fixed: skills on an OpenAI agent reached by a handoff or an agent tool are found
+ 
+ The harness looked for an OpenAI run's skills on its first agent only, so an agent it handed
+diff --git a/docs/surfaces.md b/docs/surfaces.md
+index 1abbf71d..002c8b33 100644
+--- a/docs/surfaces.md
++++ b/docs/surfaces.md
+@@ -33,7 +33,7 @@ this: `a2a(url)(message, tenant=, user=)` works from any code ([blocks/a2a.md](b
+ | `GET {path}/runs/{run_id}/files/{name}` | A file the run kept for its user (`Runtime.save_file`; its `file` event gives this path as its `url`), from the file store (`TRELLIS_FILES_URL`): a `307` to a link signed for 5 minutes where the store signs (GCS, S3, Azure) and its credentials can (a token with no private key cannot), else the bytes streamed — a PNG, JPEG, GIF or WebP picture `inline` (a page shows it with `<img src=url>`), any other file (an SVG or HTML file runs scripts) an `attachment`, both `nosniff`. Only the run's own user: whom it acts for (a scheduled run's is the schedule's user, its `on_behalf_of`). |
+ | `GET {path}/runs/{run_id}/results/{id}` | The whole result a cut `TOOL_CALL_RESULT` stands for — `id` the call its preview names (`result`), or a `ref` the run stored a result under — a part at a time: `offset` and `limit` in characters (at most 1,000,000 a response). `{id, offset, total, text, next}`: `text` the result's text (JSON for a structured one), `next` the offset of the part after (`null` at the end). A result kept by reference (past the 80,000-character keep limit) is read from its stored parts, on any worker, while the run works, is paused or has ended — the run's journal saves which stored result each cut preview stands for; so is a cut result whose whole its framework kept itself (Deep Agents' files), stored for this route alone as the run saves. A shorter one is read as the run holds it while it works in this process, else as its record keeps it once it ended (`trail.py`, credentials masked); one past the record's budget (`TRELLIS_HISTORY_CHARS`), or of a run paused on another worker, is kept nowhere: `404`. Only the run's own user; `404` for anyone else, or a result the run does not keep; `400` for an `offset` or `limit` that is not a count. |
+ | `POST {path}/runs/{run_id}/calls/{call_id}/actions/{tool}` | An event on what call `call_id` of the run put on the screen with stored rows in it (a UI tool's own arguments, data references in them: [tools.md](tools.md#rows-of-a-stored-result-in-a-ui-tools-call)). Body `{"args": {...}}`: one call of the agent's `tool` with those arguments, made by a turn of the run's conversation — no model step; it waits for a turn at work in that conversation, as a message does — through the same decision point as every call (policy, hooks, approval, budgets; a write asks first: `RUN_FINISHED` with an `approval` interrupt, answered with a `resume` on `/run`; a rejected one runs nothing), streamed back as `/run`'s events, `RUN_FINISHED` with the call's output. A double click: with `runId` in the body (the click's own id, as `/run` takes one) the click runs once — sent twice at once, or again later, it is `422`; with none, the same call (tool and arguments, by the same rendering call) sent while an earlier one that is no read is still running or waits for its approval is `409` naming that run, and a read runs each time. Without a `runId` a click sent again after the first one ended is a new call: send a new `runId` per click. Only the run's own user, and only a call that put stored rows on its screen: `404` for anything else; a tool the agent does not have ends the turn with an error naming it; a tool of the framework's own the harness did not make (a plain LangChain tool a hand-built graph's `ToolNode` holds) is `422` at once, naming it, and no turn is opened ([frameworks/langgraph.md](frameworks/langgraph.md)). The same-call check is this process's: a click a second replica serves is not checked against one served here. |
+-| `GET {path}/runs/{run_id}/results/{ref}/tables` | The tables of a result the run stored by reference (`ref`: a data reference's, or the call a cut `TOOL_CALL_RESULT` names, `metadata.trellis.result`, whichever engine kept it at whatever limit — resolved as the whole-result route resolves it): `{"tables": [...]}`, each its `name`, `path`, `rows`, `columns`, `sample`, `parent` and `key`, and `sql`: the name the model was told the table by (its stub's, which SQL and a data reference take too), where the run told one. Only the run's own user; `404` for anyone else, or a `ref` the run did not store (a call whose result the model read whole: nothing was kept). |
++| `GET {path}/runs/{run_id}/results/{ref}/tables` | The tables of a result the run stored by reference (`ref`: a data reference's, or the call a cut `TOOL_CALL_RESULT` names, `metadata.trellis.result`, whichever engine kept it at whatever limit — resolved as the whole-result route resolves it): `{"tables": [...]}`, each its `name`, `path`, `rows`, `columns`, `sample`, `parent` and `key`, and `sql`: the name the model was told the table by (its stub's, which SQL and a data reference take too), where the run told one. Only the run's own user; `404` for anyone else, or a `ref` the run did not store; a call whose result the model read whole kept no table, and its `404` says the result has no tables (the whole-result route above serves it), never that it is gone. |
+ | `GET {path}/runs/{run_id}/results/{ref}/tables/{table}` | A page of one: `{columns, rows, total, next}`. Query: `columns=a,b`, `where=col:op:value` (repeated; `op` one of `eq ne gt ge lt le contains`), `search`, `sort=col,-col2`, `group`, `sum`, `limit` (50 by default, at most `query_result`'s 200), `cursor` (the page before's `next`), `rows` (`arrays`, the default: each row a list; `objects`: each keyed by its columns). No SQL from the client: column names are checked against the table. Each cell is the value the tool returned (a numeric-looking text stays text, a nested object or array is JSON), while `where`, `search` and `sort` compare in the column's type (numbers as numbers); a grouped page's keys and sums, and a page of a result past 64 MiB (streamed), are as typed. `404` for an unknown table, `422` naming a bad column, operator or condition (a `sum` with no `group`, a value that is no number compared with a number column), `400` for a value the reader cannot take, `503` naming a reader failure. A page or outline is read in a worker thread, at most `query_result`'s 4 at once in a process: past that, `429` with `Retry-After`. |
+ 
+ What the agent is asked: the latest `user` message's text (its text parts, when its content is
+diff --git a/src/trellis/harness/agui/__init__.py b/src/trellis/harness/agui/__init__.py
+index af695e4b..77d974b7 100644
+--- a/src/trellis/harness/agui/__init__.py
++++ b/src/trellis/harness/agui/__init__.py
+@@ -145,6 +145,12 @@ PROBLEM_MEDIA_TYPE: Final = "application/problem+json"
+ #: The most characters of a whole result one response of the results route carries: a few MB
+ #: of JSON at most, so a result of any size is read a part at a time, never sent at once.
+ WHOLE_CHARS: Final = 1_000_000
++#: What the tables routes answer of a result the model read whole: no table was kept of it,
++#: and the whole-result route serves it (a 404 all the same: nothing to page).
++NO_TABLES: Final = (
++    "the result {ref} of run {run} has no tables: the model read it whole, so none was kept "
++    "(GET .../runs/{run}/results/{ref} serves it)"
++)
+ #: The kept files a browser is given to show where they are (a picture a run drew): any other
+ #: is a download.
+ SHOWN: Final = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
+@@ -484,10 +490,13 @@ class _Surface:
+ 
+     async def stored(self, request: Request, run_id: str, ref: str) -> Source:
+         """The result the user's own run kept under ``ref``, a stored ref or the call its cut
+-        event names (``shown.kept``): 404 for anyone else's run, or one it kept nothing of."""
++        event names (``shown.kept``): 404 for anyone else's run, or one it kept nothing of —
++        one the model read whole said to have no tables, the whole-result route serving it."""
+         record = await self._own_run(request, run_id)
+         text = await shown.kept(self.agent.harness, record, ref)
+         if text is None:
++            if await shown.whole(self.agent.harness, record, ref) is not None:
++                raise HTTPException(404, NO_TABLES.format(ref=ref, run=run_id))
+             raise HTTPException(404, f"no result {ref} of run {run_id}")
+         return text
+ 
+diff --git a/tests/integration/test_result_routes.py b/tests/integration/test_result_routes.py
+index 463056b0..db76bfe2 100644
+--- a/tests/integration/test_result_routes.py
++++ b/tests/integration/test_result_routes.py
+@@ -273,9 +273,13 @@ async def test_a_kept_results_tables_and_pages_are_read_by_the_call_its_event_na
+         assert table["rows"] == len(LEDGER)
+         page = await http.get(f"{route}/{kept}/tables/{table['name']}", params={"limit": "2"})
+         assert page.json()["rows"] == [[0, "q" * 80], [1, "q" * 80]]
+-        # read whole by the model, no table: nothing kept to page, the 404 names it
++        # read whole by the model, no table: nothing kept to page, the 404 says it has no
++        # tables (not that it is gone), and the whole-result route serves it
+         refused = await http.get(f"{route}/{read}/tables")
+-        assert refused.status_code == 404 and read in refused.json()["detail"]
++        said = refused.json()["detail"]
++        assert refused.status_code == 404 and read in said and "has no tables" in said, said
++        assert "no result" not in said and (await http.get(f"{route}/{read}")).status_code == 200
++        assert "has no tables" in (await http.get(f"{route}/{read}/tables/result")).text
+     await harness.aclose()
+ 
+ 
+-- 
+2.43.0
+

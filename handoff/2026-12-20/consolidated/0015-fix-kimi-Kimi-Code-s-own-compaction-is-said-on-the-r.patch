@@ -1,0 +1,163 @@
+From b8bab4b637bb312fb9c845042d2aceeb11e5aaf2 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 06:03:18 +0000
+Subject: [PATCH 15/38] fix(kimi): Kimi Code's own compaction is said on the
+ run's stream
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                        |  6 ++++++
+ docs/frameworks/kimi.md             |  3 +++
+ src/trellis/harness/adapters/acp.py | 21 +++++++++++++++++----
+ tests/integration/test_acp.py       | 26 ++++++++++++++++++++++++++
+ tests/support/fake_acp_agent.py     |  7 ++++++-
+ 5 files changed, 58 insertions(+), 5 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 643bfb27..df68c31f 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,12 @@ tested with are in [docs/versioning.md](docs/versioning.md).
+ 
+ ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
+ 
++### Fixed: Kimi Code's own compaction is said on the run's stream
++
++Kimi says nothing over ACP when it summarizes its session's history; only its log does
++(`context.apply_compaction`). The run now gives the same `compaction` warning it gives for Claude
++Code's, with the log line's counts and none of the summary's words.
++
+ ### Fixed: a request over the model's context window has one error code on every framework
+ 
+ Only `FitWindow`'s own finding was `CONTEXT_TOO_LARGE`: a provider's refusal carried the name of
+diff --git a/docs/frameworks/kimi.md b/docs/frameworks/kimi.md
+index aafec588..fc046552 100644
+--- a/docs/frameworks/kimi.md
++++ b/docs/frameworks/kimi.md
+@@ -419,6 +419,9 @@ once ([runs.md](../runs.md#a-message-to-a-busy-conversation-mode)).
+   says `repeat_breaker`) and the harness's refusal of a harness call repeated three times
+   (`bridge.stalled`) are kept; a turn either ends with no answer is asked once more, told the
+   turn stalled (`bridge.TURN_STALLED`), with a `stalled` warning.
++* **Compaction.** Kimi summarizes its session's history itself as it nears its window. ACP says
++  nothing of it, so the run reads it from the main agent's log (`context.apply_compaction`) and
++  gives a `compaction` warning with the line's counts, as for Claude Code's own.
+ 
+ ## Streaming
+ 
+diff --git a/src/trellis/harness/adapters/acp.py b/src/trellis/harness/adapters/acp.py
+index 2c1c2e49..4df5385b 100644
+--- a/src/trellis/harness/adapters/acp.py
++++ b/src/trellis/harness/adapters/acp.py
+@@ -515,6 +515,8 @@ class UsageLog:
+         #: the error Kimi could not finish the main agent's latest turn for (its provider's,
+         #: past Kimi's own retries), when it ended ``failed`` anywhere but at its step limit
+         self.failed: dict[str, Any] | None = None
++        #: the main agent's compactions read since the run last said them (:data:`COMPACTED`)
++        self.compactions: list[dict[str, Any]] = []
+         #: the agents whose log is not read (a background sub-agent's: its run's to count)
+         self.skip: set[str] = set()
+ 
+@@ -642,11 +644,14 @@ class UsageLog:
+         return [(path.parent.name, _json_line(line)) for line in data[:end].splitlines()]
+ 
+     def records(self) -> list[dict[str, Any]]:
+-        """The usage records written since the last read (and the main agent's turn's end)."""
++        """The usage records written since the last read (and the main agent's turn's end and
++        its compactions)."""
+         found: list[dict[str, Any]] = []
+-        for _, entry in self.entries():
++        for agent, entry in self.entries():
+             if entry.get("type") == USAGE_RECORD and isinstance(entry.get("usage"), dict):
+                 found.append(entry)
++            elif entry.get("type") == COMPACTED and agent == "main":
++                self.compactions.append(entry)
+             elif entry.get("type") == TURN_ENDED and entry.get("agentId") == "main":
+                 self.ended = True
+                 self.broken = entry.get("stopReason") == REPEAT_BREAKER
+@@ -2144,10 +2149,18 @@ class Attempt(_Records):
+ 
+     def _accounted(self) -> int:
+         """The usage records the agent logged since the last read, on the run's budget: how
+-        many."""
+-        found = self.usage.records() if self.usage is not None else []
++        many. A compaction of its history logged since is the run's ``compaction`` warning, as
++        Claude Code's own is: ACP says nothing of it."""
++        if self.usage is None:
++            return 0
++        found = self.usage.records()
+         for record in found:
+             accounted(self.runtime, record, self.target.model)
++        for entry in self.usage.compactions:
++            counts = {key: value for key, value in entry.items() if isinstance(value, int)}
++            said = f"Kimi Code: {COMPACTED} {json.dumps(counts, sort_keys=True)}"
++            self.runtime.events.warning("compaction", said)
++        self.usage.compactions.clear()
+         return len(found)
+ 
+     # ------------------------------------------------------------------ what the agent did
+diff --git a/tests/integration/test_acp.py b/tests/integration/test_acp.py
+index 771e06f8..bcc644c9 100644
+--- a/tests/integration/test_acp.py
++++ b/tests/integration/test_acp.py
+@@ -1571,6 +1571,32 @@ async def test_usage_is_read_from_the_agents_log_and_the_budget_stops_the_turn(
+     assert recorded(tmp_path)["cancels"]
+ 
+ 
++async def test_kimis_own_compaction_is_said_on_the_stream_as_claudes_is(
++    harness: Harness, tmp_path: Path
++) -> None:
++    """Kimi summarizes its session's history as it nears its window and says nothing of it over
++    ACP, only in its log: the run says it, as it does Claude Code's own (a ``compaction``
++    warning, once, with the counts), never the summary's words. A sub-agent's compaction of its
++    own history is not the conversation's."""
++    counts = {"tokensBefore": 180_000, "tokensAfter": 9_000, "compactedCount": 40}
++    script = [
++        {"compacted": {"agentId": "main", "summary": "the locker code is 4242", **counts}},
++        {"compacted": {"agentId": "agent-0", "summary": "x", **counts}, "agent": "agent-0"},
++        {"text": "ok"},
++        {"stop": "end_turn"},
++        {"text": "again"},
++    ]
++    agent = harness.wrap(fake(tmp_path, script), id="compacts")
++    said = []
++    for _ in range(2):
++        events = [e async for e in agent.stream("x", user="u1", thread="t1")]
++        assert events[-1].outcome is RunOutcome.SUCCESS
++        said.append([e.data["message"] for e in events if e.data.get("code") == "compaction"])
++    [[warned], after] = said
++    assert after == []  # the next turn compacted nothing
++    assert "180000" in warned and "9000" in warned and "4242" not in warned
++
++
+ async def test_acps_own_usage_counts_when_the_agent_gives_it(
+     harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+ ) -> None:
+diff --git a/tests/support/fake_acp_agent.py b/tests/support/fake_acp_agent.py
+index 9aabafa8..e2114dcc 100644
+--- a/tests/support/fake_acp_agent.py
++++ b/tests/support/fake_acp_agent.py
+@@ -60,7 +60,8 @@ runs again with the prompt's arguments — what Kimi's model does, told so:
+ * ``{"usage": {...}, "agent": "main"}`` a model request's usage, in its usage log under
+   ``KIMI_CODE_HOME`` (Kimi's ``usage.record`` line); ``{"bound": {"agent": "agent-0",
+   "profile": "explore"}}`` the profile a sub-agent was started with, in its log (Kimi's
+-  ``profile.bind`` line);
++  ``profile.bind`` line); ``{"compacted": {...}, "agent": "main"}`` a compaction of an agent's
++  history, in its log (Kimi's ``context.apply_compaction`` line: ACP says nothing of it);
+ * ``{"stall": seconds}`` sends nothing for that long; ``{"held": "<path>"}`` nothing until
+   that file is there; ``{"crash": "why"}`` the process ends;
+   ``{"stale": true}`` fails the prompt as Kimi refuses one whose session another process
+@@ -638,6 +639,10 @@ class FakeAgent:
+         if "usage" in step:
+             logged_usage(session_id, step.get("agent", "main"), step["usage"])
+             return None
++        if "compacted" in step:
++            line = {"type": "context.apply_compaction", **step["compacted"]}
++            logged(session_id, step.get("agent", "main"), line)
++            return None
+         if "bound" in step:
+             agent, profile = step["bound"]["agent"], step["bound"]["profile"]
+             logged(session_id, agent, {"type": "metadata", "protocol_version": "1.5"})
+-- 
+2.43.0
+

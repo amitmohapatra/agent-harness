@@ -1,0 +1,121 @@
+From ab536185418efee207a36ac402faad03f58c3c5a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 07:32:00 +0000
+Subject: [PATCH 20/38] test(openai): the patch tool's own calls, a reply
+ streamed item by item, and one warning a run
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ .../integration/test_openai_unknown_tools.py  | 62 ++++++++++++++++++-
+ tests/integration/test_replayed_window.py     | 17 +++++
+ 2 files changed, 77 insertions(+), 2 deletions(-)
+
+diff --git a/tests/integration/test_openai_unknown_tools.py b/tests/integration/test_openai_unknown_tools.py
+index fb254901..f1caf5cf 100644
+--- a/tests/integration/test_openai_unknown_tools.py
++++ b/tests/integration/test_openai_unknown_tools.py
+@@ -10,11 +10,23 @@ import json
+ from typing import Any
+ 
+ import pytest
+-from agents import Agent, FunctionTool, ModelProvider, RunConfig, function_tool
++from agents import (
++    Agent,
++    FunctionTool,
++    ModelProvider,
++    ModelSettings,
++    ModelTracing,
++    RunConfig,
++    function_tool,
++)
+ from agents.sandbox import SandboxAgent
+ from agents.sandbox.capabilities import Filesystem, Shell
+ from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+-from openai.types.responses import ResponseCustomToolCall
++from openai.types.responses import (
++    ResponseCompletedEvent,
++    ResponseCustomToolCall,
++    ResponseOutputItemDoneEvent,
++)
+ 
+ from tests.support.openai_model import Items, ScriptedModel
+ from trellis import Harness
+@@ -150,3 +162,49 @@ async def test_the_developers_model_is_left_as_it_was_and_keeps_its_state(
+     await harness.wrap(target, id="own-model").run("go", user="u1")
+     assert target.model is model and set(vars(model)) == before
+     assert model.bare is False and len(model.inputs) == 1
++
++
++async def test_a_run_with_the_sdks_patch_tool_leaves_its_calls_to_the_sdk(
++    harness: Harness,
++) -> None:
++    """The SDK matches a call named alike (``apply_patch_v2``) to the patch tool it was given:
++    left as it is, whatever the tool's own name."""
++    from agents import ApplyPatchTool
++
++    from trellis.harness.adapters.openai_sdk import answering
++
++    model = ScriptedModel([("apply_patch_v2", {"input": PATCH}), ("made_up", {})])
++    asked = answering(model)
++    tool: Any = ApplyPatchTool(editor=None)  # type: ignore[arg-type]
++    named = []
++    for _ in range(2):
++        reply = await asked.get_response(
++            None, [], ModelSettings(), [tool], None, [], ModelTracing.DISABLED,
++            previous_response_id=None, conversation_id=None, prompt=None,
++        )  # fmt: skip
++        named.append(reply.output[0].name)  # type: ignore[union-attr]
++    assert named == ["apply_patch_v2", "made_up"]
++
++
++class ItemByItem(ScriptedModel):
++    """A backend whose stream gives each item as it is done, and none in its last event."""
++
++    async def stream_response(self, *args: Any, **kwargs: Any) -> Any:  # type: ignore[override]
++        async for event in super().stream_response(*args, **kwargs):
++            if isinstance(event, ResponseCompletedEvent):
++                for n, item in enumerate(event.response.output):
++                    yield ResponseOutputItemDoneEvent(
++                        type="response.output_item.done",
++                        item=item,
++                        output_index=n,
++                        sequence_number=n,
++                    )
++                event.response.output = []
++            yield event
++
++
++async def test_a_call_streamed_item_by_item_is_answered_too(harness: Harness) -> None:
++    model = ItemByItem([("apply_patch", {"input": PATCH}), "ok"])
++    agent = harness.wrap(Agent(name="a", model=model), id="items")
++    assert await _run(agent, "stream") == (RunStatus.SUCCESS, "ok")
++    assert "'_apply_patch' not found" in json.dumps(model.inputs[1], default=str)
+diff --git a/tests/integration/test_replayed_window.py b/tests/integration/test_replayed_window.py
+index ed20a9ca..9c674f80 100644
+--- a/tests/integration/test_replayed_window.py
++++ b/tests/integration/test_replayed_window.py
+@@ -187,3 +187,20 @@ async def test_failed_turns_past_the_budget_are_no_turns_left_out_of_the_replay(
+         await agent.run("fail " + "word " * 90, user="ada", thread="t")
+     asked = agent.stream("and now?", user="ada", thread="t")
+     assert _dropped([e async for e in asked]) == []
++
++
++async def test_a_run_that_reads_its_earlier_turns_twice_says_once_what_is_left_out(
++    harness: Harness, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    monkeypatch.setattr(conversation, "EARLIER_TOKENS", 50)
++
++    async def reads(input: str, agent: Runtime) -> str:
++        await conversation.earlier(agent)
++        return "ok"
++
++    agent = harness.wrap(reads, id="twice")
++    events: list[Any] = []
++    for n in range(3):
++        asked = agent.stream(f"turn {n} " + "word " * 70, user="ada", thread="t")
++        events = [e async for e in asked]
++    assert len(_dropped(events)) == 1
+-- 
+2.43.0
+

@@ -1,0 +1,99 @@
+From 8a31af6f50b8279d725104827f26e2b4083660f0 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 21:42:25 +0000
+Subject: [PATCH 22/38] tests: arm() keeps the skill tools h.wrap gave an agent
+
+tests.support.arm.arm replaced agent.sources wholesale, dropping the
+SkillTools source skills.give appends at wrap time for every agent whose
+framework has no skills slot (ReAct, middleware(), an OpenAI Agent's
+skills.function_tools, a function's @skills.given). The run then had no
+list_skills/load_skill and no listing, and nothing said so. The live
+workflow suite arms every engine this way (tests/live/engines.made), so
+react, middleware and openai_agents never loaded their skill; langgraph
+and deepagents bind the skill tools into the graph, and the live function
+loop adds SkillTools to its own tools, so they were unaffected.
+
+arm now keeps those SkillTools beside the tools it gives. A test arms
+every tool-route adapter as the live suite does and loads a skill.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/integration/test_skills_given_once.py | 27 +++++++++++++++++++--
+ tests/support/arm.py                        |  7 ++++--
+ 2 files changed, 30 insertions(+), 4 deletions(-)
+
+diff --git a/tests/integration/test_skills_given_once.py b/tests/integration/test_skills_given_once.py
+index 972cccd0..45519670 100644
+--- a/tests/integration/test_skills_given_once.py
++++ b/tests/integration/test_skills_given_once.py
+@@ -19,9 +19,9 @@ from typing import Any
+ import pytest
+ 
+ from tests.support.adapters import BUILDERS
+-from tests.support.arm import declaring
++from tests.support.arm import arm, declaring
+ from tests.support.skills import SkillStore
+-from trellis import Harness, Runtime, skills
++from trellis import Harness, Runtime, skills, tool
+ from trellis.contracts import ConfigurationError, RunEventType, RunStatus
+ from trellis.harness.adapters.claude import SKILLS_BUDGET, SKILLS_BUDGET_ENV, SKILLS_FRACTION
+ from trellis.harness.skills import LISTING_CHARS, NOTE_CHARS, SkillSet, SkillTools, combine
+@@ -102,6 +102,29 @@ async def test_a_source_given_to_the_framework_is_told_loaded_and_read_on_every_
+             assert names.count("list_skills") == names.count("load_skill") == 1, names
+ 
+ 
++@pytest.mark.parametrize("framework", TOOLS_ROUTE)
++async def test_an_agent_armed_with_its_tools_keeps_its_skills_on_every_adapter(
++    harness: Harness, tmp_path: Path, framework: str
++) -> None:
++    """Armed as the live suite arms each engine (``tests.live.engines.made``): the tools given
++    after ``h.wrap`` (``arm``) are beside the skill tools ``h.wrap`` gave, never in their
++    place."""
++
++    @tool(name="open_orders", side_effects="read")
++    def open_orders(month: str) -> str:
++        """The open orders of a month."""
++        return "none"
++
++    target, tools = await BUILDERS[framework](
++        harness, [open_orders], tmp_path, LOAD, skills=source()
++    )
++    agent = arm(harness.wrap(target, id=f"armed-{framework}"), tools)
++    events = [e async for e in agent.stream("review my SQL", user="ada")]
++    assert events[-1].error is None, events[-1].error
++    loaded, file = results_of(events)
++    assert "Check every JOIN." in loaded and file == "No SELECT *."
++
++
+ async def test_a_function_given_skills_is_told_them(tmp_path: Path) -> None:
+     @skills.given(source())
+     async def work(input: str, agent: Runtime) -> str:
+diff --git a/tests/support/arm.py b/tests/support/arm.py
+index aa9e6848..64345027 100644
+--- a/tests/support/arm.py
++++ b/tests/support/arm.py
+@@ -31,6 +31,7 @@ from trellis.harness.journal import call_key
+ from trellis.harness.own_runs import runs_tools
+ from trellis.harness.sandbox import code_for, given_code
+ from trellis.harness.schedules import schedule_tools
++from trellis.harness.skills import SkillTools
+ from trellis.harness.tools.sources import as_source
+ 
+ #: The native tool format each framework's agents are built with.
+@@ -46,8 +47,10 @@ FORMATS: Final = {
+ def arm(agent: Agent, tools: Sequence[Any]) -> Agent:
+     """``agent`` with ``tools`` as the tools the harness runs for it, and the shell the harness
+     gives it by itself chosen again (``sandbox.code_for``), as for tools its builder declares:
+-    none where ``tools`` bring a sandbox of their own (``sandbox().tools()``)."""
+-    agent.sources = [as_source(t) for t in tools]
++    none where ``tools`` bring a sandbox of their own (``sandbox().tools()``). The skill tools
++    ``h.wrap`` gave it for the skills it carries (``skills.give``) are kept."""
++    given = [s for s in agent.sources if isinstance(s, SkillTools)]
++    agent.sources = [*(as_source(t) for t in tools), *given]
+     # chosen as at construction: the shell given then is not a sandbox the agent brings
+     agent.code, agent._code_tools = None, []
+     agent.code, agent._code_tools = code_for(agent)
+-- 
+2.43.0
+

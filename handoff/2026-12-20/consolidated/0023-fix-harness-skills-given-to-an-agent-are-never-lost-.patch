@@ -1,0 +1,370 @@
+From 207bcb729a8e5ad9dae073ebf972a873a935ed7b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 04:45:17 +0000
+Subject: [PATCH 23/38] fix(harness): skills given to an agent are never lost
+ unsaid
+
+Where a framework has no skills slot, an agent's skills reach its model
+through list_skills/load_skill among its sources. Sources replaced after
+h.wrap lost them and the run still succeeded. give() now records that the
+skills go through the tools (Agent.skills_by_tool), and skills.told, the
+one point every adapter's run passes, fails a run with neither tool with
+ConfigurationError naming the cause.
+
+background.agent_for replaced the sources itself: a compiled sub-agent
+with skills lost them in the background, and one with none was offered
+its parent's load_skill with nothing behind it. It now keeps its own
+skills, else has its parent's (skills.share).
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                                | 14 +++++
+ docs/skills.md                              |  6 ++
+ src/trellis/harness/agent.py                |  3 +
+ src/trellis/harness/background.py           |  8 ++-
+ src/trellis/harness/skills.py               | 28 +++++++++-
+ tests/integration/test_react_background.py  | 59 ++++++++++++++++++++
+ tests/integration/test_skills_given_once.py | 62 ++++++++++++++++++++-
+ tests/unit/test_skills.py                   |  4 +-
+ 8 files changed, 176 insertions(+), 8 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 159e6e65..34237a09 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -70,6 +70,20 @@ run can answer (the chat waits for a person, a message came first, more than 4 o
+ row, no room) the call is refused and the next run says so, as before. How the frameworks run
+ their background work is unchanged. A turn of a live Claude session whose reply and result
+ came together while the run was busy no longer ends without its answer.
++### Fixed: skills given to an agent are never lost unsaid
++
++Where a framework has no skills slot of its own, the harness gives an agent's skills as two
++tools, `list_skills` and `load_skill`, among its sources. An agent whose `sources` were replaced
++after `h.wrap` lost them: its runs succeeded with no skill offered or listed, and nothing said
++so. `h.wrap` now records that the skills go through the tools (`Agent.skills_by_tool`), and a
++run that has neither fails with `ConfigurationError`, saying they were removed, before the model
++is asked. One check for every adapter (`skills.told`); an agent with no skills, or whose
++framework has its own slot, is as before.
++
++The harness did this itself to a `ReAct`'s Deep Agents sub-agent working in the background: it
++was given its parent's sources in place of its own, so a compiled sub-agent with skills
++(`ReAct(skills=)`) lost them, and one with none was offered its parent's `load_skill` but told
++"this run has no skills". It now keeps its own skills, else has its parent's (`skills.share`).
+ 
+ ### Added: `without={"results"}`, the framework's own handling of a large result
+ 
+diff --git a/docs/skills.md b/docs/skills.md
+index bf8888a0..e7c0ad07 100644
+--- a/docs/skills.md
++++ b/docs/skills.md
+@@ -141,6 +141,12 @@ through a decorator's `__wrapped__`, a `partial`, or what the wrapper's closure
+ `load_skill` with nothing of the harness's behind it is not the harness's to list (the
+ `trellis.skills` log says `skills.not_told`).
+ 
++**Never lost unsaid.** Where the skills reach the model through the two tools (the last three
++rows above), a run that would start with neither — the agent's `sources` replaced after
++`h.wrap` — fails with `ConfigurationError`, naming the agent and the cause, before the model is
++asked. Tools added with `agent.tools.use(...)` go beside them. A framework with a skills slot of
++its own does not depend on them.
++
+ A framework's own native skills that you set up in the library yourself (`create_deep_agent(
+ skills=[...])` on your own backend, `ClaudeAgentOptions(skills=[...])` over the CLI's folders,
+ a `SandboxAgent`'s `Skills(from_=LocalDir(...))`) are the framework's; the harness does not
+diff --git a/src/trellis/harness/agent.py b/src/trellis/harness/agent.py
+index 2f1d9c3d..662d8d1a 100644
+--- a/src/trellis/harness/agent.py
++++ b/src/trellis/harness/agent.py
+@@ -479,6 +479,9 @@ class Agent:
+     #: whether its declared ``ask_user`` taking the place of its framework's own question tool
+     #: was said (``_one_ask``: once, then set on the agent)
+     _one_ask_said: bool = False
++    #: whether its skills reach its model through the skill tools among ``sources``
++    #: (``skills.give``): a run with neither tool is refused (``skills.told``)
++    skills_by_tool: bool = False
+ 
+     def __init__(
+         self,
+diff --git a/src/trellis/harness/background.py b/src/trellis/harness/background.py
+index 11a9c802..96bf46ac 100644
+--- a/src/trellis/harness/background.py
++++ b/src/trellis/harness/background.py
+@@ -1063,8 +1063,10 @@ def agent_for(parent: Agent, name: str, target: Any) -> Agent:
+     """The agent the sub-agent ``name`` that ``parent``'s framework runs itself (a Deep Agents
+     sub-agent: ``target``, its compiled graph) works as in the background: one per parent and
+     name, kept with the harness's agents — a replica that built the same parent finds its runs
+-    again — with the parent's tools (a sub-agent that names none has the run's), budget, time
+-    limit, what it is without and framework options."""
++    again — with the parent's tools (a sub-agent that names none has the run's), skills
++    (``skills.share``: its own where it carries some), budget, time limit, what it is without
++    and framework options."""
++    from trellis.harness import skills  # noqa: PLC0415 - it imports the runtime
+     from trellis.harness.agent import Agent  # noqa: PLC0415 - it imports this module
+ 
+     ident = _agent_id(parent.id, name)
+@@ -1080,7 +1082,7 @@ def agent_for(parent: Agent, name: str, target: Any) -> Agent:
+             without=parent.without,
+             framework_options=parent.framework_options,
+         )
+-        found.sources = parent.sources
++        skills.share(parent, found)
+         harness.agents[ident] = found
+     return found
+ 
+diff --git a/src/trellis/harness/skills.py b/src/trellis/harness/skills.py
+index 326b827f..b7b373e6 100644
+--- a/src/trellis/harness/skills.py
++++ b/src/trellis/harness/skills.py
+@@ -159,6 +159,12 @@ UNBOUND: Final = (
+     "skills.tools(src) into the graph, or build a Deep Agent with "
+     "create_deep_agent(model, **deep_agent(skills=src)) (Deep Agents' own skills)"
+ )
++#: Why a run of an agent given skills through the skill tools has neither (:func:`told`).
++REMOVED: Final = (
++    f"it was given skills, but {LIST_SKILLS} and {LOAD_SKILL}, the tools its model reads them "
++    "with, were removed from its sources (agent.sources replaced after h.wrap): add tools with "
++    "agent.tools.use(...), or where the framework takes them, and keep the sources h.wrap gave"
++)
+ #: Why a Deep Agent whose skills middleware reads skills of its own only takes none of the
+ #: run's (:class:`SlotOfItsOwn`): how to build it so it reads both.
+ SLOT_OF_ITS_OWN: Final = (
+@@ -809,7 +815,8 @@ def give(agent: Any) -> None:
+     them), given once: in its framework's own skills slot where the harness fills one
+     (``Adapter.give_skills``: Claude's plugin, Kimi's skills folder, an OpenAI
+     ``SandboxAgent``'s ``Skills``, a Deep Agent's route), else :data:`LIST_SKILLS` and
+-    :data:`LOAD_SKILL` among its tools and the listing with each run's context (:func:`told`).
++    :data:`LOAD_SKILL` among its tools and the listing with each run's context (:func:`told`),
++    which the agent then says (``Agent.skills_by_tool``): a run with neither tool is refused.
+ 
+     A slot that cannot take the run's skills — one holding skills of its own only
+     (:class:`SlotOfItsOwn`), one the options turn off (:class:`SlotClosed`) — is refused: never
+@@ -834,9 +841,22 @@ def give(agent: Any) -> None:
+         return
+     if agent.adapter.fixed_tools and not agent.adapter.binds(agent.target, SKILL_TOOLS):
+         raise ConfigurationError(f"{agent.id}: {UNBOUND}")
++    agent.skills_by_tool = True
+     agent.sources.append(SkillTools())
+ 
+ 
++def share(parent: Any, child: Any) -> None:
++    """``child`` — a sub-agent ``parent``'s framework runs, at work as an agent of its own
++    (``background.agent_for``) — has ``parent``'s tool sources, and its skills through the skill
++    tools: its own where it carries some (their tools kept, whatever ``parent`` was given),
++    else ``parent``'s."""
++    own = [s for s in child.sources if isinstance(s, SkillTools)]
++    held = any(isinstance(s, SkillTools) for s in parent.sources)
++    child.sources = [*parent.sources, *(() if held else own)]
++    if child.skills is None and parent.skills_by_tool:
++        child.skills, child.skills_by_tool = parent.skills, True
++
++
+ def deep_agent(backend: Any = None, *, skills: Any = None) -> dict[str, Any]:
+     """``create_deep_agent``'s arguments for a graph given ``skills`` (a skill source, or
+     several combined) through Deep Agents' own skills mechanism: ``skills=[SKILLS_ROOT]`` and a
+@@ -1404,7 +1424,9 @@ async def told(runtime: Runtime) -> list[Tool]:
+     harness's ``list_skills`` and wraps ``load_skill`` in a tool of its own - to log the
+     load, to add a line - is told as one that wraps neither. A run with no skill is told
+     nothing; so is one whose ``load_skill`` has nothing of the harness's behind it (the name,
+-    not the tool), and that is logged: its skills are listed only when the model asks."""
++    not the tool), and that is logged: its skills are listed only when the model asks. A run
++    whose agent's skills go through the two tools (``Agent.skills_by_tool``) and has neither
++    is a :class:`ConfigurationError` (:data:`REMOVED`): never a run that lost them unsaid."""
+     runtime.skills_said = None
+     tools = [t for name in (LOAD_SKILL, LIST_SKILLS) if (t := runtime.toolbox.get(name))]
+     behind = next((s for t in tools if (s := _behind(t.run)) is not None), None)
+@@ -1414,6 +1436,8 @@ async def told(runtime: Runtime) -> list[Tool]:
+         said, added = await _listing(behind), []
+     elif tools:
+         return []
++    elif runtime.agent.skills_by_tool:
++        raise ConfigurationError(f"{runtime.agent.id}: {REMOVED}")
+     else:
+         said, added = await _rest(runtime)
+     if not said:
+diff --git a/tests/integration/test_react_background.py b/tests/integration/test_react_background.py
+index 93b95308..fc0b1ce3 100644
+--- a/tests/integration/test_react_background.py
++++ b/tests/integration/test_react_background.py
+@@ -26,6 +26,7 @@ from langchain_core.messages import BaseMessage, HumanMessage, ToolMessage
+ 
+ from tests.integration.test_react_async_subagent import RISKS, Model
+ from tests.support.arm import arm
++from tests.support.skills import SkillStore
+ from trellis import Harness, ReAct, Runtime, Settings, tool
+ from trellis.contracts import (
+     ConfigurationError,
+@@ -46,6 +47,7 @@ from trellis.harness.harness import LOCAL_TENANT
+ from trellis.harness.result import Result
+ from trellis.harness.runs import LocalRuns
+ from trellis.harness.sandbox import default_files
++from trellis.harness.skills import combine
+ from trellis.harness.tools.base import max_age
+ 
+ USER: Final = "ada"
+@@ -847,6 +849,63 @@ async def test_a_deep_agents_sub_agent_runs_in_the_background_too(harness: Harne
+     )
+ 
+ 
++def reviewing(name: str) -> Any:
++    """A skill source with the one skill ``name``."""
++    store = SkillStore()
++    store.put(name, f"Follow {name}.", description=f"What {name} is for.")
++    return combine(store)
++
++
++@pytest.mark.parametrize("parents", [None, "tone"], ids=["parent-without", "parent-with"])
++async def test_a_sub_agent_in_the_background_keeps_the_skills_it_carries(
++    harness: Harness, parents: str | None
++) -> None:
++    """A compiled sub-agent with skills of its own (``ReAct(skills=)``) works in the background
++    with them, listed and loaded, whatever its parent was given."""
++    helper = Model(turns=[("load_skill", {"name": "sql-review"}), "reviewed"])
++    reviewer = {
++        "name": "reviewer",
++        "description": "Reviews SQL.",
++        "runnable": ReAct("You review.", helper, skills=reviewing("sql-review")),
++    }
++    start = ("start_async_task", {"description": "a query", "subagent_type": "reviewer"})
++    given = reviewing(parents) if parents else None
++    react = ReAct("You help.", Model(turns=[start, "ok"]), subagents=[reviewer], skills=given)
++    agent = harness.wrap(react, id="chat")
++    sources = list(agent.sources)
++    first = await chatted(agent, "review it")
++    assert first.status is RunStatus.SUCCESS, first.error
++    task = await task_run(harness, first.run_id)
++    await until(lambda: _final(harness, task.run_id))
++    ended = await harness.runs.get(task.run_id)
++    assert ended is not None and ended.status is RunStatus.SUCCESS, ended
++    assert "- sql-review: What sql-review is for." in str(helper.seen[0])
++    [loaded] = results(helper.seen[1])
++    assert "Follow sql-review." in loaded
++    assert agent.sources == sources  # the parent's own are as they were
++
++
++async def test_a_sub_agent_in_the_background_has_its_parents_skills(harness: Harness) -> None:
++    """``ReAct(skills=)`` gives its helpers the skills too: one that carries none of its own is
++    told them and loads one in the background, as in the turn itself."""
++    helper = Model(turns=[("load_skill", {"name": "tone"}), "noted"])
++    notes = {
++        "name": "notes",
++        "description": "Takes notes.",
++        "system_prompt": "You take notes.",
++        "model": helper,
++    }
++    start = ("start_async_task", {"description": "tides", "subagent_type": "notes"})
++    model = Model(turns=[start, "ok"])
++    react = ReAct("You help.", model, subagents=[notes], skills=reviewing("tone"))
++    first = await chatted(harness.wrap(react, id="chat"), "take notes")
++    task = await task_run(harness, first.run_id)
++    await until(lambda: _final(harness, task.run_id))
++    assert "- tone: What tone is for." in str(helper.seen[0])
++    [loaded] = results(helper.seen[1])
++    assert "Follow tone." in loaded
++
++
+ # --------------------------------------------------------------------------- a task that asks
+ @tool(side_effects="irreversible")
+ def publish(topic: str) -> str:
+diff --git a/tests/integration/test_skills_given_once.py b/tests/integration/test_skills_given_once.py
+index 45519670..51f15c2f 100644
+--- a/tests/integration/test_skills_given_once.py
++++ b/tests/integration/test_skills_given_once.py
+@@ -18,13 +18,14 @@ from typing import Any
+ 
+ import pytest
+ 
+-from tests.support.adapters import BUILDERS
++from tests.support.adapters import ARMS, BUILDERS, options_of
+ from tests.support.arm import arm, declaring
++from tests.support.kimi import needs_kimi
+ from tests.support.skills import SkillStore
+ from trellis import Harness, Runtime, skills, tool
+ from trellis.contracts import ConfigurationError, RunEventType, RunStatus
+ from trellis.harness.adapters.claude import SKILLS_BUDGET, SKILLS_BUDGET_ENV, SKILLS_FRACTION
+-from trellis.harness.skills import LISTING_CHARS, NOTE_CHARS, SkillSet, SkillTools, combine
++from trellis.harness.skills import LISTING_CHARS, NOTE_CHARS, REMOVED, SkillSet, SkillTools, combine
+ 
+ #: Adapters with no skills slot the harness can fill at run time: the skill tools and the
+ #: listing with the run's context.
+@@ -125,6 +126,63 @@ async def test_an_agent_armed_with_its_tools_keeps_its_skills_on_every_adapter(
+     assert "Check every JOIN." in loaded and file == "No SELECT *."
+ 
+ 
++#: The arms whose framework has a skills slot of its own, which no tool source fills.
++SLOTTED = {"claude_agent_sdk", "kimi", "openai-sandbox"}
++
++
++@pytest.mark.parametrize("arm_name", [a for a in ARMS if a not in SLOTTED])
++async def test_a_run_whose_skill_tools_were_removed_fails_saying_so_on_every_arm(
++    harness: Harness, tmp_path: Path, arm_name: str
++) -> None:
++    """``agent.sources`` replaced after ``h.wrap``: the skills given would reach no model, so
++    the run fails before the model is asked, never a success that lost them."""
++    seen: list[Any] = []
++    target, _ = await ARMS[arm_name](harness, [], tmp_path, [], seen=seen, skills=source())
++    agent = harness.wrap(target, id=f"removed-{arm_name}")
++    agent.sources = []
++    result = await agent.run("review my SQL", user="ada")
++    assert result.status is RunStatus.ERROR, result
++    assert result.error is not None and result.error.code == ConfigurationError.code
++    assert f"removed-{arm_name}: {REMOVED}" in result.error.message
++    assert not any(getattr(m, "requests", None) for m in seen)  # no model was asked
++
++
++@pytest.mark.parametrize(
++    "arm_name",
++    [
++        "claude_agent_sdk",
++        pytest.param("openai-sandbox", marks=pytest.mark.host_execution),
++        pytest.param("kimi", marks=[needs_kimi, pytest.mark.host_execution]),
++    ],
++)
++async def test_an_arm_with_its_own_skills_slot_needs_no_skill_tools(
++    harness: Harness, tmp_path: Path, arm_name: str
++) -> None:
++    target, _ = await ARMS[arm_name](harness, [], tmp_path, [], skills=source())
++    agent = harness.wrap(target, id=f"slot-{arm_name}", framework_options=options_of(target))
++    agent.sources = []
++    result = await agent.run("review my SQL", user="ada")
++    assert result.status is RunStatus.SUCCESS, result.error
++
++
++async def test_tools_a_run_adds_are_beside_its_skill_tools(harness: Harness) -> None:
++    @tool(name="open_orders", side_effects="read")
++    def open_orders() -> str:
++        """The open orders."""
++        return "none"
++
++    @skills.given(source())
++    async def work(input: str, agent: Runtime) -> list[str]:
++        await agent.tools.use(open_orders)
++        loaded = await agent.tools.call("load_skill", name="sql-review")
++        return [str(loaded), str(await agent.tools.call("open_orders"))]
++
++    result = await harness.wrap(work, id="added").run("go", user="ada")
++    assert result.status is RunStatus.SUCCESS, result.error
++    loaded, orders = result.answer
++    assert "Check every JOIN." in loaded and orders == "none"
++
++
+ async def test_a_function_given_skills_is_told_them(tmp_path: Path) -> None:
+     @skills.given(source())
+     async def work(input: str, agent: Runtime) -> str:
+diff --git a/tests/unit/test_skills.py b/tests/unit/test_skills.py
+index fc4329c7..26414ce3 100644
+--- a/tests/unit/test_skills.py
++++ b/tests/unit/test_skills.py
+@@ -540,7 +540,9 @@ async def test_a_run_is_told_nothing_without_the_skill_tools_or_without_a_skill(
+         },  # no skill kept
+     ):
+         run = SimpleNamespace(
+-            toolbox=toolbox, pushed_context="kept", agent=SimpleNamespace(skills=None)
++            toolbox=toolbox,
++            pushed_context="kept",
++            agent=SimpleNamespace(skills=None, skills_by_tool=False),
+         )
+         assert await module.told(run) == []  # type: ignore[arg-type]
+         assert not hasattr(run, "context")
+-- 
+2.43.0
+

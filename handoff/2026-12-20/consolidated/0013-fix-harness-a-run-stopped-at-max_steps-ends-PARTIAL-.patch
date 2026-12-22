@@ -1,0 +1,196 @@
+From 24bf8f8cd884147bd01b37c9f92633182448885d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 05:58:12 +0000
+Subject: [PATCH 13/38] fix(harness): a run stopped at max_steps ends PARTIAL,
+ as at every framework's own limit
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                                |  9 +++++++++
+ docs/frameworks/react.md                    |  5 +++--
+ src/trellis/harness/middleware.py           | 14 +++++++++++---
+ tests/integration/test_middleware.py        |  7 ++++---
+ tests/integration/test_react_deep_agents.py | 21 +++++++++++++++++++++
+ tests/integration/test_react_parallel.py    | 10 +++++++---
+ 6 files changed, 55 insertions(+), 11 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index a5c54c87..e223d3f3 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
+ 
+ ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
+ 
++### Fixed: a run stopped at `max_steps` ends `PARTIAL`, not `SUCCESS`
++
++`ReAct` and `middleware()` at their step limit answer with one more call, and the run was
++recorded as a success: a schedule, a calling agent and the UI read unfinished work as done. The
++limit is now the run's spent budget of steps (`Runtime.budget_spent`, set by
++`middleware.AnswerAtLimit`), so the run ends `PARTIAL` with `BUDGET_EXCEEDED` naming the limit,
++as at the OpenAI Agents SDK's, Claude Code's, Kimi Code's and LangGraph's own limits. The answer
++and the `step_limit` warning are as before. A sub-agent's limit does not end its caller's run.
++
+ ### Added: `without={"results"}`, the framework's own handling of a large result
+ 
+ An eleventh `without=` name, per agent or per run, on every adapter: the harness keeps no tool
+diff --git a/docs/frameworks/react.md b/docs/frameworks/react.md
+index aa792bd7..e628f2c5 100644
+--- a/docs/frameworks/react.md
++++ b/docs/frameworks/react.md
+@@ -121,8 +121,9 @@ The names are Deep Agents' where both have one. In four tiers:
+ * `max_steps` (12), `max_repeats` (3, at least 2), `call_timeout` — the loop's bounds: model
+   calls the run makes that may call tools (LangChain's `ModelCallLimitMiddleware` counts them;
+   at the limit the model is called once more, told the limit is reached and offered no tool, and
+-  its answer — what it found, what is left — is the run's, a `step_limit` warning on the
+-  stream), identical calls in a row that stop the run, the
++  its answer — what it found, what is left — is the run's, which ends `PARTIAL`
++  (`BUDGET_EXCEEDED`, naming the limit) with a `step_limit` warning on the stream, as at every
++  framework's own limit; a sub-agent's limit is its own, and the run goes on), identical calls in a row that stop the run, the
+   most one model call may take (within what is left of the run's `run_timeout=`/`deadline=`; a
+   tool's own `call_timeout` bounds a tool call). A cap on the whole run's tool calls, across
+   its attempts and sub-agents, is `Budget(max_tool_calls=)` ([runs.md](../runs.md)); a spent
+diff --git a/src/trellis/harness/middleware.py b/src/trellis/harness/middleware.py
+index 7eb714e9..20c9973d 100644
+--- a/src/trellis/harness/middleware.py
++++ b/src/trellis/harness/middleware.py
+@@ -3279,7 +3279,9 @@ class AnswerAtLimit(ModelCallLimitMiddleware):
+     sub-agents, the harness's own tasks) counts as any call, and past the limit it is not made:
+     the run ends with the answer it has, where LangChain's limit, one call past ``max_steps``,
+     would put its message in the answer's place. Named as LangChain's (a ``ReAct(middleware=)``
+-    of that name is refused, naming ``max_steps=``)."""
++    of that name is refused, naming ``max_steps=``). The limit is the run's budget of steps
++    (``Runtime.budget_spent``), so the run ends ``PARTIAL``, as at every framework's own limit; a
++    sub-agent's is its own: its answer goes to the run, which goes on."""
+ 
+     def __init__(self, max_steps: int, *, scoped: bool) -> None:
+         self.max_steps = max_steps
+@@ -3304,13 +3306,17 @@ class AnswerAtLimit(ModelCallLimitMiddleware):
+     ) -> ModelResponse[Any]:
+         if request.state.get(self.counted, 0) < self.max_steps:
+             return await handler(request)
+-        return await _answer_now(
++        reply = await _answer_now(
+             request,
+             handler,
+             budget.LIMIT.format(limit=self.max_steps),
+             STEP_STOPPED.format(limit=self.max_steps),
+             warning="step_limit",
+         )
++        runtime = current()
++        if runtime is not None and inside(runtime) is None:
++            runtime.budget_spent = STEPS_SPENT.format(limit=self.max_steps)
++        return reply
+ 
+ 
+ def _unread(state: Mapping[str, Any]) -> dict[str, Any]:
+@@ -3556,9 +3562,11 @@ def _results_of(history: Sequence[AnyMessage], key: str) -> list[ToolMessage | N
+ ANSWER_CUT: Final = "the model's answer reached its output limit: it may stop before its end"
+ #: Why a run whose model's reply reached its output limit with no answer, twice, stopped.
+ CUT_STOPPED: Final = "stopped: the model's reply reached its output limit before it gave an answer"
++#: The budget a run stopped at its step limit spent (``Runtime.budget_spent``).
++STEPS_SPENT: Final = "the step limit ({limit}) was reached"
+ #: Why a run stopped at its step limit: its model, asked to answer then, did not (a
+ #: ``step_limit`` warning says it when it does).
+-STEP_STOPPED: Final = "stopped: the step limit ({limit}) was reached"
++STEP_STOPPED: Final = f"stopped: {STEPS_SPENT}"
+ 
+ 
+ async def answered_in_full(
+diff --git a/tests/integration/test_middleware.py b/tests/integration/test_middleware.py
+index b66682a5..6c449738 100644
+--- a/tests/integration/test_middleware.py
++++ b/tests/integration/test_middleware.py
+@@ -483,13 +483,14 @@ async def test_the_step_limit_is_langchains_model_call_limit_and_one_layer(
+ ) -> None:
+     """``max_steps`` is counted by LangChain's ``ModelCallLimitMiddleware`` (duplication audit
+     A7), and at the limit the model is called once more, told so and offered no tool: the run
+-    ends with its answer, one call past ``max_steps`` at most."""
++    ends with its answer, one call past ``max_steps`` at most — ``PARTIAL``, as every other
++    framework's own limit ends a run."""
+     model = ScriptedChatModel(turns=[("look", {"item": "a"}), ("look", {"item": "b"}), "partial"])
+     target = graph(
+         model, HarnessTools(), step_limit(2, scoped=True), checkpointer=RunCheckpointer()
+     )
+     result = await arm(harness.wrap(target, id="limit"), [look]).run("x", user="u")
+-    assert result.status is RunStatus.SUCCESS, result.error
++    assert result.status is RunStatus.PARTIAL, result.error
+     assert result.answer == "partial"
+     assert len(model.requests) == 3 and model.requests[-1]["tool_choice"] == "none"
+     assert not hasattr(ours, "StepLimit") and not hasattr(ours, "LAST_STEP")
+@@ -519,7 +520,7 @@ async def test_the_step_limit_given_no_number_is_twelve_steps(harness: Harness)
+     model = ScriptedChatModel(turns=[*calls, "partial"])
+     target = graph(model, HarnessTools(), step_limit(), checkpointer=RunCheckpointer())
+     result = await arm(harness.wrap(target, id="default-limit"), [look]).run("x", user="u")
+-    assert result.status is RunStatus.SUCCESS, result.error
++    assert result.status is RunStatus.PARTIAL, result.error
+     assert len(model.requests) == 13 and model.requests[-1]["tool_choice"] == "none"
+ 
+ 
+diff --git a/tests/integration/test_react_deep_agents.py b/tests/integration/test_react_deep_agents.py
+index 353dc5a4..808440dc 100644
+--- a/tests/integration/test_react_deep_agents.py
++++ b/tests/integration/test_react_deep_agents.py
+@@ -599,3 +599,24 @@ async def test_a_sub_agent_that_names_no_tools_has_the_runs(harness: Harness) ->
+         "pay", user="u"
+     )
+     assert "wire" in own.requests[0]["tools"] and "stock" not in own.requests[0]["tools"]
++
++
++async def test_a_helpers_step_limit_is_its_own_and_not_the_runs(harness: Harness) -> None:
++    """A Deep Agents sub-agent stopped at its step limit answers its caller, which goes on: its
++    limit is not the run's, so the run that answered within its own ends ``SUCCESS``."""
++
++    @tool(side_effects="read")
++    def stock(sku: str) -> int:
++        """Units of a SKU in stock."""
++        return 7
++
++    looks: list[Any] = [("stock", {"sku": sku}) for sku in "ab"]
++    helper = ScriptedChatModel(turns=[*looks, "a and b: 7 each; c not looked up"])
++    counter = {"name": "counter", "description": "Counts stock.", "model": helper}
++    model = ScriptedChatModel(
++        turns=[("task", {"description": "count", "subagent_type": "counter"}), "done"]
++    )
++    target = ReAct("s", model, tools=[stock], subagents=[counter], max_steps=2)
++    result = await harness.wrap(target, id="helper-limit").run("how many?", user="u")
++    assert len(helper.requests) == 3 and helper.requests[-1]["tool_choice"] == "none"
++    assert result.status is RunStatus.SUCCESS and result.answer == "done", result.error
+diff --git a/tests/integration/test_react_parallel.py b/tests/integration/test_react_parallel.py
+index 982b2170..a16733c7 100644
+--- a/tests/integration/test_react_parallel.py
++++ b/tests/integration/test_react_parallel.py
+@@ -439,7 +439,10 @@ async def test_at_the_step_limit_the_run_ends_with_one_answer_and_no_tool(
+ ) -> None:
+     """``max_steps`` calls that may call tools, then one more, told the limit is reached and
+     offered no tool: the run's answer says what was found and what is left — never LangChain's
+-    bare "Model call limits exceeded" (the step limit's last answer, as a stall's: #76)."""
++    bare "Model call limits exceeded" (the step limit's last answer, as a stall's: #76). The
++    run is ``PARTIAL``, the limit the budget it spent, as at the OpenAI Agents SDK's, Claude
++    Code's, Kimi Code's and LangGraph's own limits: it was reported ``SUCCESS``, so a schedule,
++    a calling agent and the UI read an unfinished run as done."""
+ 
+     @tool(side_effects="read")
+     def search(query: str) -> str:
+@@ -453,14 +456,15 @@ async def test_at_the_step_limit_the_run_ends_with_one_answer_and_no_tool(
+     )
+     events = [e async for e in agent.stream("x", user="u")]
+     finished = events[-1]
+-    assert finished.outcome is RunOutcome.SUCCESS
++    assert finished.outcome is RunOutcome.PARTIAL
+     assert finished.data["result"] == "found a and b; c is left"
+     assert len(model.requests) == 3  # one call past the limit, at most
+     last = model.requests[-1]
+     assert last["tool_choice"] == "none"
+     assert last["messages"][-1]["content"] == budget.LIMIT.format(limit=2)
+     warned = [e.data for e in events if e.type is RunEventType.CUSTOM and e.data.get("code")]
+-    assert {"name": "warning", "code": "step_limit"}.items() <= warned[-1].items()
++    assert [w["code"] for w in warned[-2:]] == ["step_limit", "budget"], warned
++    assert "the step limit (2) was reached" in warned[-1]["message"]
+ 
+ 
+ async def test_a_model_that_will_not_answer_at_the_step_limit_ends_the_run_saying_so(
+-- 
+2.43.0
+

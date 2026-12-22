@@ -1,0 +1,95 @@
+From 75d412d50b8196d6935c3e62a2489e3821883dcc Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 21:04:44 +0000
+Subject: [PATCH 08/38] fix(files): stream a file where gcsfs's signing raises
+ ValueError
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                    |  6 ++++++
+ src/trellis/harness/files.py    |  5 +++--
+ tests/integration/test_files.py | 18 ++++++++++++++++--
+ 3 files changed, 25 insertions(+), 4 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 4fc5abd2..50134734 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -31,6 +31,12 @@ search, as a team's own MCP servers' tools are. The harness's own (`list_runs`,
+ tools, `read_file`, `query_result`, memory's) and the app's front-end tools stay listed loaded,
+ up front. A builder-declared `ask_user` is the team's too. No wording changes.
+ 
++### Fixed: a file is streamed where a recent `gcsfs` cannot sign its link
++
++A GCS store whose credentials cannot sign a URL answered the file route with a `500`: a recent
++`gcsfs` raises `ValueError` ("Cannot sign URL without signing credentials") where an older one
++raised the `AttributeError` the harness caught. Either now streams the file, said once.
++
+ ### Fixed: `~` in the harness's own host shell is the run's folder, not the service's home
+ 
+ A command of the harness's own shell on this machine (`sandbox.code_for`'s folder) kept the
+diff --git a/src/trellis/harness/files.py b/src/trellis/harness/files.py
+index 5df2c67f..bf2eb49f 100644
+--- a/src/trellis/harness/files.py
++++ b/src/trellis/harness/files.py
+@@ -292,13 +292,14 @@ class FileStore:
+     async def link(self, folder: str, name: str) -> str | None:
+         """A signed URL valid :data:`LINK_SECONDS`, where the store signs them (GCS, S3, Azure);
+         ``None`` for one that does not (local disk), or whose credentials cannot sign (a token
+-        with no private key: ``gcsfs``' ``AttributeError``): the harness streams it."""
++        with no private key: ``gcsfs``' ``AttributeError``, a recent one's ``ValueError``): the
++        harness streams it, said once."""
+         path = self.path(folder, name)
+         try:
+             return str(await asyncio.to_thread(self.fs.sign, path, expiration=LINK_SECONDS))
+         except NotImplementedError:
+             return None
+-        except AttributeError as exc:
++        except (AttributeError, ValueError) as exc:
+             if not self.unsigned:
+                 log.warning("%s: no signed links (%s): files are streamed instead", self.url, exc)
+             self.unsigned = True
+diff --git a/tests/integration/test_files.py b/tests/integration/test_files.py
+index 50382451..93dd2b0e 100644
+--- a/tests/integration/test_files.py
++++ b/tests/integration/test_files.py
+@@ -56,6 +56,19 @@ class KeylessMemory(MemoryFileSystem):
+ fsspec.register_implementation("keylessmem", KeylessMemory, clobber=True)
+ 
+ 
++class UnsignedMemory(MemoryFileSystem):
++    """A cloud store whose credentials cannot sign, as a recent ``gcsfs`` says it: a
++    ``ValueError`` (seen against a GCS emulator)."""
++
++    protocol = ("unsignedmem",)
++
++    def sign(self, path: str, expiration: int = 100, **kwargs: Any) -> str:
++        raise ValueError("Cannot sign URL without signing credentials")
++
++
++fsspec.register_implementation("unsignedmem", UnsignedMemory, clobber=True)
++
++
+ def kept_files(root: Path) -> list[Path]:
+     """The ``sales.csv`` files kept below ``root`` (a test's look at the local store)."""
+     return list(root.rglob("sales.csv"))
+@@ -152,12 +165,13 @@ async def test_a_store_that_signs_links_is_a_short_lived_redirect() -> None:
+     assert SigningMemory.signed[-1][1] == 300  # a link signed for 5 minutes
+ 
+ 
++@pytest.mark.parametrize("scheme", ["keylessmem", "unsignedmem"])
+ async def test_a_store_whose_credentials_cannot_sign_streams_the_file(
+-    caplog: pytest.LogCaptureFixture,
++    caplog: pytest.LogCaptureFixture, scheme: str
+ ) -> None:
+     """A cloud store the deployment's credentials cannot sign links for (a token with no
+     private key) still gives the run's user the file: its bytes, streamed — said once."""
+-    bucket = f"keylessmem://bucket-{uuid.uuid4().hex}/trellis"
++    bucket = f"{scheme}://bucket-{uuid.uuid4().hex}/trellis"
+     harness = Harness(config=Settings(files_url=bucket))
+     app = FastAPI()
+     harness.wrap(report, id="files").serve_chat(app, identity=user_of)
+-- 
+2.43.0
+

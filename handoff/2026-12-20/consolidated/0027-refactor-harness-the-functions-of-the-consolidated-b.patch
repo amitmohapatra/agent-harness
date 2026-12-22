@@ -1,0 +1,908 @@
+From c1649dd5c8ea4457e1da7c59831b02f19e89f269 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 09:38:01 +0000
+Subject: [PATCH 27/38] refactor(harness): the functions of the consolidated
+ branches back within the complexity budget
+
+Mean complexity was 4.1324 (budget 4.111) and 66 functions were above 15 (budget 62). No
+behaviour change: hooks and copies nested in a function are methods or functions of their own, a
+condition said twice is said once, and the one way to add to a run's context (nine copies) is
+runtime.add_context.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ src/trellis/harness/adapters/acp.py           |  16 +--
+ src/trellis/harness/adapters/openai_agents.py |  65 +++++----
+ src/trellis/harness/adapters/openai_sdk.py    |  85 +++++------
+ src/trellis/harness/agent.py                  |  13 +-
+ src/trellis/harness/bridges/acp_live.py       |  14 +-
+ src/trellis/harness/bridges/claude_live.py    | 132 ++++++++++--------
+ src/trellis/harness/bridges/live.py           |  38 ++---
+ src/trellis/harness/conversation.py           |  28 ++--
+ src/trellis/harness/middleware.py             |  21 +--
+ src/trellis/harness/runtime.py                |   5 +
+ src/trellis/harness/sandbox/local.py          |  17 ++-
+ src/trellis/harness/skills.py                 |   4 +-
+ src/trellis/harness/tools/past_runs.py        |   4 +-
+ src/trellis/harness/tools/stored.py           |   4 +-
+ 14 files changed, 247 insertions(+), 199 deletions(-)
+
+diff --git a/src/trellis/harness/adapters/acp.py b/src/trellis/harness/adapters/acp.py
+index d3e32587..7427891f 100644
+--- a/src/trellis/harness/adapters/acp.py
++++ b/src/trellis/harness/adapters/acp.py
+@@ -1348,11 +1348,11 @@ class ACPAdapter(Keeps):
+         home = await RunHome.of(target, runtime)
+         boxed = Sandboxed(target, runtime, home) if home is not None and target.sandbox else None
+         env = home.env() if home is not None else {**os.environ, **target.env}
+-        if profile is not None and profile.routed is not None:
+-            profile.routed(env, runtime, target.model)
+-        if profile is not None and profile.swarm_limit is not None:
+-            env.setdefault(profile.swarm_limit, str(admission.ADMISSION.limit))
+         if profile is not None:
++            if profile.routed is not None:
++                profile.routed(env, runtime, target.model)
++            if profile.swarm_limit is not None:
++                env.setdefault(profile.swarm_limit, str(admission.ADMISSION.limit))
+             _overridden(profile, target.env, runtime)
+             env.update(profile.env)
+         cwd = _works_in(runtime, target, boxed)
+@@ -1871,13 +1871,12 @@ class Attempt(_Records):
+         """The turn's updates and its answer, then — when the run stopped it to tell the agent
+         something (a rejection's reason, an edit) — the next turn's, until one ends on its own
+         or the run pauses."""
+-        own = self.own is not None
+-        prompt = None if own else self._first(native_input)
++        first = self._own_turn() if self.own is not None else self._turn(self._first(native_input))
++        source: AsyncGenerator[Any, None] | None = first
+         asked_once = False
+-        while own or prompt is not None:
++        while source is not None:
+             self.cancelled = False
+             answered = False
+-            source, own = self._own_turn() if own else self._turn(prompt), False
+             async with contextlib.aclosing(source) as items:
+                 async for item in items:
+                     answered = _answers(item, answered)
+@@ -1891,6 +1890,7 @@ class Attempt(_Records):
+             told = None if prompt is not None or asked_once else self._unanswered(answered)
+             if told is not None:  # the turn ended with no answer: asked once more
+                 asked_once, prompt = True, told
++            source = None if prompt is None else self._turn(prompt)
+ 
+     async def _own_turn(self) -> AsyncGenerator[Any, None]:
+         """The turn Kimi runs by itself that the run answers for, to its end: ACP shows none
+diff --git a/src/trellis/harness/adapters/openai_agents.py b/src/trellis/harness/adapters/openai_agents.py
+index ae4521b9..a2170ce6 100644
+--- a/src/trellis/harness/adapters/openai_agents.py
++++ b/src/trellis/harness/adapters/openai_agents.py
+@@ -682,52 +682,65 @@ def governed_agents(
+     SDK's own approval gate when it asks (``tools.convert.openai_agents.held``). An agent's own
+     model object answers its calls to unknown tools (``openai_sdk.answering``). The agents you
+     wrapped are not changed."""
+-    from agents import Agent
+-    from agents import handoff as sdk_handoff
+-    from agents.models.interface import Model
+-
+-    from trellis.harness.adapters.openai_sdk import answering
+-    from trellis.harness.tools.convert.openai_agents import (
+-        AGENT_OF_TOOL,
+-        governed,
+-        held,
+-        reads_kept,
+-        sdk_shell,
+-    )
++    from trellis.harness.tools.convert.openai_agents import sdk_shell
+ 
+     onward = list(shared if handed is None else handed)
+     if shell is not None:  # the SDK's own ``ShellTool``, in the place of the harness's shell
+         theirs = sdk_shell(helpers)
+         added = [theirs if t.name == shell else t for t in added]
+         onward = [theirs if t.name == shell else t for t in onward]
+-    gates = gated or {}
++    copies = _Copies(agent_id, shared, helpers, gated or {}, nested)
++    return copies.copied(target, added, onward)
+ 
+-    def gate(tool: Any) -> Any:
+-        spec = gates.get(getattr(tool, "name", ""))
++
++@dataclass(slots=True)
++class _Copies:
++    """The governed copies :func:`governed_agents` makes, each agent's once."""
++
++    agent_id: str
++    shared: Sequence[Any]
++    helpers: Helpers | None
++    gates: Mapping[str, ToolSpec]
++    nested: Callable[[Any, Any], Any]
++    #: by the ``id`` of the agent copied
++    made: dict[int, Any] = field(default_factory=dict)
++
++    def gate(self, tool: Any) -> Any:
++        """``tool``, held at the SDK's own approval gate where governance may ask about it."""
++        from trellis.harness.tools.convert.openai_agents import held
++
++        spec = self.gates.get(getattr(tool, "name", ""))
+         return tool if spec is None else held(tool, spec)
+ 
+-    copies: dict[int, Any] = {}
++    def copied(self, agent: Any, extra: Sequence[Any], onward: Sequence[Any]) -> Any:
++        """``agent``'s governed copy, ``extra`` after its own tools, and ``onward`` after those of
++        every agent a handoff leads to from it."""
++        from agents import Agent
++        from agents import handoff as sdk_handoff
++        from agents.models.interface import Model
++
++        from trellis.harness.adapters.openai_sdk import answering
++        from trellis.harness.tools.convert.openai_agents import AGENT_OF_TOOL, governed, reads_kept
+ 
+-    def copied(agent: Any, extra: Sequence[Any], onward: Sequence[Any]) -> Any:
+-        found = copies.get(id(agent))
++        found = self.made.get(id(agent))
+         if found is not None:
+             return found
+-        copy = copies[id(agent)] = agent.clone()
++        copy = self.made[id(agent)] = agent.clone()
+         if isinstance(agent.model, Model):  # a name's is the run config's provider's
+             copy.model = answering(agent.model)
+         own = []
+         for tool in agent.tools:
+             inner = getattr(tool, AGENT_OF_TOOL, None)
+             ran = (
+-                _running(tool, copied(inner, shared, shared), nested)
++                _running(tool, self.copied(inner, self.shared, self.shared), self.nested)
+                 if isinstance(inner, Agent)
+                 else None
+             )
+             if inner is not None and ran is None:
+-                _ungoverned_inside(agent_id, tool)
+-            own.append(gate(governed(ran or tool, helpers)))
++                _ungoverned_inside(self.agent_id, tool)
++            own.append(self.gate(governed(ran or tool, self.helpers)))
+         carried = {getattr(t, "name", None) for t in agent.tools}
+-        copy.tools = [*own, *(gate(t) for t in extra if t.name not in carried)]
++        copy.tools = [*own, *(self.gate(t) for t in extra if t.name not in carried)]
+         paged = any(map(reads_kept, copy.tools))
+         copy.mcp_servers = [GovernedServer.of(s, paged=paged) for s in agent.mcp_servers]
+         capabilities = getattr(agent, "capabilities", None)
+@@ -738,15 +751,13 @@ def governed_agents(
+         copy.handoffs = [
+             _handed(
+                 sdk_handoff(h) if isinstance(h, Agent) else h,
+-                lambda a: copied(a, onward, onward),
+-                agent_id,
++                lambda a: self.copied(a, onward, onward),
++                self.agent_id,
+             )
+             for h in agent.handoffs
+         ]
+         return copy
+ 
+-    return copied(target, added, onward)
+-
+ 
+ def governed_capability(capability: Any) -> Any:
+     """A ``SandboxAgent``'s capability on the run's copy (the SDK's seam: what its ``tools()``
+diff --git a/src/trellis/harness/adapters/openai_sdk.py b/src/trellis/harness/adapters/openai_sdk.py
+index 1050f78b..47a2b5db 100644
+--- a/src/trellis/harness/adapters/openai_sdk.py
++++ b/src/trellis/harness/adapters/openai_sdk.py
+@@ -252,10 +252,8 @@ def answering(model: Model) -> Model:
+     decide. A copy, so the developer's object is not changed and its class is what the SDK reads;
+     every method is still the object's own, which keeps its state (its client, a socket)."""
+     made = copy.copy(model)
+-    for name in dir(type(model)):
+-        if not name.startswith("__") and inspect.isfunction(
+-            inspect.getattr_static(type(model), name)
+-        ):
++    for name, _ in inspect.getmembers(type(model), inspect.isfunction):
++        if not name.startswith("__"):
+             setattr(made, name, getattr(model, name))
+     offered = inspect.signature(Model.get_response)  # ``stream_response`` takes the same
+ 
+@@ -264,18 +262,9 @@ def answering(model: Model) -> Model:
+         asked = offered.bind(model, *args, **kwargs).arguments
+         return dataclasses.replace(response, output=_plain(response.output, asked))
+ 
+-    async def stream_response(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
++    def stream_response(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+         asked = offered.bind(model, *args, **kwargs).arguments
+-        async with contextlib.aclosing(cast(Any, model.stream_response(*args, **kwargs))) as events:
+-            async for event in events:
+-                if isinstance(event, ResponseCompletedEvent):
+-                    output = _plain(event.response.output, asked)
+-                    said = event.response.model_copy(update={"output": output})
+-                    yield event.model_copy(update={"response": said})
+-                elif isinstance(event, ResponseOutputItemDoneEvent):
+-                    yield event.model_copy(update={"item": _plain([event.item], asked)[0]})
+-                else:
+-                    yield event
++        return _plain_events(cast(Any, model.stream_response(*args, **kwargs)), asked)
+ 
+     cast(Any, made).get_response = get_response
+     cast(Any, made).stream_response = stream_response
+@@ -298,31 +287,45 @@ def answering_provider(provider: ModelProvider) -> ModelProvider:
+     return made
+ 
+ 
++async def _plain_events(events: Any, asked: Mapping[str, Any]) -> AsyncIterator[Any]:
++    """A streamed reply's ``events``, the items they carry as :func:`_plain` has them."""
++    async with contextlib.aclosing(events):
++        async for event in events:
++            if isinstance(event, ResponseCompletedEvent):
++                output = _plain(event.response.output, asked)
++                said = event.response.model_copy(update={"output": output})
++                yield event.model_copy(update={"response": said})
++            elif isinstance(event, ResponseOutputItemDoneEvent):
++                yield event.model_copy(update={"item": _plain([event.item], asked)[0]})
++            else:
++                yield event
++
++
+ def _plain(output: Sequence[Any], asked: Mapping[str, Any]) -> list[Any]:
+-    """A reply's items, each call the SDK would raise for — a custom tool's, or one named as
+-    its patch tool, no tool of the name among the ones the call was ``asked`` with — as a
+-    function call the SDK looks up and does not find: its name kept, but one the SDK reads as
+-    its patch tool's, which is marked with a ``_`` before it."""
+-    tools = asked["tools"]
+-    given = {t.name for t in tools}
+-    patches = any(isinstance(t, ApplyPatchTool) for t in tools)
+-
+-    def plain(item: Any) -> Any:
+-        custom = isinstance(item, ResponseCustomToolCall)
+-        if not (custom or isinstance(item, ResponseFunctionToolCall)) or item.name in given:
+-            return item
+-        patch = item.name.strip().lower().startswith(PATCH_NAME)
+-        if patch and patches:
++    """A reply's items (:func:`_plain_item`), by the tools the call was ``asked`` with."""
++    return [_plain_item(item, asked["tools"]) for item in output]
++
++
++def _plain_item(item: Any, tools: Sequence[Any]) -> Any:
++    """An item of a reply, a call the SDK would raise for — a custom tool's, or one named as its
++    patch tool, no tool of the name among ``tools`` — as a function call the SDK looks up and
++    does not find: its name kept, but one the SDK reads as its patch tool's, which is marked
++    with a ``_`` before it."""
++    if not isinstance(item, ResponseCustomToolCall | ResponseFunctionToolCall):
++        return item
++    if item.name in {t.name for t in tools}:
++        return item
++    name = item.name
++    if name.strip().lower().startswith(PATCH_NAME):
++        if any(isinstance(t, ApplyPatchTool) for t in tools):
+             return item  # the SDK's to match to the patch tool it was given
+-        name = f"_{item.name.strip()}" if patch else item.name
+-        if not custom:
+-            return item.model_copy(update={"name": name}) if patch else item
+-        return ResponseFunctionToolCall(
+-            type="function_call",
+-            id=item.id,
+-            call_id=item.call_id,
+-            name=name,
+-            arguments=json.dumps({"input": item.input}),
+-        )
+-
+-    return [plain(item) for item in output]
++        name = f"_{name.strip()}"
++    if isinstance(item, ResponseFunctionToolCall):
++        return item.model_copy(update={"name": name})
++    return ResponseFunctionToolCall(
++        type="function_call",
++        id=item.id,
++        call_id=item.call_id,
++        name=name,
++        arguments=json.dumps({"input": item.input}),
++    )
+diff --git a/src/trellis/harness/agent.py b/src/trellis/harness/agent.py
+index 662d8d1a..536de2c0 100644
+--- a/src/trellis/harness/agent.py
++++ b/src/trellis/harness/agent.py
+@@ -129,6 +129,7 @@ from trellis.harness.result import Result
+ from trellis.harness.runlog import event_log
+ from trellis.harness.runtime import (
+     Runtime,
++    add_context,
+     current,
+     named_in,
+     principal,
+@@ -1488,16 +1489,16 @@ class Agent:
+         self.freshness_noted(runtime, [*stale, *listed])
+         await self.waiting_noted(runtime)
+         if said is not None:
+-            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, said) if p)
++            add_context(runtime, said)
+         if app:
+-            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, app) if p)
++            add_context(runtime, app)
+         asking = asking_note(self.asks_user(runtime))
+         if asking not in (runtime.pushed_context or "") and self.offers_a_question(runtime):
+             # when to ask reaches the model wherever it has a question tool, memory or none
+-            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, asking) if p)
++            add_context(runtime, asking)
+         bound = self._bound_said(runtime)
+         if bound is not None and bound not in (runtime.pushed_context or ""):
+-            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, bound) if p)
++            add_context(runtime, bound)
+         return pushed
+ 
+     def _bound_said(self, runtime: Runtime) -> str | None:
+@@ -1546,7 +1547,7 @@ class Agent:
+         (``snapshots.with_note``, where the note is said after the question)."""
+         note = snapshots.note(dict.fromkeys(stale), kept=runtime.kept_from.values())
+         if note is not None and _NOTE_START not in str(runtime.pushed_context):
+-            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, note) if p)
++            add_context(runtime, note)
+ 
+     async def waiting_noted(self, runtime: Runtime) -> None:
+         """The run's context names what an earlier turn of its conversation still waits on a
+@@ -1564,7 +1565,7 @@ class Agent:
+             return
+         line = conversation.waits_said(runtime.awaited)
+         if line is not None:
+-            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, line) if p)
++            add_context(runtime, line)
+ 
+     async def chats_said(self, runtime: Runtime, early: Any = None) -> tuple[str | None, list[str]]:
+         """What the run's context says of where its message stands among its user's chats
+diff --git a/src/trellis/harness/bridges/acp_live.py b/src/trellis/harness/bridges/acp_live.py
+index a7ef7d02..1eb7b43f 100644
+--- a/src/trellis/harness/bridges/acp_live.py
++++ b/src/trellis/harness/bridges/acp_live.py
+@@ -802,9 +802,8 @@ class ACPSession(Keeper[Background]):
+             await self._spawned(entry)
+         elif agent == "main":
+             self._turned(kind, entry)
+-            ran = self._own_calls.ran(entry) if self._carrying is not None else None
+-            if ran is not None and self.turn is not None and self.turn.own is not None:
+-                self.turn.queue.put_nowait(ran)
++            if self._carrying is not None:
++                self._ran_itself(entry)
+         else:
+             await self._of_sub_agent(agent, entry)
+ 
+@@ -855,6 +854,13 @@ class ACPSession(Keeper[Background]):
+         one."""
+         return next((b for b in self.background.values() if b.agent_id == agent), None)
+ 
++    def _ran_itself(self, entry: Mapping[str, Any]) -> None:
++        """A line of a turn of Kimi's own: a call it ran itself is told to the run that serves
++        the turn (:class:`Ran`), to record."""
++        ran = self._own_calls.ran(entry)
++        if ran is not None and self.turn is not None and self.turn.own is not None:
++            self.turn.queue.put_nowait(ran)
++
+     def _turned(self, kind: Any, entry: Mapping[str, Any]) -> None:
+         """A turn of the main agent began or ended: one of Kimi's own (its ``turn.prompt``
+         comes from a task's notification, not from the ``user``) is under way until it ends;
+@@ -883,7 +889,7 @@ class ACPSession(Keeper[Background]):
+         elif kind == "turn.ended":
+             self.injected = self.due = self.left_own = False
+             self._settled.set()
+-            if self._carrying is not None and str(entry.get("turnId")) == self._carrying:
++            if str(entry.get("turnId")) == self._carrying:  # never ``None``: none is carried
+                 self._own_turn_ended()
+ 
+     def _own_turn_ended(self) -> None:
+diff --git a/src/trellis/harness/bridges/claude_live.py b/src/trellis/harness/bridges/claude_live.py
+index 29dfbb49..deb4d2fe 100644
+--- a/src/trellis/harness/bridges/claude_live.py
++++ b/src/trellis/harness/bridges/claude_live.py
+@@ -76,6 +76,7 @@ import asyncio
+ import contextlib
+ import contextvars
+ import dataclasses
++import functools
+ import logging
+ from collections import Counter
+ from collections.abc import AsyncGenerator, Awaitable, Callable, Hashable, Mapping, Sequence
+@@ -469,49 +470,52 @@ class LiveSession(Keeper[Background]):
+         runs as Claude Code runs it, in no run's context — it is the library's, never
+         suppressed, and run once; the harness's own has no run to decide or record for: a
+         tool call is refused (:data:`UNATTENDED`) and any other event passes."""
++        return functools.partial(self._relayed, (event, matcher, callback), theirs)
++
++    async def _relayed(
++        self,
++        place: tuple[str, int, int],
++        theirs: Any,
++        given: Any,
++        tool_use_id: str | None,
++        hook: Any,
++    ) -> Any:
++        """One call of the hook :meth:`_hook` relays, at its ``place`` in the options: its event,
++        its matcher and which of that matcher's hooks it is."""
+         from trellis.harness.tools.convert import claude as convert
+ 
+-        async def relay(given: Any, tool_use_id: str | None, hook: Any) -> Any:
+-            found = await self._working(given.get("agent_id"), given.get("agent_type"))
+-            if found is not None and found is self.shared and event == "PreToolUse":
+-                tool = str(given.get("tool_name") or "")
++        event, matcher, callback = place
++
++        def own(at: Turn) -> Any:
++            return at.options.hooks[event][matcher].hooks[callback](given, tool_use_id, hook)
++
++        deciding = event == "PreToolUse"
++        tool, who = str(given.get("tool_name") or ""), given.get("agent_id")
++        found = await self._working(who, given.get("agent_type"))
++        turn = self.turn
++        if found is not None:
++            if found is self.shared and deciding:
+                 self._owned[convert.bare(tool) or tool] += 1
+-            if found is not None:
+-                answer = await found.asked(
+-                    lambda at: at.options.hooks[event][matcher].hooks[callback](
+-                        given, tool_use_id, hook
+-                    )
+-                )
+-                if answer is not OVER:
+-                    self._noted(event, given, answer, found)
+-                    return answer
+-            # a subagent whose run has ended (cancelled, out of time) has none to decide it
+-            turn = self.turn if found is None else None
+-            who = given.get("agent_id")
+-            if found is None and event == "PreToolUse" and not who and not self._ends(who):
+-                turn = await self.answering()
+-            if turn is not None:
+-                try:
+-                    own = turn.options.hooks[event][matcher].hooks[callback]
+-                    return await turn.within(own(given, tool_use_id, hook))
+-                except Left:
+-                    pass
+-            elif theirs is not None:
+-                return await theirs(given, tool_use_id, hook)
+-            if event != "PreToolUse":
+-                return {}
+-            self.refused[str(given.get("tool_name") or "")] += 1
+-            ends = self._ends(given.get("agent_id"))
+-            denied = {
+-                "hookEventName": event,
+-                "permissionDecision": "deny",
+-                "permissionDecisionReason": LEFT if ends else UNATTENDED,
+-            }
+-            if ends:
+-                return {"hookSpecificOutput": denied, "continue_": False, "stopReason": LEFT}
+-            return {"hookSpecificOutput": denied}
+-
+-        return relay
++            answer = await found.asked(own)
++            if answer is not OVER:
++                self._noted(event, given, answer, found)
++                return answer
++            turn = None  # a subagent whose run has ended (cancelled, out of time) has none
++        elif deciding and not who and not self._ends(who):
++            turn = await self.answering()
++        if turn is not None:
++            with contextlib.suppress(Left):
++                return await turn.within(own(turn))
++        elif theirs is not None:
++            return await theirs(given, tool_use_id, hook)
++        if not deciding:
++            return {}
++        self.refused[tool] += 1
++        denied = {"hookEventName": event, "permissionDecision": "deny"}
++        if self._ends(who):
++            left = {**denied, "permissionDecisionReason": LEFT}
++            return {"hookSpecificOutput": left, "continue_": False, "stopReason": LEFT}
++        return {"hookSpecificOutput": {**denied, "permissionDecisionReason": UNATTENDED}}
+ 
+     def _noted(self, event: str, given: Any, answer: Any, found: Background) -> None:
+         """Whose a harness tool's call is, once its hook let it through, by Claude's id of
+@@ -676,22 +680,28 @@ class LiveSession(Keeper[Background]):
+             takes = own if result else not self.injected
+         if turn is not None and mine and takes:
+             turn.answered = result
+-            charged = self.charged(message, taken=True) if result else message
+-            if result and not own:  # the answer of the run that serves it
+-                charged = dataclasses.replace(charged, origin=None)
+-            turn.queue.put_nowait(charged)
++            if result:
++                message = self.charged(message, taken=True)
++                if not own:  # the answer of the run that serves it
++                    message = dataclasses.replace(message, origin=None)
++            turn.queue.put_nowait(message)
+         else:
+             self._unserved(message, own=own, result=result)
+         if result:
+             self.left_own = False
+-        if result and not self.owed and not self.injected:
+-            self._settled.set()
++            if not self.owed and not self.injected:
++                self._settled.set()
+ 
+     def _injects(self, message: Any, *, own: bool, result: bool) -> None:
+         """Whether a turn of the session's own is under way, once ``message`` came (``own``:
+         of a turn a caller sent)."""
+         from claude_agent_sdk import AssistantMessage, SystemMessage
+ 
++        if result:  # a turn of the session's own ended with it (one of a caller's, never)
++            if own:  # a prompt is sent once the one before has its result
++                self.owed = 0
++            self.injected = self.injected and own
++            return
+         # a turn of the session's own (a task's notification) began: a message that names it
+         # (a CLI that sends its prompt), or the main agent at work with no prompt owed — a
+         # turn's ``init``, its reply (the bundled CLI sends no prompt for such a turn)
+@@ -699,14 +709,10 @@ class LiveSession(Keeper[Background]):
+         began = isinstance(message, AssistantMessage) or (
+             isinstance(message, SystemMessage) and message.subtype == "init"
+         )
+-        if main and not result and (not own or (began and not self.owed)):
++        if main and (not own or (began and not self.owed)):
+             self.injected = True
+             self.due = False
+             self._settled.clear()
+-        if result and own:  # a prompt is sent once the one before has its result
+-            self.owed = 0
+-        if result:  # a turn of the session's own ended with it (one of a caller's, never)
+-            self.injected = self.injected and own
+ 
+     def _unserved(self, message: Any, *, own: bool, result: bool) -> None:
+         """A message no turn being served takes: the result of the turn left (a prompt's, or
+@@ -776,6 +782,18 @@ class LiveSession(Keeper[Background]):
+         self._aside_run(self.close())
+ 
+     # ------------------------------------------------------------------ a turn
++    def _left_early(self, turn: Turn) -> None:
++        """``turn`` was left before its result, its session open: its work is stopped."""
++        # an interrupt stops the background work too (the CLI's own rule): with any under way,
++        # the turn ends at its next tool call instead (:meth:`_ends`)
++        turn.stopped = not self.working
++        if turn.stopped:
++            self._aside_run(self._interrupt())
++        # its result, when it comes, is its own (:meth:`outcome`); one that comes after its run
++        # went on with a pause is the resumed attempt's, as a process's that resumes the session
++        if turn.stopped or turn.runtime.pending is None:
++            self.left = turn
++
+     async def served(self, turn: Turn, prompt: str) -> AsyncGenerator[Any, None]:
+         """``turn`` served: its prompt sent — or, a run of the chat's own for a turn the
+         session runs by itself (``live.Own``), what that turn said so far taken and nothing
+@@ -804,16 +822,8 @@ class LiveSession(Keeper[Background]):
+             self.left_own = self.left_own or (left and turn.own is not None)
+             under_way = list(turn.calls)
+             self._detach(turn)
+-            # an interrupt stops the background work too (the CLI's own rule): with any
+-            # under way, the turn ends at its next tool call instead (:meth:`_ends`)
+-            turn.stopped = left and not self.closed and not self.working
+-            if turn.stopped:
+-                self._aside_run(self._interrupt())
+-            # its result, when it comes, is its own (:meth:`outcome`); one that comes after
+-            # its run went on with a pause is the resumed attempt's, as a process's that
+-            # resumes the session
+-            if left and not self.closed and (turn.stopped or turn.runtime.pending is None):
+-                self.left = turn
++            if left and not self.closed:
++                self._left_early(turn)
+             # the calls it left under way end with it (cancelled above), as a query's own
+             # process ends its calls when it is closed: what one says as it ends (a helper's
+             # run: ``helper_finished``) is on the run's stream before the run's end
+diff --git a/src/trellis/harness/bridges/live.py b/src/trellis/harness/bridges/live.py
+index 09b950e4..1c6e3143 100644
+--- a/src/trellis/harness/bridges/live.py
++++ b/src/trellis/harness/bridges/live.py
+@@ -731,15 +731,12 @@ class Keeper[K: Kept]:
+         """``turn`` is served now: the session's timer stops, and the run is told of the calls
+         refused since the last turn."""
+         self.turn = turn
+-        if self.own is not None:  # its calls are the turn's from here
+-            self.own.decided.set()
++        self._own_decided()  # its calls are the turn's from here
+         if turn.own is not None:
+             self.own = None
+         self.kept_in = turn.runtime.agent.sessions
+         self.due = False  # a turn is served: what is due is handed to it
+-        if self._timer is not None:
+-            self._timer.cancel()
+-            self._timer = None
++        self._untimed()
+         if self.refused:
+             calls = ", ".join(f"{tool} x{n}" for tool, n in sorted(self.refused.items()))
+             self.refused.clear()
+@@ -759,13 +756,23 @@ class Keeper[K: Kept]:
+             self._rested = asyncio.get_running_loop().time()
+             self._rest()
+ 
++    def _own_decided(self) -> None:
++        """What waits to know which run answers for the session's own turn goes on."""
++        if self.own is not None:
++            self.own.decided.set()
++
++    def _untimed(self) -> None:
++        """The session's rest is over: nothing closes it when its time is out."""
++        if self._timer is not None:
++            self._timer.cancel()
++            self._timer = None
++
+     async def settled(self) -> bool:
+         """Whether the session can take a prompt: no turn of the session's own is under way
+         (and, the framework's, the result of the one before came) — waited for,
+         :data:`SETTLE_SECONDS` (a prompt sent meanwhile is not a turn of its own)."""
+         self.waiting += 1
+-        if self.own is not None:  # its run is behind the turn that waits: it cannot serve it
+-            self.own.decided.set()
++        self._own_decided()  # its run is behind the turn that waits: it cannot serve it
+         try:
+             async with asyncio.timeout(SETTLE_SECONDS):
+                 await self._settled.wait()
+@@ -871,11 +878,11 @@ class Keeper[K: Kept]:
+             said, task_id, run_id = "", work.task_id, work.run_id
+         told = OUTCOMES.get(status, "cancelled")
+         update = {"task_id": task_id, "agent_name": work.what, "status": told, "run_id": run_id}
+-        if told == "success":
+-            update["result"] = said or summary or COMPLETED
+-        elif told == "error":
+-            update["error"] = summary or FAILED
+-        return work, update
++        why = {
++            "success": {"result": said or summary or COMPLETED},
++            "error": {"error": summary or FAILED},
++        }
++        return work, update | why.get(told, {})
+ 
+     def at_work(self) -> bool:
+         """Whether work goes on in its background, which the end of its process would end
+@@ -991,11 +998,8 @@ class Keeper[K: Kept]:
+             return
+         self.closed = True
+         self._settled.set()
+-        if self.own is not None:
+-            self.own.decided.set()
+-        if self._timer is not None:
+-            self._timer.cancel()
+-            self._timer = None
++        self._own_decided()
++        self._untimed()
+         self._closing()
+         runs = list(self.background.values())
+         try:  # each ends saying why
+diff --git a/src/trellis/harness/conversation.py b/src/trellis/harness/conversation.py
+index beaa5bda..5c84483b 100644
+--- a/src/trellis/harness/conversation.py
++++ b/src/trellis/harness/conversation.py
+@@ -366,23 +366,30 @@ async def earlier(
+             turns[-1].insert(len(turns[-1]) - 1, asked)
+             continue
+         turns.append([asked])
++        previous = None
+         if answer not in (None, ""):
+             turns[-1].append(
+                 Said(Speaker.ASSISTANT, text_of(answer), id=answer_id(conversation, record.run_id))
+             )
+-        previous = record if answer not in (None, "") else None
++            previous = record
+     budget = replay_budget(runtime)
+     fitted = _fitted(turns, budget, spare)
+     # ``held``: the caller has the turns before these (memory's window)
+     if replayed and (len(fitted) < len(turns) or (past.dropped and not held)):
+-        window = runtime.agent.model_window
+-        why = WINDOW_UNKNOWN if window is None else WINDOW_KNOWN.format(window=window)
+-        said = LEFT_OUT.format(kept=len(fitted), budget=budget, why=why)
+-        if runtime.events.warned.get("earlier_turns") != said:  # once a run
+-            runtime.events.warning("earlier_turns", said)
++        _left_out(runtime, len(fitted), budget)
+     return [s for turn in fitted for s in turn]
+ 
+ 
++def _left_out(runtime: Runtime, kept: int, budget: int) -> None:
++    """The run's stream says, once, that the conversation's oldest turns are left out of its
++    replay (:data:`LEFT_OUT`): its newest ``kept`` are within ``budget``."""
++    window = runtime.agent.model_window
++    why = WINDOW_UNKNOWN if window is None else WINDOW_KNOWN.format(window=window)
++    said = LEFT_OUT.format(kept=kept, budget=budget, why=why)
++    if runtime.events.warned.get("earlier_turns") != said:
++        runtime.events.warning("earlier_turns", said)
++
++
+ def replay_budget(runtime: Runtime) -> int:
+     """The tokens the conversation's earlier turns may take where the harness replays them:
+     what the run's next request leaves of the model's window (``Agent.conversation_budget``),
+@@ -424,7 +431,7 @@ async def ended(runtime: Runtime) -> Ended:
+             asked, (older, bound) = _ending(together[0], ASKED), together[1:]
+         # the replay's budget is the asked turns' alone: a turn that failed or ran out of
+         # time is never replayed, and is said when it is not older than the replay's oldest
+-        fits = len(_fitted([_text(turn) for turn in asked], budget)) if asked else 0
++        fits = len(_fitted([_text(turn) for turn in asked], budget))
+         replayed = asked[len(asked) - fits :]
+         since = replayed[0].created_at if replayed else None
+         if together is None:
+@@ -432,9 +439,10 @@ async def ended(runtime: Runtime) -> Ended:
+         else:
+             unanswered, cut = _not_older(_ending(together[0], ENDED - ASKED), since)
+         turns = sorted([*replayed, *unanswered], key=lambda turn: turn.created_at)
+-        # a listing stopped at one turn over the budget by itself did not see what is before it
+-        unseen = older and len(asked) == 1 and await _has_others(runtime, asked[0].run_id)
+-        dropped = fits < len(asked) or bound or unseen
++        dropped = fits < len(asked) or bound
++        if older and len(asked) == 1:
++            # a listing stopped at one turn over the budget by itself did not see those before it
++            dropped = dropped or await _has_others(runtime, asked[0].run_id)
+         runtime.turns = Ended(tuple(turns), older or cut or dropped, dropped)
+     return runtime.turns
+ 
+diff --git a/src/trellis/harness/middleware.py b/src/trellis/harness/middleware.py
+index f46fc181..d5ec493a 100644
+--- a/src/trellis/harness/middleware.py
++++ b/src/trellis/harness/middleware.py
+@@ -4445,10 +4445,13 @@ class FitWindow(AgentMiddleware):
+         """``request`` made to fit ``budget``; ``final``: as the model is sent it, a summary
+         already made (:meth:`_sending`), none after it to make it fit."""
+         runtime = current()
+-        before = self._kept.get(runtime, frozenset()) if runtime is not None else frozenset()
+-        held = self._held.get(runtime, frozenset()) if runtime is not None else frozenset()
++        before: frozenset[str] = frozenset()
++        held: frozenset[str] = frozenset()
++        if runtime is not None:
++            before, held = self._kept.get(runtime, before), self._held.get(runtime, held)
+         given = request.tools
+-        taken: list[str] = []
++        taken: dict[str, None] = {}  # in order, each once
++        whole = self.turns or final  # no summarization after it to make the request fit
+         steps: tuple[Callable[[ModelRequest[Any], int], ModelRequest[Any]], ...] = (
+             lambda r, b: self._narrowing(
+                 r,
+@@ -4462,22 +4465,20 @@ class FitWindow(AgentMiddleware):
+             lambda r, b: self._results(r, b, refit=refit or final),
+             lambda r, b: self._turns(r, b, runtime, (before, held), given, refit=refit),
+             lambda r, b: _steps_said(r, b) if self.turns else r,
+-            lambda r, b: _remembered_less(r, b, after=None if self.turns or final else _latest),
++            lambda r, b: _remembered_less(r, b, after=None if whole else _latest),
+         )
+         for name, step in zip(FIT_STEPS, steps, strict=True):
+-            if name == "memory" and not (self.turns or final) and _size(_latest(request)) <= budget:
++            if name == "memory" and not whole and _size(_latest(request)) <= budget:
+                 break  # the summarization after it makes it fit: memory stays whole
+             smaller = step(request, budget)
+             if smaller is not request:
+                 # with a summarization after it this step leaves no turn out: tools alone
+-                done = "tools" if name == "turns" and not self.turns else name
+-                if done not in taken:
+-                    taken.append(done)
++                taken["tools" if name == "turns" and not self.turns else name] = None
+                 FITTED[name] += 1
+                 request = smaller
+             if _size(request) <= budget:
+                 break
+-        size = _size(request if self.turns or final else _latest(request))
++        size = _size(request if whole else _latest(request))
+         alone, said = _bare(request), "the instructions and the user's message"
+         if final:  # the summary made before it is sent whole: nothing after it to fit it
+             summary = [m for m in request.messages if _summary(m)]
+@@ -4491,7 +4492,7 @@ class FitWindow(AgentMiddleware):
+                 source="langgraph",
+                 details={"budget": budget, "size": size},
+             )
+-        if runtime is not None and ("tools" in taken or "turns" in taken):
++        if runtime is not None and taken.keys() & {"tools", "turns"}:
+             self._kept[runtime] = frozenset(_named(t) for t in request.tools if _whole(t))
+             offered = {_named(t) for t in request.tools}
+             self._held[runtime] = frozenset(_named(t) for t in given) - offered
+diff --git a/src/trellis/harness/runtime.py b/src/trellis/harness/runtime.py
+index cedefe07..9efe3ff6 100644
+--- a/src/trellis/harness/runtime.py
++++ b/src/trellis/harness/runtime.py
+@@ -147,6 +147,11 @@ def current() -> Runtime | None:
+     return _current.get()
+ 
+ 
++def add_context(runtime: Runtime, said: str | None) -> None:
++    """``said`` after what ``runtime``'s context says already."""
++    runtime.context = "\n\n".join(p for p in (runtime.pushed_context, said) if p)
++
++
+ class Paused(AgentPaused):
+     """Raised by :meth:`Runtime.ask` to stop the run until a person answers. Frameworks that
+     swallow it do not keep the run going: the harness checks the runtime, not the exception."""
+diff --git a/src/trellis/harness/sandbox/local.py b/src/trellis/harness/sandbox/local.py
+index b29cd37b..32c0d07f 100644
+--- a/src/trellis/harness/sandbox/local.py
++++ b/src/trellis/harness/sandbox/local.py
+@@ -36,7 +36,7 @@ import tempfile
+ import time
+ from collections.abc import Callable, Mapping
+ from pathlib import Path
+-from typing import Final
++from typing import Any, Final
+ from urllib.parse import quote
+ 
+ from trellis.contracts import ToolError
+@@ -175,15 +175,8 @@ class Folder:
+             start_new_session=True,  # its own process group: killed whole past its time
+         )
+         out, err = _Tail(OUTPUT_BYTES), _Tail(OUTPUT_BYTES)
+-        assert proc.stdout is not None and proc.stderr is not None
+-
+-        async def ran() -> int:
+-            assert proc.stdout is not None and proc.stderr is not None
+-            await asyncio.gather(_drain(proc.stdout, out), _drain(proc.stderr, err))
+-            return await proc.wait()
+-
+         try:
+-            code = await asyncio.wait_for(ran(), timeout)
++            code = await asyncio.wait_for(_ended(proc, out, err), timeout)
+         except BaseException:  # past its time, or its call cancelled: every process of it
+             _killed(proc)
+             await _exited(proc)
+@@ -257,6 +250,12 @@ def _killed(proc: asyncio.subprocess.Process) -> None:
+             proc.kill()
+ 
+ 
++async def _ended(proc: Any, out: _Tail, err: _Tail) -> int:
++    """The command's exit code once it ended, the end of what it printed in ``out`` and ``err``."""
++    await asyncio.gather(_drain(proc.stdout, out), _drain(proc.stderr, err))
++    return int(await proc.wait())
++
++
+ async def _exited(proc: asyncio.subprocess.Process) -> None:
+     """Once ``proc`` killed has exited. Not ``proc.wait()``: on Python 3.12, called before the
+     exit is seen, it returns only once the process's pipes are closed too, which a process it
+diff --git a/src/trellis/harness/skills.py b/src/trellis/harness/skills.py
+index b7b373e6..30226567 100644
+--- a/src/trellis/harness/skills.py
++++ b/src/trellis/harness/skills.py
+@@ -81,7 +81,7 @@ from trellis.harness.repository import (
+     inside,
+     journaled,
+ )
+-from trellis.harness.runtime import Runtime, current
++from trellis.harness.runtime import Runtime, add_context, current
+ from trellis.harness.sandbox import SandboxSource, holds_skills, read_skill, skills_read
+ from trellis.harness.sandbox.base import SKILLS_PATH, runnable
+ from trellis.harness.tools.base import FRESHNESS, STATIC, Tool
+@@ -1442,7 +1442,7 @@ async def told(runtime: Runtime) -> list[Tool]:
+         said, added = await _rest(runtime)
+     if not said:
+         return []
+-    runtime.context = "\n\n".join(part for part in (runtime.pushed_context, said) if part)
++    add_context(runtime, said)
+     runtime.skills_said = said  # said after the instructions where the context is moved
+     return added
+ 
+diff --git a/src/trellis/harness/tools/past_runs.py b/src/trellis/harness/tools/past_runs.py
+index d0b4afd8..d6ed43a3 100644
+--- a/src/trellis/harness/tools/past_runs.py
++++ b/src/trellis/harness/tools/past_runs.py
+@@ -33,7 +33,7 @@ from trellis.harness.history import notification_in
+ from trellis.harness.identity import run_user
+ from trellis.harness.journal import OBSERVED, RAN
+ from trellis.harness.redaction import DEFAULT as REDACTOR
+-from trellis.harness.runtime import Runtime, current
++from trellis.harness.runtime import Runtime, add_context, current
+ from trellis.harness.tools import query, results, stored
+ 
+ #: Where the model reads an earlier run's.
+@@ -170,7 +170,7 @@ def told(runtime: Runtime, said: str | None) -> None:
+     """The run told ``said`` (``own_runs.note``: its schedule's previous fire) in its context,
+     after the files it is told of (``tools.stored.told``)."""
+     if said is not None:
+-        runtime.context = "\n\n".join(p for p in (runtime.pushed_context, said) if p)
++        add_context(runtime, said)
+ 
+ 
+ def earlier(runtime: Runtime) -> str | None:
+diff --git a/src/trellis/harness/tools/stored.py b/src/trellis/harness/tools/stored.py
+index 5efc1759..6dae3cc1 100644
+--- a/src/trellis/harness/tools/stored.py
++++ b/src/trellis/harness/tools/stored.py
+@@ -28,7 +28,7 @@ from typing import Any, Final, cast
+ from trellis.contracts import ToolError
+ from trellis.harness import snapshots
+ from trellis.harness.files import FileStore, file_name, part
+-from trellis.harness.runtime import Runtime, current
++from trellis.harness.runtime import Runtime, add_context, current
+ from trellis.harness.tools import query, results
+ 
+ #: Where the model reads the files kept for its user.
+@@ -293,7 +293,7 @@ def told(runtime: Runtime, said: str | None) -> None:
+     if said is None:
+         return
+     runtime.files_note = said
+-    runtime.context = "\n\n".join(p for p in (runtime.pushed_context, said) if p)
++    add_context(runtime, said)
+ 
+ 
+ async def read(path: str, offset: int = 0, limit: int = results.READ_LINES) -> str:
+-- 
+2.43.0
+

@@ -1,0 +1,388 @@
+From 8a19ffeb4500c9dd40e581ac8b4186651510162a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 12:16:59 +0000
+Subject: [PATCH 37/38] refactor(openai): the run's agent copies live beside
+ the SDK's subclasses; lazy imports back in budget
+
+142 imports of another package sat inside functions, over the budget of 139: 137 now. The governed
+copies of a run's agents (Copies, and _running, which only they use) are in adapters.openai_sdk,
+loaded only when an OpenAI agent is, so what they import is imported once, at its top. WAITING
+joins the module-level import of its package. No behaviour change; a test imports _running from
+its new module.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ src/trellis/harness/adapters/openai_agents.py | 120 +---------------
+ src/trellis/harness/adapters/openai_sdk.py    | 128 +++++++++++++++++-
+ src/trellis/harness/bridges/claude_live.py    |   4 +-
+ tests/integration/test_native_tools.py        |   3 +-
+ 4 files changed, 129 insertions(+), 126 deletions(-)
+
+diff --git a/src/trellis/harness/adapters/openai_agents.py b/src/trellis/harness/adapters/openai_agents.py
+index bee279e8..77cbb751 100644
+--- a/src/trellis/harness/adapters/openai_agents.py
++++ b/src/trellis/harness/adapters/openai_agents.py
+@@ -53,7 +53,6 @@ from __future__ import annotations
+ 
+ import asyncio
+ import contextlib
+-import copy
+ import dataclasses
+ import functools
+ import inspect
+@@ -679,11 +678,12 @@ def governed_agents(
+     its input filter, its callback — and hands off to the governed copy of its agent
+     (:func:`_handed`). With ``helpers``, each agent tool's call is a helper of the run; its
+     child run's config is the one ``nested`` makes of its agent and its own
+-    (:func:`_child_config`), and its model calls are watched (:func:`_running`). The function
++    (:func:`_child_config`), and its model calls are watched (``openai_sdk._running``). The function
+     tools ``gated`` names (those governance may ask about, :func:`_gated`) are held at the
+     SDK's own approval gate when it asks (``tools.convert.openai_agents.held``). An agent's own
+     model object answers its calls to unknown tools (``openai_sdk.answering``). The agents you
+     wrapped are not changed."""
++    from trellis.harness.adapters.openai_sdk import Copies
+     from trellis.harness.tools.convert.openai_agents import sdk_shell
+ 
+     onward = list(shared if handed is None else handed)
+@@ -691,76 +691,10 @@ def governed_agents(
+         theirs = sdk_shell(helpers)
+         added = [theirs if t.name == shell else t for t in added]
+         onward = [theirs if t.name == shell else t for t in onward]
+-    copies = _Copies(agent_id, shared, helpers, gated or {}, nested)
++    copies = Copies(agent_id, shared, helpers, gated or {}, nested)
+     return copies.copied(target, added, onward)
+ 
+ 
+-@dataclass(slots=True)
+-class _Copies:
+-    """The governed copies :func:`governed_agents` makes, each agent's once."""
+-
+-    agent_id: str
+-    shared: Sequence[Any]
+-    helpers: Helpers | None
+-    gates: Mapping[str, ToolSpec]
+-    nested: Callable[[Any, Any], Any]
+-    #: by the ``id`` of the agent copied
+-    made: dict[int, Any] = field(default_factory=dict)
+-
+-    def gate(self, tool: Any) -> Any:
+-        """``tool``, held at the SDK's own approval gate where governance may ask about it."""
+-        from trellis.harness.tools.convert.openai_agents import held
+-
+-        spec = self.gates.get(getattr(tool, "name", ""))
+-        return tool if spec is None else held(tool, spec)
+-
+-    def copied(self, agent: Any, extra: Sequence[Any], onward: Sequence[Any]) -> Any:
+-        """``agent``'s governed copy, ``extra`` after its own tools, and ``onward`` after those of
+-        every agent a handoff leads to from it."""
+-        from agents import Agent
+-        from agents import handoff as sdk_handoff
+-        from agents.models.interface import Model
+-
+-        from trellis.harness.adapters.openai_sdk import answering
+-        from trellis.harness.tools.convert.openai_agents import AGENT_OF_TOOL, governed, reads_kept
+-
+-        found = self.made.get(id(agent))
+-        if found is not None:
+-            return found
+-        copy = self.made[id(agent)] = agent.clone()
+-        if isinstance(agent.model, Model):  # a name's is the run config's provider's
+-            copy.model = answering(agent.model)
+-        own = []
+-        for tool in agent.tools:
+-            inner = getattr(tool, AGENT_OF_TOOL, None)
+-            ran = (
+-                _running(tool, self.copied(inner, self.shared, self.shared), self.nested)
+-                if isinstance(inner, Agent)
+-                else None
+-            )
+-            if inner is not None and ran is None:
+-                _ungoverned_inside(self.agent_id, tool)
+-            own.append(self.gate(governed(ran or tool, self.helpers)))
+-        carried = {getattr(t, "name", None) for t in agent.tools}
+-        copy.tools = [*own, *(self.gate(t) for t in extra if t.name not in carried)]
+-        paged = any(map(reads_kept, copy.tools))
+-        copy.mcp_servers = [GovernedServer.of(s, paged=paged) for s in agent.mcp_servers]
+-        capabilities = getattr(agent, "capabilities", None)
+-        if capabilities is not None:  # a SandboxAgent's
+-            copy.capabilities = [governed_capability(c) for c in capabilities]
+-        # every handoff a ``Handoff`` object (an ``Agent`` as the SDK makes it one each turn:
+-        # ``handoff(agent)``), so that each is decided where it is made (:func:`_handed`)
+-        copy.handoffs = [
+-            _handed(
+-                sdk_handoff(h) if isinstance(h, Agent) else h,
+-                lambda a: self.copied(a, onward, onward),
+-                self.agent_id,
+-            )
+-            for h in agent.handoffs
+-        ]
+-        return copy
+-
+-
+ def governed_capability(capability: Any) -> Any:
+     """A ``SandboxAgent``'s capability on the run's copy (the SDK's seam: what its ``tools()``
+     makes inside the SDK's run, bound to the run's sandbox — ``exec_command``, ``write_stdin``,
+@@ -1319,54 +1253,6 @@ def _governed_server() -> type:
+     return GovernedMCPServer
+ 
+ 
+-#: The name of the agent an agent tool's (``Agent.as_tool``) invoke runs, in its code.
+-RUNS_AGENT: Final = "self"
+-#: The names of the run config and the ``RunHooks`` its child run is given, in its code.
+-CHILD_CONFIG: Final = "run_config"
+-CHILD_HOOKS: Final = "hooks"
+-
+-
+-def _running(tool: Any, agent: Any, nested: Callable[[Any, Any], Any]) -> Any | None:
+-    """An agent tool (``Agent.as_tool``) as a copy that runs ``agent`` — the governed copy of
+-    its own — with everything else as it was given (its input, its run options, its output
+-    extractor): ``None`` when its invoke is not of the shape this SDK release builds (its own
+-    agent then runs as it is, said once). Its child run is given the config ``nested`` makes
+-    of ``agent`` and the tool's own ``run_config`` (:func:`_child_config`) in place of the
+-    calling run's, and the harness's ``RunHooks`` around its own ``hooks`` —
+-    every model call of the child watched for a stall (its usage the agent tool's helper
+-    counts: ``tools.convert.openai_agents._helped``)."""
+-    from agents import FunctionTool
+-
+-    from trellis.harness.hooks.openai_agents import ChildModelHooks
+-    from trellis.harness.tools.convert.openai_agents import AGENT_OF_TOOL, AGENT_TOOL
+-
+-    invoker = tool.on_invoke_tool
+-    impl = getattr(invoker, "_invoke_tool_impl", None)
+-    code = getattr(impl, "__code__", None)
+-    closes = {RUNS_AGENT, CHILD_CONFIG, CHILD_HOOKS}
+-    if not isinstance(tool, FunctionTool) or code is None or not closes <= set(code.co_freevars):
+-        return None
+-    assert impl is not None
+-    cells = dict(zip(code.co_freevars, impl.__closure__ or (), strict=True))
+-    given = {
+-        RUNS_AGENT: agent,
+-        CHILD_CONFIG: nested(agent, cells[CHILD_CONFIG].cell_contents),
+-        CHILD_HOOKS: ChildModelHooks(cells[CHILD_HOOKS].cell_contents),
+-    }
+-    closure = tuple(
+-        types.CellType(given[name]) if name in given else cell for name, cell in cells.items()
+-    )
+-    running = types.FunctionType(code, impl.__globals__, impl.__name__, impl.__defaults__, closure)
+-    running.__kwdefaults__ = impl.__kwdefaults__
+-    copied_invoker = copy.copy(invoker)
+-    copied_invoker._invoke_tool_impl = running
+-    made = dataclasses.replace(tool, on_invoke_tool=copied_invoker)
+-    copied_invoker._function_tool = made
+-    setattr(made, AGENT_TOOL, True)
+-    setattr(made, AGENT_OF_TOOL, agent)
+-    return made
+-
+-
+ #: The field of the SDK's ``Handoff`` that holds the agent a ``handoff(agent, ...)`` hands off
+ #: to (a weak reference; the SDK's own run state finds the agent by it). The SDK has no public
+ #: way to read it, so it is checked where an agent is wrapped (:func:`handed_to`).
+diff --git a/src/trellis/harness/adapters/openai_sdk.py b/src/trellis/harness/adapters/openai_sdk.py
+index 47a2b5db..ea12d2f8 100644
+--- a/src/trellis/harness/adapters/openai_sdk.py
++++ b/src/trellis/harness/adapters/openai_sdk.py
+@@ -1,9 +1,10 @@
+ """The OpenAI adapter's subclasses of the SDK's own classes: an agent's MCP server governed
+ (:class:`GovernedMCPServer`), a model name on Bifrost that learns its route
+-(:class:`Learning`) and a run's model whose calls to unknown tools are all answered
+-(:func:`answering`). They import the SDK where the module is loaded, so
+-``adapters.openai_agents`` — which a harness with no OpenAI agent imports too — loads this
+-module only when it first needs one (``_governed_server``, ``_learning_class``, ``_answering``)."""
++(:class:`Learning`), a run's model whose calls to unknown tools are all answered
++(:func:`answering`), and a run's governed copies of its agents (:class:`Copies`). They import
++the SDK where the module is loaded, so ``adapters.openai_agents`` — which a harness with no
++OpenAI agent imports too — loads this module only when it first needs one
++(``_governed_server``, ``_learning_class``, ``_answering``, ``governed_agents``)."""
+ 
+ from __future__ import annotations
+ 
+@@ -12,11 +13,14 @@ import copy
+ import dataclasses
+ import inspect
+ import json
++import types
+ from collections.abc import AsyncIterator, Mapping, Sequence
++from dataclasses import dataclass, field
+ from typing import TYPE_CHECKING, Any, Final, cast
+ 
+ import openai
+-from agents import ApplyPatchTool
++from agents import Agent, ApplyPatchTool, FunctionTool
++from agents import handoff as sdk_handoff
+ from agents.mcp import MCPServer
+ from agents.models.interface import Model, ModelProvider
+ from mcp.types import CallToolResult, TextContent
+@@ -32,15 +36,29 @@ from trellis.harness.adapters.openai_agents import (
+     NOT_SERVED,
+     WORDED,
+     GovernedServer,
++    _handed,
+     _refused_on_chat,
++    _ungoverned_inside,
+     _worded,
++    governed_capability,
+ )
++from trellis.harness.hooks.openai_agents import ChildModelHooks
+ from trellis.harness.runtime import current
+ from trellis.harness.tools import bridge, results
+ from trellis.harness.tools.base import Tool, data_of
++from trellis.harness.tools.convert.openai_agents import (
++    AGENT_OF_TOOL,
++    AGENT_TOOL,
++    governed,
++    held,
++    reads_kept,
++)
+ from trellis.harness.tools.mcp import side_effects_of
+ 
+ if TYPE_CHECKING:
++    from collections.abc import Callable
++
++    from trellis.harness.bridges.helpers import Helpers
+     from trellis.harness.gateways import Bifrost
+ 
+ 
+@@ -329,3 +347,103 @@ def _plain_item(item: Any, tools: Sequence[Any]) -> Any:
+         name=name,
+         arguments=json.dumps({"input": item.input}),
+     )
++
++
++#: The name of the agent an agent tool's (``Agent.as_tool``) invoke runs, in its code.
++RUNS_AGENT: Final = "self"
++#: The names of the run config and the ``RunHooks`` its child run is given, in its code.
++CHILD_CONFIG: Final = "run_config"
++CHILD_HOOKS: Final = "hooks"
++
++
++def _running(tool: Any, agent: Any, nested: Callable[[Any, Any], Any]) -> Any | None:
++    """An agent tool (``Agent.as_tool``) as a copy that runs ``agent`` — the governed copy of
++    its own — with everything else as it was given (its input, its run options, its output
++    extractor): ``None`` when its invoke is not of the shape this SDK release builds (its own
++    agent then runs as it is, said once). Its child run is given the config ``nested`` makes
++    of ``agent`` and the tool's own ``run_config`` (``openai_agents._child_config``) in place of the
++    calling run's, and the harness's ``RunHooks`` around its own ``hooks`` —
++    every model call of the child watched for a stall (its usage the agent tool's helper
++    counts: ``tools.convert.openai_agents._helped``)."""
++    invoker = tool.on_invoke_tool
++    impl = getattr(invoker, "_invoke_tool_impl", None)
++    code = getattr(impl, "__code__", None)
++    closes = {RUNS_AGENT, CHILD_CONFIG, CHILD_HOOKS}
++    if not isinstance(tool, FunctionTool) or code is None or not closes <= set(code.co_freevars):
++        return None
++    assert impl is not None
++    cells = dict(zip(code.co_freevars, impl.__closure__ or (), strict=True))
++    given = {
++        RUNS_AGENT: agent,
++        CHILD_CONFIG: nested(agent, cells[CHILD_CONFIG].cell_contents),
++        CHILD_HOOKS: ChildModelHooks(cells[CHILD_HOOKS].cell_contents),
++    }
++    closure = tuple(
++        types.CellType(given[name]) if name in given else cell for name, cell in cells.items()
++    )
++    running = types.FunctionType(code, impl.__globals__, impl.__name__, impl.__defaults__, closure)
++    running.__kwdefaults__ = impl.__kwdefaults__
++    copied_invoker = copy.copy(invoker)
++    copied_invoker._invoke_tool_impl = running
++    made = dataclasses.replace(tool, on_invoke_tool=copied_invoker)
++    copied_invoker._function_tool = made
++    setattr(made, AGENT_TOOL, True)
++    setattr(made, AGENT_OF_TOOL, agent)
++    return made
++
++
++@dataclass(slots=True)
++class Copies:
++    """The governed copies ``openai_agents.governed_agents`` makes, each agent's once."""
++
++    agent_id: str
++    shared: Sequence[Any]
++    helpers: Helpers | None
++    gates: Mapping[str, ToolSpec]
++    nested: Callable[[Any, Any], Any]
++    #: by the ``id`` of the agent copied
++    made: dict[int, Any] = field(default_factory=dict)
++
++    def gate(self, tool: Any) -> Any:
++        """``tool``, held at the SDK's own approval gate where governance may ask about it."""
++        spec = self.gates.get(getattr(tool, "name", ""))
++        return tool if spec is None else held(tool, spec)
++
++    def copied(self, agent: Any, extra: Sequence[Any], onward: Sequence[Any]) -> Any:
++        """``agent``'s governed copy, ``extra`` after its own tools, and ``onward`` after those of
++        every agent a handoff leads to from it."""
++        found = self.made.get(id(agent))
++        if found is not None:
++            return found
++        governed_copy = self.made[id(agent)] = agent.clone()
++        if isinstance(agent.model, Model):  # a name's is the run config's provider's
++            governed_copy.model = answering(agent.model)
++        own = []
++        for tool in agent.tools:
++            inner = getattr(tool, AGENT_OF_TOOL, None)
++            ran = (
++                _running(tool, self.copied(inner, self.shared, self.shared), self.nested)
++                if isinstance(inner, Agent)
++                else None
++            )
++            if inner is not None and ran is None:
++                _ungoverned_inside(self.agent_id, tool)
++            own.append(self.gate(governed(ran or tool, self.helpers)))
++        carried = {getattr(t, "name", None) for t in agent.tools}
++        governed_copy.tools = [*own, *(self.gate(t) for t in extra if t.name not in carried)]
++        paged = any(map(reads_kept, governed_copy.tools))
++        governed_copy.mcp_servers = [GovernedServer.of(s, paged=paged) for s in agent.mcp_servers]
++        capabilities = getattr(agent, "capabilities", None)
++        if capabilities is not None:  # a SandboxAgent's
++            governed_copy.capabilities = [governed_capability(c) for c in capabilities]
++        # every handoff a ``Handoff`` object (an ``Agent`` as the SDK makes it one each turn:
++        # ``handoff(agent)``), so that each is decided where it is made (``_handed``)
++        governed_copy.handoffs = [
++            _handed(
++                sdk_handoff(h) if isinstance(h, Agent) else h,
++                lambda a: self.copied(a, onward, onward),
++                self.agent_id,
++            )
++            for h in agent.handoffs
++        ]
++        return governed_copy
+diff --git a/src/trellis/harness/bridges/claude_live.py b/src/trellis/harness/bridges/claude_live.py
+index deb4d2fe..4945ffd1 100644
+--- a/src/trellis/harness/bridges/claude_live.py
++++ b/src/trellis/harness/bridges/claude_live.py
+@@ -109,7 +109,7 @@ from trellis.harness.bridges.live import (
+     apart,
+ )
+ from trellis.harness.journal import Journal
+-from trellis.harness.tools.convert import NO_TOOL
++from trellis.harness.tools.convert import NO_TOOL, WAITING
+ 
+ if TYPE_CHECKING:
+     from trellis.contracts import RunRecord
+@@ -285,8 +285,6 @@ class Background(Kept):
+         """Whether a relayed request was answered that its run pauses on it — the adapter's
+         hook (its ``stopReason``), its permission check (its message), a harness tool (its
+         result)."""
+-        from trellis.harness.tools.convert import WAITING
+-
+         if not isinstance(answer, dict):
+             return getattr(answer, "message", None) == WAITING
+         content = answer.get("content")
+diff --git a/tests/integration/test_native_tools.py b/tests/integration/test_native_tools.py
+index 63c697b6..fb83440f 100644
+--- a/tests/integration/test_native_tools.py
++++ b/tests/integration/test_native_tools.py
+@@ -609,7 +609,8 @@ async def test_an_agent_tool_of_an_unknown_shape_runs_its_agent_as_it_is(
+ 
+     from agents import FunctionTool
+ 
+-    from trellis.harness.adapters.openai_agents import _running, governed_agents
++    from trellis.harness.adapters.openai_agents import governed_agents
++    from trellis.harness.adapters.openai_sdk import _running
+     from trellis.harness.tools.convert.openai_agents import AGENT_OF_TOOL, AGENT_TOOL
+ 
+     @function_tool
+-- 
+2.43.0
+

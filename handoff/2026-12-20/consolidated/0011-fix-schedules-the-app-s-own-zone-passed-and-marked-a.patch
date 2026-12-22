@@ -1,0 +1,81 @@
+From 9fd99587c278072b167325df1ed0ac677f365889 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 21:24:06 +0000
+Subject: [PATCH 11/38] fix(schedules): the app's own zone passed and marked
+ assumed is not confirmed again
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                        |  6 ++++++
+ src/trellis/harness/schedules.py    |  7 ++++---
+ tests/integration/test_schedules.py | 11 +++++++++++
+ 3 files changed, 21 insertions(+), 3 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 18d7de55..46b6fb26 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -31,6 +31,12 @@ search, as a team's own MCP servers' tools are. The harness's own (`list_runs`,
+ tools, `read_file`, `query_result`, memory's) and the app's front-end tools stay listed loaded,
+ up front. A builder-declared `ask_user` is the team's too. No wording changes.
+ 
++### Fixed: a schedule in the zone the user's app gives is not confirmed again
++
++A model that passed the zone the user's app gives (`Asia/Kolkata`) and marked it `inferred`
++had the user asked to confirm a zone their own app supplied; only a call that passed no zone
++was spared. A zone equal to the app's is now the user's own; any other is still confirmed.
++
+ ### Fixed: a hand-built graph given a sandbox of its own runs its bound shell there
+ 
+ A graph that binds `h.harness_tools()` (the harness's `sandbox_exec`) and whose run is given a
+diff --git a/src/trellis/harness/schedules.py b/src/trellis/harness/schedules.py
+index 93572d5e..375d6694 100644
+--- a/src/trellis/harness/schedules.py
++++ b/src/trellis/harness/schedules.py
+@@ -1426,8 +1426,8 @@ def _assumed(runtime: Runtime, args: dict[str, Any], when: str) -> set[str]:
+     """What the model says it assumed (``inferred``) that the user did not in fact give: a
+     model marks a time the user said ("every day at 9am") and the zone their own app gave as
+     its own assumptions, and the user was then asked to confirm what they had said in full.
+-    The time is theirs when their message states it; the zone when no ``timezone`` was passed
+-    and their app says one (``snapshots.zone``)."""
++    The time is theirs when their message states it; the zone when their app says one
++    (``snapshots.zone``) and no other ``timezone`` was passed."""
+     assumed: set[str] = {str(said) for said in args.get("inferred") or ()} & set(INFERRED)
+     minute, hour, *_ = [*when.split(), "", ""]
+     if (
+@@ -1436,7 +1436,8 @@ def _assumed(runtime: Runtime, args: dict[str, Any], when: str) -> set[str]:
+         and (int(hour), int(minute)) in _times_said(runtime.task or "")
+     ):
+         assumed.discard("time")
+-    if not str(args.get("timezone") or "").strip() and snapshots.zone(runtime):
++    zone = snapshots.zone(runtime)
++    if zone and str(args.get("timezone") or "").strip() in ("", zone):
+         assumed.discard("zone")
+     return assumed
+ 
+diff --git a/tests/integration/test_schedules.py b/tests/integration/test_schedules.py
+index d68ffa6c..95218aa3 100644
+--- a/tests/integration/test_schedules.py
++++ b/tests/integration/test_schedules.py
+@@ -2256,6 +2256,17 @@ async def test_a_time_the_user_said_is_not_one_the_model_assumed(asked_for: str,
+         assert only(h).cadence == when and only(h).timezone == "Asia/Kolkata"
+ 
+ 
++async def test_the_apps_own_zone_passed_and_marked_assumed_is_not_asked_again() -> None:
++    """A model that passes the zone the user's app gives (``Asia/Kolkata``) and marks it
++    assumed did not assume it: the schedule is made with no question. Another zone is."""
++    for zone, ends in (("Asia/Kolkata", RunStatus.SUCCESS), ("Europe/Berlin", RunStatus.PAUSED)):
++        async with Harness(config=Settings()) as h:
++            args = {"task": "the report", "when": "0 9 * * *", "timezone": zone}
++            agent = await planned(h, ("schedule_task", {**args, "inferred": ["zone"]}))
++            done = await in_app(agent, "Every day at 9am send me the summary.")
++            assert done.status is ends, (zone, done.interrupt)
++
++
+ async def test_a_time_or_zone_the_user_did_not_say_is_still_confirmed() -> None:
+     """Another time than the one said, a time with no morning or evening to it, and a zone no
+     app gives are still the model's own."""
+-- 
+2.43.0
+

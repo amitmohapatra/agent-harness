@@ -1,0 +1,465 @@
+From bb3b893dcfce242c4bd852528090e71999f0b44b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 06:36:35 +0000
+Subject: [PATCH 18/38] fix(openai): a call of apply_patch, or a custom tool,
+ that was not offered is answered, not fatal
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                                  |   9 ++
+ docs/frameworks/capabilities.md               |   4 +-
+ docs/frameworks/openai-agents.md              |   4 +
+ src/trellis/harness/adapters/openai_agents.py |  36 ++++-
+ src/trellis/harness/adapters/openai_sdk.py    | 112 ++++++++++++-
+ tests/integration/test_long_conversation.py   |   3 +-
+ .../integration/test_openai_unknown_tools.py  | 152 ++++++++++++++++++
+ 7 files changed, 308 insertions(+), 12 deletions(-)
+ create mode 100644 tests/integration/test_openai_unknown_tools.py
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 36535e59..c45340a5 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,15 @@ tested with are in [docs/versioning.md](docs/versioning.md).
+ 
+ ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
+ 
++### Fixed: an OpenAI agent's `apply_patch` call with no such tool no longer ends the run
++
++A `SandboxAgent` built without `Filesystem` is still told by the SDK's prompt to use
++`apply_patch`, and its call ended the run (`ModelBehaviorError`): the SDK raises for a call of
++that name, and for any unknown custom tool's, before it reads `tool_not_found_behavior`. The
++model a run calls now hands such a call to the SDK as the plain call of an unknown tool
++(`openai_sdk.answering`), so the model reads that it was not found and goes on, as for any other
++made-up tool. No tool is added; `raise_error` still ends the run; your model object is unchanged.
++
+ ### Fixed: a long chat's replay stays under where `ReAct` on Deep Agents summarizes
+ 
+ With memory off, `ReAct` with a Deep Agents capability summarizes from 85% of the window, and the
+diff --git a/docs/frameworks/capabilities.md b/docs/frameworks/capabilities.md
+index ab183578..9ef56550 100644
+--- a/docs/frameworks/capabilities.md
++++ b/docs/frameworks/capabilities.md
+@@ -262,7 +262,9 @@ still) and elided (the note whole next turn).
+ * `run_config`: yours, with `RunConfig.call_model_input_filter` after yours (the date after the
+   instructions, a steered message, and with your own session the per-turn note after them) and
+   `tool_not_found_behavior` set to `return_error_to_model` where yours says nothing of it —
+-  **decide**: the SDK's own default ends the run on a made-up tool — and
++  **decide**: the SDK's own default ends the run on a made-up tool (your model, or the ones your
++  `model_provider` gives, are then called through a copy of their own class that hands the SDK a
++  call it would raise for all the same as a plain unknown tool's) — and
+   `RunConfig.model_settings` asking a streamed reply for its usage (`include_usage`) where
+   neither it nor an agent says: the SDK asks only OpenAI's own endpoint, and a reply without
+   usage counts no tokens against the run's budget.
+diff --git a/docs/frameworks/openai-agents.md b/docs/frameworks/openai-agents.md
+index 65b333bc..0e460feb 100644
+--- a/docs/frameworks/openai-agents.md
++++ b/docs/frameworks/openai-agents.md
+@@ -134,6 +134,10 @@ refused, and so is a name `Runner.run` does not take ([configuration.md](../conf
+ A call to a tool the model made up is an error the model reads (`Tool '<name>' not found.`) and
+ the run goes on, as on every other adapter: the harness sets the SDK's own
+ `RunConfig.tool_not_found_behavior="return_error_to_model"` when your `run_config` does not say.
++The SDK raises for two such calls whatever that field says: a custom tool's, and one named
++`apply_patch` (a `SandboxAgent`'s own prompt tells its model to use it, though only the
++`Filesystem` capability gives it). The harness hands the SDK each as the plain call of an unknown
++tool, so it is answered too (the second is told as `_apply_patch`); it adds no tool.
+ Yours is respected: `{"tool_not_found_behavior": "raise_error"}` in a dict ends the run with the
+ SDK's `ModelBehaviorError`. A `RunConfig` object cannot tell `"raise_error"` (the field's
+ default) from unset, so say it in a dict.
+diff --git a/src/trellis/harness/adapters/openai_agents.py b/src/trellis/harness/adapters/openai_agents.py
+index f16a677e..ae4521b9 100644
+--- a/src/trellis/harness/adapters/openai_agents.py
++++ b/src/trellis/harness/adapters/openai_agents.py
+@@ -679,11 +679,14 @@ def governed_agents(
+     child run's config is the one ``nested`` makes of its agent and its own
+     (:func:`_child_config`), and its model calls are watched (:func:`_running`). The function
+     tools ``gated`` names (those governance may ask about, :func:`_gated`) are held at the
+-    SDK's own approval gate when it asks (``tools.convert.openai_agents.held``). The agents you
++    SDK's own approval gate when it asks (``tools.convert.openai_agents.held``). An agent's own
++    model object answers its calls to unknown tools (``openai_sdk.answering``). The agents you
+     wrapped are not changed."""
+     from agents import Agent
+     from agents import handoff as sdk_handoff
++    from agents.models.interface import Model
+ 
++    from trellis.harness.adapters.openai_sdk import answering
+     from trellis.harness.tools.convert.openai_agents import (
+         AGENT_OF_TOOL,
+         governed,
+@@ -710,6 +713,8 @@ def governed_agents(
+         if found is not None:
+             return found
+         copy = copies[id(agent)] = agent.clone()
++        if isinstance(agent.model, Model):  # a name's is the run config's provider's
++            copy.model = answering(agent.model)
+         own = []
+         for tool in agent.tools:
+             inner = getattr(tool, AGENT_OF_TOOL, None)
+@@ -1563,7 +1568,9 @@ def _options(runtime: Runtime, target: Any, native_input: Any) -> dict[str, Any]
+     else:
+         asked = _asked_with(runtime, told, _question(native_input, runtime.pushed_context))
+     again = native_input.told if isinstance(native_input, _Again) else None
+-    return _routed(runtime, target, _usage_asked(_steering(runtime, asked, again), target))
++    return _answering(
++        _routed(runtime, target, _usage_asked(_steering(runtime, asked, again), target))
++    )
+ 
+ 
+ def _coerced(config: Any) -> Any:
+@@ -1677,7 +1684,8 @@ def _told_unknown_tools(options: dict[str, Any], given: Any) -> dict[str, Any]:
+     that ends it: the SDK's own ``RunConfig.tool_not_found_behavior="return_error_to_model"``
+     (its message: ``Tool '<name>' not found.``) — unless the run says its own (``given``: the
+     ``run_config`` as it was given; a dict naming the field, or a ``RunConfig`` whose value is
+-    not the field's default — the one value a ``RunConfig`` object cannot tell from unset)."""
++    not the field's default — the one value a ``RunConfig`` object cannot tell from unset). The
++    calls that field does not cover: :func:`_answering`."""
+     from agents import RunConfig
+ 
+     config = options.get("run_config") or RunConfig()
+@@ -1690,6 +1698,24 @@ def _told_unknown_tools(options: dict[str, Any], given: Any) -> dict[str, Any]:
+     return {**options, "run_config": told}
+ 
+ 
++def _answering(options: dict[str, Any]) -> dict[str, Any]:
++    """The options (their ``run_config`` set: :func:`_told_unknown_tools`) with the calls the SDK
++    raises for whatever its ``tool_not_found_behavior`` says answered too, in the models the
++    run's config gives (``openai_sdk.answering``; an agent's own model object on its copy,
++    :func:`governed_agents`) — unless the run says such a call ends it."""
++    from agents.models.interface import Model
++
++    from trellis.harness.adapters.openai_sdk import answering, answering_provider
++
++    config = options["run_config"]
++    if getattr(config, UNKNOWN_TOOLS) != "return_error_to_model":
++        return options
++    model = answering(config.model) if isinstance(config.model, Model) else config.model
++    provider = answering_provider(config.model_provider)
++    told = dataclasses.replace(config, model=model, model_provider=provider)
++    return {**options, "run_config": told}
++
++
+ #: The ``RunConfig`` field that says what a call to a tool the model made up does.
+ UNKNOWN_TOOLS: Final = "tool_not_found_behavior"
+ 
+@@ -1708,7 +1734,9 @@ def _child_config(runtime: Runtime, agent: Any, own: Any) -> Any:
+     theirs = runtime.framework_options.get("run_config") if own is None else own
+     options: dict[str, Any] = {"run_config": RunConfig() if theirs is None else _coerced(theirs)}
+     told = _told_unknown_tools(options, theirs)
+-    return _routed(runtime, agent, _usage_asked(_dated(runtime, told), agent))["run_config"]
++    return _answering(_routed(runtime, agent, _usage_asked(_dated(runtime, told), agent)))[
++        "run_config"
++    ]
+ 
+ 
+ def _filtered(options: dict[str, Any], change: Callable[[Any, Any], Any]) -> dict[str, Any]:
+diff --git a/src/trellis/harness/adapters/openai_sdk.py b/src/trellis/harness/adapters/openai_sdk.py
+index 8695b4b2..1050f78b 100644
+--- a/src/trellis/harness/adapters/openai_sdk.py
++++ b/src/trellis/harness/adapters/openai_sdk.py
+@@ -1,20 +1,31 @@
+ """The OpenAI adapter's subclasses of the SDK's own classes: an agent's MCP server governed
+-(:class:`GovernedMCPServer`) and a model name on Bifrost that learns its route
+-(:class:`Learning`). They import the SDK where the module is loaded, so
++(:class:`GovernedMCPServer`), a model name on Bifrost that learns its route
++(:class:`Learning`) and a run's model whose calls to unknown tools are all answered
++(:func:`answering`). They import the SDK where the module is loaded, so
+ ``adapters.openai_agents`` — which a harness with no OpenAI agent imports too — loads this
+-module only when it first needs one (``_governed_server``, ``_learning_class``)."""
++module only when it first needs one (``_governed_server``, ``_learning_class``, ``_answering``)."""
+ 
+ from __future__ import annotations
+ 
++import contextlib
++import copy
++import dataclasses
+ import inspect
+ import json
+-from collections.abc import AsyncIterator
+-from typing import TYPE_CHECKING, Any
++from collections.abc import AsyncIterator, Mapping, Sequence
++from typing import TYPE_CHECKING, Any, Final, cast
+ 
+ import openai
++from agents import ApplyPatchTool
+ from agents.mcp import MCPServer
+-from agents.models.interface import Model
++from agents.models.interface import Model, ModelProvider
+ from mcp.types import CallToolResult, TextContent
++from openai.types.responses import (
++    ResponseCompletedEvent,
++    ResponseCustomToolCall,
++    ResponseFunctionToolCall,
++    ResponseOutputItemDoneEvent,
++)
+ 
+ from trellis.contracts import ToolError, ToolOutcome, ToolSpec, is_pause_signal
+ from trellis.harness.adapters.openai_agents import (
+@@ -226,3 +237,92 @@ class Learning(Model):  # type: ignore[misc]
+         async for event in self.chat.stream_response(*args, **kwargs):
+             self.gateway.served(self.name, responses=False)
+             yield event
++
++
++#: What the SDK takes a call of its patch tool by, whatever tools it gave (``is_apply_patch_name``).
++PATCH_NAME: Final = "apply_patch"
++
++
++def answering(model: Model) -> Model:
++    """``model`` for a run in which every call to a tool its model was not given is answered
++    (``openai_agents._told_unknown_tools``). The SDK's ``tool_not_found_behavior`` covers a
++    function call only, and raises whatever it says for a custom tool's call and for one named
++    as its patch tool: each of those a reply holds, when no such tool was offered, reaches the
++    SDK as the plain call of an unknown tool it is (:func:`_plain`), for that behaviour to
++    decide. A copy, so the developer's object is not changed and its class is what the SDK reads;
++    every method is still the object's own, which keeps its state (its client, a socket)."""
++    made = copy.copy(model)
++    for name in dir(type(model)):
++        if not name.startswith("__") and inspect.isfunction(
++            inspect.getattr_static(type(model), name)
++        ):
++            setattr(made, name, getattr(model, name))
++    offered = inspect.signature(Model.get_response)  # ``stream_response`` takes the same
++
++    async def get_response(*args: Any, **kwargs: Any) -> Any:
++        response = await model.get_response(*args, **kwargs)
++        asked = offered.bind(model, *args, **kwargs).arguments
++        return dataclasses.replace(response, output=_plain(response.output, asked))
++
++    async def stream_response(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
++        asked = offered.bind(model, *args, **kwargs).arguments
++        async with contextlib.aclosing(cast(Any, model.stream_response(*args, **kwargs))) as events:
++            async for event in events:
++                if isinstance(event, ResponseCompletedEvent):
++                    output = _plain(event.response.output, asked)
++                    said = event.response.model_copy(update={"output": output})
++                    yield event.model_copy(update={"response": said})
++                elif isinstance(event, ResponseOutputItemDoneEvent):
++                    yield event.model_copy(update={"item": _plain([event.item], asked)[0]})
++                else:
++                    yield event
++
++    cast(Any, made).get_response = get_response
++    cast(Any, made).stream_response = stream_response
++    return made
++
++
++def answering_provider(provider: ModelProvider) -> ModelProvider:
++    """``provider``, each model it gives :func:`answering`: one for each of its models, as the
++    SDK ends a run with each model it was given."""
++    made = copy.copy(provider)
++    given: dict[int, tuple[Model, Model]] = {}  # each model kept, so its id stays its own
++
++    def get_model(name: str | None) -> Model:
++        model = provider.get_model(name)
++        if id(model) not in given:
++            given[id(model)] = (model, answering(model))
++        return given[id(model)][1]
++
++    cast(Any, made).get_model = get_model
++    return made
++
++
++def _plain(output: Sequence[Any], asked: Mapping[str, Any]) -> list[Any]:
++    """A reply's items, each call the SDK would raise for — a custom tool's, or one named as
++    its patch tool, no tool of the name among the ones the call was ``asked`` with — as a
++    function call the SDK looks up and does not find: its name kept, but one the SDK reads as
++    its patch tool's, which is marked with a ``_`` before it."""
++    tools = asked["tools"]
++    given = {t.name for t in tools}
++    patches = any(isinstance(t, ApplyPatchTool) for t in tools)
++
++    def plain(item: Any) -> Any:
++        custom = isinstance(item, ResponseCustomToolCall)
++        if not (custom or isinstance(item, ResponseFunctionToolCall)) or item.name in given:
++            return item
++        patch = item.name.strip().lower().startswith(PATCH_NAME)
++        if patch and patches:
++            return item  # the SDK's to match to the patch tool it was given
++        name = f"_{item.name.strip()}" if patch else item.name
++        if not custom:
++            return item.model_copy(update={"name": name}) if patch else item
++        return ResponseFunctionToolCall(
++            type="function_call",
++            id=item.id,
++            call_id=item.call_id,
++            name=name,
++            arguments=json.dumps({"input": item.input}),
++        )
++
++    return [plain(item) for item in output]
+diff --git a/tests/integration/test_long_conversation.py b/tests/integration/test_long_conversation.py
+index 62181f81..ea97dacd 100644
+--- a/tests/integration/test_long_conversation.py
++++ b/tests/integration/test_long_conversation.py
+@@ -513,7 +513,8 @@ async def test_the_replay_never_reaches_where_the_target_summarizes(
+     await agent.run("and now?", user="ada", thread=THREAD)
+     [budget] = budgets
+     share = summarized_at(agent.target)
+-    assert share == 0.85 and 0 < budget < int(window * share)
++    assert share is not None and share == 0.85
++    assert 0 < budget < int(window * share)
+ 
+ 
+ async def test_a_long_chat_at_a_real_window_makes_no_summary_call(harness: Harness) -> None:
+diff --git a/tests/integration/test_openai_unknown_tools.py b/tests/integration/test_openai_unknown_tools.py
+new file mode 100644
+index 00000000..fb254901
+--- /dev/null
++++ b/tests/integration/test_openai_unknown_tools.py
+@@ -0,0 +1,152 @@
++"""Every call to a tool the model was not given is an error the model reads, and the run goes on
++(``RunConfig.tool_not_found_behavior``) — those the OpenAI Agents SDK raises for whatever that
++says too: a call named ``apply_patch`` where no agent of the run has the tool (a
++``SandboxAgent``'s own prompt tells its model to use it, though its ``Filesystem`` capability is
++what gives it), and a custom tool call of any name."""
++
++from __future__ import annotations
++
++import json
++from typing import Any
++
++import pytest
++from agents import Agent, FunctionTool, ModelProvider, RunConfig, function_tool
++from agents.sandbox import SandboxAgent
++from agents.sandbox.capabilities import Filesystem, Shell
++from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
++from openai.types.responses import ResponseCustomToolCall
++
++from tests.support.openai_model import Items, ScriptedModel
++from trellis import Harness
++from trellis.contracts import RunOutcome, RunStatus
++
++PATCH = "*** Begin Patch\n*** Add File: a.txt\n+hello\n*** End Patch"
++
++
++def custom(name: str) -> Items:
++    return Items(
++        ResponseCustomToolCall(call_id="call_c", input=PATCH, name=name, type="custom_tool_call")
++    )
++
++
++async def _run(agent: Any, how: str) -> tuple[Any, Any]:
++    if how == "run":
++        done = await agent.run("write a.txt", user="u1")
++        return done.status, done.answer if done.error is None else done.error
++    events = [e async for e in agent.stream("write a.txt", user="u1")]
++    outcome = events[-1].outcome
++    status = RunStatus.SUCCESS if outcome is RunOutcome.SUCCESS else outcome
++    return status, events[-1].data.get("result")
++
++
++@pytest.mark.parametrize("how", ["run", "stream"])
++@pytest.mark.parametrize(
++    "call",
++    [("apply_patch", {"input": PATCH}), custom("apply_patch"), custom("grammar")],
++    ids=["function", "custom", "custom_other"],
++)
++async def test_a_call_of_a_tool_the_sdk_raises_for_is_answered(
++    harness: Harness, call: Any, how: str
++) -> None:
++    model = ScriptedModel([call, "wrote it another way"])
++    agent = harness.wrap(Agent(name="a", model=model), id="patches")
++    assert await _run(agent, how) == (RunStatus.SUCCESS, "wrote it another way")
++    told = json.dumps(model.inputs[1], default=str)
++    assert "not found" in told and "Add File: a.txt" in told  # its call, and what it reads
++
++
++async def test_a_sandbox_agent_without_its_filesystem_goes_on_after_apply_patch(
++    harness: Harness,
++) -> None:
++    """The fault: the run ended with ``ModelBehaviorError: Model produced apply_patch call
++    without an apply_patch tool`` (2 of 6 real runs)."""
++    model = ScriptedModel([("apply_patch", {"input": PATCH}), "wrote it with the shell"])
++    target = SandboxAgent(name="box", instructions="Work.", model=model, capabilities=[Shell()])
++    options = {"run_config": RunConfig(sandbox=_local())}
++    done = await harness.wrap(target, id="box", framework_options=options).run("go", user="u1")
++    assert done.status is RunStatus.SUCCESS, done.error
++    assert done.answer == "wrote it with the shell"
++    assert not any("apply_patch" in name for name in model.tools[0])  # none was added
++
++
++def _local() -> Any:
++    from agents.sandbox import SandboxRunConfig
++
++    return SandboxRunConfig(client=UnixLocalSandboxClient())
++
++
++@pytest.mark.host_execution
++@pytest.mark.usefixtures("writes_unasked")
++async def test_a_sandbox_agent_with_its_filesystem_runs_its_own_apply_patch(
++    harness: Harness,
++) -> None:
++    model = ScriptedModel([custom("apply_patch"), "done"])
++    target = SandboxAgent(
++        name="box", instructions="Work.", model=model, capabilities=[Shell(), Filesystem()]
++    )
++    options = {"run_config": RunConfig(sandbox=_local())}
++    done = await harness.wrap(target, id="own", framework_options=options).run("go", user="u1")
++    assert done.answer == "done", done.error
++    assert "apply_patch" in model.tools[0]
++    assert all("not found" not in json.dumps(i, default=str) for i in model.inputs)
++
++
++async def test_the_teams_own_tool_of_the_name_is_called(harness: Harness) -> None:
++    ran: list[str] = []
++
++    @function_tool(name_override="apply_patch")
++    def patch(input: str) -> str:
++        """Apply a patch."""
++        ran.append(input)
++        return "patched"
++
++    assert isinstance(patch, FunctionTool)
++    model = ScriptedModel([("apply_patch", {"input": PATCH}), "done"])
++    target = Agent(name="a", model=model, tools=[patch])
++    from tests.support.arm import declaring
++
++    agent = declaring(harness, apply_patch="read").wrap(target, id="theirs")
++    done = await agent.run("go", user="u1")
++    assert done.answer == "done" and ran == [PATCH], done.error
++
++
++@pytest.mark.parametrize("where", ["provider", "run_config"])
++async def test_a_model_the_run_config_gives_is_answered_for_too(
++    harness: Harness, where: str
++) -> None:
++    model = ScriptedModel([("apply_patch", {"input": PATCH}), "ok"])
++
++    class Provider(ModelProvider):
++        def get_model(self, model_name: str | None) -> Any:
++            return model
++
++    config = (
++        RunConfig(model=model) if where == "run_config" else RunConfig(model_provider=Provider())
++    )
++    target = Agent(name="a", model="named")
++    options = {"run_config": config}
++    done = await harness.wrap(target, id=where, framework_options=options).run("go", user="u1")
++    assert done.status is RunStatus.SUCCESS and done.answer == "ok", done.error
++
++
++async def test_a_run_that_says_a_made_up_tool_ends_it_still_ends(harness: Harness) -> None:
++    model = ScriptedModel([("apply_patch", {"input": PATCH}), "never"])
++    options = {"run_config": {"tool_not_found_behavior": "raise_error"}}
++    agent = harness.wrap(Agent(name="a", model=model), id="raises", framework_options=options)
++    done = await agent.run("go", user="u1")
++    assert done.status is RunStatus.ERROR and done.error is not None
++    assert done.error.code == "ModelBehaviorError"
++    assert len(model.inputs) == 1
++
++
++async def test_the_developers_model_is_left_as_it_was_and_keeps_its_state(
++    harness: Harness,
++) -> None:
++    """The run calls the developer's own model object: what it keeps is kept on it, and the
++    object is not changed."""
++    model = ScriptedModel(["ok"])
++    before = set(vars(model))
++    target = Agent(name="a", model=model)
++    await harness.wrap(target, id="own-model").run("go", user="u1")
++    assert target.model is model and set(vars(model)) == before
++    assert model.bare is False and len(model.inputs) == 1
+-- 
+2.43.0
+

@@ -1,0 +1,2216 @@
+From 20730bd9378dce373359fe8846eeb85bffcc7866 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 04:17:43 +0000
+Subject: [PATCH 31/38] feat(harness): a file the answer names reaches its user
+ by itself, on every arm
+
+As a run succeeds, each file it wrote beside outputs/, in the place it
+works in, that its answer names is kept, announced and served as a file
+of outputs/ is (sandbox.delivered): the run's sandbox or folder whichever
+its provider, Claude Code's and Kimi Code's folder, the OpenAI
+SandboxAgent's own sandbox and a Deep Agents graph's own state (a virtual
+/reports/x.csv its file tools wrote was in no folder, and said nowhere).
+What a sandbox held before the run's first write there is in the journal,
+so what an attempt before a pause wrote is given too. Never a link, a
+file outside that place, or one the run did not write (in a cwd of yours,
+one no call of the run names): those are said in the run's end warning.
+The notes to the model say what is now so.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                                  |  34 +-
+ docs/frameworks/react.md                      |   5 +-
+ docs/sandbox.md                               |  73 ++-
+ docs/tools.md                                 |   5 +-
+ src/trellis/harness/adapters/acp.py           |   4 +-
+ src/trellis/harness/adapters/base.py          |  11 +-
+ src/trellis/harness/adapters/langgraph.py     |   6 +-
+ src/trellis/harness/adapters/openai_agents.py |  75 ++-
+ src/trellis/harness/hooks/openai_agents.py    |  10 +-
+ src/trellis/harness/journal.py                |   7 +
+ src/trellis/harness/middleware.py             |  37 +-
+ src/trellis/harness/sandbox/__init__.py       | 397 ++++++++----
+ tests/integration/test_files_beside.py        |  88 ++-
+ tests/integration/test_files_named.py         | 566 ++++++++++++++++++
+ tests/integration/test_sandbox.py             |   7 +-
+ tests/integration/test_sandbox_backend.py     |  17 +-
+ tests/support/fake_claude_cli.py              |   9 +-
+ tests/support/sandbox.py                      |  10 +-
+ 18 files changed, 1118 insertions(+), 243 deletions(-)
+ create mode 100644 tests/integration/test_files_named.py
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 2bf06054..ee6d5fe1 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -92,19 +92,27 @@ A file in a folder inside `outputs/` (`outputs/reports/summary.html`) is the use
+ announced and served under its path's parts joined by `-` (`reports-summary.html`), each part a
+ safe file name (a `..`, hidden or unsafe part is left behind with a warning, as an unsafe name
+ was; the 50 MiB limit stands; two paths that would share a name keep the first). It was left
+-behind silently. A file a run writes anywhere else is still not given to the user, and the
+-model is told so after the call where its framework has a channel for a note: the harness's
+-shells (as before), Claude Code's own tools (its `PostToolUse` context: a file its call left
+-beside `outputs/` in the folder it works in, or a file its `Write`/`Edit` wrote outside
+-`outputs/`) and the OpenAI `SandboxAgent`'s shell (its result, read as a harness sandbox's
+-command is: a file left beside `outputs/`, or written by a path the command names outside the
+-workspace). Kimi Code's calls have no such channel. As a run succeeds, each such file its
+-answer names (the file or its folder), and that the user was not given, is named in a
+-`sandbox` warning on the stream and in the run's log ("Written outside outputs/, so not given
+-to the user: reports/summary.html."); a scratch file the answer does not name is not.
+-Claude's and Kimi's tools, prompts and permissions are unchanged. A command's note that no
+-file is in `outputs/` yet now says "only a file written in it is given to the user" (it said
+-"directly there").
++behind silently.
++
++A file the run wrote beside `outputs/`, in the place it works in, now reaches the user by itself
++when the answer names it: one mechanism for every adapter (`sandbox.delivered`), in the run's
++sandbox or folder (Docker, the shared container, a provider of yours), Claude Code's and Kimi
++Code's folder, the OpenAI `SandboxAgent`'s own sandbox and a Deep Agents graph's own state,
++whichever tool of the framework's wrote it, before a pause or after. "Names" is the file's own
++name as a whole word, in any case, or the name of the folder it is directly in; at most 20 files
++a place, those named by their own name first. The same names, limit and refusals as a file of
++`outputs/`. Never given: a link, a hidden folder's file, one outside that place (`/tmp/x`,
++`~/Desktop/x`), one the run did not write — in a `cwd` of yours, one no call of the run names.
++Each of those the answer names is said in a `sandbox` warning on the stream and in the run's
++log ("Written outside outputs/, so not given to the user: /tmp/report.html."); a scratch file
++the answer does not name is neither given nor said. A failed run gives nothing.
++
++The model is told after the call where its framework has a channel for a note: the harness's
++shells, Claude Code's own tools (its `PostToolUse` context) and the `SandboxAgent`'s shell read
++"Not in …/outputs/, so given to the user only if your answer names it: chart.png."; Kimi Code's
++calls have no such channel. "No file is in …/outputs/ yet" goes on "write the user's files
++there."; Deep Agents' scratch note says the user is given a copy only if the answer names it (it
++said they could not open it). Claude's and Kimi's tools, prompts and permissions are unchanged.
+ 
+ ### Added: `without={"results"}`, the framework's own handling of a large result
+ 
+diff --git a/docs/frameworks/react.md b/docs/frameworks/react.md
+index 09a3bf2f..dc0d763e 100644
+--- a/docs/frameworks/react.md
++++ b/docs/frameworks/react.md
+@@ -268,8 +268,9 @@ Each capability's guidance travels in its tool's description, offered that turn
+ instructions — so
+ the system prompt is the same from the first call to the last and a provider's prompt cache
+ keeps its prefix. A run's first scratch write on the graph's state says, in its result, that the file is the
+-run's own scratch copy, which the user cannot open or download (`middleware.SCRATCH_NOTE`):
+-asked for a chart, a model had saved an SVG there and told the user to open it.
++run's own scratch copy, which the user is given only if the answer names it
++(`middleware.SCRATCH_NOTE`, [sandbox.md](../sandbox.md#files-for-the-user-outputs)): asked for a
++chart, a model had saved an SVG there and told the user to open it.
+ 
+ ## The middleware
+ 
+diff --git a/docs/sandbox.md b/docs/sandbox.md
+index a16484e9..4cc2c06a 100644
+--- a/docs/sandbox.md
++++ b/docs/sandbox.md
+@@ -380,7 +380,7 @@ files it writes directly in `outputs/` (in the working directory) are given to t
+ in the file store — one in a folder inside it too, named by its path's parts joined by `-`
+ (`outputs/reports/summary.html` is `reports-summary.html`), so nothing written there is left
+ behind for its folder — (`TRELLIS_FILES_URL`, [configuration.md](configuration.md)) before the sandbox
+-is deleted. The file is named in the run's journal and announced with the `file` event, whose
++is deleted; so is each file beside it that the answer names (below). The file is named in the run's journal and announced with the `file` event, whose
+ `url` is where `serve_chat` serves it to the run's user — a picture shown where it is, any other
+ file a download ([surfaces.md](surfaces.md)). The shell the harness gives by itself (a folder on
+ this machine, no sandbox) keeps its `outputs/` the same way. A file the store cannot
+@@ -448,19 +448,21 @@ a sandbox finds them at `/files/<run>/<name>` there. The OpenAI Agents SDK's `Sa
+ working in a sandbox of the SDK's own (its `Shell` capability) is not given them: its run reads
+ them with `read_file`, or works with the harness's `sandbox_exec`.
+ 
+-A file that is not the user's is known at once, with the call that wrote it, before the answer
+-says it was saved:
++Where a file stands is known at once, with the call that wrote it, before the answer says it
++was saved:
+ 
+ - A command that names an `outputs` folder is told what the kept folder holds and where it is
+   ("In /workspace/outputs/ for the user: report.csv (85731 bytes)." or "No file is in
+-  /workspace/outputs/ yet: only a file written in it is given to the user."). Another
++  /workspace/outputs/ yet: write the user's files there."). Another
+   `outputs` (`/mnt/outputs/`, `~/outputs/`) is not the kept one.
+ - A file written by its path (`write_file`, `sandbox_write`) is told the same when it is
+-  in the kept folder, and otherwise that it is not the user's, by its path ("Not in
+-  /workspace/outputs/, so not given to the user: /mnt/outputs/chart.svg.").
++  in the kept folder; elsewhere in the working directory, that the answer must name it ("Not in
++  /workspace/outputs/, so given to the user only if your answer names it: plot.py."); outside
++  it, that it is not the user's ("Not in /workspace/outputs/, so not given to the user:
++  /mnt/outputs/chart.svg.").
+ - A command that left a new file anywhere under the working directory but in the kept folder
+   (`chart.png`, `reports/summary.html`) is told so, once per file ("Not in /workspace/outputs/,
+-  so not given to the user: chart.png.").
++  so given to the user only if your answer names it: chart.png.").
+ - A command that names a path outside the working directory, from the root or the home
+   folder, that is a file changed within the longest a command takes (one it may have
+   written: `echo ... > /tmp/sales-report.html`), is told so, once per file, as the command
+@@ -513,7 +515,7 @@ begins and after each call, hidden folders left out, at most 5,000 files; runs t
+ the file its `Write`, `Edit` or `MultiEdit` wrote — Claude is told which and why, once each,
+ in its `PostToolUse` hook's context (`sandbox.folder_said`: Claude Code's own channel, its
+ tools as they are). Kimi Code's calls pass no seam the harness can answer after, so it is not
+-told: the run's end names the file (below). A file the user names (`hello.txt`: the working
++told: the run's end gives the file its answer names (below). A file the user names (`hello.txt`: the working
+ folder) is written where they said, as the SDK's own `Write` does without the harness, and is
+ not named; when the run succeeds each file
+ in that `outputs/`, at any depth, is kept, announced and served as above, then removed from the folder
+@@ -533,9 +535,8 @@ Unix-local, hosted), and its `outputs/` (in the run config's `cwd`, else the wor
+ at any depth, is the user's the same way. After each command of its `Shell` capability's
+ (`exec_command`, `write_stdin`) the harness reads the sandbox as it reads one of its own and
+ adds the same note to the command's result: a file left beside `outputs/`, or written by a path
+-the command names outside the workspace (`/tmp/report.html`). A file its `apply_patch` writes
+-is named only by a later command's look. Its `Shell` capability's instructions end with "Only files you write
+-directly in outputs/ are given to the user.", as a library's shell is told. The SDK deletes
++the command names outside the workspace (`/tmp/report.html`). Its `Shell` capability's instructions end with "Files you write
++directly in outputs/ of your working folder are given to the user.", as a library's shell is told. The SDK deletes
+ the sandbox it made for a run when the run ends or pauses (keeping its workspace in a snapshot
+ to resume from), so the files are read just before, at the session's pre-stop hook (the SDK's
+ own seam, where its `Memory` flushes); they are kept only when the run succeeds, once, with
+@@ -545,20 +546,42 @@ the run succeeds and taken from it, so the next run does not give them again. A
+ size kept, or one the sandbox cannot read, is left, said in a warning; the SDK still stops its
+ sandbox.
+ 
+-**What the user was told of but cannot get is said as the run ends.** Each file the run wrote
+-outside `outputs/` that the model was told of (above), and each file of the folder Claude Code
+-or Kimi Code works in that the turn made or changed beside `outputs/` (Kimi Code's too), is
+-noted. When the run
+-succeeds, those its answer names — by the file's name or the name of the folder it is in, as a
+-word — and that the user was not given (no file kept has its name: one moved into `outputs/`
+-afterwards is), are named in a `sandbox` warning on the stream and in the run's log, "Written
+-outside outputs/, so not given to the user: reports/summary.html.", so a chat shows them as
+-written but not delivered. A file the answer does not name (a script the model wrote for
+-itself) is not: the user was told of nothing they cannot get, and a run that writes a scratch
+-script is not warned of on every turn. What no seam sees is not known: a file a command of a
+-framework's own shell on this machine (Claude Code's or Kimi Code's `Bash`) writes outside the
+-folder it works in, and anything written before a pause, in an attempt before the one that
+-ends the run.
++**A file the answer names reaches the user by itself.** When the run succeeds, each file it wrote
++beside `outputs/`, in the place it works in, that its answer names is kept, announced and served
++as a file of `outputs/` is (`sandbox.delivered`, one implementation for every adapter: its name
++from its path, `reports/q3.html` as `reports-q3.html`; at most 50 MiB) — as a copy: the file stays
++where it is.
++
++- **What names a file.** The file's own name, whole and in any case (`q3.html`; not `3.html`, not
++  `my-q3.html`), or the name of the folder it is directly in ("the reports folder"). At most 20
++  files a place, those named by their own name first; the rest are said in the warning below. A
++  file the answer does not name (a script the model wrote for itself) stays where it is, and
++  nothing is said of it.
++- **Which places.** The run's sandbox or folder, whichever provider's (Docker, the shared
++  container, a service of yours); the folder Claude Code or Kimi Code works in; the sandbox the
++  OpenAI Agents SDK makes for a `SandboxAgent`; the files of a Deep Agents graph's own state
++  (`/reports/q3.html` on its default backend, which no command sees). Whichever tool of the
++  framework's own wrote it, a sandboxed Kimi's `Bash` too, before a pause or after it.
++- **Only what the run wrote.** In a sandbox, all but what it held before the run's first write
++  there (`Journal.held`; a file its spec put there counts once its text is no longer the
++  spec's; one its image or manifest put there never does). In a CLI's folder, what changed since
++  the turn began — and in a `cwd` of yours, which other runs may write in meanwhile, only a file
++  a call of this run's names too: a script that makes up its file's name there is warned of,
++  not given. (Two runs that write one name at once in a folder they share share that file, as
++  they share its `outputs/`.)
++- **Never** a link, a file reached through one, a hidden folder's, one outside that place
++  (`/tmp/x.html`, `~/Desktop/x.html`), or one on a disk or a store of yours a Deep Agents
++  backend writes to.
++
++What is not given is not silent. One past the size, with an unsafe name, or whose name another
++file of the run's has with another text is left with a warning that says why (a copy of a file
++already given is given once). Any other file the run wrote that the answer names is named in a
++`sandbox` warning on the stream and in the run's log, "Written outside outputs/, so not given to
++the user: /tmp/report.html.", so a chat shows it as written but not delivered. What no seam
++sees is not known: a file a command of Claude Code's or Kimi Code's own `Bash` writes outside the
++folder it works in; one a command builds the outside path of, never writing it out; past the
++first 5,000 files of a folder. A `SandboxAgent` run that pauses for a question of the harness's
++(not an approval) starts again in an empty sandbox: what it wrote before is gone, and said.
+ 
+ **A file the user names without a place is theirs too.** "Save it as `report.md`" is written
+ in the working folder, and the user of a chat cannot reach that folder — nor can the
+diff --git a/docs/tools.md b/docs/tools.md
+index 608d022a..6817b127 100644
+--- a/docs/tools.md
++++ b/docs/tools.md
+@@ -470,8 +470,9 @@ A small result is saved the same way: a table of 5 rows or more read whole is ke
+ it just read. In a run that saves, a kept result's note says so in the place of "never offer
+ it as a file" (`results.PRIVATE_SAVING`, no longer: no token added): "the user cannot open or
+ download it; its save_as saves one they can" (its: `query_result`'s, named just before). A file the model wrote in Deep
+-Agents' scratch space says what the run has instead (`middleware.SCRATCH_TO_USER`): `save_as`,
+-its code, or that no tool of the run makes a file — which the model is to tell the user. Deep
++Agents' scratch space, given to the user as text when the answer names it, says what the run has
++besides (`middleware.SCRATCH_TO_USER`): `save_as`, its code, or that no tool of the run makes
++another kind of file — which the model is to tell the user. Deep
+ Agents' `execute` on a backend that runs no command (its default `StateBackend`, which takes
+ the tool off each model call) is no tool that runs code. A `create_agent` or Deep Agents graph
+ built without `middleware()` keeps its results the same way (the harness sets its model calls'
+diff --git a/src/trellis/harness/adapters/acp.py b/src/trellis/harness/adapters/acp.py
+index aa3b44d8..d3f494aa 100644
+--- a/src/trellis/harness/adapters/acp.py
++++ b/src/trellis/harness/adapters/acp.py
+@@ -1805,8 +1805,8 @@ class _Records:
+         (``Shell.made``: a file the user named without a place): the user's too, kept once
+         for them (``Runtime.wrote_file``) — in the run's sandbox, where that folder is at the
+         path the agent names, or on this machine. A call that failed wrote none. One it wrote
+-        beside its ``outputs/`` on this machine is noted (``sandbox.written_beside``): no seam
+-        tells the agent after its call, so the run's end names it."""
++        beside its ``outputs/`` on this machine is noted (``sandbox.written_beside``) for the
++        run's end, which gives it when the answer names it: no seam tells the agent."""
+         made, boxed = self.shell.made(call.name, call.args), self.boxed
+         if not failed and boxed is None:
+             sandbox.written_beside(self.runtime, self.shell.written(call.name, call.args))
+diff --git a/src/trellis/harness/adapters/base.py b/src/trellis/harness/adapters/base.py
+index 32b88117..142f17dc 100644
+--- a/src/trellis/harness/adapters/base.py
++++ b/src/trellis/harness/adapters/base.py
+@@ -142,12 +142,14 @@ class Output:
+ class Left:
+     """A file the run's framework left for its user in a sandbox of its own, one the harness
+     did not make (``Adapter.outputs``): its name and size, what reads it, and what takes it
+-    from there once it is kept (``None``: nothing to take, the sandbox gone)."""
++    from there once it is kept (``None``: nothing to take, the sandbox gone). ``beside``: not in
++    its ``outputs/`` but beside it, ``name`` its path there, one the run's answer names."""
+ 
+     name: str
+     size: int
+     read: Callable[[], Awaitable[bytes]]
+     taken: Callable[[], Awaitable[None]] | None = None
++    beside: bool = False
+ 
+ 
+ @dataclass(frozen=True, slots=True)
+@@ -411,9 +413,10 @@ class Adapter(Protocol):
+         ...
+ 
+     async def outputs(self, runtime: Runtime) -> list[Left]:
+-        """The files ``runtime``'s run left directly in ``outputs/`` of a sandbox its framework
+-        made itself (an OpenAI ``SandboxAgent``'s), for its user (``sandbox.delivered``): read
+-        when the run has succeeded."""
++        """The files ``runtime``'s run left in ``outputs/`` of a sandbox its framework made
++        itself (an OpenAI ``SandboxAgent``'s), and those beside it its answer names
++        (``Left.beside``), for its user (``sandbox.delivered``): read when the run has
++        succeeded."""
+         ...
+ 
+     def code(self, target: Any, options: Mapping[str, Any]) -> Code:
+diff --git a/src/trellis/harness/adapters/langgraph.py b/src/trellis/harness/adapters/langgraph.py
+index 8e42d4c4..ed208fdf 100644
+--- a/src/trellis/harness/adapters/langgraph.py
++++ b/src/trellis/harness/adapters/langgraph.py
+@@ -92,6 +92,7 @@ from trellis.contracts import (
+     InterruptResolution,
+     ToolSpec,
+ )
++from trellis.harness import sandbox
+ from trellis.harness.adapters.base import (
+     DEFAULT_CODE,
+     PROVIDER_TOOLS,
+@@ -990,8 +991,11 @@ async def own_thread_state(target: Any, runtime: Any) -> Mapping[str, Any]:
+ def _ended_with(target: Any, runtime: Any, values: Any) -> None:
+     """What the run's conversation carries to its next turn (:data:`CARRIED`), read from the
+     state the graph ended its turn with (``values``, whole: a checkpoint holds a channel kept
+-    as deltas — Deep Agents' ``files`` — only now and then), over what the turn began with
++    as deltas — Deep Agents' ``files`` — only now and then; its files are read from there for
++    the run's user too: ``sandbox.in_state``), over what the turn began with
+     (:func:`carried_of`)."""
++    if isinstance(values, Mapping) and isinstance(files := values.get("files"), Mapping):
++        sandbox.in_state(runtime, files)  # what its answer names of them is its user's
+     if carries(target) and isinstance(values, Mapping):
+         runtime.carried = carried_of(values, getattr(runtime, "carried", None) or {})
+ 
+diff --git a/src/trellis/harness/adapters/openai_agents.py b/src/trellis/harness/adapters/openai_agents.py
+index 61cf29cd..bee279e8 100644
+--- a/src/trellis/harness/adapters/openai_agents.py
++++ b/src/trellis/harness/adapters/openai_agents.py
+@@ -451,13 +451,13 @@ class OpenAIAgentsAdapter(Keeps):
+         """The files in ``outputs/`` of the sandboxes the run's ``SandboxAgent``\\ s
+         worked in (:func:`_watched`): what the SDK's own pre-stop hook read of each sandbox the
+         SDK made and deleted, and what a session the app keeps holds now, taken from it once
+-        kept."""
++        kept; and the files beside ``outputs/`` the run's answer names (:func:`_beside_in`)."""
+         left = _LEFT.pop(runtime, None)
+         if left is None:
+             return []
+         found = dict(left.staged)
+         for session in left.kept:
+-            found.update({f.name: f for f in await _outputs_in(session, runtime, now=False)})
++            found.update(await _left_in(session, runtime, left.answer, now=False))
+         return list(found.values())
+ 
+     async def native(self, target: Any) -> list[ToolSpec]:
+@@ -902,14 +902,21 @@ class _Box:
+ @functools.cache
+ def _look() -> boxes.SandboxSource:
+     """What reads an SDK sandbox as the harness reads its own after a command: no provider of
+-    its own, only its readings (:class:`_Box`)."""
+-    return boxes.sandbox()
++    its own, only its readings (:class:`_Box`), told apart from the run's own sandbox's."""
++    look = boxes.sandbox()
++    look.place = "openai_agents"
++    return look
++
++
++def _folder_of(runtime: Runtime) -> str:
++    """The SDK's sandbox's working directory in its workspace (the run config's ``cwd``)."""
++    given = _sandbox_of(runtime.framework_options.get("run_config"))
++    return getattr(given, "cwd", None) or ""
+ 
+ 
+ def _box_of(runtime: Runtime, session: Any) -> Sandbox:
+     """``session`` as the harness's readings take a sandbox: they only run commands in it."""
+-    given = _sandbox_of(runtime.framework_options.get("run_config"))
+-    return cast("Sandbox", _Box(session, getattr(given, "cwd", None) or ""))
++    return cast("Sandbox", _Box(session, _folder_of(runtime)))
+ 
+ 
+ async def _said_after(runtime: Runtime, given: Mapping[str, Any], *, session: Any) -> str | None:
+@@ -960,10 +967,12 @@ class _Sessions:
+ 
+     #: every session watched, once each (several capabilities bind the same one)
+     watched: list[Any] = field(default_factory=list)
+-    #: the files read from ``outputs/`` of the sessions the SDK made, at their pre-stop hook
+-    staged: dict[str, Left] = field(default_factory=dict)
++    #: the files read of the sessions the SDK made, at their pre-stop hook (:func:`_left_in`)
++    staged: dict[tuple[bool, str], Left] = field(default_factory=dict)
+     #: the sessions the app keeps, which outlive the run: read when it ends
+     kept: list[Any] = field(default_factory=list)
++    #: what the run answered with (:func:`_answered`); ``None``: it paused, or has not ended
++    answer: Any = None
+ 
+ 
+ #: Each attempt's sandbox sessions (:class:`_Sessions`), until its outputs are read. Kept on the
+@@ -989,12 +998,44 @@ def _watched(runtime: Runtime, session: Any) -> None:
+         return
+ 
+     async def staged() -> None:
+-        found = await _outputs_in(session, runtime, now=True)
+-        sessions.staged.update({f.name: f for f in found})
++        sessions.staged.update(await _left_in(session, runtime, sessions.answer, now=True))
+ 
+     session.register_pre_stop_hook(staged)
+ 
+ 
++async def _left_in(
++    session: Any, runtime: Runtime, answer: Any, *, now: bool
++) -> dict[tuple[bool, str], Left]:
++    """What the run left for its user in ``session``: the files of its ``outputs/``
++    (:func:`_outputs_in`) and those beside it the ``answer`` names (:func:`_beside_in`)."""
++    found = [
++        *await _outputs_in(session, runtime, now=now),
++        *await _beside_in(session, runtime, answer, now=now),
++    ]
++    return {(f.beside, f.name): f for f in found}
++
++
++async def _beside_in(session: Any, runtime: Runtime, answer: Any, *, now: bool) -> list[Left]:
++    """The files the run wrote beside ``outputs/`` in ``session``'s working directory that its
++    ``answer`` names, read as a harness's sandbox is (``SandboxSource.beside``): ``now``, or
++    when they are kept; none for a run that has not answered. Never raises, as
++    :func:`_outputs_in`: a sandbox that cannot be read is said in a warning."""
++    if answer is None:
++        return []
++    box, found = _box_of(runtime, session), []
++    try:
++        named = await _look().beside(runtime, box, answer)
++    except Exception as exc:  # any failure of the SDK's sandbox is said
++        runtime.events.warning(boxes.EVENT, f"the sandbox was not read for its files: {exc}")
++        return []
++    for size, name in named:
++        read = functools.partial(_read_from, session, posixpath.join(_folder_of(runtime), name))
++        if now and size <= boxes.OUTPUT_MAX_BYTES:
++            read = functools.partial(_given, await _outcome(read))
++        found.append(Left(name, size, read, beside=True))
++    return found
++
++
+ async def _outputs_in(session: Any, runtime: Runtime, *, now: bool) -> list[Left]:
+     """The files in ``outputs/`` of ``session``'s working directory (the run config's ``cwd`` in
+     its workspace), at any depth (hidden folders left out), each by its path there: read
+@@ -1005,8 +1046,7 @@ async def _outputs_in(session: Any, runtime: Runtime, *, now: bool) -> list[Left
+     from agents.sandbox.errors import ExecNonZeroError
+     from agents.sandbox.files import EntryKind
+ 
+-    given = _sandbox_of(runtime.framework_options.get("run_config"))
+-    folder = posixpath.join(getattr(given, "cwd", None) or "", boxes.OUTPUTS)
++    folder = posixpath.join(_folder_of(runtime), boxes.OUTPUTS)
+     try:
+         entries = await session.ls(folder)
+     except ExecNonZeroError:
+@@ -2438,7 +2478,16 @@ def _hooks(theirs: Any = None) -> Any:
+     the SDK reports."""
+     from trellis.harness.hooks.openai_agents import ModelHooks
+ 
+-    return ModelHooks(theirs)
++    return ModelHooks(theirs, _answered)
++
++
++def _answered(output: Any) -> None:
++    """What an agent of the current run answered with, as it ends: the files its answer names
++    are read before the SDK deletes the sandbox they are in (:func:`_beside_in`). The last to
++    end is the run's own."""
++    sessions = _LEFT.get(current())  # type: ignore[arg-type] # inside the run, always
++    if sessions is not None:
++        sessions.answer = output
+ 
+ 
+ async def _deltas(result: Any) -> AsyncIterator[str]:
+diff --git a/src/trellis/harness/hooks/openai_agents.py b/src/trellis/harness/hooks/openai_agents.py
+index 4fc92a03..9f44758a 100644
+--- a/src/trellis/harness/hooks/openai_agents.py
++++ b/src/trellis/harness/hooks/openai_agents.py
+@@ -16,7 +16,7 @@ the same arguments) are kept for the harness's tools to answer without running t
+ from __future__ import annotations
+ 
+ import time
+-from collections.abc import Sequence
++from collections.abc import Callable, Sequence
+ from typing import Any
+ 
+ from agents import Agent, ComputerTool, RunContextWrapper, RunHooks
+@@ -34,9 +34,12 @@ class ModelHooks(RunHooks[Any]):
+     calls recorded, the usage counted toward the run's budget. ``theirs``: the run's own
+     ``RunHooks``, called with every event the SDK reports (its agents starting and ending,
+     its handoffs, its tool calls, its model calls), as ``Runner.run(hooks=theirs)`` calls
+-    them."""
++    them. ``ended``: told what each agent answered with as it ends."""
+ 
+-    def __init__(self, theirs: RunHooks[Any] | None = None) -> None:
++    def __init__(
++        self, theirs: RunHooks[Any] | None = None, ended: Callable[[Any], None] = lambda _: None
++    ) -> None:
++        self._ended = ended
+         #: the model each agent of the run is calling, by its name, and when the call began
+         self._calls: dict[str, tuple[str | None, float]] = {}
+         self._theirs = theirs if theirs is not None else RunHooks()
+@@ -45,6 +48,7 @@ class ModelHooks(RunHooks[Any]):
+         await self._theirs.on_agent_start(context, agent)
+ 
+     async def on_agent_end(self, context: Any, agent: Any, output: Any) -> None:
++        self._ended(output)
+         await self._theirs.on_agent_end(context, agent, output)
+ 
+     async def on_handoff(self, context: Any, from_agent: Any, to_agent: Any) -> None:
+diff --git a/src/trellis/harness/journal.py b/src/trellis/harness/journal.py
+index f976cac9..6f3a09dc 100644
+--- a/src/trellis/harness/journal.py
++++ b/src/trellis/harness/journal.py
+@@ -673,6 +673,13 @@ class Journal(BaseModel):
+     #: the run's own sandbox) — kept once, when the attempt pauses or the run succeeds
+     #: (``Runtime.wrote_file``)
+     written: dict[str, str] = Field(default_factory=dict)
++    #: the files each sandbox of the run's held beside its ``outputs/`` before the run's first
++    #: command there (the harness's, the OpenAI Agents SDK's own): every other file in it is the
++    #: run's, whichever attempt wrote it (``SandboxSource.beside``)
++    held: dict[str, list[str]] = Field(default_factory=dict)
++    #: as the run pauses: the files it wrote outside ``outputs/``, by their path, and whether
++    #: each is its own in the folder a CLI works in on this machine (``sandbox.left_out``)
++    left_out: dict[str, bool] = Field(default_factory=dict)
+     pending: Pending | None = None
+     #: the segments the run store holds, and the journal they make: what a save adds to
+     #: (a constant default: a default factory costs pydantic a signature look-up per journal)
+diff --git a/src/trellis/harness/middleware.py b/src/trellis/harness/middleware.py
+index d5ec493a..de6fc1af 100644
+--- a/src/trellis/harness/middleware.py
++++ b/src/trellis/harness/middleware.py
+@@ -172,7 +172,7 @@ from trellis.harness.outbound import TargetRefused
+ from trellis.harness.prompts import ResolvedPrompt, Stored, message_text
+ from trellis.harness.removed import removed
+ from trellis.harness.runtime import DEFERRED, ModelTimeout, Runtime, current
+-from trellis.harness.sandbox import gives_exec
++from trellis.harness.sandbox import gives_exec, left_out
+ from trellis.harness.schedules import schedule_tools
+ from trellis.harness.skills import FOR_COMMANDS, SKILLS_ROOT, apart, relevance, serves_skills
+ from trellis.harness.telemetry import failed, gateway_headers, model_span, tool_span, usage
+@@ -261,22 +261,22 @@ STATE_TOOLS: Final = frozenset(
+     }
+ )
+ #: The state tools that write a file, and what their result then says of it: the run's own
+-#: scratch copy, which the user cannot reach (asked for a chart, a model saved an SVG in the
+-#: graph's state and told the user to open it).
++#: scratch copy, which reaches the user only as the answer names it (``sandbox.delivered``).
+ SCRATCH_WRITES: Final = frozenset({"write_file", "edit_file"})
+ #: The runs whose model was told :data:`SCRATCH_NOTE` (once a run, however many it writes).
+ _SCRATCH_SAID: LRUSet[str] = LRUSet(maxsize=SAID_ONCE)
+ SCRATCH_NOTE: Final = (
+-    "This file is in this run's own scratch space: the user cannot open or download it."
++    "This file is in this run's own scratch space: the user is given a copy only if your answer "
++    "names it."
+ )
+-#: What :data:`SCRATCH_NOTE` goes on to say, by what the run has to give the user a file
++#: What :data:`SCRATCH_NOTE` goes on to say, by what else the run has to give the user a file
+ #: (:func:`_scratch_to_user`): ``query_result``'s ``save_as`` over a result it keeps; code of
+-#: its own; or nothing — said, so the model tells the user why (told only "give them its
+-#: content", a Deep Agents model answered "I can't produce a native Excel file" with no reason).
++#: its own; or nothing — said, so the model tells the user why (told nothing of it, a Deep
++#: Agents model answered "I can't produce a native Excel file" with no reason).
+ SCRATCH_TO_USER: Final = {
+-    "save": " query_result's save_as saves a file they can.",
+-    "code": " Nor can your commands: a file for them is one a command writes in outputs/.",
+-    "none": " No tool of this run makes a file they can: give them its content, and say so.",
++    "save": " It is text; query_result's save_as saves a workbook too.",
++    "code": " Your commands cannot open it: a file they make for the user goes in outputs/.",
++    "none": " It is text: no tool of this run makes another kind of file, so say it if asked.",
+ }
+ #: The metadata key marking a file tool whose backend is outside the graph's state (a disk, a
+ #: store, a sandbox: ``ReAct(backend=)``): governed as any other tool, its risk as declared.
+@@ -610,15 +610,21 @@ _GOVERNING: ContextVar[tuple[str, str] | None] = ContextVar("trellis_governing",
+ 
+ 
+ def _scratch_said(
+-    runtime: Runtime, tool: str, done: ToolMessage | Command[Any], state: Any = None
++    runtime: Runtime, call: Mapping[str, Any], done: ToolMessage | Command[Any], state: Any = None
+ ) -> ToolMessage | Command[Any]:
+     """A state tool's result: the run's first scratch write that worked says
+     :data:`SCRATCH_NOTE` and what gives the user a file (:func:`_scratch_to_user`) — once a
+-    run: its history keeps saying it."""
+-    if tool not in SCRATCH_WRITES or runtime.run_id in _SCRATCH_SAID:
++    run: its history keeps saying it. Each file it wrote is noted for the run's end, which gives
++    one its answer names (``sandbox.left_out``)."""
++    if call["name"] not in SCRATCH_WRITES:
+         return done
+     noted = _scratch_noted(done, SCRATCH_NOTE + _scratch_to_user(runtime, state))
+     if noted is not done:
++        # by its path from the state's root, as the state holds it (``reports/a.csv`` too)
++        path = str(call["args"].get("file_path")).lstrip("/")
++        left_out(runtime, [posixpath.normpath(f"/{path}")])
++        if runtime.run_id in _SCRATCH_SAID:
++            return done
+         _SCRATCH_SAID.add(runtime.run_id)
+     return noted
+ 
+@@ -739,6 +745,9 @@ async def governed_call(
+             failure = ToolError(text_of(done.content), source="tools")
+             reported[:] = [(done, failure)]
+             raise failure
++        if call["name"] in SCRATCH_WRITES and framework_made(own) and not in_sandbox(own):
++            # on a disk or a store of yours: never given, said should the answer name it
++            left_out(runtime, [str(args.get("file_path", ""))])
+         if tasks is not None:
+             # a task started is a child run; one Deep Agents found ended, ends (``async_tasks``)
+             try:
+@@ -1647,7 +1656,7 @@ async def _scratch_call(
+     finally:
+         _GOVERNING.reset(token)
+     await _scratch_recorded(runtime, call, traced, started, after=True)
+-    return _scratch_said(runtime, call["name"], traced, request.state)
++    return _scratch_said(runtime, call, traced, request.state)
+ 
+ 
+ async def _scratch_recorded(
+diff --git a/src/trellis/harness/sandbox/__init__.py b/src/trellis/harness/sandbox/__init__.py
+index 5c982f21..e74d9fed 100644
+--- a/src/trellis/harness/sandbox/__init__.py
++++ b/src/trellis/harness/sandbox/__init__.py
+@@ -54,6 +54,7 @@ OpenAI's own shell, a sandbox backend, ``sandbox()`` among its tools).
+ from __future__ import annotations
+ 
+ import asyncio
++import base64
+ import dataclasses
+ import functools
+ import hashlib
+@@ -70,7 +71,7 @@ import socket
+ import time
+ import uuid
+ import weakref
+-from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
++from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
+ from pathlib import Path
+ from typing import TYPE_CHECKING, Any, Final
+ 
+@@ -125,6 +126,7 @@ from trellis.harness.tools import query
+ from trellis.harness.tools.base import READ_RETRIES, REMOTE_TIMEOUT_SECONDS, Tool, retried
+ 
+ if TYPE_CHECKING:
++    from trellis.harness.adapters.base import Left
+     from trellis.harness.agent import Agent
+     from trellis.harness.runs import RunStore
+ 
+@@ -196,29 +198,38 @@ SIZE_OF: Final = 'f={path}; [ -f "$f" ] && wc -c < "$f"; true'
+ #: here: what is new past it is not named).
+ LISTED_MOST: Final = 5_000
+ #: The working directory, each output file's size and name, an empty line, then the path of
+-#: each file under the working directory, at any depth, that is not in the kept folder
++#: each file (or link) under the working directory, at any depth, that is not in the kept folder
+ #: (hidden folders left out): what the model's command or file is told with its result is
+ #: read from this (:meth:`SandboxSource.outputs_said`). Only the files directly in the
+ #: working directory were listed, so one a command wrote a folder down — ``reports/`` — was
+ #: neither said to be the user's nor not.
+ OUTPUTS_NOW: Final = (
+     f'printf "%s\\n" "$PWD"; {LIST_OUTPUTS}; printf "\\n"; '
+-    'find . -type d -name ".?*" -prune -o -type f '
++    'find . -type d -name ".?*" -prune -o ! -type d '
+     f'! -path "./{OUTPUTS}/*" -print 2>/dev/null '
+     f'| sed "s|^\\./||" | head -n {LISTED_MOST}; true'
+ )
++#: The size of each of ``{paths}`` (each a sh word) in the working directory, by its place among
++#: them, one a line: ``link`` for a link, nothing for one that is no file (POSIX ``sh``).
++SIZES_OF: Final = (
++    'n=0; for f in {paths}; do if [ -L "$f" ]; then echo "$n link"; '
++    'elif [ -f "$f" ]; then echo "$n $(($(wc -c < "$f")))"; fi; n=$((n + 1)); done; true'
++)
+ #: What a command or a file that names :data:`OUTPUTS` is told: the files the user gets so
+ #: far, or that there is none yet — with the folder's whole path, the one place a file for
+ #: the user is written.
+ OUTPUTS_HOLD: Final = "In {folder}/ for the user: {files}."
+-OUTPUTS_EMPTY: Final = (
+-    "No file is in {folder}/ yet: only a file written in it is given to the user."
++OUTPUTS_EMPTY: Final = "No file is in {folder}/ yet: write the user's files there."
++#: What a command that left a new file in the folder it works in, but not in that one, is told,
++#: once per file; and a file written there by its path: given only when the answer names it
++#: (:func:`delivered`).
++OUTPUTS_BESIDE: Final = (
++    "Not in {folder}/, so given to the user only if your answer names it: {files}."
+ )
+-#: What a command that left a new file anywhere but in that folder is told, once per file; and
+-#: a file written by a path that is not in that folder.
+-OUTPUTS_BESIDE: Final = "Not in {folder}/, so not given to the user: {files}."
+-#: What the run's end warns of the files it wrote outside that folder that its answer names
+-#: and the user was not given (:func:`delivered`): what a reply told of, nobody can get.
++#: What one that left a file outside the folder it works in is told: never given.
++OUTPUTS_OUTSIDE: Final = "Not in {folder}/, so not given to the user: {files}."
++#: What the run's end warns of the files it wrote that its answer names and that are not given
++#: (:func:`delivered`): outside the folder it works in, or not known to be its own.
+ LEFT_OUT: Final = f"Written outside {OUTPUTS}/, so not given to the user: {{files}}."
+ #: The most new files beside the folder named at once; the rest are counted.
+ BESIDE_NAMED: Final = 20
+@@ -314,6 +325,9 @@ class SandboxSource:
+     own, :meth:`tools` for an engine with no sandbox of its own (a function, a LangGraph
+     graph). Every way works in the same per-run sandbox."""
+ 
++    #: which of the run's sandboxes it reads (``Journal.held``): the harness's
++    place = EVENT
++
+     def __init__(self, provider: SandboxProvider | None, spec: SandboxSpec, timeout: float) -> None:
+         self.provider = provider
+         self.spec = spec
+@@ -466,6 +480,8 @@ class SandboxSource:
+             _same_provider(runtime.sandbox.ref, self.provider_for())
+             if changes and journal.sandbox is not None and journal.sandbox.pop("snapshot", None):
+                 await runtime.progress(now=True)
++            if changes:  # what it held before the run's first write there is not the run's
++                await self.seen(runtime, runtime.sandbox)
+             return runtime.sandbox
+ 
+     async def _opened(self, runtime: Runtime) -> Sandbox:
+@@ -626,17 +642,17 @@ class SandboxSource:
+         file, by its path, named once; and one it names outside the working directory that is
+         a file changed lately (:meth:`_outside`), as it names it, once. ``None`` for none."""
+         folder, kept, new, over = await self._now(runtime, box)
+-        new = [*new, *await self._outside(runtime, box, named)]
++        outside = await self._outside(runtime, box, named)
++        left_out(runtime, [*new, *outside])
+         said = []
+         if OUTPUTS in named and (kept or not over):
+             said.append((OUTPUTS_HOLD if kept else OUTPUTS_EMPTY).format(folder=folder, files=kept))
+         if over:
+             said.append(OUTPUTS_OVER.format(folder=folder, files=", ".join(over)))
+         if new:
+-            left_out(runtime, new)
+-            more = f" and {len(new) - BESIDE_NAMED} more" if len(new) > BESIDE_NAMED else ""
+-            files = ", ".join(new[:BESIDE_NAMED]) + more
+-            said.append(OUTPUTS_BESIDE.format(folder=folder, files=files))
++            said.append(OUTPUTS_BESIDE.format(folder=folder, files=_some(new)))
++        if outside:
++            said.append(OUTPUTS_OUTSIDE.format(folder=folder, files=_some(outside)))
+         return " ".join(said) or None
+ 
+     async def _outside(self, runtime: Runtime, box: Sandbox, command: str) -> list[str]:
+@@ -668,16 +684,19 @@ class SandboxSource:
+ 
+     async def written_said(self, runtime: Runtime, box: Sandbox, path: str) -> str | None:
+         """What a file the model wrote by its path is told, whichever path: what the kept
+-        folder holds when the file is in it, else that the file is not the user's —
+-        by its path, so nothing is left to infer. (Told here, a file beside the kept folder
++        folder holds when the file is in it, else whether the file is the user's — by its
++        path, so nothing is left to infer. (Told here, a file beside the kept folder
+         is not one its next command left.)"""
+         where, known = self._beside[runtime]
+         written = posixpath.normpath(posixpath.join(where, in_workdir(path)))
+         folder = f"{where.rstrip('/')}/{OUTPUTS}"
+         if not written.startswith(f"{folder}/"):
+-            known.add(posixpath.relpath(written, where))
+-            left_out(runtime, [path])
+-            return OUTPUTS_BESIDE.format(folder=folder, files=path)
++            inside = written.startswith(f"{where.rstrip('/')}/")
++            name = posixpath.relpath(written, where) if inside else path
++            known.add(name)
++            left_out(runtime, [name])
++            said = OUTPUTS_BESIDE if inside else OUTPUTS_OUTSIDE
++            return said.format(folder=folder, files=path)
+         _, kept, _, over = await self._now(runtime, box)
+         held = OUTPUTS_HOLD.format(folder=folder, files=kept) if kept else None
+         past = OUTPUTS_OVER.format(folder=folder, files=", ".join(over)) if over else None
+@@ -697,6 +716,8 @@ class SandboxSource:
+         files = ", ".join(f"{name} ({size} bytes)" for size, name in sized if size <= most)
+         names = [name for name in beside.splitlines() if name]
+         first = runtime not in self._beside
++        # before the run's first command there: what is not the run's, whichever attempt asks
++        runtime.replay.journal.held.setdefault(self.place, names)
+         known = self._beside.setdefault(runtime, (where, set()))[1]
+         new = [] if first else [name for name in names if name not in known]
+         known.update(names)
+@@ -705,6 +726,33 @@ class SandboxSource:
+         known.update(over)
+         return f"{where.rstrip('/')}/{OUTPUTS}", files, new, past
+ 
++    async def beside(self, runtime: Runtime, box: Sandbox, answer: Any) -> list[tuple[int, str]]:
++        """The files of ``box`` beside its :data:`OUTPUTS` that the run wrote (whichever attempt
++        and tool of it: all but what the box held before its first command,
++        ``Journal.held``) and its ``answer`` names (:func:`_named_by`): each with its size. A
++        link, and those past :data:`BESIDE_NAMED`, are noted instead (:func:`left_out`). One
++        the box's spec put there is among them once its text is no longer the spec's."""
++        held = runtime.replay.journal.held.get(self.place)
++        if held is None:  # no command of the run's, no file
++            return []
++        listed = await box.exec(OUTPUTS_NOW, timeout=self.call_timeout)
++        _, _, beside = f"\n{listed.stdout.partition(chr(10))[2]}".partition("\n\n")
++        before = {name for name in held if name not in self.spec.files}
++        found = _named_by(answer, [n for n in beside.splitlines() if n and n not in before])
++        left_out(runtime, found[BESIDE_NAMED:])
++        if not found:
++            return []
++        look = SIZES_OF.format(paths=" ".join(map(shlex.quote, found[:BESIDE_NAMED])))
++        sizes = (await box.exec(look, timeout=self.call_timeout)).stdout.splitlines()
++        named: list[tuple[int, str]] = []
++        for n, _, size in (line.partition(" ") for line in sizes):
++            name = found[int(n)]
++            if size == "link":
++                left_out(runtime, [name])
++            elif name not in held or await box.read(name) != _bytes(self.spec.files[name]):
++                named.append((int(size), name))
++        return named
++
+     async def _read(self, args: dict[str, Any]) -> str:
+         runtime = _running()
+         path = str(args["path"])
+@@ -732,6 +780,16 @@ class SandboxSource:
+         return f"{wrote}\n{said}" if said else wrote
+ 
+ 
++def _bytes(text: str | bytes) -> bytes:
++    return text.encode() if isinstance(text, str) else text
++
++
++def _some(files: Sequence[str]) -> str:
++    """``files``, the first :data:`BESIDE_NAMED` of them named and the rest counted."""
++    more = f" and {len(files) - BESIDE_NAMED} more" if len(files) > BESIDE_NAMED else ""
++    return ", ".join(files[:BESIDE_NAMED]) + more
++
++
+ class SandboxTools:
+     """A sandbox's three tools, as a tool source (:meth:`SandboxSource.tools`); ``default``:
+     the code tool alone (:meth:`SandboxSource.code`)."""
+@@ -865,7 +923,7 @@ async def conversation_folder(runtime: Runtime) -> None:
+     target, options = runtime.agent.target, runtime.framework_options
+     if getattr(target, "cwd", "") is not None or options.get("cwd"):
+         if hasattr(target, "cwd") or options.get("cwd"):  # the developer's own
+-            await _started_in(runtime)
++            await _started_in(runtime, made=False)
+         return  # no such folder (no ``cwd`` field), or the developer's own
+     source = default_sandbox()
+     if source is None:
+@@ -885,17 +943,17 @@ async def conversation_folder(runtime: Runtime) -> None:
+             await live.close(runtime.conversation, FOLDER_REAPED)
+     box = await provider.create(ref, source.spec)
+     options["cwd"] = str(getattr(box, "home", ""))
+-    await _started_in(runtime)
++    await _started_in(runtime, made=True)
+ 
+ 
+-async def _started_in(runtime: Runtime) -> None:
++async def _started_in(runtime: Runtime, *, made: bool) -> None:
+     """The folder a CLI works in on this machine (``Adapter.workdir``; none for one in a
+     sandbox), listed as the turn begins: what the turn writes there beside ``outputs/`` is what
+-    differs (:func:`_folder_beside`)."""
++    differs (:func:`_folder_beside`). ``made``: the harness made it for the conversation."""
+     agent = runtime.agent
+     folder = agent.adapter.workdir(agent.target, runtime.framework_options)
+     if folder is not None:
+-        _AT_START[runtime] = await asyncio.to_thread(_listed, folder)
++        _AT_START[runtime] = (await asyncio.to_thread(_listed, folder), made)
+ 
+ 
+ def _conversation_id(runtime: Runtime) -> str:
+@@ -1133,29 +1191,42 @@ def _said_once(said: str) -> None:
+ #: its whole path outside the folder).
+ _FOLDER_SAID: weakref.WeakKeyDictionary[Runtime, set[str]] = weakref.WeakKeyDictionary()
+ #: Each file of the folder a CLI works in on this machine as its turn began, with its change
+-#: time and size (:func:`_started_in`): what the turn wrote there is what differs at its end.
+-_AT_START: Attached[Runtime, dict[str, tuple[int, int]]] = Attached("folder_at_start")
+-#: What each attempt wrote outside its kept folder, as the model was told it, or as the run's
+-#: end finds it (:func:`left_out`): named as the run ends when its answer names it.
+-_LEFT_OUT: Attached[Runtime, dict[str, None]] = Attached("left_out")
+-
+-
+-def left_out(runtime: Runtime, files: Sequence[str]) -> None:
+-    """Noted: ``runtime``'s run wrote ``files`` outside its kept folder, where they are not
+-    given to the user (:data:`OUTPUTS_BESIDE`) — named as the run ends when its answer names
+-    them (:func:`delivered`)."""
+-    _LEFT_OUT.setdefault(runtime, {}).update(dict.fromkeys(files))
++#: time and size (:func:`_started_in`) — what the turn wrote there is what differs at its end —
++#: and whether the harness made that folder, for one conversation (else a ``cwd`` of yours,
++#: which other runs may write in meanwhile).
++_AT_START: Attached[Runtime, tuple[dict[str, tuple[int, int]], bool]] = Attached("folder_at_start")
++#: What each attempt wrote outside its kept folder, as its calls or the run's end found it
++#: (:func:`left_out`), and whether it is in the folder a CLI works in on this machine.
++_LEFT_OUT: Attached[Runtime, dict[str, bool]] = Attached("left_out")
++#: The files a graph's own state held as its turn ended (Deep Agents' ``files``: its default
++#: backend's, whose paths are no folder's), as the state has them (:func:`in_state`).
++_IN_STATE: Attached[Runtime, Mapping[str, Any]] = Attached("in_state")
++#: The SHA-256 of each file the attempt gave its user, by its name (:func:`_saved`).
++_GIVEN: Attached[Runtime, dict[str, str]] = Attached("given")
++
++
++def left_out(runtime: Runtime, files: Sequence[str], *, folder: bool = False) -> None:
++    """Noted: ``runtime``'s run wrote ``files`` outside its kept folder — ``folder``: in the
++    folder a CLI works in on this machine. The run's end gives those its answer names, or says
++    they are not given (:func:`delivered`)."""
++    _LEFT_OUT.setdefault(runtime, {}).update(dict.fromkeys(files, folder))
++
++
++def in_state(runtime: Runtime, files: Mapping[str, Any]) -> None:
++    """The files the graph's own state holds as its turn ends, by their path from its root
++    (``/reports/q3.csv``): one the run wrote (:func:`left_out`) and its answer names is given
++    from there (:func:`delivered`)."""
++    _IN_STATE[runtime] = files
+ 
+ 
+ def folder_said(runtime: Runtime, written: Path | None = None) -> str | None:
+     """What a run whose framework works in a folder of its own on this machine
+     (``Adapter.workdir``: Claude Code's) is told after a call of its own tools, as a sandbox's
+     command is (:meth:`SandboxSource.outputs_said`): each file in its :data:`OUTPUTS` past the
+-    size kept (:data:`OUTPUTS_OVER`), and each file it wrote beside that folder
+-    (:data:`OUTPUTS_BESIDE`) — in the folder it works in, what changed there since the
+-    turn began (:func:`_folder_beside`); anywhere, the file a file tool of its wrote
+-    (``written``: :func:`written_beside`) — neither given to the user, once each; ``None``
+-    for none."""
++    size kept (:data:`OUTPUTS_OVER`), each file it wrote beside that one in the folder it works
++    in (:data:`OUTPUTS_BESIDE`: what changed there since the turn began, :func:`_folder_beside`)
++    and a file its file tool wrote outside it (``written``, :func:`written_beside`:
++    :data:`OUTPUTS_OUTSIDE`), once each; ``None`` for none."""
+     agent = runtime.agent
+     folder = agent.adapter.workdir(agent.target, runtime.framework_options)
+     if folder is None:
+@@ -1166,10 +1237,13 @@ def folder_said(runtime: Runtime, written: Path | None = None) -> str | None:
+         if f"{OUTPUTS}/{name}" not in told and path.lstat().st_size > OUTPUT_MAX_BYTES:
+             over.append(name)
+             told.add(f"{OUTPUTS}/{name}")
+-    beside = [*_folder_beside(runtime, folder), *written_beside(runtime, written)]
++    wrote = [*_folder_beside(runtime, folder), *written_beside(runtime, written)]
++    beside = [name for name in wrote if not os.path.isabs(name)]
++    outside = [name for name in wrote if os.path.isabs(name)]
+     whole = f"{folder.as_posix()}/{OUTPUTS}"
+     said = [
+-        OUTPUTS_BESIDE.format(folder=whole, files=", ".join(beside)) if beside else "",
++        OUTPUTS_BESIDE.format(folder=whole, files=_some(beside)) if beside else "",
++        OUTPUTS_OUTSIDE.format(folder=whole, files=_some(outside)) if outside else "",
+         OUTPUTS_OVER.format(folder=whole, files=", ".join(over)) if over else "",
+     ]
+     return " ".join(p for p in said if p) or None
+@@ -1177,7 +1251,7 @@ def folder_said(runtime: Runtime, written: Path | None = None) -> str | None:
+ 
+ def written_beside(runtime: Runtime, written: Path | None) -> list[str]:
+     """The file a file tool of the run's framework wrote (``written``: its whole path,
+-    ``Shell.written``) when it is not the user's — neither in the :data:`OUTPUTS` of the
++    ``Shell.written``) when it is not the user's as it is — neither in the :data:`OUTPUTS` of the
+     folder the framework works in, nor directly in that folder (a bare name: kept as a copy,
+     ``Runtime.wrote_file``) — by its path there, else its whole path; noted
+     (:func:`left_out`), once. None for any other."""
+@@ -1193,7 +1267,7 @@ def written_beside(runtime: Runtime, written: Path | None) -> list[str]:
+     if name in told:
+         return []
+     told.add(name)
+-    left_out(runtime, [name])
++    left_out(runtime, [name], folder=home in written.parents)
+     return [name]
+ 
+ 
+@@ -1231,7 +1305,7 @@ def _listed(folder: Path) -> dict[str, tuple[int, int]]:
+ 
+ def _folder_beside(runtime: Runtime, folder: Path) -> list[str]:
+     """The files of the conversation's own folder (:func:`conversation_folder`) beside its
+-    :data:`OUTPUTS` that the turn made or changed and that are not the user's — not one a file
++    :data:`OUTPUTS` that the turn made or changed — not one a file
+     tool wrote by a bare name (``Journal.written``: kept as a copy) — not told before: noted
+     (:func:`left_out`). None for a folder not listed as the turn began."""
+     start = _AT_START.get(runtime)
+@@ -1242,10 +1316,10 @@ def _folder_beside(runtime: Runtime, folder: Path) -> list[str]:
+     new = [
+         name
+         for name, seen in _listed(folder).items()
+-        if start.get(name) != seen and name not in told and name not in kept
++        if start[0].get(name) != seen and name not in told and name not in kept
+     ]
+     told.update(new)
+-    left_out(runtime, new)
++    left_out(runtime, new, folder=True)
+     return new
+ 
+ 
+@@ -1258,49 +1332,138 @@ def given_name(name: str) -> str:
+ 
+ 
+ async def delivered(runtime: Runtime, answer: Any = None) -> None:
+-    """The run succeeded: each file written in :data:`OUTPUTS`, at any depth, kept in the file
+-    store (by :func:`given_name`)
+-    for its user (``Runtime.save_file``: named in its journal, announced, served over AG-UI) —
+-    its sandbox's (:func:`_its_box`: whichever attempt worked in it), before the sandbox is
+-    deleted, and that of the folder its framework works in
+-    on this machine (``Adapter.workdir``: Claude Code's, Kimi Code's), moved out of it so a
+-    later run does not give it again. A file that cannot be kept (its name, its size past
+-    :data:`OUTPUT_MAX_BYTES`, a link there: :func:`_written`) is left, said in a warning.
+-    And each file directly in :data:`OUTPUTS` of a sandbox its framework made itself
+-    (``Adapter.outputs``: an OpenAI ``SandboxAgent``'s), taken from it when it outlives the run.
+-    Then each file the framework's own file tools wrote by a bare name in the folder it works
+-    in — a file the user named without a place — that is not kept yet (:func:`_named`). Last,
+-    the files it wrote outside :data:`OUTPUTS` that its ``answer`` names, and the user was not
+-    given, are named in a warning (:func:`_said_left_out`)."""
+-    agent = runtime.agent
+-    folder = agent.adapter.workdir(agent.target, runtime.framework_options)
+-    if folder is not None:  # before the files named by a bare name leave the journal
+-        _folder_beside(runtime, folder)
+-    source = _source(runtime.agent, runtime.added)
++    """The run succeeded: what it wrote for its user is kept in the file store
++    (``Runtime.save_file``: named in its journal, announced, served over AG-UI), by
++    :func:`given_name`:
++
++    * each file in :data:`OUTPUTS`, at any depth: its sandbox's (:func:`_its_box`: whichever
++      attempt worked in it), before the sandbox is deleted; that of the folder its framework
++      works in on this machine (``Adapter.workdir``: Claude Code's, Kimi Code's) and of a
++      sandbox its framework made itself (``Adapter.outputs``: an OpenAI ``SandboxAgent``'s),
++      taken from each when it outlives the run, so a later run does not give it again;
++    * each file the framework's own file tools wrote by a bare name in the folder it works in —
++      a file the user named without a place — that is not kept yet (:func:`_named`);
++    * each file the run wrote beside :data:`OUTPUTS` in one of those places, or in its graph's
++      own state (:func:`in_state`), that its ``answer`` names (:func:`_named_by`), as a copy:
++      the user was told of it, so they get it. A script the model wrote for itself, which the
++      answer does not name, stays where it is.
++
++    One that cannot be kept (its name, its size past :data:`OUTPUT_MAX_BYTES`, a link there:
++    :func:`_written`) is left, said in a warning. So is each other file the run wrote that its
++    answer names and the user was not given (:data:`LEFT_OUT`): one outside those places, or
++    one in a folder runs share that this run's calls do not name."""
++    agent, journal = runtime.agent, runtime.replay.journal
++    noted = _noted(runtime)  # before the files named by a bare name leave the journal
++    source = _source(agent, runtime.added)
+     box = await _its_box(runtime, source)
+     boxed = (box, source.call_timeout) if box is not None and source is not None else None
++    framework = await agent.adapter.outputs(runtime)
+     # the names its outputs/ hold: a file named beside one of them is left to it
+     given = (
+         await _box_outputs(runtime, boxed)
+         + await _folder_outputs(runtime)
+-        + await _framework_outputs(runtime)
++        + await _framework_outputs(runtime, [f for f in framework if not f.beside])
+     )
+     await _named(runtime, boxed, but=given)
+-    _said_left_out(runtime, answer)
++    # an attempt that runs again finds them in its journal, should the store refuse one
++    journal.left_out = {n: noted[n] for n in _named_by(answer, noted)}
++    beside = [n for n, mine in journal.left_out.items() if mine][:BESIDE_NAMED]
++    done = await _folder_beside_kept(runtime, beside)
++    done |= await _state_beside(runtime, list(journal.left_out)[:BESIDE_NAMED])
++    if boxed is not None and source is not None:
++        done |= await _box_beside(runtime, source, boxed[0], answer)
++    done |= set(await _framework_outputs(runtime, [f for f in framework if f.beside], beside=True))
++    kept = [str(f["name"]) for f in journal.files]
++    last = [n for n in _named_by(answer, _noted(runtime)) if n not in done]
++    journal.left_out = {}
++    if missed := [n for n in last if not _was_given(n, kept)]:
++        runtime.events.warning(EVENT, LEFT_OUT.format(files=_some(missed)))
++
++
++def _noted(runtime: Runtime) -> dict[str, bool]:
++    """The files the run wrote outside its kept folder (:func:`left_out`; those an earlier
++    attempt noted before it paused, ``Journal.left_out``), and whether each is the run's own
++    in the folder a CLI works in on this machine: in one the harness made for its conversation,
++    each; in one of yours, which other runs may write in, each a call of this run's names."""
++    agent = runtime.agent
++    folder = agent.adapter.workdir(agent.target, runtime.framework_options)
++    if folder is not None:
++        _folder_beside(runtime, folder)
++    noted = dict(runtime.replay.journal.left_out)
++    made = _AT_START.get(runtime, ({}, False))[1]  # type: ignore[index]
++    for name, there in (_LEFT_OUT.get(runtime) or {}).items():
++        mine = there and (made or _called(runtime, name))
++        noted[name] = noted.get(name, False) or mine
++    return noted
+ 
+ 
+-def _said_left_out(runtime: Runtime, answer: Any) -> None:
+-    """The files the run wrote outside :data:`OUTPUTS` (:func:`left_out`) that its ``answer``
+-    names (:func:`_named_in`) and that the user was not given (none of the run's kept files
+-    has its name), named in a warning (:data:`LEFT_OUT`): a reply that tells the user of a
+-    file they cannot get is never left unsaid. A file its answer does not name (a script the
+-    model wrote for itself) is not: the user was told of nothing they cannot get."""
+-    left = _LEFT_OUT.pop(runtime, None) or {}
+-    reply = answer if isinstance(answer, str) else json.dumps(answer, default=str)
+-    given = [str(f["name"]) for f in runtime.replay.journal.files]
+-    named = [path for path in left if _named_in(reply, path) and not _was_given(path, given)]
+-    if named:
+-        runtime.events.warning(EVENT, LEFT_OUT.format(files=", ".join(named)))
++def _called(runtime: Runtime, path: str) -> bool:
++    """Whether a call of the run's (its framework's own too) names the file at ``path`` in its
++    arguments, by its name."""
++    journal = runtime.replay.journal
++    calls = [call for call, _ in journal.trajectory] + [c for _, c, _ in journal.seen.observed]
++    word = _word(posixpath.basename(path))
++    return any(word.search(str(value)) for call in calls for value in call.args.values())
++
++
++async def _folder_beside_kept(runtime: Runtime, names: Sequence[str]) -> set[str]:
++    """Each of ``names`` (a path in the folder a CLI works in on this machine) kept for the
++    run's user, as a copy; those taken in hand. Not a link, one reached through a link, or
++    one no longer there."""
++    agent = runtime.agent
++    folder = agent.adapter.workdir(agent.target, runtime.framework_options)
++    if folder is None:
++        return set()
++    paths = await asyncio.to_thread(_there, folder, names)
++
++    async def read(name: str) -> bytes:
++        return await asyncio.to_thread(_written, paths[name])
++
++    sized = [(path.lstat().st_size, name) for name, path in paths.items()]
++    await _kept(runtime, sized, read, agent.adapter.name, beside=True)
++    return {name for _, name in sized}
++
++
++def _there(folder: Path, names: Sequence[str]) -> dict[str, Path]:
++    """Where each of ``names`` in ``folder`` is, those that are files there themselves."""
++    home = folder.resolve()
++    found = {name: home / name for name in names}
++    return {n: p for n, p in found.items() if p.is_file() and p.resolve() == p}
++
++
++async def _state_beside(runtime: Runtime, names: Sequence[str]) -> set[str]:
++    """Those of ``names`` that are files of the graph's own state (:func:`in_state`), kept for
++    the run's user by their path from its root; those taken in hand."""
++    held = _IN_STATE.get(runtime) or {}
++    texts = {name: _state_bytes(held[name]) for name in names if held.get(name)}
++
++    async def read(name: str) -> bytes:
++        return texts[f"/{name}"]
++
++    sized = [(len(data), name.removeprefix("/")) for name, data in texts.items()]
++    await _kept(runtime, sized, read, runtime.agent.adapter.name, beside=True)
++    return set(texts)
++
++
++def _state_bytes(held: Mapping[str, Any]) -> bytes:
++    """The bytes of a file of a graph's state (Deep Agents' ``FileData``: text, its lines in an
++    older one, or a binary file's base64)."""
++    content = held["content"]
++    text = content if isinstance(content, str) else "\n".join(content)
++    return base64.b64decode(text) if held.get("encoding") == "base64" else text.encode()
++
++
++async def _box_beside(
++    runtime: Runtime, source: SandboxSource, box: Sandbox, answer: Any
++) -> set[str]:
++    """The files beside the sandbox's :data:`OUTPUTS` the ``answer`` names
++    (:meth:`SandboxSource.beside`), kept as copies; those taken in hand."""
++    try:
++        sized = await source.beside(runtime, box, answer)
++    except ToolError:  # lost: said once, by :func:`_box_outputs`
++        return set()
++    await _kept(runtime, sized, box.read, _shell(runtime), beside=True)
++    return {name for _, name in sized}
+ 
+ 
+ def _was_given(path: str, given: Sequence[str]) -> bool:
+@@ -1310,13 +1473,27 @@ def _was_given(path: str, given: Sequence[str]) -> bool:
+     return any(g == name or g.endswith(f"-{name}") for g in given)
+ 
+ 
+-def _named_in(reply: str, path: str) -> bool:
+-    """Whether ``reply`` names the file at ``path``, or the folder it is in, as a word."""
+-    parts = (posixpath.basename(path), posixpath.basename(posixpath.dirname(path)))
+-    return any(
+-        part and re.search(rf"(?<![\w.-]){re.escape(part)}(?![\w-])", reply, re.IGNORECASE)
+-        for part in parts
+-    )
++def _named_by(answer: Any, paths: Iterable[str]) -> list[str]:
++    """Those of ``paths`` the run's ``answer`` names, as a whole word in any case: first each by
++    its file's own name (``q3.html``), then each by the name of the folder it is directly in
++    (``reports``: "the reports folder")."""
++    reply = answer if isinstance(answer, str) else json.dumps(answer, default=str)
++    reply = reply.replace("\\n", "\n")  # a line's end inside a structured answer's text
++    own, folder = [], []
++    for path in paths:
++        around = posixpath.basename(posixpath.dirname(path))
++        if _word(posixpath.basename(path)).search(reply):
++            own.append(path)
++        elif around and _word(around).search(reply):
++            folder.append(path)
++    return own + folder
++
++
++@functools.lru_cache(maxsize=LISTED_MOST)
++def _word(name: str) -> re.Pattern[str]:
++    """``name`` as a whole word of a text: not a part of a longer name (``a.csv`` in
++    ``data.csv``)."""
++    return re.compile(rf"(?<![\w.-]){re.escape(name)}(?![\w-])", re.IGNORECASE)
+ 
+ 
+ async def _its_box(runtime: Runtime, source: SandboxSource | None) -> Sandbox | None:
+@@ -1338,7 +1515,6 @@ async def _box_outputs(runtime: Runtime, boxed: tuple[Sandbox, float] | None) ->
+     if boxed is None:
+         return []
+     box, timeout = boxed
+-    tool = EXEC if EXEC in runtime.toolbox else "execute"
+     try:
+         listed = await box.exec(LIST_OUTPUTS, timeout=timeout)
+     except ToolError as exc:  # lost since its last call (``SandboxLost``): said, not raised
+@@ -1346,10 +1522,15 @@ async def _box_outputs(runtime: Runtime, boxed: tuple[Sandbox, float] | None) ->
+         return []
+     found = [line.strip().partition(" ") for line in listed.stdout.splitlines()]
+     sized = [(int(size), name) for size, _, name in found]
+-    await _kept(runtime, sized, lambda name: box.read(f"{OUTPUTS}/{name}"), tool)
++    await _kept(runtime, sized, lambda name: box.read(f"{OUTPUTS}/{name}"), _shell(runtime))
+     return [name for _, name in sized]
+ 
+ 
++def _shell(runtime: Runtime) -> str:
++    """The tool that runs the model's commands in the harness's sandbox."""
++    return EXEC if EXEC in runtime.toolbox else "execute"
++
++
+ async def _folder_outputs(runtime: Runtime) -> list[str]:
+     """The files in :data:`OUTPUTS` of the folder the run's framework works in on this
+     machine, at any depth, kept and moved out of it; their paths there."""
+@@ -1371,11 +1552,13 @@ async def _folder_outputs(runtime: Runtime) -> list[str]:
+     return [name for _, name in sized]
+ 
+ 
+-async def _framework_outputs(runtime: Runtime) -> list[str]:
+-    """The files directly in :data:`OUTPUTS` of the sandbox the run's framework made itself
+-    (``Adapter.outputs``), kept, and taken from a sandbox that outlives the run; their names."""
+-    adapter = runtime.agent.adapter
+-    left = {f.name: f for f in await adapter.outputs(runtime)}
++async def _framework_outputs(
++    runtime: Runtime, files: Sequence[Left], *, beside: bool = False
++) -> list[str]:
++    """``files`` of the sandbox the run's framework made itself (``Adapter.outputs``): those in
++    its :data:`OUTPUTS` kept, and taken from a sandbox that outlives the run, or (``beside``)
++    those beside it, kept as copies; their paths."""
++    left = {f.name: f for f in files}
+ 
+     async def read(name: str) -> bytes:
+         return await left[name].read()
+@@ -1386,7 +1569,7 @@ async def _framework_outputs(runtime: Runtime) -> list[str]:
+             await take()
+ 
+     sized = [(f.size, f.name) for f in left.values()]
+-    await _kept(runtime, sized, read, adapter.name, moved=taken)
++    await _kept(runtime, sized, read, runtime.agent.adapter.name, moved=taken, beside=beside)
+     return list(left)
+ 
+ 
+@@ -1464,24 +1647,31 @@ async def _kept(
+     source: str,
+     *,
+     moved: Callable[[str], Awaitable[None]] | None = None,
++    beside: bool = False,
+ ) -> None:
+-    """Each of ``sized`` (its size and name: its path in :data:`OUTPUTS`) read and kept for the
++    """Each of ``sized`` (its size and name: its path in :data:`OUTPUTS`, or — ``beside`` — in
++    the folder that one is in) read and kept for the
+     run's user by :func:`given_name`, ``source`` what made it, then ``moved`` (taken from where
+     it was), when given. One past :data:`OUTPUT_MAX_BYTES`, one whose name cannot be given
+     (or is another's of them), or that cannot be kept, is left, said in a warning; one the
+-    store does not take is left, and the run fails (:class:`OutputsNotKept`)."""
++    store does not take is left, and the run fails (:class:`OutputsNotKept`). One ``beside``
++    never takes the place of a file the run gave already; a copy of one is passed over."""
+     # a queued run's attempt is made again by agent-runs; nobody makes a direct run's again
+     retries = 0 if runtime.worker_id is not None else READ_RETRIES
+-    names: set[str] = set()
++    shas = _GIVEN.get(runtime) or {}
++    names = {str(f["name"]) for f in runtime.replay.journal.files} | set(shas) if beside else set()
+     for size, name in sized:
+         try:
+             if size > OUTPUT_MAX_BYTES:
+                 raise ToolError(f"{size} bytes, past the {OUTPUT_MAX_BYTES} kept", source="tools")
+             given = given_name(name)
++            data = await read(name)
++            sha = hashlib.sha256(data).hexdigest()
++            if beside and _was_given(name, [n for n, was in shas.items() if was == sha]):
++                continue
+             if given in names:
+                 raise ToolError(f"its name {given} is another output's", source="tools")
+             names.add(given)
+-            data = await read(name)
+             await retried(
+                 functools.partial(_saved, runtime, given, data, source),
+                 retries=retries,
+@@ -1506,6 +1696,7 @@ async def _saved(runtime: Runtime, name: str, data: bytes, source: str) -> None:
+         raise OutputsNotKept(
+             f"the file store did not keep the output {name}: {exc}", source="tools"
+         ) from exc
++    _GIVEN.setdefault(runtime, {})[name] = hashlib.sha256(data).hexdigest()
+ 
+ 
+ class OverBudget(HarnessError):
+@@ -1561,7 +1752,9 @@ async def paused(runtime: Runtime) -> None:
+     can. A failure is a warning: the run pauses all the same. Before that, the files its
+     framework wrote by a bare name on this machine are kept for its user (:func:`_named`):
+     the server that resumes the run may be another, whose disk does not have them (those in
+-    the sandbox stay with it)."""
++    the sandbox stay with it). What it wrote elsewhere outside :data:`OUTPUTS` is noted in its
++    journal (``Journal.left_out``): the attempt that ends the run may name it."""
++    runtime.replay.journal.left_out = _noted(runtime)
+     try:
+         await _named(runtime, None)
+     except Exception as exc:  # the store's own error, as it said it
+diff --git a/tests/integration/test_files_beside.py b/tests/integration/test_files_beside.py
+index 9a62216a..b48b125d 100644
+--- a/tests/integration/test_files_beside.py
++++ b/tests/integration/test_files_beside.py
+@@ -1,11 +1,11 @@
+ """A file a run writes for its user is never lost without a word, on every arm. A file in a
+ folder inside ``outputs/`` is the user's: kept, announced and served under its path's name
+-(``reports/data.csv`` as ``reports-data.csv``). A file written anywhere else is not given to
+-the user: the model is told so after the call where its framework has a channel for it (the
+-harness's shells' results, Claude Code's ``PostToolUse`` context, the OpenAI ``SandboxAgent``'s
+-shell result), and the run's end says it in a warning — on the stream and in the run's log —
+-naming each such file its answer names (one a reply tells the user of), never a scratch
+-file the answer does not name, nor one the user was given."""
++(``reports/data.csv`` as ``reports-data.csv``). The model is told of a file written anywhere
++else after the call, where its framework has a channel for it (the harness's shells' results,
++Claude Code's ``PostToolUse`` context, the OpenAI ``SandboxAgent``'s shell result): given only
++if its answer names it, or — outside the folder the run works in — not given at all, which the
++run's end says in a warning, on the stream and in the run's log, when the answer names it all
++the same. (What is given of the first: ``test_files_named.py``.)"""
+ 
+ from __future__ import annotations
+ 
+@@ -59,10 +59,10 @@ def folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LocalFolders:
+ 
+ 
+ #: Each plan, in a sandbox of the harness's, and whether the run's end warns: a file the answer
+-#: names left beside ``outputs/``; one the user is given; a scratch file the answer does not
++#: names left outside the sandbox's folder; one the user is given; a scratch file the answer does not
+ #: name; nothing written at all.
+ CASES: Final[dict[str, tuple[list[Call], bool]]] = {
+-    "beside-named": ([("sandbox_exec", {"command": "touch report.html"})], True),
++    "outside-named": ([("sandbox_write", {"path": "/mnt/report.html", "content": "x"})], True),
+     "given": ([("sandbox_write", {"path": "outputs/report.html", "content": "<p/>"})], False),
+     "scratch": (
+         [("sandbox_exec", {"command": "touch build.py"}), ("sandbox_exec", {"command": "echo hi"})],
+@@ -84,7 +84,7 @@ CASES: Final[dict[str, tuple[list[Call], bool]]] = {
+ async def test_the_runs_end_names_a_file_its_answer_names_that_the_user_was_not_given(
+     harness: Harness, framework: str, case: str, tmp_path: Path
+ ) -> None:
+-    """Every arm, the harness's sandbox: a file the answer names left beside ``outputs/`` is
++    """Every arm, the harness's sandbox: a file the answer names left outside its folder is
+     named in a warning as the run ends, and given to nobody; a run that gave its file, left
+     only a scratch file its answer does not name, or wrote nothing, warns of nothing."""
+     plan, warns = CASES[case]
+@@ -98,7 +98,7 @@ async def test_the_runs_end_names_a_file_its_answer_names_that_the_user_was_not_
+     succeeded(events)
+     left = [w for w in warnings(events) if w.startswith(LEFT)]
+     if warns:
+-        assert left == [boxes.LEFT_OUT.format(files="report.html")], warnings(events)
++        assert left == [boxes.LEFT_OUT.format(files="/mnt/report.html")], warnings(events)
+         assert files(events) == []
+     else:
+         assert left == [], left
+@@ -115,8 +115,8 @@ async def test_a_file_in_a_folder_inside_outputs_is_given_under_its_paths_name(
+ ) -> None:
+     """``outputs/reports/data.csv`` is the user's as ``reports-data.csv``; a name with a part
+     that is not one safe path part, one whose joined name is too long or is another's, and a
+-    file past the size kept are left, each said in a warning; nothing is given from beside the
+-    folder."""
++    file past the size kept are left, each said in a warning; one beside the folder that the
++    answer names is given too."""
+     provider = FakeSandboxes()
+     plan: list[Call] = [
+         ("sandbox_write", {"path": "outputs/reports/data.csv", "content": "a\n"}),
+@@ -133,7 +133,7 @@ async def test_a_file_in_a_folder_inside_outputs_is_given_under_its_paths_name(
+         patch.setattr(boxes, "OUTPUT_MAX_BYTES", 10)
+         events = [e async for e in agent.stream("make the report", user="u")]
+     succeeded(events)
+-    assert files(events) == ["reports-data.csv", "q-1.csv"]
++    assert files(events) == ["reports-data.csv", "q-1.csv", "reports-summary.html"]
+     said = warnings(events)
+     assert any("q/1.csv was not kept: its name q-1.csv is another output's" in w for w in said)
+     joined = LONG.replace("/", "-")  # each part a name, the whole longer than one is kept
+@@ -162,12 +162,16 @@ async def test_claude_is_told_after_its_own_call_of_a_file_it_left_beside_output
+ ) -> None:
+     """Claude Code's own ``Bash`` copies a kept result beside ``outputs/``, its ``Write``
+     writes a file in a folder of its own: after each call Claude is told once, in its
+-    ``PostToolUse`` context (its tools and words as they are), that the file is not the
+-    user's; the answer names both, so the run's end names both. A file in ``outputs/reports/``
+-    is the user's."""
++    ``PostToolUse`` context (its tools and words as they are), that the file is the
++    user's only if its answer names it; it names both, so both are given. A file in
++    ``outputs/reports/`` is the user's."""
+     script = [
+         {"builtin": "Bash", "args": {"command": "printf 'a,b\\n' > inventory.csv"}, "run": True},
+-        {"builtin": "Write", "args": {"file_path": "reports/summary.html", "content": "<p/>"}},
++        {
++            "builtin": "Write",
++            "args": {"file_path": "reports/summary.html", "content": "<p/>"},
++            "run": True,
++        },
+         {"builtin": "Write", "args": {"file_path": "reports/summary.html", "content": "<b/>"}},
+         {"builtin": "Write", "args": {"file_path": "outputs/reports/s.html", "content": "<p/>"}},
+         {"builtin": "Bash", "args": {"command": "echo 1 >> inventory.csv"}, "run": True},
+@@ -185,11 +189,10 @@ async def test_claude_is_told_after_its_own_call_of_a_file_it_left_beside_output
+     succeeded(events)
+     added = [json.loads(line) for line in (tmp_path / "cli.json.added").read_text().splitlines()]
+     assert len(added) == 2, added
+-    assert added[0].endswith("so not given to the user: inventory.csv."), added
+-    assert added[1].endswith("so not given to the user: reports/summary.html."), added
+-    assert files(events) == ["reports-q.csv"]
+-    left = [w for w in warnings(events) if w.startswith(LEFT)]
+-    assert left == [boxes.LEFT_OUT.format(files="inventory.csv, reports/summary.html")], left
++    assert added[0].endswith("only if your answer names it: inventory.csv."), added
++    assert added[1].endswith("only if your answer names it: reports/summary.html."), added
++    assert files(events) == ["reports-q.csv", "inventory.csv", "reports-summary.html"]
++    assert [w for w in warnings(events) if w.startswith(LEFT)] == []
+ 
+ 
+ @pytest.mark.host_execution
+@@ -225,11 +228,11 @@ def _claude(tmp_path: Path, script: list[dict[str, Any]], record: Path) -> Any:
+     )
+ 
+ 
+-async def test_kimi_has_no_channel_after_its_call_so_the_runs_end_names_the_files(
++async def test_kimi_has_no_channel_after_its_call_so_the_runs_end_gives_the_files(
+     tmp_path: Path, folders: LocalFolders
+ ) -> None:
+     """Kimi Code's calls pass no seam the harness can answer after: what it left beside
+-    ``outputs/`` in its conversation's folder is named as the run ends (the answer names it),
++    ``outputs/`` in its conversation's folder is given as the run ends (the answer names it),
+     its requests carry no word of it; what it left in ``outputs/reports/`` is the user's."""
+     from tests.support.kimi import PlannedEndpoint, kimi_target, needs_kimi
+ 
+@@ -244,10 +247,9 @@ async def test_kimi_has_no_channel_after_its_call_so_the_runs_end_names_the_file
+         agent = h.wrap(target, id="kimi-beside")
+         events = [e async for e in agent.stream("make the reports", user="u1")]
+         succeeded(events)
+-        assert files(events) == ["reports-q.csv"]
+-        left = [w for w in warnings(events) if w.startswith(LEFT)]
+-        assert left == [boxes.LEFT_OUT.format(files="reports/data.csv")], warnings(events)
+-        assert "so not given to the user" not in endpoint.said()
++        assert files(events) == ["reports-q.csv", "reports-data.csv"]
++        assert [w for w in warnings(events) if w.startswith(LEFT)] == []
++        assert "Not in " not in endpoint.said()
+ 
+ 
+ @pytest.mark.host_execution
+@@ -404,12 +406,11 @@ async def test_an_sdk_sandbox_that_cannot_be_read_around_a_command_is_said(
+     assert "the sandbox was not read after its command: gone" in said, said
+ 
+ 
+-async def test_kimis_own_write_beside_outputs_in_a_folder_of_yours_is_named_as_the_run_ends(
++async def test_kimis_own_write_beside_outputs_in_a_folder_of_yours_is_given_as_the_run_ends(
+     tmp_path: Path,
+ ) -> None:
+-    """Kimi Code given a ``cwd`` of yours (not its conversation's folder: nothing is listed
+-    there) writes ``reports/data.csv`` with its own ``Write``; the answer names it: the run's
+-    end names it as not given to the user."""
++    """Kimi Code given a ``cwd`` of yours writes ``reports/data.csv`` with its own ``Write``;
++    the answer names it: the run's end gives it."""
+     from tests.support.kimi import PlannedEndpoint, kimi_target, needs_kimi
+ 
+     if needs_kimi.args[0]:
+@@ -422,9 +423,7 @@ async def test_kimis_own_write_beside_outputs_in_a_folder_of_yours_is_named_as_t
+         events = [e async for e in agent.stream("make the report", user="u1")]
+         succeeded(events)
+         assert (tmp_path / "kimi-work" / "reports" / "data.csv").exists()
+-        assert files(events) == []
+-        left = [w for w in warnings(events) if w.startswith(LEFT)]
+-        assert left == [boxes.LEFT_OUT.format(files="reports/data.csv")], warnings(events)
++        assert files(events) == ["reports-data.csv"], warnings(events)
+ 
+ 
+ async def test_the_runs_end_warning_reaches_the_chat_before_the_run_finishes(
+@@ -438,7 +437,7 @@ async def test_the_runs_end_warning_reaches_the_chat_before_the_run_finishes(
+ 
+     from trellis.harness.agui.sse import decode
+ 
+-    plan: list[Call] = [("sandbox_exec", {"command": "touch report.html"})]
++    plan: list[Call] = [("sandbox_write", {"path": "/mnt/report.html", "content": "x"})]
+     async with Harness(config=Settings(files_url=tmp_path.as_uri())) as h:
+         target, tools = await ARMS["react"](h, [sandbox(FakeSandboxes()).tools()], tmp_path, plan)
+         app = FastAPI()
+@@ -452,18 +451,19 @@ async def test_the_runs_end_warning_reaches_the_chat_before_the_run_finishes(
+             )
+     events = [e for _, e in decode(response.text)]
+     said = [e["value"] for e in events if e.get("name") == "warning"]
+-    assert {"code": "sandbox", "message": boxes.LEFT_OUT.format(files="report.html")} in said
++    assert {"code": "sandbox", "message": boxes.LEFT_OUT.format(files="/mnt/report.html")} in said
+     ended = [i for i, e in enumerate(events) if e["type"] == "RUN_FINISHED"]
+     warned = [i for i, e in enumerate(events) if e.get("name") == "warning"]
+     assert ended and warned and max(warned) < ended[0]
+ 
+ 
+-async def test_kimis_own_command_beside_outputs_in_a_folder_of_yours_is_named_as_the_run_ends(
++async def test_kimis_own_command_beside_outputs_in_a_folder_of_yours_is_given_as_the_run_ends(
+     tmp_path: Path,
+ ) -> None:
+     """Kimi Code given a ``cwd`` of yours (the benchmark's, whose ``AGENTS.md`` is there)
+     copies a file beside ``outputs/`` with its own ``Bash`` and names it in its answer: the
+-    folder as the turn began is what the run's end compares, so the file is named."""
++    folder as the turn began is what the run's end compares, so the file is given — and one that was
++    there before, which the answer names too, is not."""
+     from tests.support.kimi import PlannedEndpoint, kimi_target, needs_kimi
+ 
+     if needs_kimi.args[0]:
+@@ -477,8 +477,7 @@ async def test_kimis_own_command_beside_outputs_in_a_folder_of_yours_is_named_as
+         agent = h.wrap(target, id="kimi-cp-beside")
+         events = [e async for e in agent.stream("give me the inventory", user="u1")]
+         succeeded(events)
+-        left = [w for w in warnings(events) if w.startswith(LEFT)]
+-        assert left == [boxes.LEFT_OUT.format(files="inventory.csv")], warnings(events)
++        assert files(events) == ["inventory.csv"], warnings(events)
+ 
+ 
+ @pytest.mark.host_execution
+@@ -510,7 +509,7 @@ async def test_claude_in_a_folder_of_yours_is_told_of_a_copy_it_left_beside_outp
+     harness: Harness, tmp_path: Path
+ ) -> None:
+     """Claude Code given a ``cwd`` of yours (the benchmark's W6) copies a file into it with its
+-    own ``Bash`` and says it saved it: told after the call, and named as the run ends."""
++    own ``Bash`` and says it saved it: told after the call, and given as the run ends."""
+     from claude_agent_sdk import ClaudeAgentOptions
+ 
+     work = tmp_path / "claude-cwd"
+@@ -525,6 +524,5 @@ async def test_claude_in_a_folder_of_yours_is_told_of_a_copy_it_left_beside_outp
+     events = [e async for e in harness.wrap(target, id="claude-cwd").stream("go", user="u1")]
+     succeeded(events)
+     added = (tmp_path / "cli.json.added").read_text()
+-    assert "so not given to the user: inventory.csv." in added and "notes.md" not in added
+-    left = [w for w in warnings(events) if w.startswith(LEFT)]
+-    assert left == [boxes.LEFT_OUT.format(files="inventory.csv")], warnings(events)
++    assert "only if your answer names it: inventory.csv." in added and "notes.md" not in added
++    assert files(events) == ["inventory.csv"], warnings(events)
+diff --git a/tests/integration/test_files_named.py b/tests/integration/test_files_named.py
+new file mode 100644
+index 00000000..b3eb2e2a
+--- /dev/null
++++ b/tests/integration/test_files_named.py
+@@ -0,0 +1,566 @@
++"""A file the run wrote outside ``outputs/`` that its answer names reaches its user by itself,
++on every arm: when it is in the folder the run works in — the run's folder on this machine, a
++CLI's conversation's, a ``cwd`` of yours, a sandbox (the shared Docker container, a remote
++service's, the OpenAI Agents SDK's own) — it is kept, announced and served as a file of
++``outputs/`` is, whichever tool of the framework's own wrote it. One the answer does not name is
++scratch: nothing is given, nothing said. One outside that folder, a link, one another run wrote
++in a folder they share, is never given: the run's end names it in a warning
++(``sandbox.LEFT_OUT``). So is, with why, one past the size kept or whose name is taken."""
++
++from __future__ import annotations
++
++import dataclasses
++import json
++import re
++from collections.abc import Iterator
++from pathlib import Path
++from typing import Any, Final
++
++import httpx
++import pytest
++from agents import Agent as OpenAIAgent
++from claude_agent_sdk import ClaudeAgentOptions
++from fastapi import FastAPI, Request
++
++from tests.integration.test_openai_agents_features import shell_call
++from tests.support import planned
++from tests.support.adapters import ARMS, BUILDERS, CLI, MORE_ARMS, options_of
++from tests.support.arm import arm, declaring
++from tests.support.isolation import fresh_root, root_helper
++from tests.support.local_engine import LocalEngine
++from tests.support.openai_model import Items, ScriptedModel
++from tests.support.planned import FINAL, Call, PlannedChat
++from tests.support.remote_sandbox import PausingRemoteSandboxes, RemoteSandboxes
++from tests.support.sandbox import FakeSandboxes
++from trellis import Harness, ReAct, Settings, ask_user, sandbox
++from trellis.contracts import RunEvent, RunEventType, RunStatus
++from trellis.harness import sandbox as boxes
++from trellis.harness.agui.sse import decode
++from trellis.harness.sandbox.local import LocalFolders
++from trellis.harness.sandbox.shared import SharedDockerSandbox
++
++EVERY: Final = [*BUILDERS, *MORE_ARMS]
++#: The tool each arm's own shell is (the harness's, for a framework with none): with the name of
++#: its one argument.
++SHELL: Final = {
++    "function": ("sandbox_exec", "command"),
++    "react": ("execute", "command"),
++    "langgraph": ("sandbox_exec", "command"),
++    "middleware": ("sandbox_exec", "command"),
++    "graph": ("sandbox_exec", "command"),
++    "deepagents": ("execute", "command"),
++    "openai_agents": ("sandbox_exec", "command"),
++    "claude_agent_sdk": ("Bash", "command"),
++    "kimi": ("Bash", "command"),
++    "react-deep": ("execute", "command"),
++    "openai-sandbox": ("exec_command", "cmd"),
++}
++#: a command that writes a report beside ``outputs/`` and says where
++WRITE: Final = "mkdir -p reports && printf '<p>q3</p>' > reports/q3.html && echo reports/q3.html"
++
++
++@pytest.fixture(autouse=True)
++def folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LocalFolders:
++    """The runs' folders on this machine (a CLI's conversation's folder among them)."""
++    made = LocalFolders(tmp_path / "runs")
++    monkeypatch.setitem(boxes._DEFAULT, "default", sandbox(made))
++    return made
++
++
++#: what the planned models of the test answer once their plan is done (:func:`answers`)
++SAYS: Final[list[str]] = []
++
++
++@pytest.fixture(autouse=True)
++def _says(monkeypatch: pytest.MonkeyPatch) -> None:
++    """A LangChain model is copied as its tools are bound: what it answers is read here."""
++    turn = planned.planned
++    SAYS.clear()
++
++    def said(plan: Any, results: Any, final: str, **offered: Any) -> Any:
++        step = turn(plan, results, SAYS[-1] if SAYS else final, **offered)
++        if isinstance(step, str) or not results:
++            return step
++        here = re.search(r"/\S*?trellis-run_\w+", results[0])  # ``{here}``: the run's folder
++        if here is None:
++            return step
++        return step[0], {
++            k: v.replace("{here}", here[0]) if isinstance(v, str) else v for k, v in step[1].items()
++        }
++
++    monkeypatch.setattr(planned, "planned", said)
++
++
++def answers(models: list[Any], final: str) -> None:
++    """Each planned model answers ``final`` once its plan is done."""
++    SAYS.append(final)
++    for model in models:  # Kimi Code's endpoint
++        model.__dict__["final"] = final
++
++
++def claude(tmp_path: Path, script: list[dict[str, Any]], **fields: Any) -> ClaudeAgentOptions:
++    env = {
++        "FAKE_CLAUDE_SCRIPT": json.dumps(script),
++        "FAKE_CLAUDE_RECORD": str(tmp_path / "cli.json"),
++        "FAKE_CLAUDE_SESSIONS": str(tmp_path),
++        "FAKE_CLAUDE_BUILTINS": str(tmp_path / "builtins.jsonl"),
++    }
++    return ClaudeAgentOptions(cli_path=CLI, env=env, **fields)
++
++
++async def ran(
++    h: Harness, name: str, tmp_path: Path, commands: list[str], final: str = FINAL
++) -> Any:
++    """Arm ``name`` running ``commands`` in turn with its own shell, then answering ``final``
++    (``{last}``: what its last command said)."""
++    if name == "claude_agent_sdk":
++        steps = [{"builtin": "Bash", "args": {"command": c}, "run": True} for c in commands]
++        return h.wrap(claude(tmp_path, [*steps, {"text": final}]), id="named")
++    if name == "openai_agents":  # the SDK's own ``ShellTool``, given for the harness's
++        turns = [Items(shell_call(c, f"call_{n}")) for n, c in enumerate(commands)]
++        model = ScriptedModel([*turns, final.replace("{last}", "reports/q3.html")])
++        return h.wrap(OpenAIAgent(name="worker", model=model), id="named")
++    tool, argument = SHELL[name]
++    plan: list[Call] = [(tool, {argument: c}) for c in commands]
++    seen: list[Any] = []
++    extra: dict[str, Any] = {"harness_tools": True} if name == "graph" else {}
++    target, tools = await ARMS[name](h, [], tmp_path, plan, seen=seen, **extra)
++    if final != FINAL:
++        answers(seen, final)
++    if name == "kimi":  # its conversation's own folder, as a server's is
++        target = dataclasses.replace(target, cwd=None)
++    if name == "function":  # it has no shell but one it is given
++        tools = [sandbox(LocalFolders(tmp_path / "given")).tools()]
++    return arm(h.wrap(target, id="named", framework_options=options_of(target)), tools)
++
++
++def named(events: list[dict[str, Any]], what: str) -> list[dict[str, Any]]:
++    return [e["value"] for e in events if e.get("name") == what]
++
++
++def left(events: list[RunEvent]) -> list[str]:
++    """What the run's end warned of its files (the ``sandbox`` warnings)."""
++    return [str(e.data["message"]) for e in events if e.data.get("code") == "sandbox"]
++
++
++def files(events: list[RunEvent]) -> list[str]:
++    return [
++        str(e.data["file"])
++        for e in events
++        if e.type is RunEventType.CUSTOM and e.data.get("name") == "file"
++    ]
++
++
++def succeeded(events: list[RunEvent]) -> None:
++    last = events[-1]
++    assert last.outcome is not None and last.outcome.value == "success", last
++
++
++@pytest.mark.parametrize("framework", EVERY)
++async def test_a_file_the_answer_names_is_downloaded_on_every_arm(
++    tmp_path: Path, framework: str
++) -> None:
++    """Written by the arm's own shell beside ``outputs/``, named in the answer: its user
++    downloads it over AG-UI under its path's name, another user does not; nothing warns."""
++    config = Settings(files_url=(tmp_path / "store").as_uri(), host_execution="allow")
++    async with Harness(config=config) as h:
++        app = FastAPI()
++
++        def who(request: Request) -> str:
++            return request.headers.get("x-user", "")
++
++        (await ran(h, framework, tmp_path, [WRITE])).serve_chat(app, identity=who)
++        async with httpx.AsyncClient(
++            transport=httpx.ASGITransport(app=app), base_url="http://agui", headers={"x-user": "u1"}
++        ) as client:
++            asked = {"id": "m1", "role": "user", "content": "The report, please"}
++            said = await client.post("/agui/run", json={"threadId": "t1", "messages": [asked]})
++            events = [e for _, e in decode(said.text)]
++            assert events[-1].get("outcome") == {"type": "success"}, events[-1]
++            given = [f["file"] for f in named(events, "file")]
++            assert given == ["reports-q3.html"], named(events, "warning")
++            url = named(events, "file")[0]["url"]
++            got = await client.get(url)
++            other = await client.get(url, headers={"x-user": "u2"})
++    assert got.status_code == 200 and got.text == "<p>q3</p>"
++    assert other.status_code == 404
++    assert [w for w in named(events, "warning") if w["code"] == "sandbox"] == []
++
++
++@pytest.mark.host_execution
++@pytest.mark.parametrize("framework", EVERY)
++async def test_a_file_the_answer_does_not_name_is_scratch_on_every_arm(
++    harness: Harness, framework: str, tmp_path: Path
++) -> None:
++    agent = await ran(harness, framework, tmp_path, [WRITE, "echo hi"], "All computed.")
++    events = [e async for e in agent.stream("compute", user="u")]
++    succeeded(events)
++    assert files(events) == [] and left(events) == []
++
++
++@pytest.mark.host_execution
++@pytest.mark.parametrize("framework", EVERY)
++async def test_a_link_out_of_the_folder_is_never_given_on_any_arm(
++    harness: Harness, framework: str, tmp_path: Path
++) -> None:
++    """A link in the folder to a file outside it, named by the answer: what it leads to is not
++    the run's, and is given to nobody; the run's end names it."""
++    secret = tmp_path / "secret.txt"
++    secret.write_text("the host's own")
++    made = f"ln -s {secret} report.txt"
++    agent = await ran(harness, framework, tmp_path, [made], "Saved report.txt.")
++    events = [e async for e in agent.stream("the report", user="u")]
++    succeeded(events)
++    assert files(events) == []
++    assert [w for w in left(events) if "report.txt" in w], left(events)
++
++
++@pytest.mark.host_execution
++@pytest.mark.parametrize("framework", ["react", "claude_agent_sdk", "kimi", "openai-sandbox"])
++async def test_a_file_that_cannot_be_given_is_said_with_why(
++    harness: Harness, framework: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """The box, a CLI's folder and the SDK's sandbox alike: one past the size kept, one whose
++    name an ``outputs/`` file has (another text), and one with an unsafe name are left, each
++    with why; a copy of an ``outputs/`` file is given once, and nothing said."""
++    monkeypatch.setattr(boxes, "OUTPUT_MAX_BYTES", 8)
++    made = (
++        "mkdir -p outputs copies && printf one > outputs/a.csv && printf two > a.csv && "
++        "printf same > outputs/b.csv && printf same > copies/b.csv && "
++        "printf 123456789 > big.csv && printf x > 'q 3.csv'"
++    )
++    final = "Saved a.csv, copies/b.csv, big.csv and q 3.csv."
++    agent = await ran(harness, framework, tmp_path, [made], final)
++    events = [e async for e in agent.stream("the files", user="u")]
++    succeeded(events)
++    assert sorted(files(events)) == ["a.csv", "b.csv"]
++    said = sorted(w for w in left(events) if "was not kept" in w)
++    assert len(said) == 3, left(events)
++    assert said[0] == "the output a.csv was not kept: its name a.csv is another output's"
++    assert said[1] == "the output big.csv was not kept: 9 bytes, past the 8 kept"
++    assert said[2].startswith("the output q 3.csv was not kept: 'q 3.csv' is not a file name")
++    [folder] = {where for where, _, _ in await harness.files.files("")}
++    assert await harness.files.read(folder, "a.csv") == b"one"
++
++
++@pytest.mark.host_execution
++async def test_a_named_folder_gives_its_first_files_and_counts_the_rest(
++    harness: Harness, tmp_path: Path
++) -> None:
++    """The answer names a folder: the files directly in it, at most 20 (one named by itself
++    first), the rest said — a folder of dependencies is not poured on the user."""
++    made = "mkdir -p parts && for n in $(seq 10 34); do echo $n > parts/p$n.csv; done"
++    agent = await ran(harness, "react", tmp_path, [made], "All in parts, p34.csv the last.")
++    events = [e async for e in agent.stream("the parts", user="u")]
++    succeeded(events)
++    assert len(files(events)) == boxes.BESIDE_NAMED and files(events)[0] == "parts-p34.csv"
++    [said] = left(events)
++    assert said.startswith("Written outside outputs/") and said.count("parts/p") == 5, said
++
++
++@pytest.mark.host_execution
++@pytest.mark.parametrize("framework", ["claude_agent_sdk", "kimi"])
++async def test_in_a_folder_of_yours_only_what_the_runs_own_calls_name_is_given(
++    harness: Harness, framework: str, tmp_path: Path
++) -> None:
++    """Runs may share a ``cwd`` you give: what changed there as the run worked may be another
++    run's (another user's). One this run's calls name is given; one they do not, and one that
++    was there before, are not — the first said in a warning."""
++    work = tmp_path / "work"
++    work.mkdir()
++    (work / "old.csv").write_text("before")
++    # a file another run writes meanwhile: no call of this run names it
++    other = "$(printf 'ot%s' her.csv)"
++    commands = [f"printf mine > inventory.csv; printf theirs > {other}"]
++    final = "Saved inventory.csv; other.csv and old.csv are there too."
++    agent = await ran(harness, framework, tmp_path, commands, final)
++    agent = harness.wrap(dataclasses.replace(agent.target, cwd=str(work)), id="yours")
++    events = [e async for e in agent.stream("the inventory", user="u")]
++    succeeded(events)
++    assert (work / "other.csv").read_text() == "theirs"
++    assert files(events) == ["inventory.csv"]
++    assert left(events) == [boxes.LEFT_OUT.format(files="other.csv")]
++    assert (work / "inventory.csv").exists()  # a copy: the user's folder is as the run left it
++
++
++@pytest.fixture
++def service(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Any]:
++    """A sandbox provider: a remote service, or the shared Docker container (its real commands,
++    run by the engine's double)."""
++    if request.param == "remote":
++        yield RemoteSandboxes(tmp_path / "service")
++        return
++    helper = root_helper()
++    root = fresh_root(helper)
++    with LocalEngine(helper).running():
++        yield SharedDockerSandbox(root=next(root))
++    next(root, None)
++
++
++@pytest.mark.host_execution
++@pytest.mark.parametrize("service", ["remote", "docker-shared"], indirect=True)
++@pytest.mark.parametrize("framework", EVERY)
++async def test_a_file_in_the_runs_sandbox_is_given_whichever_sandbox_it_is(
++    harness: Harness,
++    framework: str,
++    tmp_path: Path,
++    service: Any,
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    """The harness's sandbox tools on every arm, the sandbox someone else's: what its spec put
++    there and the run left as it was is not the run's; what the run changed of it is."""
++    monkeypatch.setitem(boxes._DEFAULT, "default", None)  # no shell but the sandbox's
++    spec = boxes.SandboxSpec(files={"seed.csv": "seeded", "plan.md": "v1"})
++    write = f"{WRITE} && printf v2 > plan.md"
++    plan: list[Call] = [("sandbox_exec", {"command": write})]
++    box = sandbox(service, spec=spec)
++    if framework == "claude_agent_sdk":
++        script = [
++            {"tool": "sandbox_exec", "args": {"command": write}},
++            {"text": "See reports/q3.html, plan.md and seed.csv."},
++        ]
++        target, tools = claude(tmp_path, script), [box.tools()]
++    else:
++        seen: list[Any] = []
++        target, tools = await ARMS[framework](harness, [box.tools()], tmp_path, plan, seen=seen)
++        answers(seen, "See reports/q3.html, plan.md and seed.csv.")
++        if framework == "function":  # answers with FINAL and its last result
++            plan[0][1]["command"] += " && echo plan.md seed.csv"
++    agent = arm(harness.wrap(target, id="boxed", framework_options=options_of(target)), tools)
++    events = [e async for e in agent.stream("the report", user="u")]
++    succeeded(events)
++    assert sorted(files(events)) == ["plan.md", "reports-q3.html"], left(events)
++    assert left(events) == []
++
++
++@pytest.mark.host_execution
++async def test_a_sandboxed_kimis_own_files_are_given(harness: Harness, tmp_path: Path) -> None:
++    """Kimi Code in a sandbox: what its own ``Bash`` leaves in the working folder there."""
++    from tests.support.kimi import PlannedEndpoint, kimi_target, needs_kimi
++
++    if needs_kimi.args[0]:
++        pytest.skip(needs_kimi.kwargs["reason"])
++    box = sandbox(RemoteSandboxes(tmp_path / "service"))
++    async with PlannedEndpoint([("Bash", {"command": WRITE})]).serving() as endpoint:
++        endpoint.final = "The report is reports/q3.html."
++        target = kimi_target(endpoint, tmp_path, sandbox=box)
++        agent = harness.wrap(target, id="kimi-boxed")
++        events = [e async for e in agent.stream("the report", user="u")]
++    succeeded(events)
++    assert files(events) == ["reports-q3.html"] and left(events) == []
++
++
++@pytest.mark.host_execution
++@pytest.mark.parametrize("framework", [*(a for a in BUILDERS if a != "function"), "react-deep"])
++async def test_a_file_written_before_a_pause_is_given_when_the_resumed_run_names_it(
++    harness: Harness, framework: str, tmp_path: Path
++) -> None:
++    """The arm's own shell writes the report, the run pauses at a question, and the attempt that
++    ends it, which wrote nothing, names the report: it is the run's all the same. One written
++    outside the folder before the pause is said."""
++    outside = tmp_path / "elsewhere.html"
++    write = f"{WRITE}; echo x > {outside}"
++    ask = {"question": "Go on?", "options": ["yes", "no"]}
++    final = f"The report is reports/q3.html, a copy at {outside}."
++    if framework == "claude_agent_sdk":
++        script = [
++            {"builtin": "Bash", "args": {"command": write}, "run": True},
++            {"tool": "ask_user", "args": ask},
++            {"text": final},
++        ]
++        target, tools = claude(tmp_path, script), [ask_user()]
++    else:
++        tool, argument = SHELL[framework]
++        plan: list[Call] = [(tool, {argument: write}), ("ask_user", ask)]
++        seen: list[Any] = []
++        extra: dict[str, Any] = {"harness_tools": True} if framework == "graph" else {}
++        sources: list[Any] = [ask_user()]
++        if framework == "openai_agents":
++            sources.append(sandbox(LocalFolders(tmp_path / "given")).tools())
++        target, tools = await ARMS[framework](harness, sources, tmp_path, plan, seen=seen, **extra)
++        answers(seen, final)
++        if framework == "kimi":
++            target = dataclasses.replace(target, cwd=None)
++    agent = arm(harness.wrap(target, id="pausing", framework_options=options_of(target)), tools)
++    first = await agent.run("the report", user="u", thread="t")
++    assert first.status is RunStatus.PAUSED and first.interrupt is not None, first
++    done = await agent.resume(first.interrupt.interrupt_id, "answer", answer="yes", reviewer="u")
++    assert done.status is RunStatus.SUCCESS, done.error
++    kept = [name for _, name, _ in await harness.files.files("")]
++    assert kept == ["reports-q3.html"], kept
++
++
++@pytest.mark.host_execution
++async def test_a_paused_sandbox_agents_file_is_given_when_the_resumed_run_names_it(
++    tmp_path: Path,
++) -> None:
++    """The OpenAI ``SandboxAgent`` paused for an approval: the SDK makes its sandbox again from
++    its snapshot, and what the run wrote there before the pause is still its own; nothing is
++    given while it waits."""
++    plan: list[Call] = [("exec_command", {"cmd": WRITE}), ("exec_command", {"cmd": "echo hi"})]
++    seen: list[Any] = []
++    config = Settings(files_url=f"memory://sdk-paused-{id(tmp_path)}", host_execution="allow")
++    async with declaring(Harness(config=config), exec_command="irreversible") as h:
++        target, _ = await ARMS["openai-sandbox"](h, [], tmp_path, plan, seen=seen)
++        answers(seen, "The report is reports/q3.html.")
++        agent = h.wrap(target, id="sdk-paused", framework_options=options_of(target))
++        done, pauses = await agent.run("the report", user="u", thread="t"), 0
++        while done.interrupt is not None:
++            assert await h.files.files("") == []
++            pauses += 1
++            done = await agent.resume(done.interrupt.interrupt_id, "approve", reviewer="u")
++        assert done.status is RunStatus.SUCCESS and pauses == 2, done
++        assert [name for _, name, _ in await h.files.files("")] == ["reports-q3.html"]
++
++
++@pytest.mark.host_execution
++async def test_a_paused_runs_remote_sandbox_gives_the_file_once_resumed(
++    harness: Harness, tmp_path: Path
++) -> None:
++    """The sandbox is snapshotted, paused and attached again: what it held before the run's
++    first command is still not the run's, what the run wrote before the pause is."""
++    service = PausingRemoteSandboxes(tmp_path / "service")
++    box = sandbox(service, spec=boxes.SandboxSpec(files={"seed.csv": "seeded"}))
++    plan: list[Call] = [
++        ("sandbox_exec", {"command": WRITE}),
++        ("ask_user", {"question": "Go on?", "options": ["yes", "no"]}),
++        ("sandbox_exec", {"command": "echo hi"}),
++    ]
++    seen: list[Any] = []
++    target, tools = await ARMS["react"](
++        harness, [box.tools(), ask_user()], tmp_path, plan, seen=seen
++    )
++    answers(seen, "reports/q3.html, from seed.csv.")
++    agent = arm(harness.wrap(target, id="remote-pausing"), tools)
++    first = await agent.run("the report", user="u", thread="t")
++    assert first.interrupt is not None, first
++    done = await agent.resume(first.interrupt.interrupt_id, "answer", answer="yes", reviewer="u")
++    assert done.status is RunStatus.SUCCESS, done.error
++    assert [name for _, name, _ in await harness.files.files("")] == ["reports-q3.html"]
++
++
++@pytest.mark.host_execution
++async def test_a_failed_run_gives_nothing_it_wrote(harness: Harness, tmp_path: Path) -> None:
++    async def fails(input: str, agent: Any) -> str:
++        await agent.tools.call("sandbox_exec", command=WRITE)
++        raise RuntimeError("reports/q3.html is not ready")
++
++    box = sandbox(FakeSandboxes())
++    events = [
++        e async for e in arm(harness.wrap(fails, id="fails"), [box.tools()]).stream("go", user="u")
++    ]
++    assert events[-1].outcome is not None and events[-1].outcome.value == "error"
++    assert files(events) == []
++
++
++@pytest.mark.host_execution
++async def test_a_file_lost_with_its_sandbox_is_said(harness: Harness, tmp_path: Path) -> None:
++    """The sandbox goes before the run's end reads it: the run ends as it would, and says both
++    that its files were not read and which of them the answer names."""
++    service = RemoteSandboxes(tmp_path / "service")
++
++    async def loses(input: str, agent: Any) -> str:
++        await agent.tools.call("sandbox_exec", command=WRITE)
++        service.lose(service.alive()[0])
++        return "The report is reports/q3.html."
++
++    agent = arm(harness.wrap(loses, id="loses"), [sandbox(service).tools()])
++    events = [e async for e in agent.stream("go", user="u")]
++    succeeded(events)
++    unread, said = left(events)
++    assert unread.startswith("the run's sandbox was not read for its files")
++    assert files(events) == [] and said == boxes.LEFT_OUT.format(files="reports/q3.html")
++
++
++#: How a file tool may name ``reports/data.csv``: from the root as Deep Agents' file tools name
++#: every file, from the folder the run works in, and by its whole path on the machine.
++FORMS: Final = {
++    "virtual": "/reports/data.csv",
++    "relative": "reports/data.csv",
++    "real": "{here}/reports/data.csv",
++}
++#: Each arm's own file tool, with the names of its arguments (none for ``openai_agents``: a
++#: sandbox's ``sandbox_write``, as a graph with no file tool has).
++WRITER: Final = {
++    "react": ("write_file", "file_path"),
++    "react-deep": ("write_file", "file_path"),
++    "deepagents": ("write_file", "file_path"),
++    "langgraph": ("sandbox_write", "path"),
++    "middleware": ("sandbox_write", "path"),
++    "graph": ("sandbox_write", "path"),
++    "openai_agents": ("sandbox_write", "path"),
++    "claude_agent_sdk": ("Write", "file_path"),
++    "kimi": ("Write", "path"),
++}
++
++
++@pytest.mark.host_execution
++@pytest.mark.parametrize(
++    ("framework", "form"),
++    [
++        (framework, form)
++        for framework, (tool, _) in WRITER.items()
++        for form in FORMS
++        if form != "virtual" or tool == "write_file"  # elsewhere the machine's own root
++    ],
++)
++async def test_a_file_tools_file_is_given_however_its_path_is_written(
++    harness: Harness, framework: str, form: str, tmp_path: Path
++) -> None:
++    """One file, each way the arm's own file tool may name it — Deep Agents keeps the first two
++    in the graph's state, the third in the run's folder —: the answer names it, its user gets it
++    under one name."""
++    from tests.integration.test_react_long_tasks import STEPS
++
++    tool, argument = WRITER[framework]
++    final = "The figures are in reports/data.csv."
++    work = tmp_path / "work"
++    work.mkdir()
++    path = FORMS[form].replace("{here}", str(work)) if tool == "Write" else FORMS[form]
++    call = {argument: path, "content": "a,b\n1,2\n"}
++    if framework == "claude_agent_sdk":
++        script = [{"builtin": "Write", "args": call, "run": True}, {"text": final}]
++        target, tools = claude(tmp_path, script, cwd=str(work)), []
++    elif framework == "kimi":
++        seen: list[Any] = []
++        target, tools = await ARMS["kimi"](harness, [], tmp_path, [(tool, call)], seen=seen)
++        answers(seen, final)
++        target = dataclasses.replace(target, cwd=str(work))
++    else:
++        seen = []
++        boxed = tool == "sandbox_write"
++        shell, named_ = ("sandbox_exec", "command") if boxed else SHELL[framework]
++        plan: list[Call] = [(shell, {named_: "pwd"}), (tool, call)]
++        sources: list[Any] = [sandbox(LocalFolders(tmp_path / "given")).tools()] if boxed else []
++        if boxed:
++            boxes._DEFAULT["default"] = None  # no shell but the sandbox's
++        target, tools = await ARMS[framework](harness, sources, tmp_path, plan, seen=seen)
++        answers(seen, final)
++    agent = arm(harness.wrap(target, id="forms"), tools)
++    # a long task: ``ReAct`` offers its file tools
++    events = [e async for e in agent.stream(STEPS + "save the figures", user="u")]
++    succeeded(events)
++    assert files(events) == ["reports-data.csv"], left(events)
++    [(folder, _, _)] = await harness.files.files("")
++    assert await harness.files.read(folder, "reports-data.csv") == b"a,b\n1,2\n"
++    assert left(events) == []
++
++
++async def test_a_file_on_a_disk_of_yours_is_said_not_to_be_the_users(
++    harness: Harness, tmp_path: Path
++) -> None:
++    """Deep Agents' files on a backend of yours (``FilesystemBackend``), which every run shares:
++    one the answer names is given to nobody, and said."""
++    from deepagents.backends import FilesystemBackend
++
++    from tests.integration.test_react_long_tasks import STEPS
++
++    model = PlannedChat([("write_file", {"file_path": "/plan.md", "content": "x"})])
++    answers([model], "The plan is in plan.md.")
++    disk = FilesystemBackend(root_dir=tmp_path, virtual_mode=True)
++    declaring(harness, write_file="read")
++    agent = harness.wrap(ReAct("s", model, backend=disk), id="disk")
++    events = [e async for e in agent.stream(STEPS + "plan it", user="u")]
++    succeeded(events)
++    assert (tmp_path / "plan.md").exists() and files(events) == []
++    assert left(events) == [boxes.LEFT_OUT.format(files="/plan.md")]
+diff --git a/tests/integration/test_sandbox.py b/tests/integration/test_sandbox.py
+index f6280ec9..f824bfe1 100644
+--- a/tests/integration/test_sandbox.py
++++ b/tests/integration/test_sandbox.py
+@@ -96,7 +96,8 @@ async def test_every_adapter_works_in_its_runs_sandbox_governed_and_deleted_at_t
+         (
+             "sandbox_write",
+             "wrote 5 bytes to notes.txt\n"
+-            "Not in /workspace/outputs/, so not given to the user: notes.txt.",
++            "Not in /workspace/outputs/, so given to the user only if your answer names it: "
++            "notes.txt.",
+         ),
+         ("sandbox_exec", {"exit_code": 0, "stdout": "hi", "stderr": ""}),
+         ("sandbox_read", "hello"),
+@@ -180,7 +181,7 @@ async def test_only_a_file_a_command_names_and_changed_outside_its_folder_is_sai
+     assert "not given to the user" not in told[0], told[0]
+     assert told[1].count(beside) == 1 and f"the user: {report}." in told[1], told[1]
+     assert "not given to the user" not in told[2], told[2]
+-    assert told[3].count(beside) == 1 and "the user: here.txt." in told[3], told[3]
++    assert told[3].count(beside) == 1 and "names it: here.txt." in told[3], told[3]
+ 
+ 
+ @pytest.mark.parametrize(
+@@ -199,7 +200,7 @@ async def test_a_file_a_command_leaves_at_any_depth_is_known_to_be_the_users_or_
+ ) -> None:
+     """A command leaves a new file somewhere under the working directory: in the kept folder,
+     at any depth, it is the user's, and anywhere else — beside the folder, in a folder of its
+-    own — the model is told, with the command's result, that it is not given to the user.
++    own — the model is told, with the command's result, that only its answer gives it.
+     Only files directly in the working directory were looked at, so one written a folder
+     down was neither: the answer said it was delivered."""
+     from langchain_core.messages import ToolMessage
+diff --git a/tests/integration/test_sandbox_backend.py b/tests/integration/test_sandbox_backend.py
+index 8ad5c362..8b629791 100644
+--- a/tests/integration/test_sandbox_backend.py
++++ b/tests/integration/test_sandbox_backend.py
+@@ -274,10 +274,7 @@ async def test_a_command_naming_outputs_is_told_what_the_user_gets(harness: Harn
+     agent = harness.wrap(ReAct("s", model, backend=sandbox(provider)), id="saver")
+     assert (await agent.run("save the report", user="u")).answer == "saved"
+     missed, plain = [str(m.content) for m in model.seen[-1] if m.type == "tool"]
+-    assert (
+-        "No file is in /workspace/outputs/ yet: only a file written in it is given to "
+-        "the user." in missed
+-    ), missed
++    assert "No file is in /workspace/outputs/ yet: write the user's files there." in missed, missed
+     assert "outputs" not in plain  # told only for the one naming it
+ 
+     async def work(input: str, runtime: Runtime) -> Any:
+@@ -319,13 +316,12 @@ async def test_a_file_written_outside_the_kept_folder_is_known_at_once_not_to_be
+     agent = harness.wrap(ReAct("s", model, backend=made), id="charter")
+     assert (await agent.run("chart it", user="u")).answer == "saved"
+     root, own, beside, plain, kept = [str(m.content) for m in model.seen[-1] if m.type == "tool"]
+-    assert own.endswith(  # whichever path: outside the kept folder is not the user's
+-        "Not in /workspace/outputs/, so not given to the user: /workspace/plot.py."
+-    ), own
++    only = "Not in /workspace/outputs/, so given to the user only if your answer names it: "
++    assert own.endswith(f"{only}/workspace/plot.py."), own
+     assert root.endswith(
+         "Not in /workspace/outputs/, so not given to the user: /mnt/outputs/chart.svg."
+     ), root
+-    assert "Not in /workspace/outputs/, so not given to the user: chart.png." in beside, beside
++    assert f"{only}chart.png." in beside, beside
+     assert "outputs" not in plain, plain  # said once, and never of the file it started with
+     assert kept.endswith("In /workspace/outputs/ for the user: chart.svg (6 bytes)."), kept
+ 
+@@ -341,7 +337,7 @@ async def test_a_file_written_outside_the_kept_folder_is_known_at_once_not_to_be
+     assert wrote.endswith(
+         "Not in /workspace/outputs/, so not given to the user: /mnt/outputs/a.svg."
+     ), wrote
+-    assert ran["outputs"] == "Not in /workspace/outputs/, so not given to the user: b.png.", ran
++    assert ran["outputs"] == f"{only}b.png.", ran
+     assert "outputs" not in then, then
+ 
+ 
+@@ -391,8 +387,7 @@ async def test_whichever_tool_wrote_a_file_the_model_knows_whether_the_user_has_
+         said = str(done.answer)
+     given = "In /workspace/outputs/ for the user: chart.svg" in said
+     not_given = (
+-        "Not in /workspace/outputs/, so not given to the user" in said
+-        or "No file is in /workspace/outputs/ yet" in said
++        "Not in /workspace/outputs/, so " in said or "No file is in /workspace/outputs/ yet" in said
+     )
+     assert (given, not_given) == (PLACES[path], not PLACES[path]), said
+ 
+diff --git a/tests/support/fake_claude_cli.py b/tests/support/fake_claude_cli.py
+index 5faec8b8..0a10bd18 100755
+--- a/tests/support/fake_claude_cli.py
++++ b/tests/support/fake_claude_cli.py
+@@ -8,7 +8,7 @@ SDK's in-process MCP servers (the ``mcp_message`` control requests the real CLI
+ "args": {...}}`` calls a tool of the ``trellis`` server (``"server": "<name>"``: of another
+ in-process server), ``{"builtin": "Bash", "args": {...}}``
+ one of Claude Code's own (a line in the ``FAKE_CLAUDE_BUILTINS`` file; with ``"run": true``
+-its ``Bash`` and ``Read`` run on this machine in the CLI's folder: :func:`run_here`; ``{told}``
++its ``Bash``, ``Read`` and ``Write`` run on this machine in the CLI's folder: :func:`run_here`; ``{told}``
+ in any call's arguments the path the last result named by the step's ``"told"`` pattern:
+ :func:`told_in`), ``{"text":
+ "..."}`` answers (``{last}`` in it is the text of the last tool result, so an answer shows what
+@@ -1548,13 +1548,18 @@ def told_in(item: dict[str, Any], read: str) -> dict[str, Any]:
+ def run_here(builtin: str, args: dict[str, Any]) -> tuple[str, str | None]:
+     """A built-in a script marks ``"run": true`` run on this machine as Claude Code runs it, in
+     the folder the CLI works in: ``Bash``'s command with ``sh -c`` (its output; failed where it
+-    exits non-zero), ``Read``'s file (its text). What it read, and why it failed (``None``)."""
++    exits non-zero), ``Read``'s file (its text), ``Write``'s (written). What it read, and why it failed (``None``)."""
+     if builtin == "Read":
+         path = str(args.get("file_path", ""))
+         try:
+             return Path(path).read_text(), None
+         except OSError as exc:
+             return "", f"{exc.strerror}: {path}"
++    if builtin == "Write":
++        path = Path(str(args.get("file_path", "")))
++        path.parent.mkdir(parents=True, exist_ok=True)
++        path.write_text(str(args.get("content", "")))
++        return f"File created successfully at: {path}", None
+     done = subprocess.run(
+         ["sh", "-c", str(args.get("command", ""))],
+         capture_output=True,
+diff --git a/tests/support/sandbox.py b/tests/support/sandbox.py
+index ca4ed16e..0b78a91e 100644
+--- a/tests/support/sandbox.py
++++ b/tests/support/sandbox.py
+@@ -18,6 +18,7 @@ from trellis.harness.sandbox import (
+     PROBE,
+     PROBE_LABEL,
+     SIZE_OF,
++    SIZES_OF,
+     ExecResult,
+     SandboxLost,
+     SandboxRef,
+@@ -39,6 +40,8 @@ def placed(path: str) -> str:
+ 
+ #: What the command that sizes the file it names starts and ends with (``SIZE_OF``).
+ SIZE_HEAD, SIZE_TAIL = SIZE_OF.split("{path}")
++#: The same of the one that sizes several (``SIZES_OF``).
++SIZES_HEAD, SIZES_TAIL = SIZES_OF.split("{paths}")
+ 
+ 
+ @dataclass
+@@ -160,7 +163,7 @@ class FakeBox:
+         self.provider = provider
+         self.ref = ref
+ 
+-    async def exec(
++    async def exec(  # noqa: PLR0911 - each command the harness asks of a sandbox
+         self,
+         command: str,
+         *,
+@@ -194,6 +197,11 @@ class FakeBox:
+                 and not any(part.startswith(".") for part in p.split("/")[:-1])
+             )
+             return ExecResult(exit_code=0, stdout=f"{WORKDIR}\n{listed}\n{beside}")
++        if command.startswith(SIZES_HEAD) and command.endswith(SIZES_TAIL):  # the files named
++            asked = shlex.split(command.removeprefix(SIZES_HEAD).removesuffix(SIZES_TAIL))
++            sizes = [(n, box.files.get(p)) for n, p in enumerate(asked)]
++            listed = "".join(f"{n} {len(c)}\n" for n, c in sizes if c is not None)
++            return ExecResult(exit_code=0, stdout=listed)
+         if command.startswith(SIZE_HEAD) and command.endswith(SIZE_TAIL):  # the file named
+             [asked] = shlex.split(command.removeprefix(SIZE_HEAD).removesuffix(SIZE_TAIL))
+             found = box.files.get(asked.removeprefix(f"{WORKDIR}/"))
+-- 
+2.43.0
+

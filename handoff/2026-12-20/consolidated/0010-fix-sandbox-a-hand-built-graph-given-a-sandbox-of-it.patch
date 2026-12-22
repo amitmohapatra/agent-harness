@@ -1,0 +1,135 @@
+From 4c773d232bf6e820d801fffb527a8ebdef66d282 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 21:07:27 +0000
+Subject: [PATCH 10/38] fix(sandbox): a hand-built graph given a sandbox of its
+ own runs its bound shell there
+
+A graph binding h.harness_tools() and given sandbox().tools() had two
+sandbox_exec tools; its ToolNode ran the harness's, which answered
+NOT_GIVEN. The harness's shell is the fallback: for a shell-less
+framework it now runs the command in the run's own sandbox.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                                  |  8 +++++++
+ docs/frameworks/langgraph.md                  |  2 +-
+ src/trellis/harness/sandbox/__init__.py       | 23 +++++++++++--------
+ tests/integration/test_graph_harness_tools.py | 23 +++++++++++++++++++
+ 4 files changed, 46 insertions(+), 10 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 50134734..18d7de55 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -31,6 +31,14 @@ search, as a team's own MCP servers' tools are. The harness's own (`list_runs`,
+ tools, `read_file`, `query_result`, memory's) and the app's front-end tools stay listed loaded,
+ up front. A builder-declared `ask_user` is the team's too. No wording changes.
+ 
++### Fixed: a hand-built graph given a sandbox of its own runs its bound shell there
++
++A graph that binds `h.harness_tools()` (the harness's `sandbox_exec`) and whose run is given a
++sandbox of its own (`sandbox(provider).tools()`) had two tools of the name; its `ToolNode` ran
++the harness's, which answered "sandbox_exec is not this agent's", so the given sandbox was never
++used unless host commands were denied. The harness's shell is the fallback: it now runs the
++command in the run's own sandbox (decided once, as the call it is).
++
+ ### Fixed: a file is streamed where a recent `gcsfs` cannot sign its link
+ 
+ A GCS store whose credentials cannot sign a URL answered the file route with a `500`: a recent
+diff --git a/docs/frameworks/langgraph.md b/docs/frameworks/langgraph.md
+index 9e74861d..82fec4d2 100644
+--- a/docs/frameworks/langgraph.md
++++ b/docs/frameworks/langgraph.md
+@@ -354,7 +354,7 @@ a2a(url)(message)`, as the run inside one.
+ 
+ | | Where |
+ |---|---|
+-| Sandbox | by default: `sandbox_exec`, offered per call to a `create_agent` graph (with `middleware()` or without it) and among `h.harness_tools()` for one built by hand ([sandbox.md](../sandbox.md#a-shell-by-default); `without=["code"]` turns it off); a sandbox of yours: `sandbox().tools()`, from a node through the run: `await trellis.current().tools.use(box.tools())`, then `tools.call("sandbox_exec", command=...)` ([sandbox.md](../sandbox.md)); a `ReAct` or Deep Agent of yours takes it as its backend |
++| Sandbox | by default: `sandbox_exec`, offered per call to a `create_agent` graph (with `middleware()` or without it) and among `h.harness_tools()` for one built by hand ([sandbox.md](../sandbox.md#a-shell-by-default); `without=["code"]` turns it off); a sandbox of yours: `sandbox().tools()`, from a node through the run: `await trellis.current().tools.use(box.tools())`, then `tools.call("sandbox_exec", command=...)` ([sandbox.md](../sandbox.md)); a graph that binds `h.harness_tools()` and whose run is given a sandbox of yours runs the bound `sandbox_exec` in yours (the harness's is the fallback); a `ReAct` or Deep Agent of yours takes it as its backend |
+ | Skills | none of its own: a `create_agent` or Deep Agents graph built with `middleware(skills=src)` gets `list_skills` and `load_skill` per model call; one that binds its tools (built by hand, or without the harness's middleware) binds them, `tools=[*yours, *await h.harness_tools(), *skills.tools(src)]`; a graph that binds neither is told no skills ([skills.md](../skills.md#what-each-framework-does-with-them)) |
+ | Hooks | `h.wrap(hooks=[...])`: the run and tool hooks ([hooks.md](../hooks.md)); a model call is LangChain middleware: `create_agent(..., middleware=[...])` |
+ | Limits | `budget=Budget(...)` (`h.wrap` or `run`) is the one cross-engine cap: tokens, dollars and harness tool calls over the whole run, sub-agents included ([api.md](../api.md#budget)); its native turn limit is `framework_options={"recursion_limit": n}`: a run that reaches it ends `PARTIAL` with a `step_limit` warning, its answer the last text the model wrote in the turn (none: no answer), with no further model call |
+diff --git a/src/trellis/harness/sandbox/__init__.py b/src/trellis/harness/sandbox/__init__.py
+index fb128ae9..dea0d561 100644
+--- a/src/trellis/harness/sandbox/__init__.py
++++ b/src/trellis/harness/sandbox/__init__.py
+@@ -288,9 +288,9 @@ CODE: Final = (
+     "output."
+ )
+ #: What the harness's own ``sandbox_exec`` answers in a run whose agent it did not give it
+-#: (:func:`gives_exec`): one bound by hand (``h.harness_tools()``) to an agent whose framework
+-#: has a shell of its own, or to one its framework allows none (Deep Agents beside file
+-#: permissions).
++#: (:func:`gives_exec`) and that has no sandbox of its own to run it in: one bound by hand
++#: (``h.harness_tools()``) to an agent whose framework has a shell of its own, or to one its
++#: framework allows none (Deep Agents beside file permissions).
+ NOT_GIVEN: Final = (
+     f"{EXEC} is not this agent's: it runs commands with its framework's own shell (Deep Agents' "
+     "execute, its sandbox's tools), or has none (its framework allows none)"
+@@ -566,13 +566,18 @@ class SandboxSource:
+ 
+     async def _given_exec(self, args: dict[str, Any]) -> dict[str, Any]:
+         """The harness's own ``sandbox_exec`` (:meth:`code`): a command run only for an agent
+-        the harness gave it (:func:`gives_exec`), never for one it is bound to by hand
+-        (``h.harness_tools()``) whose framework has a shell of its own — its commands stay
+-        there — or allows none."""
++        the harness gave it (:func:`gives_exec`); bound by hand (``h.harness_tools()``) to a
++        run given a sandbox of its own (``sandbox().tools()``), run in that one — the harness's
++        is the fallback; never for one whose framework has a shell of its own — its commands
++        stay there — or allows none."""
+         runtime = _running()
+-        if not gives_exec(runtime) or code_of(runtime) is not self:
+-            raise ToolError(NOT_GIVEN, source="tools")
+-        return await self._exec(args)
++        if gives_exec(runtime) and code_of(runtime) is self:
++            return await self._exec(args)
++        theirs = _source(runtime.agent, runtime.added)
++        shell_less = getattr(runtime.agent, "codes", None) == "none"  # no framework shell
++        if shell_less and theirs is not None and theirs not in (self, code_of(runtime)):
++            return await theirs._exec(args)
++        raise ToolError(NOT_GIVEN, source="tools")
+ 
+     async def _exec(self, args: dict[str, Any]) -> dict[str, Any]:
+         runtime = _running()
+diff --git a/tests/integration/test_graph_harness_tools.py b/tests/integration/test_graph_harness_tools.py
+index f0476c5e..c357537f 100644
+--- a/tests/integration/test_graph_harness_tools.py
++++ b/tests/integration/test_graph_harness_tools.py
+@@ -8,6 +8,7 @@ refused."""
+ 
+ from __future__ import annotations
+ 
++import os
+ import re
+ from pathlib import Path
+ from typing import Any
+@@ -350,3 +351,25 @@ async def test_a_deep_agents_helper_binding_them_reads_its_files_as_it_does_alon
+         said[bound] = (str(read.content), [d["read_file"] for d in model.described])
+     assert "NOTE-SUB" in said[False][0]
+     assert said[True] == said[False]
++
++
++async def test_a_graph_given_a_sandbox_of_its_own_runs_the_bound_shell_there(
++    harness: Harness, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
++) -> None:
++    """A hand-built graph binding ``h.harness_tools()`` (the harness's ``sandbox_exec``) whose
++    run is given a sandbox of its own (``sandbox(provider).tools()``): the bound shell is a
++    fallback, so the given sandbox runs its commands — never "not this agent's"."""
++    from tests.support.arm import arm
++    from tests.support.sandbox import FakeSandboxes
++    from trellis.harness import sandbox as sandbox_module
++
++    monkeypatch.setitem(sandbox_module._DEFAULT, "default", sandbox(LocalFolders(tmp_path)))
++    tools = await harness.harness_tools()
++    assert "sandbox_exec" in [t.name for t in tools]
++    model = ScriptedChatModel(turns=[("sandbox_exec", {"command": "echo hi"}), "done"])
++    provider = FakeSandboxes()
++    agent = arm(harness.wrap(by_hand(model, tools), id="boxed"), [sandbox(provider).tools()])
++    result = await agent.run("go", user="u")
++    assert result.status is RunStatus.SUCCESS, result.error
++    assert provider.commands == ["echo hi"], results(model)
++    assert not os.listdir(tmp_path)  # the harness's own folder was never made
+-- 
+2.43.0
+

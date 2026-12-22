@@ -1,0 +1,263 @@
+From a84747974df4692a9b515a16894ac9046d850c7f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 21:25:45 +0000
+Subject: [PATCH 12/38] fix(agent): a hand-built graph binding the schedule
+ tools is told the user's day and zone
+
+Only the folder line reached a fixed-tool target's note; schedules.dated
+(the schedules' rules and the day and hour in the user's zone) now does
+where the graph binds a schedule tool.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                              |  8 +++++++
+ docs/frameworks/capabilities.md           |  6 +++--
+ src/trellis/harness/agent.py              | 28 ++++++++++++++---------
+ src/trellis/harness/schedules.py          | 21 ++++++++++++++---
+ src/trellis/harness/snapshots.py          |  8 ++++---
+ tests/integration/golden/plain_graph.json | 16 +++++++++++++
+ tests/integration/test_code_default.py    | 28 +++++++++++++++++++++++
+ 7 files changed, 96 insertions(+), 19 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 46b6fb26..a5c54c87 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -31,6 +31,14 @@ search, as a team's own MCP servers' tools are. The harness's own (`list_runs`,
+ tools, `read_file`, `query_result`, memory's) and the app's front-end tools stay listed loaded,
+ up front. A builder-declared `ask_user` is the team's too. No wording changes.
+ 
++### Fixed: a hand-built graph that binds the schedule tools is told the user's day
++
++A graph built by hand binding `h.harness_tools()` was told only the folder its commands work
++in; never the day and hour in the user's zone nor the schedules' rules (`schedules.dated`),
++which every other arm is told after its instructions. A real run asked in Kolkata after
++midnight ran `date` in a UTC shell and set "tomorrow" a day early. Where the graph binds a
++schedule tool, the run's note now carries them; a graph that binds none is told as before.
++
+ ### Fixed: a schedule in the zone the user's app gives is not confirmed again
+ 
+ A model that passed the zone the user's app gives (`Asia/Kolkata`) and marked it `inferred`
+diff --git a/docs/frameworks/capabilities.md b/docs/frameworks/capabilities.md
+index 63ea1880..ab183578 100644
+--- a/docs/frameworks/capabilities.md
++++ b/docs/frameworks/capabilities.md
+@@ -299,8 +299,10 @@ a sandbox agent.
+   none: it continues its checkpoint as LangGraph's time travel does. A graph built by hand
+   (no `middleware()`, not a `create_agent` graph) still gets the note in its input; where it
+   binds the harness's shell (`sandbox_exec`, from `await h.harness_tools()`), the note says
+-  which files the user is given (`sandbox.worked_in`: the `outputs/` line), as the other
+-  graphs are told after their instructions. It has the readers (`read_file`, `query_result`)
++  which files the user is given (`sandbox.worked_in`: the `outputs/` line), and where it
++  binds a schedule tool (`schedule_task` and the rest, from the same list), the schedules'
++  rules and the day and hour in the user's zone (`schedules.dated`), as the other graphs are
++  told after their instructions. It has the readers (`read_file`, `query_result`)
+   only where its author binds `await h.harness_tools()`, which holds them: the harness adds
+   no tool to a graph built by hand.
+ * The system prompt: yours, then the day, a part of its own after a blank line.
+diff --git a/src/trellis/harness/agent.py b/src/trellis/harness/agent.py
+index 4eb99a3a..6722f90c 100644
+--- a/src/trellis/harness/agent.py
++++ b/src/trellis/harness/agent.py
+@@ -134,7 +134,7 @@ from trellis.harness.runtime import (
+     reason_of,
+     run_of,
+ )
+-from trellis.harness.schedules import schedule_tools, told
++from trellis.harness.schedules import SCHEDULE_TOOLS, dated, schedule_tools, told
+ from trellis.harness.subagents import child_run
+ from trellis.harness.telemetry import metrics, output, retrieval_span, trace_hex
+ from trellis.harness.tools import ask, query
+@@ -1488,19 +1488,25 @@ class Agent:
+         if asking not in (runtime.pushed_context or "") and self.offers_a_question(runtime):
+             # when to ask reaches the model wherever it has a question tool, memory or none
+             runtime.context = "\n\n".join(p for p in (runtime.pushed_context, asking) if p)
+-        folder = self._folder_said(runtime)
+-        if folder is not None and folder not in (runtime.pushed_context or ""):
+-            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, folder) if p)
++        bound = self._bound_said(runtime)
++        if bound is not None and bound not in (runtime.pushed_context or ""):
++            runtime.context = "\n\n".join(p for p in (runtime.pushed_context, bound) if p)
+         return pushed
+ 
+-    def _folder_said(self, runtime: Runtime) -> str | None:
+-        """What the run's note says of the folder its commands work in (``sandbox.worked_in``)
+-        where its target's tools are fixed when it is built and bind the harness's shell
+-        (``Adapter.binds``: ``h.harness_tools()`` in a graph built by hand): the harness adds
++    def _bound_said(self, runtime: Runtime) -> str | None:
++        """What the run's note says where its target's tools are fixed when it is built
++        (``Adapter.binds``: ``h.harness_tools()`` in a graph built by hand) — the harness adds
+         nothing to such a target's instructions, where every other run is told it
+-        (``schedules.dated``). ``None`` for any other run."""
+-        bound = self.adapter.fixed_tools and self.adapter.binds(self.target, {sandbox.EXEC})
+-        return sandbox.worked_in(runtime) if bound else None
++        (``schedules.dated``): binding a schedule tool, the schedules' rules and the day and
++        hour in the user's zone, with the folder its commands work in where it binds the
++        harness's shell; binding the shell alone, that folder (``sandbox.worked_in``).
++        ``None`` for any other run."""
++        if not self.adapter.fixed_tools:
++            return None
++        shell = self.adapter.binds(self.target, {sandbox.EXEC})
++        if self.adapter.binds(self.target, set(SCHEDULE_TOOLS)):
++            return dated(runtime, commands=shell)
++        return sandbox.worked_in(runtime) if shell else None
+ 
+     async def earlier_stale(self, runtime: Runtime) -> list[str]:
+         """Where the harness sees none of the model's requests to mark an earlier turn's result
+diff --git a/src/trellis/harness/schedules.py b/src/trellis/harness/schedules.py
+index 375d6694..b265ab7f 100644
+--- a/src/trellis/harness/schedules.py
++++ b/src/trellis/harness/schedules.py
+@@ -403,13 +403,27 @@ def now_said(runtime: Runtime) -> str:
+     return f"{now} {USE_THIS}"
+ 
+ 
++def offered(runtime: Runtime) -> set[str]:
++    """The schedule tools ``runtime``'s model may call: those of its toolbox, and those a target
++    whose tools are fixed when it is built binds (``h.harness_tools()`` in a graph built by
++    hand), which no toolbox lists — unless its run answers them off (without ``runs``, or
++    working for a fired run)."""
++    found = {name for name in SCHEDULE_TOOLS if name in runtime.toolbox}
++    agent = getattr(runtime, "agent", None)  # a test's stand-in run has none
++    adapter = getattr(agent, "adapter", None)
++    if getattr(adapter, "fixed_tools", False) and runtime.uses("runs") and runtime.fired is None:
++        target = runtime.agent.target
++        found |= {name for name in SCHEDULE_TOOLS if runtime.agent.adapter.binds(target, {name})}
++    return found
++
++
+ def told(runtime: Runtime) -> str | None:
+     """What a run offered any schedule tool is told of schedules (:data:`FACTS`), the one text
+     every way of reaching them carries: after the instructions, before the day, where the
+     harness says the day (:func:`dated`), in the turn's note to Claude Code and Kimi Code
+     (``bridges.note``), whichever tool the model loads — the same for every run. ``None`` for
+     a run offered none (one working for a fired run: ``Runtime.fired``)."""
+-    if not any(name in runtime.toolbox for name in SCHEDULE_TOOLS):
++    if not offered(runtime):
+         return None
+     held = runtime.schedule_limits
+     said = [
+@@ -438,7 +452,8 @@ def dated(runtime: Runtime, *, commands: bool = True) -> str:
+     agent tool (``Agent.as_tool``) works inside its caller's run and is given none of the
+     schedule tools: it is told the day alone (``adapters.openai_agents._child_config``)."""
+     folder = sandbox.worked_in(runtime) if commands else None
+-    said = (told(runtime), folder, snapshots.today(runtime))
++    hour = snapshots.SCHEDULE_TASK in offered(runtime)
++    said = (told(runtime), folder, snapshots.today(runtime, hour=hour))
+     return "\n\n".join(p for p in said if p)
+ 
+ 
+@@ -450,7 +465,7 @@ async def held(runtime: Runtime) -> None:
+     a prompt cache, and leaves two limits in a CLI's session), and the user's least time is
+     true as a least — the tools keep to the larger, and say it when it is reached. Limits the
+     deployment's hook cannot give are not said, with a warning: the run goes on."""
+-    if not any(name in runtime.toolbox for name in SCHEDULE_TOOLS):
++    if not offered(runtime):
+         return
+     try:
+         runtime.schedule_limits = await _given(runtime)
+diff --git a/src/trellis/harness/snapshots.py b/src/trellis/harness/snapshots.py
+index 904b0b0b..aa88186e 100644
+--- a/src/trellis/harness/snapshots.py
++++ b/src/trellis/harness/snapshots.py
+@@ -120,11 +120,13 @@ def said_at(when: datetime, zone: str | None) -> str:
+     return f"{local:%a %Y-%m-%d %H:%M:%S} {zone or 'UTC'}"
+ 
+ 
+-def today(runtime: Any) -> str:
++def today(runtime: Any, *, hour: bool | None = None) -> str:
+     """The day it is, as ``runtime``'s model is told in its instructions: the day its run
+     started (``Runtime.started_at``), so every model call of the run reads the same line — and
+-    the hour, where the run is offered ``schedule_task`` (as ``schedules.now_said`` says it)."""
+-    return said(runtime.started_at or now(), zone(runtime), hour=SCHEDULE_TASK in runtime.toolbox)
++    the hour, where the run is offered ``schedule_task`` (as ``schedules.now_said`` says it;
++    ``hour``: whether it is, else read of its toolbox)."""
++    hour = SCHEDULE_TASK in runtime.toolbox if hour is None else hour
++    return said(runtime.started_at or now(), zone(runtime), hour=hour)
+ 
+ 
+ def out_of_date(
+diff --git a/tests/integration/golden/plain_graph.json b/tests/integration/golden/plain_graph.json
+index 8149f652..0c8abb17 100644
+--- a/tests/integration/golden/plain_graph.json
++++ b/tests/integration/golden/plain_graph.json
+@@ -88,6 +88,14 @@
+           "response_metadata": {},
+           "type": "system"
+         },
++        {
++          "additional_kwargs": {},
++          "content": "About schedules: they run on the service, not on the user's device: a run happens with their device off or the chat closed, and its reply is posted in the chat the schedule was set in (one set outside a chat posts in none). Each user sees and changes only their own schedules. A step of a run that needs approval the user did not allow when setting the schedule is not done unattended: the run skips it and says so, or waits for the user where they chose that. Tell the user times as days and clock times, never as a cron. The user's limits: runs of a schedule at least 1 hour apart; at most 5 schedules; each run at most 10 minutes and 30 tool calls; 3 failed runs in a row pause a schedule; one unchanged for 90 days is paused, asking whether it is still needed.\n\nIt is now <day> (UTC; the user's zone is not known).",
++          "id": "trellis-memory-context",
++          "name": null,
++          "response_metadata": {},
++          "type": "system"
++        },
+         {
+           "additional_kwargs": {},
+           "content": "how many SKU-1?",
+@@ -106,6 +114,14 @@
+           "response_metadata": {},
+           "type": "system"
+         },
++        {
++          "additional_kwargs": {},
++          "content": "About schedules: they run on the service, not on the user's device: a run happens with their device off or the chat closed, and its reply is posted in the chat the schedule was set in (one set outside a chat posts in none). Each user sees and changes only their own schedules. A step of a run that needs approval the user did not allow when setting the schedule is not done unattended: the run skips it and says so, or waits for the user where they chose that. Tell the user times as days and clock times, never as a cron. The user's limits: runs of a schedule at least 1 hour apart; at most 5 schedules; each run at most 10 minutes and 30 tool calls; 3 failed runs in a row pause a schedule; one unchanged for 90 days is paused, asking whether it is still needed.\n\nIt is now <day> (UTC; the user's zone is not known).",
++          "id": "trellis-memory-context",
++          "name": null,
++          "response_metadata": {},
++          "type": "system"
++        },
+         {
+           "additional_kwargs": {},
+           "content": "how many SKU-1?",
+diff --git a/tests/integration/test_code_default.py b/tests/integration/test_code_default.py
+index 1a4b587b..2f63dc74 100644
+--- a/tests/integration/test_code_default.py
++++ b/tests/integration/test_code_default.py
+@@ -7,6 +7,7 @@ at the run's first command, never before."""
+ 
+ from __future__ import annotations
+ 
++import re
+ from pathlib import Path
+ from typing import Any
+ 
+@@ -493,6 +494,33 @@ async def test_a_graph_built_by_hand_is_told_where_the_users_files_go(
+     assert said.count(sandbox_module.DELIVERED) == (1 if bound else 0), said
+ 
+ 
++@pytest.mark.parametrize("bound", [True, False])
++async def test_a_graph_built_by_hand_binding_the_schedule_tools_is_told_the_users_day(
++    harness: Harness, folders: LocalFolders, tmp_path: Path, bound: bool
++) -> None:
++    """A graph built by hand binding the harness's schedule tools has no instructions the
++    harness adds to: it is told the day and hour in the user's zone, and the schedules' rules
++    (``schedules.dated``), once, in the run's note — as every other arm is. Told nothing, a
++    model ran ``date`` in a UTC shell and set a Kolkata user's one-off a day early. A graph
++    that binds no schedule tool is told none of it."""
++    from tests.integration.test_schedules import in_app
++    from tests.support.adapters import _graph
++    from tests.support.arm import arm
++    from trellis.harness.schedules import FACTS
++
++    seen: list[Any] = []
++    unbound = [] if bound else ["runs"]
++    target, tools = await _graph(harness, [], tmp_path, [], seen=seen, unbound=unbound)
++    agent = arm(harness.wrap(target, id=f"graph-dated-{bound}"), tools)
++    done = await in_app(agent, "remind me tomorrow at 9 to call the bank")
++    assert done.status is RunStatus.SUCCESS, done.error
++    said = "\n".join(str(m.content) for m in seen[0].seen[0])
++    assert said.count("(Asia/Kolkata, the user's zone)") == (1 if bound else 0), said
++    assert len(re.findall(r"\d\d:00-\d\d:59 \(Asia/Kolkata", said)) == (1 if bound else 0), said
++    assert said.count(FACTS) == (1 if bound else 0), said
++    assert said.count(sandbox_module.DELIVERED) == 1, said  # the folder line, as before
++
++
+ async def test_a_deep_agents_sub_agents_run_its_own_execute_too(
+     harness: Harness, folders: LocalFolders
+ ) -> None:
+-- 
+2.43.0
+

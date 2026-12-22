@@ -1,0 +1,55 @@
+From cb83431972482248ef78601d2bc1d57721670fd5 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 08:47:00 +0000
+Subject: [PATCH 25/38] test(host): the fake Docker daemon's socket has a short
+ path whatever TMPDIR is
+
+A unix socket's path is at most 107 bytes; under a long TMPDIR tmp_path
+passed it and the fixture failed with 'AF_UNIX path too long'.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/integration/test_host_default.py | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/tests/integration/test_host_default.py b/tests/integration/test_host_default.py
+index ace8ffc7..46c2c770 100644
+--- a/tests/integration/test_host_default.py
++++ b/tests/integration/test_host_default.py
+@@ -19,7 +19,9 @@ from __future__ import annotations
+ 
+ import json
+ import logging
++import shutil
+ import socket
++import tempfile
+ import threading
+ from collections.abc import Iterator
+ from pathlib import Path
+@@ -264,9 +266,11 @@ async def test_deny_switches_the_isolation_layers_commands_off(
+ 
+ 
+ @pytest.fixture
+-def daemon(tmp_path: Path) -> Iterator[str]:
+-    """A Docker daemon's ``/_ping`` on a unix socket: ``OK``."""
+-    path = str(tmp_path / "docker.sock")
++def daemon() -> Iterator[str]:
++    """A Docker daemon's ``/_ping`` on a unix socket: ``OK``. In a short folder of its own: a
++    socket's path is at most 107 bytes, which ``tmp_path`` under a long ``TMPDIR`` passes."""
++    folder = tempfile.mkdtemp(dir="/tmp")
++    path = f"{folder}/docker.sock"
+     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+     server.bind(path)
+     server.listen()
+@@ -280,6 +284,7 @@ def daemon(tmp_path: Path) -> Iterator[str]:
+     threading.Thread(target=answer, daemon=True).start()
+     yield path
+     server.close()
++    shutil.rmtree(folder)
+ 
+ 
+ def test_docker_answers_where_its_daemon_does(
+-- 
+2.43.0
+

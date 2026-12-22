@@ -1,0 +1,131 @@
+From 21c0297af619537aa9d0943b93b45f4ecd27a8a8 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 20:44:16 +0000
+Subject: [PATCH 03/38] fix(openai): skills on an agent reached by a handoff or
+ an agent tool are the run's
+
+carried_skills read only the entry agent's tools, so a specialist's own
+load_skill answered 'this run has no skills'. It now walks reachable()
+(handoffs and agent tools, cycles once).
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                                  |  8 ++++++
+ docs/skills.md                                |  5 +++-
+ src/trellis/harness/adapters/openai_agents.py | 21 ++++++++++-----
+ tests/integration/test_skills_given_once.py   | 27 +++++++++++++++++++
+ 4 files changed, 54 insertions(+), 7 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index ed67dcf0..c9ca82ac 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -31,6 +31,14 @@ search, as a team's own MCP servers' tools are. The harness's own (`list_runs`,
+ tools, `read_file`, `query_result`, memory's) and the app's front-end tools stay listed loaded,
+ up front. A builder-declared `ask_user` is the team's too. No wording changes.
+ 
++### Fixed: skills on an OpenAI agent reached by a handoff or an agent tool are found
++
++The harness looked for an OpenAI run's skills on its first agent only, so an agent it handed
++off to (or one an agent tool ran) that carried `skills.function_tools(src)` or
++`skills.openai(src)` was answered "this run has no skills" by its own `load_skill`. Every agent
++the run can reach is now read (handoffs and agent tools, a cycle each agent once): its skills
++are the run's. Two different sets across a team are refused at `h.wrap`, as on one agent.
++
+ ### Fixed: Kimi Code's model reads why a sandbox call failed
+ 
+ A read, write or command that the run's sandbox failed reached Kimi Code's model as "Resource
+diff --git a/docs/skills.md b/docs/skills.md
+index b1f2dea7..bf8888a0 100644
+--- a/docs/skills.md
++++ b/docs/skills.md
+@@ -31,7 +31,10 @@ agent:
+ | a function | `@skills.given(src)` on `async def work(input, agent)` |
+ 
+ An agent takes one set: build the source once (`skills.combine(...)` makes one of several) and
+-give that object; two different sets on one agent are refused at `h.wrap`. An agent given none
++give that object; two different sets on one agent are refused at `h.wrap`. An OpenAI agent's
++team is one agent here: skills on an agent it hands off to, or one an agent tool runs, are the
++run's (each finds them with its own `load_skill`; two different sets across the team are
++refused the same way). An agent given none
+ is told none, whatever another agent of the harness carries. Each run is told the skills of its
+ scope, loads the one a task needs and reads its body and files. `Harness(skills=)` and
+ `h.wrap(skills=)` are removed: either raises a `TypeError` naming the place for each framework.
+diff --git a/src/trellis/harness/adapters/openai_agents.py b/src/trellis/harness/adapters/openai_agents.py
+index 2068201e..4812753d 100644
+--- a/src/trellis/harness/adapters/openai_agents.py
++++ b/src/trellis/harness/adapters/openai_agents.py
+@@ -259,12 +259,16 @@ class OpenAIAgentsAdapter(Keeps):
+ 
+     def carried_skills(self, target: Any) -> tuple[Any, list[Any]]:
+         """A ``SandboxAgent``'s ``Skills`` capability's (``skills.openai``), then the skill
+-        tools' (``skills.function_tools``): taken off a copy of the agent, the harness giving
+-        each run the two as its own tools are given (``give``)."""
+-        capabilities = getattr(target, "capabilities", None) or ()
+-        found = [s for c in capabilities if (s := carried(getattr(c, "lazy_from", None)))]
+-        bound = [(t, carried_by_tool(getattr(t, "on_invoke_tool", None))) for t in target.tools]
+-        found.extend(s for _, s in bound if s is not None)
++        tools' (``skills.function_tools``), of every agent the run can reach
++        (:func:`reachable`: one handed off to, one an agent tool runs): the first agent's
++        skill tools taken off a copy of it, the harness giving each run the two as its own
++        tools are given (``give``); another agent's left on it, reading the run's skills."""
++        found: list[Any] = []
++        for agent in reachable(target):
++            capabilities = getattr(agent, "capabilities", None) or ()
++            found += [s for c in capabilities if (s := carried(getattr(c, "lazy_from", None)))]
++            found += [s for t in agent.tools if (s := carried_by_tool(_invoked(t)))]
++        bound = [(t, carried_by_tool(_invoked(t))) for t in target.tools]
+         if any(s is not None for _, s in bound):
+             target = target.clone(tools=[t for t, s in bound if s is None])
+         return target, found
+@@ -1340,6 +1344,11 @@ def _codes(agent: Any) -> bool:
+     )
+ 
+ 
++def _invoked(tool: Any) -> Any:
++    """What a tool runs when it is called (a ``FunctionTool``'s), else ``None``."""
++    return getattr(tool, "on_invoke_tool", None)
++
++
+ def reachable(target: Any) -> list[Any]:
+     """``target`` and every agent it can reach: those it hands off to (an ``Agent``, or the
+     agent a ``Handoff`` object names: :func:`handed_to`) and those its agent tools run,
+diff --git a/tests/integration/test_skills_given_once.py b/tests/integration/test_skills_given_once.py
+index d250b1a3..972cccd0 100644
+--- a/tests/integration/test_skills_given_once.py
++++ b/tests/integration/test_skills_given_once.py
+@@ -680,3 +680,30 @@ async def test_with_5000_skills_a_run_is_told_the_capped_listing_and_finds_the_r
+     assert len(listed) == 5_001  # paging reaches the end, each once
+     again = await agent.run(QUESTION, user="ada")
+     assert again.status is RunStatus.SUCCESS and store.lists == 1  # unchanged: not listed again
++
++
++@pytest.mark.parametrize("reached", ["handoff", "agent_tool"])
++async def test_skills_on_an_openai_agent_reached_from_the_first_are_the_runs(
++    harness: Harness, reached: str
++) -> None:
++    """Skill tools bound to an agent the run reaches — one handed off to, or one an agent tool
++    runs, a handoff leading back (a cycle) — carry the run's skills as the first agent's do:
++    its ``load_skill`` reads them, never "this run has no skills"."""
++    from agents import Agent
++
++    from tests.support.openai_model import ScriptedModel
++
++    call = ("transfer_to_inventory", {}) if reached == "handoff" else ("ask_inventory", {})
++    inner = {"input": "review"} if reached == "agent_tool" else {}
++    model = ScriptedModel([(call[0], inner), ("load_skill", {"name": "sql-review"}), "done", "ok"])
++    inventory = Agent(name="inventory", model=model, tools=skills.function_tools(source()))
++    desk = Agent(name="desk", model=model)
++    if reached == "handoff":
++        desk.handoffs = [inventory]
++        inventory.handoffs = [desk]  # back to the first: a cycle
++    else:
++        desk.tools = [inventory.as_tool(tool_name="ask_inventory", tool_description="Ask.")]
++    events = [e async for e in harness.wrap(desk, id=f"reached-{reached}").stream("go", user="u")]
++    assert events[-1].error is None, events[-1].error
++    loaded = [r for r in results_of(events) if "JOIN" in r or "no skills" in r]
++    assert loaded and "Check every JOIN." in loaded[0], results_of(events)
+-- 
+2.43.0
+

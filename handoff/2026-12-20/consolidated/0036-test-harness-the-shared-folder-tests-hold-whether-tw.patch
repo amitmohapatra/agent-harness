@@ -1,0 +1,142 @@
+From 5396741adb1058c4e989381c28168ee5d1876518 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 12:09:51 +0000
+Subject: [PATCH 36/38] test(harness): the shared-folder tests hold whether two
+ runs overlap or take turns
+
+On a busy machine a run's sub-agents take turns (its admission limit falls
+to one): each then wrote the file neither's calls name, so the second's
+was another file of that name and rightly given too, and the test counted
+two. That file is now there before either works, and both orders are
+tested, the limit set by the test.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/integration/test_files_named.py | 52 ++++++++++++++++-----------
+ 1 file changed, 31 insertions(+), 21 deletions(-)
+
+diff --git a/tests/integration/test_files_named.py b/tests/integration/test_files_named.py
+index 197c73c0..96030b2d 100644
+--- a/tests/integration/test_files_named.py
++++ b/tests/integration/test_files_named.py
+@@ -36,6 +36,7 @@ from tests.support.remote_sandbox import PausingRemoteSandboxes, RemoteSandboxes
+ from tests.support.sandbox import FakeSandboxes
+ from trellis import Harness, ReAct, Settings, ask_user, sandbox
+ from trellis.contracts import RunEvent, RunEventType, RunStatus, ToolError
++from trellis.harness import admission
+ from trellis.harness import sandbox as boxes
+ from trellis.harness.agui.sse import decode
+ from trellis.harness.sandbox.local import LocalFolders
+@@ -569,13 +570,11 @@ async def test_a_file_on_a_disk_of_yours_is_said_not_to_be_the_users(
+ 
+ 
+ def _together(tmp_path: Path, work: Path, name: str, other: str) -> ClaudeAgentOptions:
+-    """Claude Code working in ``work``: writes ``outputs/<name>.csv`` and a file whose name it
+-    makes up, then ends once the ``other`` run in that folder has written its own too — or after a
+-    while: a busy machine's sub-agents take turns (``admission``)."""
++    """Claude Code working in ``work``: writes ``outputs/<name>.csv``, then ends once the
++    ``other`` run in that folder has written its own too (``<other>.ready``)."""
+     command = (
+-        f"mkdir -p outputs && echo {name} > outputs/{name}.csv && "
+-        f"echo x > outputs/part-$(echo c | tr c d).csv && touch {tmp_path}/{name}.ready && "
+-        f"for n in $(seq 100); do [ -f {tmp_path}/{other}.ready ] && break; sleep 0.05; done"
++        f"echo {name} > outputs/{name}.csv && touch {tmp_path}/{name}.ready && "
++        f"for n in $(seq 600); do [ -f {tmp_path}/{other}.ready ] && break; sleep 0.05; done"
+     )
+     own = tmp_path / name
+     own.mkdir()
+@@ -583,6 +582,14 @@ def _together(tmp_path: Path, work: Path, name: str, other: str) -> ClaudeAgentO
+     return claude(own, script, cwd=str(work))
+ 
+ 
++def _shared(tmp_path: Path) -> Path:
++    """A folder two runs share, a file neither's calls name in its ``outputs/`` already."""
++    work = tmp_path / "work"
++    (work / "outputs").mkdir(parents=True)
++    (work / "outputs" / "part.csv").write_text("x")
++    return work
++
++
+ def _slowly(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+     """The file store takes a moment: runs that end together keep their files at once."""
+     put = harness.files.put
+@@ -600,8 +607,7 @@ async def test_two_runs_ending_together_in_one_folder_each_give_their_own_files_
+ ) -> None:
+     """Two runs share a ``cwd`` and end at once: each file in ``outputs/`` reaches one user —
+     the one whose run's calls name it; one neither names, the first to end — and both runs end."""
+-    work = tmp_path / "work"
+-    work.mkdir()
++    work = _shared(tmp_path)
+     _slowly(harness, monkeypatch)
+ 
+     async def one(name: str, other: str) -> list[RunEvent]:
+@@ -613,18 +619,23 @@ async def test_two_runs_ending_together_in_one_folder_each_give_their_own_files_
+         succeeded(events)
+         assert left(events) == []
+     assert "ada.csv" in files(ada) and "bob.csv" in files(bob)
+-    assert sorted([*files(ada), *files(bob)]) == ["ada.csv", "bob.csv", "part-d.csv"]
++    assert sorted([*files(ada), *files(bob)]) == ["ada.csv", "bob.csv", "part.csv"]
+     assert list((work / "outputs").rglob("*")) == []  # each taken, nothing left behind
+ 
+ 
+ @pytest.mark.host_execution
+-async def test_two_sub_agents_ending_together_in_one_folder_give_each_file_once(
+-    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++@pytest.mark.parametrize("at_once", [2, 1], ids=["together", "in-turn"])
++async def test_two_sub_agents_in_one_folder_give_each_file_once(
++    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at_once: int
+ ) -> None:
+-    """Two sub-agents of one run, working at once in one folder: their user gets each file once,
+-    on the run they watch, and the run ends."""
+-    work = tmp_path / "work"
+-    work.mkdir()
++    """Two sub-agents of one run in one folder, at work at once or — as a busy machine has them
++    (``admission``) — one after the other: their user gets each file once, on the run they
++    watch, and the run ends."""
++    monkeypatch.setattr(admission, "ADMISSION", admission.Admission(start=at_once, floor=at_once))
++    if at_once == 1:  # neither waits for the other: the first ends before the second starts
++        for name in ("ada", "bob"):
++            (tmp_path / f"{name}.ready").touch()
++    work = _shared(tmp_path)
+     _slowly(harness, monkeypatch)
+     makers = [
+         harness.wrap(_together(tmp_path, work, name, other), id=name, description="Writes.")
+@@ -638,7 +649,7 @@ async def test_two_sub_agents_ending_together_in_one_folder_give_each_file_once(
+     parent = arm(harness.wrap(asks, id="parent"), makers)
+     events = await asyncio.wait_for(_events(parent), 60)
+     succeeded(events)
+-    assert sorted(files(events)) == ["ada.csv", "bob.csv", "part-d.csv"], left(events)
++    assert sorted(files(events)) == ["ada.csv", "bob.csv", "part.csv"], left(events)
+ 
+ 
+ async def _events(agent: Any) -> list[RunEvent]:
+@@ -651,12 +662,11 @@ async def test_a_file_the_store_refuses_goes_back_where_it_was(
+ ) -> None:
+     """The store is down as the run ends: the run fails, and its files are in ``outputs/`` as
+     it left them, for the attempt made again; one written there since is not overwritten."""
+-    work = tmp_path / "work"
+-    work.mkdir()
++    work = _shared(tmp_path)
+     (tmp_path / "bob.ready").touch()
+ 
+     async def down(*args: Any, **kwargs: Any) -> Any:
+-        (work / "outputs" / "part-d.csv").write_text("newer")
++        (work / "outputs" / "part.csv").write_text("newer")
+         raise ConnectionError("the store is down")
+ 
+     monkeypatch.setattr(harness.files, "put", down)
+@@ -664,8 +674,8 @@ async def test_a_file_the_store_refuses_goes_back_where_it_was(
+     done = await agent.run("write", user="u")
+     assert done.error is not None and done.error.code == "OUTPUTS_NOT_KEPT"
+     assert (work / "outputs" / "ada.csv").read_text() == "ada\n"
+-    assert (work / "outputs" / "part-d.csv").read_text() == "newer"
+-    assert sorted(p.name for p in (work / "outputs").rglob("*")) == ["ada.csv", "part-d.csv"]
++    assert (work / "outputs" / "part.csv").read_text() == "newer"
++    assert sorted(p.name for p in (work / "outputs").rglob("*")) == ["ada.csv", "part.csv"]
+ 
+ 
+ @pytest.mark.host_execution
+-- 
+2.43.0
+

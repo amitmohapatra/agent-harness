@@ -1,0 +1,73 @@
+From c9f062c2752bd0f74a5df4b0fe1d562b783e16b3 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 03:38:47 +0000
+Subject: [PATCH 30/38] test(harness): the real-model stage 6 cases, scripted:
+ Kimi's Write and Bash, Claude in a cwd of yours, a desktop report, the
+ warning over AG-UI
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/integration/test_files_beside.py | 49 ++++++++++++++++++++++++++
+ 1 file changed, 49 insertions(+)
+
+diff --git a/tests/integration/test_files_beside.py b/tests/integration/test_files_beside.py
+index 589e71ce..9a62216a 100644
+--- a/tests/integration/test_files_beside.py
++++ b/tests/integration/test_files_beside.py
+@@ -479,3 +479,52 @@ async def test_kimis_own_command_beside_outputs_in_a_folder_of_yours_is_named_as
+         succeeded(events)
+         left = [w for w in warnings(events) if w.startswith(LEFT)]
+         assert left == [boxes.LEFT_OUT.format(files="inventory.csv")], warnings(events)
++
++
++@pytest.mark.host_execution
++async def test_a_report_a_script_writes_on_the_desktop_is_told_and_named_as_the_run_ends(
++    harness: Harness, tmp_path: Path, folders: LocalFolders
++) -> None:
++    """``ReAct`` on Deep Agents' files, the shell on this machine (the benchmark's W3): one
++    command writes a script and runs it, the script writing the report on the "desktop" by a
++    path the command's text names. The command is told the report is not the user's, and the
++    answer that names it is warned of as the run ends."""
++    desktop = tmp_path / "home" / "Desktop"
++    desktop.mkdir(parents=True)
++    report = desktop / "report.html"
++    script = f"open('{report}', 'w').write('<p>sales</p>')"
++    command = f"cat > /dev/null <<'EOF'\nnote\nEOF\npython3 -c \"{script}\""
++    plan: list[Call] = [("execute", {"command": command})]
++    seen: list[Any] = []
++    target, tools = await ARMS["react-deep"](harness, [], tmp_path, plan, seen=seen)
++    agent = arm(harness.wrap(target, id="desktop"), tools)
++    events = [e async for e in agent.stream("put the report on my desktop", user="u")]
++    succeeded(events)
++    assert report.exists() and files(events) == []
++    left = [w for w in warnings(events) if w.startswith(LEFT)]
++    assert left == [boxes.LEFT_OUT.format(files=str(report))], warnings(events)
++
++
++@pytest.mark.host_execution
++async def test_claude_in_a_folder_of_yours_is_told_of_a_copy_it_left_beside_outputs(
++    harness: Harness, tmp_path: Path
++) -> None:
++    """Claude Code given a ``cwd`` of yours (the benchmark's W6) copies a file into it with its
++    own ``Bash`` and says it saved it: told after the call, and named as the run ends."""
++    from claude_agent_sdk import ClaudeAgentOptions
++
++    work = tmp_path / "claude-cwd"
++    work.mkdir()
++    (work / "notes.md").write_text("there before\n")
++    script = [
++        {"builtin": "Bash", "args": {"command": "printf 'a,b\\n' > inventory.csv"}, "run": True},
++        {"text": "I saved the full inventory as inventory.csv in the working folder."},
++    ]
++    target = dataclasses.replace(_claude(tmp_path, script, tmp_path / "cli.json"), cwd=str(work))
++    assert isinstance(target, ClaudeAgentOptions)
++    events = [e async for e in harness.wrap(target, id="claude-cwd").stream("go", user="u1")]
++    succeeded(events)
++    added = (tmp_path / "cli.json.added").read_text()
++    assert "so not given to the user: inventory.csv." in added and "notes.md" not in added
++    left = [w for w in warnings(events) if w.startswith(LEFT)]
++    assert left == [boxes.LEFT_OUT.format(files="inventory.csv")], warnings(events)
+-- 
+2.43.0
+

@@ -1,0 +1,701 @@
+From 8d82b71140bf35a96cf43263a073c30dd4db5170 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 07:36:17 +0000
+Subject: [PATCH 32/38] fix(harness): runs that end together in one folder each
+ give their own files, once
+
+Two runs sharing a working folder both swept its outputs/ as they ended:
+a file was given twice, and the second raised FileNotFoundError and never
+finished. A run now moves each file out before it keeps it, so one run has
+it: the one whose calls name it, while it is at work there, else the first
+to end; one not kept goes back. Whatever goes wrong with a run's files,
+the run ends ERROR, never unfinished.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                            |   9 ++
+ docs/sandbox.md                         |  10 +-
+ src/trellis/harness/adapters/acp.py     |   3 +
+ src/trellis/harness/adapters/claude.py  |   1 +
+ src/trellis/harness/journal.py          |  15 +-
+ src/trellis/harness/pipeline.py         |  34 +++--
+ src/trellis/harness/sandbox/__init__.py | 128 ++++++++++++----
+ tests/integration/test_files_beside.py  |   2 +-
+ tests/integration/test_files_named.py   | 188 +++++++++++++++++++++++-
+ 9 files changed, 342 insertions(+), 48 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index ee6d5fe1..34431fb6 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -114,6 +114,15 @@ calls have no such channel. "No file is in …/outputs/ yet" goes on "write the
+ there."; Deep Agents' scratch note says the user is given a copy only if the answer names it (it
+ said they could not open it). Claude's and Kimi's tools, prompts and permissions are unchanged.
+ 
++### Fixed: runs that end together in one working folder
++
++Two runs sharing a `cwd` (a parent and its sub-agent, two sub-agents at once) both swept its
++`outputs/` as they ended: a file reached both users, and the second run raised
++`FileNotFoundError` and never finished. Each file now reaches the user of exactly one run: the
++one whose calls name it, else the first to end; a run moves a file out before it keeps it, and
++one not kept goes back. Any error in keeping a run's files now ends the run `ERROR`
++(an unreachable sandbox service's own error left it unfinished too).
++
+ ### Added: `without={"results"}`, the framework's own handling of a large result
+ 
+ An eleventh `without=` name, per agent or per run, on every adapter: the harness keeps no tool
+diff --git a/docs/sandbox.md b/docs/sandbox.md
+index 4cc2c06a..bec8ea97 100644
+--- a/docs/sandbox.md
++++ b/docs/sandbox.md
+@@ -391,7 +391,8 @@ a file over 50 MiB. A run that fails keeps none. A store that does not answer (o
+ sandbox, and the next attempt keeps the file; a run no worker runs again (a direct
+ `agent.run`) tries the store's write of each file again, 3 tries in all with a short backoff,
+ then fails with `OUTPUTS_NOT_KEPT` and loses the file with its sandbox: its sandbox is not
+-held for a later delivery. A sandbox lost before its files are read is a warning, the run ending as it would. A sub-agent's are kept for the run its user watches
++held for a later delivery. A sandbox lost before its files are read is a warning, the run ending as it would; any other
++error in keeping a run's files ends it `ERROR`, never leaves it unfinished. A sub-agent's are kept for the run its user watches
+ ([subagents.md](subagents.md#files-for-the-user)). The sandbox is the run's, whichever attempt worked in
+ it: a file written before the run paused for a person is kept when the run succeeds, though the
+ attempt that ends it ran nothing there.
+@@ -520,7 +521,12 @@ folder) is written where they said, as the SDK's own `Write` does without the ha
+ not named; when the run succeeds each file
+ in that `outputs/`, at any depth, is kept, announced and served as above, then removed from the folder
+ (so a later run does not give it again); the rest of the folder is left alone. Runs that share a
+-working folder share its `outputs/`: a `cwd` you give is shared by every run given it. A sandboxed
++working folder (a `cwd` you give, a sub-agent's given its parent's) share its `outputs/`, and
++each file there reaches the user of exactly one of them, also when they end together: a run
++moves a file out before it keeps it (one step of the file system's, so of two runs, in one
++process or two, one has it), and one that is not kept goes back where it was. Which run: the
++one whose calls name the file, while it is at work there in the same process (a run that ends
++first leaves it to it); one no run's calls name, or several's do, the first to end. A sandboxed
+ Kimi run writes in its sandbox instead, and is told the same: the folder it works in is its
+ sandbox's working directory (a workspace of the isolation layer's takes that path; in another
+ sandbox, a plain `DockerSandbox` among them, the path is a link to the directory its commands
+diff --git a/src/trellis/harness/adapters/acp.py b/src/trellis/harness/adapters/acp.py
+index d3f494aa..89b24d99 100644
+--- a/src/trellis/harness/adapters/acp.py
++++ b/src/trellis/harness/adapters/acp.py
+@@ -2342,6 +2342,9 @@ class Attempt(_Records):
+                 streamed = _streamed(update.content)
+                 if streamed is not None:
+                     known.args = streamed
++        made = self.calls.get(getattr(update, "tool_call_id", ""))
++        if made is not None:
++            self.runtime.replay.begun(update.tool_call_id, made.args)
+         self.queue.put_nowait(update)
+ 
+     async def stopped(self) -> None:
+diff --git a/src/trellis/harness/adapters/claude.py b/src/trellis/harness/adapters/claude.py
+index e1c9c1eb..cfa24861 100644
+--- a/src/trellis/harness/adapters/claude.py
++++ b/src/trellis/harness/adapters/claude.py
+@@ -1692,6 +1692,7 @@ class Steps:
+ 
+     def started(self, call_id: str, name: str, args: dict[str, Any]) -> None:
+         self.calls[call_id] = (name, args, time.time())
++        self.runtime.replay.begun(call_id, args)
+         self.runtime.model_ended(STEP)
+         from trellis.harness.tools.convert.claude import bare
+ 
+diff --git a/src/trellis/harness/journal.py b/src/trellis/harness/journal.py
+index 6f3a09dc..6bd70675 100644
+--- a/src/trellis/harness/journal.py
++++ b/src/trellis/harness/journal.py
+@@ -69,7 +69,7 @@ import json
+ import logging
+ import time
+ from collections import defaultdict
+-from collections.abc import Callable, Iterator, Sequence
++from collections.abc import Callable, Iterator, Mapping, Sequence
+ from contextvars import ContextVar
+ from dataclasses import dataclass, field
+ from datetime import datetime
+@@ -470,13 +470,15 @@ class Seen:
+     (``observed``: each with how many steps the trajectory held then); and when the harness saw
+     each call made (``called_at``, by its idempotency key, until its step is recorded); and the
+     whole result each cut ``TOOL_CALL_RESULT`` stands for, by its call (``shown``:
+-    ``events.RunEvents.whole``)."""
++    ``events.RunEvents.whole``); and the arguments of each call from when it is made, whoever
++    runs it, by its id (``begun``: a call still at work is the run's already)."""
+ 
+     whole: dict[int, Any] = field(default_factory=dict)
+     timing: dict[int, tuple[float | None, float | None, str]] = field(default_factory=dict)
+     observed: list[tuple[int, ToolCall, ToolOutcome]] = field(default_factory=list)
+     called_at: dict[str, float] = field(default_factory=dict)
+     shown: dict[str, Any] = field(default_factory=dict)
++    begun: dict[str, Mapping[str, Any]] = field(default_factory=dict)
+ 
+ 
+ #: What a run that has taken no step keeps of its steps (:attr:`Journal.seen_so_far`): read,
+@@ -1358,7 +1360,14 @@ class Replay:
+ 
+     def began(self, call: ToolCall) -> None:
+         """The harness saw ``call`` made: when its step began (:meth:`record_step`)."""
+-        self.journal.seen.called_at.setdefault(call.idempotency_key or call.tool, time.time())
++        ident = call.idempotency_key or call.tool
++        self.journal.seen.called_at.setdefault(ident, time.time())
++        self.begun(ident, call.args)
++
++    def begun(self, ident: str, args: Mapping[str, Any]) -> None:
++        """A call was made, the harness's or one its framework runs itself (``ident``), with
++        ``args`` as far as they are known: what the run names from now on (``Seen.begun``)."""
++        self.journal.seen.begun[ident] = args
+ 
+     def record_observed(self, call: ToolCall, outcome: ToolOutcome, started: float) -> None:
+         """A call its framework ran itself (``tools.bridge.observed``), for the run's record
+diff --git a/src/trellis/harness/pipeline.py b/src/trellis/harness/pipeline.py
+index f4fb9d45..ac3edc1d 100644
+--- a/src/trellis/harness/pipeline.py
++++ b/src/trellis/harness/pipeline.py
+@@ -567,9 +567,12 @@ async def _closed(
+     timed_out: AgentError | None,
+ ) -> Result:
+     """The attempt concluded (:func:`_concluded`), then what follows its end."""
+-    result = await _concluded(
+-        agent, runtime, journal, extracted, pushed=pushed, error=error, timed_out=timed_out
+-    )
++    try:
++        result = await _concluded(
++            agent, runtime, journal, extracted, pushed=pushed, error=error, timed_out=timed_out
++        )
++    finally:
++        sandbox.leaves(runtime)
+     _traced_end(span, runtime, result)
+     _kept_session(agent, runtime, journal, result)
+     await _kept_results(agent, runtime, journal, result)
+@@ -1618,13 +1621,7 @@ async def _concluded(
+         result = await _failed(agent, runtime, unanswered, extracted)
+     else:
+         assert extracted is not None
+-        try:  # what the run's code wrote for its user, kept before its sandbox goes
+-            await sandbox.delivered(runtime, extracted.answer)
+-            await sandbox.folder_within_budget(runtime)
+-        except (sandbox.OutputsNotKept, sandbox.OverBudget) as exc:  # the run fails, said why
+-            result = await _failed(agent, runtime, AgentError.of(exc), extracted)
+-        else:
+-            result = await _succeeded(agent, runtime, extracted, pushed)
++        result = await _answered(agent, runtime, extracted, pushed)
+     if not _again(runtime, result):
+         # the run's end is final: its open children end with it, as it ended
+         await _ended_with_children(
+@@ -1635,6 +1632,23 @@ async def _concluded(
+     return result
+ 
+ 
++async def _answered(
++    agent: Agent, runtime: Runtime, extracted: Extracted, pushed: PromptContext | None
++) -> Result:
++    """The run answered: what it wrote for its user kept (``sandbox.delivered``), before its
++    sandbox goes, then its success recorded. Whatever goes wrong with its files, the run ends:
++    it fails, said why (a lost lease aside: another worker has the run)."""
++    try:
++        await sandbox.delivered(runtime, extracted.answer)
++        await sandbox.folder_within_budget(runtime)
++    except LeaseLostError:
++        raise
++    except Exception as exc:
++        log.warning("run %s: its files were not kept: %s", runtime.run_id, exc)
++        return await _failed(agent, runtime, AgentError.of(exc), extracted)
++    return await _succeeded(agent, runtime, extracted, pushed)
++
++
+ async def _timed_out_elsewhere(agent: Agent, runtime: Runtime) -> Result | None:
+     """The run stopped here that the store had ended first, as the store ended it when that
+     was its time limit (``TIMEOUT``: the store's clock first, it ends as when the attempt's own
+diff --git a/src/trellis/harness/sandbox/__init__.py b/src/trellis/harness/sandbox/__init__.py
+index e74d9fed..3af6bd28 100644
+--- a/src/trellis/harness/sandbox/__init__.py
++++ b/src/trellis/harness/sandbox/__init__.py
+@@ -953,9 +953,23 @@ async def _started_in(runtime: Runtime, *, made: bool) -> None:
+     agent = runtime.agent
+     folder = agent.adapter.workdir(agent.target, runtime.framework_options)
+     if folder is not None:
++        _AT_WORK.setdefault(_place(folder), set()).add(runtime)
+         _AT_START[runtime] = (await asyncio.to_thread(_listed, folder), made)
+ 
+ 
++def _place(folder: Path) -> str:
++    """``folder`` by its one whole path, however it is named (:data:`_AT_WORK`)."""
++    return os.path.realpath(folder)
++
++
++def leaves(runtime: Runtime) -> None:
++    """``runtime``'s attempt has ended, its files given: it is no longer at work in its folder."""
++    for folder, runs in list(_AT_WORK.items()):
++        runs.discard(runtime)
++        if not runs:
++            del _AT_WORK[folder]
++
++
+ def _conversation_id(runtime: Runtime) -> str:
+     """The id of ``runtime``'s conversation's own folder (:func:`conversation_folder`)."""
+     return CONVERSATION + stable_id(runtime.tenant, runtime.user, runtime.conversation)
+@@ -1195,13 +1209,17 @@ _FOLDER_SAID: weakref.WeakKeyDictionary[Runtime, set[str]] = weakref.WeakKeyDict
+ #: and whether the harness made that folder, for one conversation (else a ``cwd`` of yours,
+ #: which other runs may write in meanwhile).
+ _AT_START: Attached[Runtime, tuple[dict[str, tuple[int, int]], bool]] = Attached("folder_at_start")
++#: The attempts at work in each folder of this machine, by its whole path (:func:`_started_in`,
++#: until each has ended: :func:`leaves`): runs may share one (a ``cwd`` of yours, a sub-agent's).
++_AT_WORK: dict[str, set[Runtime]] = {}
+ #: What each attempt wrote outside its kept folder, as its calls or the run's end found it
+ #: (:func:`left_out`), and whether it is in the folder a CLI works in on this machine.
+ _LEFT_OUT: Attached[Runtime, dict[str, bool]] = Attached("left_out")
+ #: The files a graph's own state held as its turn ended (Deep Agents' ``files``: its default
+ #: backend's, whose paths are no folder's), as the state has them (:func:`in_state`).
+ _IN_STATE: Attached[Runtime, Mapping[str, Any]] = Attached("in_state")
+-#: The SHA-256 of each file the attempt gave its user, by its name (:func:`_saved`).
++#: The SHA-256 of each file the attempt, or a sub-agent's of its, gave their user, by its name
++#: (:func:`_kept`).
+ _GIVEN: Attached[Runtime, dict[str, str]] = Attached("given")
+ 
+ 
+@@ -1233,8 +1251,8 @@ def folder_said(runtime: Runtime, written: Path | None = None) -> str | None:
+         return None
+     told = _FOLDER_SAID.setdefault(runtime, set())
+     here, over = folder / OUTPUTS, []
+-    for name, path in _outputs_of(here):
+-        if f"{OUTPUTS}/{name}" not in told and path.lstat().st_size > OUTPUT_MAX_BYTES:
++    for name, _, size in _outputs_of(here):
++        if f"{OUTPUTS}/{name}" not in told and size > OUTPUT_MAX_BYTES:
+             over.append(name)
+             told.add(f"{OUTPUTS}/{name}")
+     wrote = [*_folder_beside(runtime, folder), *written_beside(runtime, written)]
+@@ -1271,16 +1289,14 @@ def written_beside(runtime: Runtime, written: Path | None) -> list[str]:
+     return [name]
+ 
+ 
+-def _outputs_of(here: Path) -> list[tuple[str, Path]]:
++def _outputs_of(here: Path) -> list[tuple[str, Path, int]]:
+     """Each file in the folder ``here`` (an :data:`OUTPUTS`), at any depth, hidden folders
+-    left out: its path below it, and where it is."""
+-    if not here.is_dir():
+-        return []
++    left out: its path below it, where it is, and its size."""
+     found = []
+     for path in sorted(here.rglob("*")):
+         name = path.relative_to(here)
+-        if path.is_file() and not any(p.startswith(".") for p in name.parts[:-1]):
+-            found.append((name.as_posix(), path))
++        if not any(p.startswith(".") for p in name.parts[:-1]):
++            found += [(name.as_posix(), path, size) for size, _ in _sized(path)]
+     return found
+ 
+ 
+@@ -1398,12 +1414,14 @@ def _noted(runtime: Runtime) -> dict[str, bool]:
+ 
+ 
+ def _called(runtime: Runtime, path: str) -> bool:
+-    """Whether a call of the run's (its framework's own too) names the file at ``path`` in its
+-    arguments, by its name."""
++    """Whether a call of the run's (its framework's own too, and one still at work) names the
++    file at ``path`` in its arguments, by its name."""
+     journal = runtime.replay.journal
+-    calls = [call for call, _ in journal.trajectory] + [c for _, c, _ in journal.seen.observed]
++    ended = [call.args for call, _ in journal.trajectory]  # an earlier attempt's too
++    ended += [call.args for _, call, _ in journal.seen.observed]
+     word = _word(posixpath.basename(path))
+-    return any(word.search(str(value)) for call in calls for value in call.args.values())
++    calls = [*ended, *journal.seen.begun.values()]
++    return any(word.search(str(value)) for args in calls for value in args.values())
+ 
+ 
+ async def _folder_beside_kept(runtime: Runtime, names: Sequence[str]) -> set[str]:
+@@ -1414,21 +1432,20 @@ async def _folder_beside_kept(runtime: Runtime, names: Sequence[str]) -> set[str
+     folder = agent.adapter.workdir(agent.target, runtime.framework_options)
+     if folder is None:
+         return set()
+-    paths = await asyncio.to_thread(_there, folder, names)
++    sized = await asyncio.to_thread(_there, folder, names)
+ 
+     async def read(name: str) -> bytes:
+-        return await asyncio.to_thread(_written, paths[name])
++        return await asyncio.to_thread(_written, folder / name)
+ 
+-    sized = [(path.lstat().st_size, name) for name, path in paths.items()]
+     await _kept(runtime, sized, read, agent.adapter.name, beside=True)
+     return {name for _, name in sized}
+ 
+ 
+-def _there(folder: Path, names: Sequence[str]) -> dict[str, Path]:
+-    """Where each of ``names`` in ``folder`` is, those that are files there themselves."""
++def _there(folder: Path, names: Sequence[str]) -> list[tuple[int, str]]:
++    """Those of ``names`` that are files in ``folder`` themselves, each with its size."""
+     home = folder.resolve()
+-    found = {name: home / name for name in names}
+-    return {n: p for n, p in found.items() if p.is_file() and p.resolve() == p}
++    itself = [name for name in names if (home / name).resolve() == home / name]
++    return [(size, name) for name in itself for size, _ in _sized(home / name)]
+ 
+ 
+ async def _state_beside(runtime: Runtime, names: Sequence[str]) -> set[str]:
+@@ -1533,25 +1550,59 @@ def _shell(runtime: Runtime) -> str:
+ 
+ async def _folder_outputs(runtime: Runtime) -> list[str]:
+     """The files in :data:`OUTPUTS` of the folder the run's framework works in on this
+-    machine, at any depth, kept and moved out of it; their paths there."""
++    machine, at any depth, taken out of it (:func:`_taken`) and kept; one that is not kept goes
++    back where it was. Their paths there."""
+     agent = runtime.agent
+     folder = agent.adapter.workdir(agent.target, runtime.framework_options)
+     if folder is None:
+         return []
+     here = folder / OUTPUTS
+-    files = _outputs_of(here)
++    mine = here / f".{runtime.run_id}"
+ 
+     async def read(name: str) -> bytes:
+-        return await asyncio.to_thread(_written, here / name)
++        return await asyncio.to_thread(_written, mine / name)
+ 
+     async def moved(name: str) -> None:
+-        await asyncio.to_thread((here / name).unlink)
++        await asyncio.to_thread((mine / name).unlink)
+ 
+-    sized = [(path.lstat().st_size, name) for name, path in files]
+-    await _kept(runtime, sized, read, agent.adapter.name, moved=moved)
++    try:
++        files = await asyncio.to_thread(_taken, runtime, here, mine)
++        sized = [(size, name) for name, _, size in files]
++        await _kept(runtime, sized, read, agent.adapter.name, moved=moved)
++    finally:
++        _back(here, mine)
+     return [name for _, name in sized]
+ 
+ 
++def _taken(runtime: Runtime, here: Path, mine: Path) -> list[tuple[str, Path, int]]:
++    """The files of ``here`` (the :data:`OUTPUTS` of a folder runs may share) this run gives,
++    moved to ``mine``, a hidden folder of its own there — one step of the file system's, so of
++    runs that end together, in this process or another, one has each file: the run whose calls
++    name it, while it is at work there in this process; one no run's calls name (or several's
++    do), the first to end. With those an attempt of this run took before it was cut off."""
++    others = _AT_WORK.get(_place(here.parent), set()) - {runtime}
++    for name, path, _ in _outputs_of(here):
++        if not _called(runtime, name) and any(_called(run, name) for run in others):
++            continue  # that run's to give, as it ends
++        try:
++            (mine / name).parent.mkdir(parents=True, exist_ok=True)
++            path.rename(mine / name)
++        except FileNotFoundError:  # another run, ending with this one, has it
++            continue
++        except OSError as exc:
++            runtime.events.warning(EVENT, f"the output {name} was not kept: {exc}")
++    return _outputs_of(mine)
++
++
++def _back(here: Path, mine: Path) -> None:
++    """What is left in ``mine`` (:func:`_taken`: not kept, each said) back in ``here``, but for
++    one another file has the place of since; ``mine`` removed."""
++    for name, path, _ in _outputs_of(mine):
++        if not (here / name).exists():
++            path.rename(here / name)
++    shutil.rmtree(mine, ignore_errors=True)
++
++
+ async def _framework_outputs(
+     runtime: Runtime, files: Sequence[Left], *, beside: bool = False
+ ) -> list[str]:
+@@ -1625,7 +1676,10 @@ async def _as_left(path: Path, left: str, _: str) -> bytes:
+ 
+ def _sized(path: Path) -> list[tuple[int, str]]:
+     """The file at ``path``, with its size; none when no file is there."""
+-    return [(path.lstat().st_size, path.name)] if path.is_file() else []
++    try:
++        return [(path.lstat().st_size, path.name)] if path.is_file() else []
++    except OSError:  # gone since it was looked for: another run's of the folder took it
++        return []
+ 
+ 
+ def _written(path: Path) -> bytes:
+@@ -1634,6 +1688,8 @@ def _written(path: Path) -> bytes:
+     link put there after it was listed is refused too)."""
+     try:
+         opened = unfollowed(path)
++    except FileNotFoundError as exc:
++        raise ToolError("it is no longer there", source="tools") from exc
+     except OSError as exc:  # ELOOP: a link
+         raise ToolError("a link, not a file written there", source="tools") from exc
+     with opened:
+@@ -1658,8 +1714,9 @@ async def _kept(
+     never takes the place of a file the run gave already; a copy of one is passed over."""
+     # a queued run's attempt is made again by agent-runs; nobody makes a direct run's again
+     retries = 0 if runtime.worker_id is not None else READ_RETRIES
+-    shas = _GIVEN.get(runtime) or {}
+-    names = {str(f["name"]) for f in runtime.replay.journal.files} | set(shas) if beside else set()
++    kept_for = _watched_by(runtime)
++    names = set(_GIVEN.get(runtime) or {}) | {str(f["name"]) for f in runtime.replay.journal.files}
++    names = names if beside else set()
+     for size, name in sized:
+         try:
+             if size > OUTPUT_MAX_BYTES:
+@@ -1667,11 +1724,14 @@ async def _kept(
+             given = given_name(name)
+             data = await read(name)
+             sha = hashlib.sha256(data).hexdigest()
++            shas = _GIVEN.get(kept_for[-1]) or {}
+             if beside and _was_given(name, [n for n, was in shas.items() if was == sha]):
+                 continue
+             if given in names:
+                 raise ToolError(f"its name {given} is another output's", source="tools")
+             names.add(given)
++            for run in kept_for:  # before it waits: a run ending with this one gives it no more
++                _GIVEN.setdefault(run, {})[given] = sha
+             await retried(
+                 functools.partial(_saved, runtime, given, data, source),
+                 retries=retries,
+@@ -1684,6 +1744,15 @@ async def _kept(
+             await moved(name)
+ 
+ 
++def _watched_by(runtime: Runtime) -> list[Runtime]:
++    """``runtime``, then each run it works for as a sub-agent, to the one its user watches:
++    its files are kept for that one (``Runtime.save_file``)."""
++    runs = [runtime]
++    while runs[-1].parent is not None:
++        runs.append(runs[-1].parent)
++    return runs
++
++
+ async def _saved(runtime: Runtime, name: str, data: bytes, source: str) -> None:
+     """``data`` kept for the run's user as the output ``name``: the store's own error (fsspec's,
+     its cloud's: any) is :class:`OutputsNotKept`, which may pass."""
+@@ -1696,7 +1765,6 @@ async def _saved(runtime: Runtime, name: str, data: bytes, source: str) -> None:
+         raise OutputsNotKept(
+             f"the file store did not keep the output {name}: {exc}", source="tools"
+         ) from exc
+-    _GIVEN.setdefault(runtime, {})[name] = hashlib.sha256(data).hexdigest()
+ 
+ 
+ class OverBudget(HarnessError):
+diff --git a/tests/integration/test_files_beside.py b/tests/integration/test_files_beside.py
+index b48b125d..08fe15d2 100644
+--- a/tests/integration/test_files_beside.py
++++ b/tests/integration/test_files_beside.py
+@@ -331,7 +331,7 @@ def test_an_outputs_folder_that_is_none_holds_nothing(tmp_path: Path) -> None:
+     (tmp_path / "outputs" / ".hid").mkdir(parents=True)
+     (tmp_path / "outputs" / ".hid" / "x.csv").write_text("x")
+     (tmp_path / "outputs" / "y.csv").write_text("y")
+-    assert [name for name, _ in boxes._outputs_of(tmp_path / "outputs")] == ["y.csv"]
++    assert [name for name, _, _ in boxes._outputs_of(tmp_path / "outputs")] == ["y.csv"]
+ 
+ 
+ async def test_the_sdk_sandboxs_outputs_are_listed_at_any_depth_and_a_failed_look_is_said() -> None:
+diff --git a/tests/integration/test_files_named.py b/tests/integration/test_files_named.py
+index b3eb2e2a..197c73c0 100644
+--- a/tests/integration/test_files_named.py
++++ b/tests/integration/test_files_named.py
+@@ -9,12 +9,14 @@ in a folder they share, is never given: the run's end names it in a warning
+ 
+ from __future__ import annotations
+ 
++import asyncio
+ import dataclasses
+ import json
+ import re
+ from collections.abc import Iterator
+ from pathlib import Path
+-from typing import Any, Final
++from types import SimpleNamespace
++from typing import Any, Final, cast
+ 
+ import httpx
+ import pytest
+@@ -33,7 +35,7 @@ from tests.support.planned import FINAL, Call, PlannedChat
+ from tests.support.remote_sandbox import PausingRemoteSandboxes, RemoteSandboxes
+ from tests.support.sandbox import FakeSandboxes
+ from trellis import Harness, ReAct, Settings, ask_user, sandbox
+-from trellis.contracts import RunEvent, RunEventType, RunStatus
++from trellis.contracts import RunEvent, RunEventType, RunStatus, ToolError
+ from trellis.harness import sandbox as boxes
+ from trellis.harness.agui.sse import decode
+ from trellis.harness.sandbox.local import LocalFolders
+@@ -564,3 +566,185 @@ async def test_a_file_on_a_disk_of_yours_is_said_not_to_be_the_users(
+     succeeded(events)
+     assert (tmp_path / "plan.md").exists() and files(events) == []
+     assert left(events) == [boxes.LEFT_OUT.format(files="/plan.md")]
++
++
++def _together(tmp_path: Path, work: Path, name: str, other: str) -> ClaudeAgentOptions:
++    """Claude Code working in ``work``: writes ``outputs/<name>.csv`` and a file whose name it
++    makes up, then ends once the ``other`` run in that folder has written its own too — or after a
++    while: a busy machine's sub-agents take turns (``admission``)."""
++    command = (
++        f"mkdir -p outputs && echo {name} > outputs/{name}.csv && "
++        f"echo x > outputs/part-$(echo c | tr c d).csv && touch {tmp_path}/{name}.ready && "
++        f"for n in $(seq 100); do [ -f {tmp_path}/{other}.ready ] && break; sleep 0.05; done"
++    )
++    own = tmp_path / name
++    own.mkdir()
++    script = [{"builtin": "Bash", "args": {"command": command}, "run": True}, {"text": "Done."}]
++    return claude(own, script, cwd=str(work))
++
++
++def _slowly(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
++    """The file store takes a moment: runs that end together keep their files at once."""
++    put = harness.files.put
++
++    async def slow(*args: Any, **kwargs: Any) -> Any:
++        await asyncio.sleep(0.3)
++        return await put(*args, **kwargs)
++
++    monkeypatch.setattr(harness.files, "put", slow)
++
++
++@pytest.mark.host_execution
++async def test_two_runs_ending_together_in_one_folder_each_give_their_own_files_once(
++    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """Two runs share a ``cwd`` and end at once: each file in ``outputs/`` reaches one user —
++    the one whose run's calls name it; one neither names, the first to end — and both runs end."""
++    work = tmp_path / "work"
++    work.mkdir()
++    _slowly(harness, monkeypatch)
++
++    async def one(name: str, other: str) -> list[RunEvent]:
++        agent = harness.wrap(_together(tmp_path, work, name, other), id=f"shares-{name}")
++        return [e async for e in agent.stream("write", user=name)]
++
++    ada, bob = await asyncio.wait_for(asyncio.gather(one("ada", "bob"), one("bob", "ada")), 60)
++    for events in (ada, bob):
++        succeeded(events)
++        assert left(events) == []
++    assert "ada.csv" in files(ada) and "bob.csv" in files(bob)
++    assert sorted([*files(ada), *files(bob)]) == ["ada.csv", "bob.csv", "part-d.csv"]
++    assert list((work / "outputs").rglob("*")) == []  # each taken, nothing left behind
++
++
++@pytest.mark.host_execution
++async def test_two_sub_agents_ending_together_in_one_folder_give_each_file_once(
++    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """Two sub-agents of one run, working at once in one folder: their user gets each file once,
++    on the run they watch, and the run ends."""
++    work = tmp_path / "work"
++    work.mkdir()
++    _slowly(harness, monkeypatch)
++    makers = [
++        harness.wrap(_together(tmp_path, work, name, other), id=name, description="Writes.")
++        for name, other in (("ada", "bob"), ("bob", "ada"))
++    ]
++
++    async def asks(input: str, agent: Any) -> str:
++        calls = [agent.tools.call(name, message="write") for name in ("ada", "bob")]
++        return " ".join(str(said) for said in await asyncio.gather(*calls))
++
++    parent = arm(harness.wrap(asks, id="parent"), makers)
++    events = await asyncio.wait_for(_events(parent), 60)
++    succeeded(events)
++    assert sorted(files(events)) == ["ada.csv", "bob.csv", "part-d.csv"], left(events)
++
++
++async def _events(agent: Any) -> list[RunEvent]:
++    return [e async for e in agent.stream("write", user="u")]
++
++
++@pytest.mark.host_execution
++async def test_a_file_the_store_refuses_goes_back_where_it_was(
++    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """The store is down as the run ends: the run fails, and its files are in ``outputs/`` as
++    it left them, for the attempt made again; one written there since is not overwritten."""
++    work = tmp_path / "work"
++    work.mkdir()
++    (tmp_path / "bob.ready").touch()
++
++    async def down(*args: Any, **kwargs: Any) -> Any:
++        (work / "outputs" / "part-d.csv").write_text("newer")
++        raise ConnectionError("the store is down")
++
++    monkeypatch.setattr(harness.files, "put", down)
++    agent = harness.wrap(_together(tmp_path, work, "ada", "bob"), id="refused")
++    done = await agent.run("write", user="u")
++    assert done.error is not None and done.error.code == "OUTPUTS_NOT_KEPT"
++    assert (work / "outputs" / "ada.csv").read_text() == "ada\n"
++    assert (work / "outputs" / "part-d.csv").read_text() == "newer"
++    assert sorted(p.name for p in (work / "outputs").rglob("*")) == ["ada.csv", "part-d.csv"]
++
++
++@pytest.mark.host_execution
++async def test_an_error_reading_a_runs_files_never_leaves_it_unfinished(
++    harness: Harness, tmp_path: Path
++) -> None:
++    """The sandbox's service is unreachable as the run ends, an error of its own kind: the run
++    ends ``ERROR``, saying so."""
++    service = RemoteSandboxes(tmp_path / "service")
++
++    async def cut_off(input: str, agent: Any) -> str:
++        await agent.tools.call("sandbox_exec", command=WRITE)
++        service.down = True
++        return "The report is reports/q3.html."
++
++    agent = arm(harness.wrap(cut_off, id="cut-off"), [sandbox(service).tools()])
++    done = await agent.run("go", user="u")
++    assert done.status is RunStatus.ERROR and done.error is not None
++    assert "unreachable" in done.error.message
++
++
++def test_a_file_that_cannot_be_taken_is_said_and_one_gone_is_passed_over(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """Each step meets a file another run took since it was listed: passed over, never an error;
++    one this process may not move is left, said."""
++
++    class Run:
++        warned: Final[list[str]] = []
++        events = SimpleNamespace(warning=lambda _code, said: Run.warned.append(said))
++        seen = SimpleNamespace(observed=[], begun={})
++        replay = SimpleNamespace(journal=SimpleNamespace(trajectory=[], seen=seen))
++
++    here, run = tmp_path / "outputs", cast("Any", Run())
++    here.mkdir()
++    (here / "held.csv").write_text("x")
++    gone = here / "gone.csv"
++    listed = boxes._outputs_of(here)
++    monkeypatch.setattr(boxes, "_outputs_of", lambda _: [("gone.csv", gone, 1)])
++    boxes._taken(run, here, here / ".run")
++    assert Run.warned == []
++
++    def refused(self: Path, target: Path) -> Path:
++        raise PermissionError("not yours")
++
++    monkeypatch.setattr(boxes, "_outputs_of", lambda _: listed)
++    monkeypatch.setattr(Path, "rename", refused)
++    boxes._taken(run, here, here / ".run")
++    assert Run.warned == ["the output held.csv was not kept: not yours"]
++    assert (here / "held.csv").exists()
++    with pytest.raises(ToolError, match="no longer there"):
++        boxes._written(gone)
++    monkeypatch.setattr(Path, "is_file", lambda _: True)  # there as it is asked, then gone
++    assert boxes._sized(gone) == []
++
++
++@pytest.mark.host_execution
++@pytest.mark.parametrize("framework", ["claude_agent_sdk", "kimi"])
++async def test_a_file_a_run_is_still_writing_is_left_to_it(
++    harness: Harness, framework: str, tmp_path: Path
++) -> None:
++    """A run ends while another's call is still at work in their folder, its file already there:
++    the file is that run's, given as it ends — not the first to end's."""
++    work = tmp_path / "work"
++    work.mkdir()
++    command = (
++        f"mkdir -p outputs && echo ada > outputs/ada.csv && touch {tmp_path}/written && "
++        f"for n in $(seq 400); do [ -f {tmp_path}/first ] && break; sleep 0.05; done"
++    )
++    slow = await ran(harness, framework, tmp_path, [command], "Done.")
++    slow = harness.wrap(dataclasses.replace(slow.target, cwd=str(work)), id="slow")
++    quick = harness.wrap(claude(tmp_path, [{"text": "hi"}], cwd=str(work)), id="quick")
++    at_work = asyncio.create_task(_events(slow))
++    while not (tmp_path / "written").exists():  # noqa: ASYNC110 - the CLI's own shell writes it
++        await asyncio.sleep(0.02)
++    first = await _events(quick)
++    succeeded(first)
++    assert files(first) == [] and (work / "outputs" / "ada.csv").exists()
++    (tmp_path / "first").touch()
++    events = await asyncio.wait_for(at_work, 60)
++    succeeded(events)
++    assert files(events) == ["ada.csv"]
+-- 
+2.43.0
+

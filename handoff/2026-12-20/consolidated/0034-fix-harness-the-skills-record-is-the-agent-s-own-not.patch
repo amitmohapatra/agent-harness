@@ -1,0 +1,153 @@
+From a923fc5e277df87e2f47066a43c06021230dfbba Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 08:43:38 +0000
+Subject: [PATCH 34/38] fix(harness): the skills record is the agent's own, not
+ its public API
+
+Agent._skills_by_tool and Agent._works_for are private: the inventory of
+the public surface (docs/research/native-features.md) stays as it was,
+and background.agent_for needs no further import inside a function.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                      |  5 ++---
+ src/trellis/harness/agent.py      |  8 +++++++-
+ src/trellis/harness/background.py |  5 ++---
+ src/trellis/harness/skills.py     | 12 ++++++------
+ tests/unit/test_skills.py         |  2 +-
+ 5 files changed, 18 insertions(+), 14 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 34431fb6..b524335f 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -77,9 +77,8 @@ came together while the run was busy no longer ends without its answer.
+ Where a framework has no skills slot of its own, the harness gives an agent's skills as two
+ tools, `list_skills` and `load_skill`, among its sources. An agent whose `sources` were replaced
+ after `h.wrap` lost them: its runs succeeded with no skill offered or listed, and nothing said
+-so. `h.wrap` now records that the skills go through the tools (`Agent.skills_by_tool`), and a
+-run that has neither fails with `ConfigurationError`, saying they were removed, before the model
+-is asked. One check for every adapter (`skills.told`); an agent with no skills, or whose
++so. `h.wrap` now records that the skills go through the tools, and a run that has neither fails
++with `ConfigurationError`, saying they were removed, before the model is asked. One check for every adapter (`skills.told`); an agent with no skills, or whose
+ framework has its own slot, is as before.
+ 
+ The harness did this itself to a `ReAct`'s Deep Agents sub-agent working in the background: it
+diff --git a/src/trellis/harness/agent.py b/src/trellis/harness/agent.py
+index 536de2c0..1d77d1c2 100644
+--- a/src/trellis/harness/agent.py
++++ b/src/trellis/harness/agent.py
+@@ -482,7 +482,7 @@ class Agent:
+     _one_ask_said: bool = False
+     #: whether its skills reach its model through the skill tools among ``sources``
+     #: (``skills.give``): a run with neither tool is refused (``skills.told``)
+-    skills_by_tool: bool = False
++    _skills_by_tool: bool = False
+ 
+     def __init__(
+         self,
+@@ -1390,6 +1390,12 @@ class Agent:
+         await self.harness._registered(memory, identity, self.model or self.called)
+         return memory.bind(identity)
+ 
++    def _works_for(self, parent: Agent) -> None:
++        """This agent is a sub-agent ``parent``'s framework runs, at work as an agent of its own
++        (``background.agent_for``): it has ``parent``'s tool sources and, carrying no skills of
++        its own, its skills (``skills.share``)."""
++        skills.share(parent, self)
++
+     async def tools_for(self, runtime: Runtime) -> list[Tool]:
+         """The toolbox (kept fresh per tenant: ``tools/toolbox.py``), the memory pull
+         tools — none, with a warning, when the memory service cannot list them —, the
+diff --git a/src/trellis/harness/background.py b/src/trellis/harness/background.py
+index 96bf46ac..c76bead8 100644
+--- a/src/trellis/harness/background.py
++++ b/src/trellis/harness/background.py
+@@ -1064,9 +1064,8 @@ def agent_for(parent: Agent, name: str, target: Any) -> Agent:
+     sub-agent: ``target``, its compiled graph) works as in the background: one per parent and
+     name, kept with the harness's agents — a replica that built the same parent finds its runs
+     again — with the parent's tools (a sub-agent that names none has the run's), skills
+-    (``skills.share``: its own where it carries some), budget, time limit, what it is without
++    (``Agent._works_for``: its own where it carries some), budget, time limit, what it is without
+     and framework options."""
+-    from trellis.harness import skills  # noqa: PLC0415 - it imports the runtime
+     from trellis.harness.agent import Agent  # noqa: PLC0415 - it imports this module
+ 
+     ident = _agent_id(parent.id, name)
+@@ -1082,7 +1081,7 @@ def agent_for(parent: Agent, name: str, target: Any) -> Agent:
+             without=parent.without,
+             framework_options=parent.framework_options,
+         )
+-        skills.share(parent, found)
++        found._works_for(parent)
+         harness.agents[ident] = found
+     return found
+ 
+diff --git a/src/trellis/harness/skills.py b/src/trellis/harness/skills.py
+index 30226567..f35640da 100644
+--- a/src/trellis/harness/skills.py
++++ b/src/trellis/harness/skills.py
+@@ -816,7 +816,7 @@ def give(agent: Any) -> None:
+     (``Adapter.give_skills``: Claude's plugin, Kimi's skills folder, an OpenAI
+     ``SandboxAgent``'s ``Skills``, a Deep Agent's route), else :data:`LIST_SKILLS` and
+     :data:`LOAD_SKILL` among its tools and the listing with each run's context (:func:`told`),
+-    which the agent then says (``Agent.skills_by_tool``): a run with neither tool is refused.
++    which the agent then says (``Agent._skills_by_tool``): a run with neither tool is refused.
+ 
+     A slot that cannot take the run's skills — one holding skills of its own only
+     (:class:`SlotOfItsOwn`), one the options turn off (:class:`SlotClosed`) — is refused: never
+@@ -841,7 +841,7 @@ def give(agent: Any) -> None:
+         return
+     if agent.adapter.fixed_tools and not agent.adapter.binds(agent.target, SKILL_TOOLS):
+         raise ConfigurationError(f"{agent.id}: {UNBOUND}")
+-    agent.skills_by_tool = True
++    agent._skills_by_tool = True
+     agent.sources.append(SkillTools())
+ 
+ 
+@@ -853,8 +853,8 @@ def share(parent: Any, child: Any) -> None:
+     own = [s for s in child.sources if isinstance(s, SkillTools)]
+     held = any(isinstance(s, SkillTools) for s in parent.sources)
+     child.sources = [*parent.sources, *(() if held else own)]
+-    if child.skills is None and parent.skills_by_tool:
+-        child.skills, child.skills_by_tool = parent.skills, True
++    if child.skills is None and parent._skills_by_tool:
++        child.skills, child._skills_by_tool = parent.skills, True
+ 
+ 
+ def deep_agent(backend: Any = None, *, skills: Any = None) -> dict[str, Any]:
+@@ -1425,7 +1425,7 @@ async def told(runtime: Runtime) -> list[Tool]:
+     load, to add a line - is told as one that wraps neither. A run with no skill is told
+     nothing; so is one whose ``load_skill`` has nothing of the harness's behind it (the name,
+     not the tool), and that is logged: its skills are listed only when the model asks. A run
+-    whose agent's skills go through the two tools (``Agent.skills_by_tool``) and has neither
++    whose agent's skills go through the two tools (``Agent._skills_by_tool``) and has neither
+     is a :class:`ConfigurationError` (:data:`REMOVED`): never a run that lost them unsaid."""
+     runtime.skills_said = None
+     tools = [t for name in (LOAD_SKILL, LIST_SKILLS) if (t := runtime.toolbox.get(name))]
+@@ -1436,7 +1436,7 @@ async def told(runtime: Runtime) -> list[Tool]:
+         said, added = await _listing(behind), []
+     elif tools:
+         return []
+-    elif runtime.agent.skills_by_tool:
++    elif runtime.agent._skills_by_tool:
+         raise ConfigurationError(f"{runtime.agent.id}: {REMOVED}")
+     else:
+         said, added = await _rest(runtime)
+diff --git a/tests/unit/test_skills.py b/tests/unit/test_skills.py
+index 26414ce3..32776d98 100644
+--- a/tests/unit/test_skills.py
++++ b/tests/unit/test_skills.py
+@@ -542,7 +542,7 @@ async def test_a_run_is_told_nothing_without_the_skill_tools_or_without_a_skill(
+         run = SimpleNamespace(
+             toolbox=toolbox,
+             pushed_context="kept",
+-            agent=SimpleNamespace(skills=None, skills_by_tool=False),
++            agent=SimpleNamespace(skills=None, _skills_by_tool=False),
+         )
+         assert await module.told(run) == []  # type: ignore[arg-type]
+         assert not hasattr(run, "context")
+-- 
+2.43.0
+

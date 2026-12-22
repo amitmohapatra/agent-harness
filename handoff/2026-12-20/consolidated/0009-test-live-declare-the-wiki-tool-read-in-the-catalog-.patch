@@ -1,0 +1,78 @@
+From 0df59986ba221790804300615e8e37917015bba1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 21:04:44 +0000
+Subject: [PATCH 09/38] test(live): declare the wiki tool read in the catalog,
+ make the traffic file first, accept the kept trail
+
+frameworks: the wiki publishes no annotations, so governance asked and the
+run INTERRUPTed; the tenant's catalog now says it reads (as code mode's
+test does). chat_order: servers.traffic was read before any server wrote
+it. matrix: a SUCCESS run's checkpoint keeps its trail by design
+(journal.TRAIL, trail.py); the test asserts nothing resumable is kept.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/live/test_live_chat_order.py | 4 +++-
+ tests/live/test_live_frameworks.py | 6 ++++++
+ tests/live/test_live_matrix.py     | 5 +++--
+ 3 files changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/tests/live/test_live_chat_order.py b/tests/live/test_live_chat_order.py
+index bbfdae36..b0502fb7 100644
+--- a/tests/live/test_live_chat_order.py
++++ b/tests/live/test_live_chat_order.py
+@@ -155,7 +155,9 @@ def stack(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Stack]:
+     runs_port = free_port()
+     env = _runs_env(folder, runs_port, database, registry.server_address[1])
+     runs_url = f"http://127.0.0.1:{runs_port}"
+-    s = Stack(folder, runs_url, [], traffic=folder / "servers.traffic")
++    traffic = folder / "servers.traffic"
++    traffic.touch()  # read before a server's first exchange makes it: none yet, not missing
++    s = Stack(folder, runs_url, [], traffic=traffic)
+     logs = (folder / "logs").resolve()
+     logs.mkdir()
+ 
+diff --git a/tests/live/test_live_frameworks.py b/tests/live/test_live_frameworks.py
+index 5d81a405..b2e2a8a0 100644
+--- a/tests/live/test_live_frameworks.py
++++ b/tests/live/test_live_frameworks.py
+@@ -255,6 +255,12 @@ async def test_a_target_runs_with_memory_and_tools(
+     planned = [name for name, _ in plan(deepwiki)]
+     async with live_harness(wiki_key) as h:
+         tenant = await h._tenant()
++        # the wiki publishes no annotations (irreversible, to the harness: a person would
++        # approve each call): the tenant's catalog says the tool only reads, as an admin's would
++        admin = await memory_scope(h, user="live-admin", agent_id="live-catalog")
++        await admin.advanced.tools.put_catalog(
++            [{"name": f"{deepwiki}-{WIKI_TOOL}", "side_effects": "read", "source": "mcp"}]
++        )
+         built = await TARGETS[framework](h, deepwiki, tmp_path)
+         proven = await checked(h, framework, built, deepwiki, tenant)
+         live = proven.run
+diff --git a/tests/live/test_live_matrix.py b/tests/live/test_live_matrix.py
+index 591ddcae..8d096506 100644
+--- a/tests/live/test_live_matrix.py
++++ b/tests/live/test_live_matrix.py
+@@ -72,7 +72,7 @@ from trellis.harness import telemetry
+ from trellis.harness.agui.sse import decode
+ from trellis.harness.evals import exact_match, grounding, llm_judge
+ from trellis.harness.governance import catalog as governance_catalog
+-from trellis.harness.journal import Journal
++from trellis.harness.journal import TRAIL, Journal
+ from trellis.harness.tools.convert import text_of
+ from trellis.harness.tools.sources import FunctionTool
+ from trellis.memory import MemoryContext
+@@ -652,7 +652,8 @@ async def test_workers_claim_pause_resume_and_survive_a_crash(tmp_path: Path) ->
+         assert done.status is RunStatus.SUCCESS, done.error
+         assert done.answer == "charged o-7 40; size L"
+         record = await stored(h, handle.id)
+-        assert record.attempt == 3 and record.checkpoint is None
++        # nothing to resume kept: at most what the run did, kept for its record (``trail.py``)
++        assert record.attempt == 3 and set(record.checkpoint or {}) <= {TRAIL}, record.checkpoint
+         assert charged == ["o-7"]  # three attempts, one charge
+         assert all(case.fact in c for c in contexts)  # each attempt had the user's memory
+ 
+-- 
+2.43.0
+

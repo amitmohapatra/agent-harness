@@ -1,1 +1,2 @@
-suite: diag
+suite: all
+code: consolidated

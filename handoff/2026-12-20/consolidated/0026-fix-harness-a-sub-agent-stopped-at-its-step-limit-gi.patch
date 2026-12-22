@@ -1,0 +1,262 @@
+From c3514faff341ed674a7fdb735a3dd872e7eb69b4 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 09:38:01 +0000
+Subject: [PATCH 26/38] fix(harness): a sub-agent stopped at its step limit
+ gives its caller its answer
+
+A run stopped at max_steps now ends PARTIAL, and a sub-agent's call took any run but a SUCCESS
+for a failure: the caller's model read an error in place of what the sub-agent had found. A
+PARTIAL run's answer is given, followed by why it stopped; with no answer it is an error still.
+
+Three tests expected SUCCESS of a run with max_steps=1 whose one step was a tool call. Its answer
+is the call the step limit itself makes, the model told the limit is reached (now asserted), so
+PARTIAL is right. The free-conversation benchmark waits for PARTIAL as an ending too.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                                  |  4 +-
+ benchmark/cost/freeconv.py                    |  8 +++-
+ docs/frameworks/react.md                      |  2 +-
+ docs/subagents.md                             |  3 ++
+ src/trellis/harness/subagents.py              | 14 +++++--
+ .../integration/test_react_async_subagent.py  |  8 +++-
+ tests/integration/test_react_background.py    | 12 ++++--
+ tests/integration/test_subagents.py           | 38 +++++++++++++++++++
+ 8 files changed, 76 insertions(+), 13 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 1cbdfa90..409b1210 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -55,7 +55,9 @@ recorded as a success: a schedule, a calling agent and the UI read unfinished wo
+ limit is now the run's spent budget of steps (`Runtime.budget_spent`, set by
+ `middleware.AnswerAtLimit`), so the run ends `PARTIAL` with `BUDGET_EXCEEDED` naming the limit,
+ as at the OpenAI Agents SDK's, Claude Code's, Kimi Code's and LangGraph's own limits. The answer
+-and the `step_limit` warning are as before. A sub-agent's limit does not end its caller's run.
++and the `step_limit` warning are as before. A sub-agent's limit does not end its caller's run:
++the caller's model reads the answer it gave there, and why it stopped, where the run of any
++agent stopped at a limit was an error in its answer's place.
+ ### Fixed: the turn Claude Code or Kimi Code runs by itself after background work can act
+ 
+ Asked for "an analyst, then a writer", Claude started the analyst in the background, promised
+diff --git a/benchmark/cost/freeconv.py b/benchmark/cost/freeconv.py
+index 885eede7..0dc56904 100644
+--- a/benchmark/cost/freeconv.py
++++ b/benchmark/cost/freeconv.py
+@@ -2611,7 +2611,13 @@ def _calls(rows: Sequence[Mapping[str, Any]]) -> tuple[fr.Call, ...]:
+     return tuple(fr.Call(c["tool"], dict(c.get("args") or {}), c.get("status", "ok")) for c in rows)
+ 
+ 
+-FINAL: Final = (RunStatus.SUCCESS, RunStatus.ERROR, RunStatus.CANCELLED, RunStatus.TIMEOUT)
++FINAL: Final = (
++    RunStatus.SUCCESS,
++    RunStatus.PARTIAL,
++    RunStatus.ERROR,
++    RunStatus.CANCELLED,
++    RunStatus.TIMEOUT,
++)
+ 
+ 
+ async def _until(
+diff --git a/docs/frameworks/react.md b/docs/frameworks/react.md
+index e628f2c5..09a3bf2f 100644
+--- a/docs/frameworks/react.md
++++ b/docs/frameworks/react.md
+@@ -687,7 +687,7 @@ agent = h.wrap(ReAct("You help.", "provider/model", subagents=[optimizer]), id="
+   with the task's id; the next messages are answered while it runs. Deep Agents reads the
+   task's status itself (0.7.27 on) when a turn starts, before each model call and after a
+   final answer (then giving the model another turn, a model call as any: against `max_steps`
+-  and the budget; past `max_steps` the run ends with the answer it had, and the outcome read
++  and the budget; past `max_steps` the run ends `PARTIAL` with the answer it had, and the outcome read
+   for that turn is not marked read — the next turn is told it, memory on or off): each new outcome is a
+   notification after the conversation's messages — a user-role message the user did not type,
+   marked with langchain-core's notification metadata, which the harness treats so (below). When
+diff --git a/docs/subagents.md b/docs/subagents.md
+index 270b9e81..c9fef07f 100644
+--- a/docs/subagents.md
++++ b/docs/subagents.md
+@@ -196,6 +196,9 @@ on the chat of the run that called it.
+ * A child that fails (an error, its time out) is an error the parent's model reads
+   (`"<tool> failed: the <child> agent's run ended ERROR: ..."`), and decides what to do; it is
+   not run again.
++* A child stopped at a limit (`PARTIAL`: its `max_steps`, its budget) that answered gives its
++  answer, followed by why it stopped (`The agent stopped before it was done: ...`); with no
++  answer it is an error as above.
+ * The parent running out of time stops its children with it.
+ * A child that cannot be started (the run store refuses it) is the call's error, like any tool
+   call's.
+diff --git a/src/trellis/harness/subagents.py b/src/trellis/harness/subagents.py
+index 40771e7a..5e0665f9 100644
+--- a/src/trellis/harness/subagents.py
++++ b/src/trellis/harness/subagents.py
+@@ -129,8 +129,9 @@ class SubAgent:
+         return [Tool(spec, self._run, resumable=True, confined=True)]
+ 
+     async def _run(self, args: dict[str, Any]) -> Any:
+-        """The child run for this call (:func:`child_run`, its id the call's): its output, or
+-        its failure as the tool's error the parent's model reads."""
++        """The child run for this call (:func:`child_run`, its id the call's): its output — that
++        of a run stopped at a limit too, said to be cut short (:data:`STOPPED_SHORT`) — or its
++        failure as the tool's error the parent's model reads."""
+         parent = current()
+         assert parent is not None  # the bridge runs a tool inside a run
+         child = self.agent
+@@ -139,14 +140,17 @@ class SubAgent:
+         watched = _watched(parent)
+         before = {id(f) for f in watched.replay.journal.files}
+         result = await child_run(child, parent, args["message"], user=parent.user, run_id=run_id)
+-        if result.status is not RunStatus.SUCCESS:
+-            why = f": {result.error.message}" if result.error is not None else ""
++        why = f": {result.error.message}" if result.error is not None else ""
++        stopped = result.status is RunStatus.PARTIAL and result.answer is not None
++        if result.status is not RunStatus.SUCCESS and not stopped:
+             raise ToolError(
+                 f"the {child.id} agent's run ended {result.status.value}{why}",
+                 source="tools",
+                 retryable=False,
+             )
+         answer = pipeline.jsonable(result.answer)
++        if stopped:
++            answer = f"{text_of(answer)}\n\n{STOPPED_SHORT.format(why=why)}"
+         kept = [f for f in watched.replay.journal.files if id(f) not in before]
+         if not kept:
+             return answer
+@@ -155,6 +159,8 @@ class SubAgent:
+         return f"{text_of(answer)}\n\n{KEPT_FILES.format(files=named)}"
+ 
+ 
++#: What the answer of a sub-agent's run that stopped at a limit (``PARTIAL``) adds.
++STOPPED_SHORT: Final = "The agent stopped before it was done{why}."
+ #: What a sub-agent's answer adds when its run kept files for the user (``Runtime.save_file``:
+ #: the run the user watches keeps them): the paths its parent's readers take them by.
+ KEPT_FILES: Final = "Files it kept for the user: {files}."
+diff --git a/tests/integration/test_react_async_subagent.py b/tests/integration/test_react_async_subagent.py
+index 90f60fb3..c14098b8 100644
+--- a/tests/integration/test_react_async_subagent.py
++++ b/tests/integration/test_react_async_subagent.py
+@@ -74,6 +74,7 @@ from trellis.harness.agui.sse import decode
+ from trellis.harness.agui.threads import Threads
+ from trellis.harness.bridges import async_tasks
+ from trellis.harness.bridges.helpers import HELPER
++from trellis.harness.budget import LIMIT
+ from trellis.harness.harness import LOCAL_TENANT
+ from trellis.harness.identity import conversation_key
+ from trellis.harness.runs import LocalRuns
+@@ -1910,11 +1911,14 @@ async def test_g_a_task_that_ends_while_the_turn_works_gives_the_model_another_t
+ 
+ async def test_g_the_extra_turn_counts_against_max_steps(harness: Harness, server: StandIn) -> None:
+     """That extra turn is a model call as any: past ``max_steps`` it is not made, and the run
+-    ends with the answer it had — not LangChain's "Model call limits exceeded"."""
++    ends with the answer it had — not LangChain's "Model call limits exceeded". That answer is
++    the step limit's own (its one step started the task; the model was then told the limit is
++    reached and offered no tool), so the run is ``PARTIAL``, as any stopped at its limit."""
+     model = Model(turns=[START, ends_in(server, "Started."), says_the_update])
+     done = await say(chat(harness, server, model, max_steps=1), "run the optimization")
+-    assert done.status is RunStatus.SUCCESS and done.answer == "Started.", done.error
+     assert len(model.seen) == 2
++    assert LIMIT.format(limit=1) in str(model.seen[1][-1].content)
++    assert done.status is RunStatus.PARTIAL and done.answer == "Started.", done.error
+ 
+ 
+ # --------------------------------------------------------------------------- h. what a spec carries
+diff --git a/tests/integration/test_react_background.py b/tests/integration/test_react_background.py
+index fc0b1ce3..67c81a01 100644
+--- a/tests/integration/test_react_background.py
++++ b/tests/integration/test_react_background.py
+@@ -41,6 +41,7 @@ from trellis.harness.adapters.langgraph import notified
+ from trellis.harness.agent import Agent
+ from trellis.harness.agui import threads as threads_module
+ from trellis.harness.agui.threads import Threads
++from trellis.harness.budget import LIMIT
+ from trellis.harness.conversation import Live, Mode, Turns
+ from trellis.harness.frontend import Frontend
+ from trellis.harness.harness import LOCAL_TENANT
+@@ -759,7 +760,8 @@ class Waits(Model):
+ 
+ async def test_the_extra_model_turn_counts_against_max_steps(harness: Harness, gate: Gate) -> None:
+     """An outcome after the final answer gives the model another turn — a model call as any:
+-    past ``max_steps`` it is not made, and the run ends with the answer it had."""
++    past ``max_steps`` it is not made, and the run ends with the answer it had — the step
++    limit's own (the model told the limit is reached), so ``PARTIAL``."""
+ 
+     async def ended() -> None:
+         gate.opened.set()
+@@ -768,7 +770,8 @@ async def test_the_extra_model_turn_counts_against_max_steps(harness: Harness, g
+     model = Waits(turns=[START, "Started; I will tell you.", "never said"], before_second=ended)
+     agent = chat(harness, gate, model, max_steps=1)
+     first = await chatted(agent, "research lighthouses")
+-    assert first.status is RunStatus.SUCCESS, first.error
++    assert LIMIT.format(limit=1) in str(model.seen[1][-1].content)
++    assert first.status is RunStatus.PARTIAL, first.error
+     assert first.answer == "Started; I will tell you."
+     assert not told(model.seen[1])  # its last read before the answer: the task still worked
+     assert model.turns == ["never said"]  # no turn was left for it
+@@ -798,7 +801,8 @@ async def test_the_extra_model_turn_tells_the_outcome_within_max_steps(
+ 
+ async def test_a_task_keeps_to_its_own_sub_agents_max_steps(harness: Harness) -> None:
+     """The task is a run of its sub-agent, with its sub-agent's limits: a ``ReAct`` sub-agent
+-    with ``max_steps=1`` answers after one step, and that answer is the task's result."""
++    with ``max_steps=1`` answers after one step, told it reached its limit, and that answer is
++    the task's result — a run stopped at its limit (``PARTIAL``), not one that finished."""
+ 
+     @tool(side_effects="read")
+     def look(topic: str) -> str:
+@@ -813,7 +817,7 @@ async def test_a_task_keeps_to_its_own_sub_agents_max_steps(harness: Harness) ->
+     task = await task_run(harness, first.run_id)
+     await until(lambda: _final(harness, task.run_id))
+     ended = await harness.runs.get(task.run_id)
+-    assert ended is not None and (ended.status, ended.output) == (RunStatus.SUCCESS, "AT THE LIMIT")
++    assert ended is not None and (ended.status, ended.output) == (RunStatus.PARTIAL, "AT THE LIMIT")
+     assert inner.turns == [("look", {"topic": "b"})]  # never a second step
+ 
+ 
+diff --git a/tests/integration/test_subagents.py b/tests/integration/test_subagents.py
+index 7441baf0..74ab7efc 100644
+--- a/tests/integration/test_subagents.py
++++ b/tests/integration/test_subagents.py
+@@ -729,3 +729,41 @@ async def test_a_file_a_sub_agent_keeps_reaches_the_user_and_its_path_the_parent
+     assert theirs.status_code == 404
+     told = [str(e["content"]) for e in events if e["type"] == "TOOL_CALL_RESULT"]
+     assert any(f"/files/{run_id}/sub.csv" in t for t in told), told
++
++
++async def test_a_sub_agent_stopped_at_its_step_limit_still_gives_its_caller_what_it_found(
++    harness: Harness,
++) -> None:
++    """A sub-agent's run that stopped at a limit (``PARTIAL``) has an answer: its caller's model
++    reads it, and that it was cut short and why — not an error in its place. The caller's run,
++    within its own limit, ends ``SUCCESS``."""
++
++    @tool(side_effects="read")
++    def look(topic: str) -> str:
++        """Look a topic up."""
++        return f"seen {topic}"
++
++    inner = ScriptedChat([("look", {"topic": "a"}), "a was seen; b was not looked up"])
++    research = harness.wrap(ReAct("You research.", inner, tools=[look], max_steps=1), id="research")
++    model = ScriptedChat([("research", {"message": "a and b"}), "a only"])
++    agent = harness.wrap(ReAct("You help.", model, subagents=[research]), id="caller")
++    done = await agent.run("look up a and b", user="u")
++    assert done.status is RunStatus.SUCCESS and done.answer == "a only", done.error
++    read = model.requests[1]["messages"][-1]["content"]
++    assert read.startswith("a was seen; b was not looked up")
++    assert "stopped before it was done" in read and "the step limit (1) was reached" in read
++
++
++async def test_a_sub_agent_stopped_with_no_answer_is_an_error_its_caller_reads(
++    harness: Harness,
++) -> None:
++    async def silent(input: str, agent: Runtime) -> None:
++        """Say nothing."""
++        agent.budget_spent = "the step limit (1) was reached"
++
++    helper = harness.wrap(silent, id="silent")
++    model = ScriptedChat([("silent", {"message": "go"}), "it said nothing"])
++    agent = harness.wrap(ReAct("You help.", model, subagents=[helper]), id="caller")
++    done = await agent.run("go", user="u")
++    assert done.answer == "it said nothing", done.error
++    assert "run ended PARTIAL" in model.requests[1]["messages"][-1]["content"]
+-- 
+2.43.0
+

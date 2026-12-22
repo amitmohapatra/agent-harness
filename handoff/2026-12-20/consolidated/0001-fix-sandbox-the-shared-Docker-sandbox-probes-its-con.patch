@@ -1,0 +1,444 @@
+From 61d4a8aea78f57f8c0641c4a61c54bb68b473f95 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 20:31:54 +0000
+Subject: [PATCH 01/38] fix(sandbox): the shared Docker sandbox probes its
+ container once and says why it cannot launch a command
+
+Docker's default AppArmor profile denies the mounts each command's
+namespace needs, so every command failed on a stock host. The tenant's
+container is probed once with the exact operations; a failing probe
+refuses the run with a ConfigurationError naming the cause and remedy.
+SharedDockerSandbox(apparmor=...) makes the profile an explicit choice.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                                  | 12 ++++++
+ docs/sandbox.md                               | 25 +++++++++++
+ src/trellis/harness/sandbox/isolation.py      | 19 ++++++++
+ src/trellis/harness/sandbox/shared.py         | 43 +++++++++++++++++--
+ .../test_sandbox_provider_conformance.py      | 10 +++--
+ tests/integration/test_shared_sandbox.py      | 41 +++++++++++++++++-
+ tests/live/test_live_files_next_run.py        |  3 +-
+ tests/live/test_live_shared_sandbox.py        | 24 ++++++++++-
+ tests/live/test_live_store_life.py            |  9 +++-
+ tests/support/local_engine.py                 | 10 +++++
+ 10 files changed, 183 insertions(+), 13 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 5b80515a..17bf05a5 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -31,6 +31,18 @@ search, as a team's own MCP servers' tools are. The harness's own (`list_runs`,
+ tools, `read_file`, `query_result`, memory's) and the app's front-end tools stay listed loaded,
+ up front. A builder-declared `ask_user` is the team's too. No wording changes.
+ 
++### Fixed: the shared Docker sandbox says once why it cannot launch a command
++
++On a stock Docker host (Ubuntu's, GitHub's runners) Docker's default AppArmor profile denies
++the mounts the isolation layer makes for each command, so every command, read and write of
++`sandbox()`'s default provider failed with `unshare: cannot change root filesystem
++propagation: Permission denied` (27 of 27 real runs). A tenant's container is now probed once
++when a process first uses it, with the same `unshare`, mounts and `setpriv` a command needs;
++one that cannot launch a command refuses the run at its creation (`ConfigurationError`, the
++error quoted, the remedy named). The profile is the deployment's explicit choice:
++`SharedDockerSandbox(apparmor="unconfined")` or a profile of its own (default: the daemon's;
++the trade-off is in docs/sandbox.md).
++
+ ### Fixed: a graph built by hand is told where the user's files go, and a file written outside the folder is named
+ 
+ A graph built by hand (no `middleware()`, not a `create_agent` graph) binding the harness's
+diff --git a/docs/sandbox.md b/docs/sandbox.md
+index 172d0abc..ed51e18c 100644
+--- a/docs/sandbox.md
++++ b/docs/sandbox.md
+@@ -259,6 +259,31 @@ capabilities make a user namespace: a run's command can make one of its own (it
+ over another run's files or processes, but it is kernel surface) — for code nobody reviewed,
+ run the daemon with gVisor (`runsc`).
+ 
++**The shared sandbox's AppArmor profile.** Each command gets a mount namespace and mounts of
++its own (`unshare --mount-proc`, the workspace bound, every other filesystem made read-only).
++Docker's default AppArmor profile (`docker-default`, on Ubuntu and Debian hosts such as
++GitHub's runners) denies `mount` even with `SYS_ADMIN`, so there every command would fail with
++`unshare: cannot change root filesystem propagation: Permission denied`. The provider probes
++each tenant container once, when a process first uses it (the same `unshare`, mounts and
++`setpriv` a command needs, with nothing of a run's): a container that cannot launch a command
++refuses the run at its creation (`ConfigurationError`, quoting the error and the remedy)
++instead of every command failing later. The profile is the deployment's explicit choice,
++`SharedDockerSandbox(apparmor=...)` (default: the daemon's own):
++
++* `apparmor="unconfined"` — the tenant's container runs without AppArmor. The trade-off: the
++  layer's own root commands (and anything that gained root in the container) are no longer
++  held back by the profile's rules on `mount`, `/proc` and `/sys`; a run's command still has no
++  capability and no new privileges (`setpriv`), its own uid, read-only filesystems but its
++  workspace and the seccomp profile. Use it where the container's root is trusted to the
++  harness alone.
++* the name of a profile of the deployment's own, loaded on every Docker host
++  (`apparmor_parser -r`): `docker-default` plus `mount` and `umount`, which keeps the rest of
++  AppArmor's confinement.
++
++Hosts without AppArmor (Docker Desktop, SELinux hosts whose policy allows the mounts) need
++neither; the probe says so by passing. `tests/live/test_live_shared_sandbox.py` proves a host:
++`pytest -m live tests/live/test_live_shared_sandbox.py`.
++
+ **Not kept from a container of its own:** a pause or snapshot (a workspace lost with its
+ container is `SandboxLost`), and a background process across commands.
+ 
+diff --git a/src/trellis/harness/sandbox/isolation.py b/src/trellis/harness/sandbox/isolation.py
+index f96e8bb7..5b80e493 100644
+--- a/src/trellis/harness/sandbox/isolation.py
++++ b/src/trellis/harness/sandbox/isolation.py
+@@ -277,6 +277,17 @@ prlimit --cpu="$cpu:$cpuhard" --as="$mem" --nproc="$nproc" --fsize="$fsize" --no
+   --core=0 -- setpriv --reuid="$u" --regid="$u" --clear-groups --inh-caps=-all \
+   --bounding-set=-all --no-new-privs -- env -i "$@"
+ """
++#: What every command needs of the machine, done once with nothing of a run's: a process and
++#: mount namespace of its own (``unshare``), a tmpfs and a bind mount made read-only in it,
++#: and the switch to an unprivileged uid with no capability (``prlimit``, ``setpriv``). Where
++#: a security profile denies a mount (Docker's default AppArmor profile), it fails here.
++PROBE: Final = r"""d=$(mktemp -d) || exit 1
++unshare --pid --fork --mount-proc --kill-child -- sh -c '
++  mount -t tmpfs -o size=4k trellis-probe "$0" && mount --bind "$0" "$0" &&
++  mount -o remount,bind,ro "$0" && prlimit --nofile=64 -- setpriv --reuid=65534 \
++  --regid=65534 --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs -- true' "$d"
++s=$?; rmdir "$d"; exit $s
++"""
+ #: A file of the run's, as the run's uid (``path max``): exit 3, no such file; 4, not a file;
+ #: 5, past ``max`` bytes.
+ READ: Final = (
+@@ -435,6 +446,14 @@ class Isolation:
+         uid, home = ran.out.text().split()
+         return int(uid), home
+ 
++    async def cannot_launch(self) -> str | None:
++        """What stops a command from being launched here (:data:`PROBE`, its error), else
++        ``None``."""
++        ran = await self.runner.run(["sh", "-c", PROBE])
++        if ran.code == 0:
++            return None
++        return ran.err.text().strip() or f"exit {ran.code}"
++
+     async def release(self, name: str) -> None:
+         """The run ended: its uid's processes killed, its workspace deleted, its uid freed."""
+         await self._root(RELEASE, self.root, _name(name))
+diff --git a/src/trellis/harness/sandbox/shared.py b/src/trellis/harness/sandbox/shared.py
+index b33c7ee9..6e0937d0 100644
+--- a/src/trellis/harness/sandbox/shared.py
++++ b/src/trellis/harness/sandbox/shared.py
+@@ -68,14 +68,34 @@ POOL_CAPS: Final = (
+ STAGED: Final = '"$@" < "$0"; s=$?; rm -f "$0"; exit $s'
+ 
+ 
++#: Why a tenant's container cannot launch a command, and what a deployment does about it.
++CANNOT_LAUNCH: Final = (
++    "the shared sandbox's container {pool} cannot launch a command: {said}. Its isolation "
++    "layer makes a mount namespace and mounts for each command, which the host's security "
++    'profile denies ("Permission denied" from unshare or mount is Docker\'s default AppArmor '
++    "profile, docker-default). Give the containers a profile that allows mounts: "
++    'SharedDockerSandbox(apparmor="unconfined"), or the name of a profile of your own loaded '
++    "on the host (docs/sandbox.md, the shared sandbox's AppArmor profile)"
++)
++
++
+ class _Pools(DockerSandbox):
+     """The tenants' containers: a Docker sandbox with the layer's capabilities and more
+-    processes."""
++    processes, and the AppArmor profile ``apparmor`` (else the daemon's default)."""
++
++    def __init__(self, image: str | None, *, host: str, apparmor: str | None) -> None:
++        super().__init__(image, host=host)
++        self.apparmor = apparmor
+ 
+     def _config(self, ref: SandboxRef, spec: SandboxSpec) -> dict[str, Any]:
+         config = super()._config(ref, spec)
+         config["WorkingDir"] = "/"
+         config["HostConfig"] |= {"CapAdd": list(POOL_CAPS), "PidsLimit": POOL_PIDS}
++        if self.apparmor is not None:
++            config["HostConfig"]["SecurityOpt"] = [
++                *config["HostConfig"]["SecurityOpt"],
++                f"apparmor={self.apparmor}",
++            ]
+         return config
+ 
+ 
+@@ -117,7 +137,11 @@ class SharedDockerSandbox:
+     ``image`` (else the spec's, else ``python:3.12-slim``), the daemon at ``host`` or
+     ``socket`` (else ``DOCKER_HOST``, the docker context, the local socket), ``limits`` each
+     command's (:class:`~trellis.harness.sandbox.isolation.Limits`), ``root`` where the
+-    workspaces are in the container."""
++    workspaces are in the container, ``apparmor`` the AppArmor profile of the tenants'
++    containers (else the daemon's default, which denies the mounts each command needs:
++    ``"unconfined"`` or a profile of the deployment's own, docs/sandbox.md). A container is
++    probed once, when a process first uses it: one that cannot launch a command refuses the
++    run that wanted it (``ConfigurationError``), saying why."""
+ 
+     name = "docker-shared"
+ 
+@@ -129,11 +153,14 @@ class SharedDockerSandbox:
+         socket: str | None = None,
+         limits: Limits | None = None,
+         root: str = ROOT,
++        apparmor: str | None = None,
+     ) -> None:
+         self.docker = DockerSandbox(image, host=host, socket=socket)
+-        self.pools = _Pools(image, host=self.docker.host)
++        self.pools = _Pools(image, host=self.docker.host, apparmor=apparmor)
+         self.limits = limits or Limits()
+         self.root = root
++        #: the containers found to launch a command (:meth:`Isolation.cannot_launch`)
++        self._launching: set[str] = set()
+ 
+     @property
+     def image(self) -> str:
+@@ -141,8 +168,11 @@ class SharedDockerSandbox:
+ 
+     def pool_of(self, tenant: str, spec: SandboxSpec) -> SandboxRef:
+         """The container of ``tenant``'s that a sandbox of ``spec`` works in: one per tenant
+-        and what it is made of (image, network, CPU, memory), never another tenant's."""
++        and what it is made of (image, network, CPU, memory, a given AppArmor profile), never
++        another tenant's."""
+         made = (spec.image or self.image, spec.network, spec.cpu, spec.memory)
++        if self.pools.apparmor is not None:
++            made += (self.pools.apparmor,)
+         name = f"trellis-pool-{stable_id(tenant, *map(str, made))}"
+         return SandboxRef(provider=self.name, id=name, labels={POOL: tenant})
+ 
+@@ -169,6 +199,11 @@ class SharedDockerSandbox:
+         pool = self.pool_of(tenant, spec)
+         await self.pools.create(pool, spec.model_copy(update={"files": {}}))
+         layer = self.isolation(pool)
++        if pool.id not in self._launching:
++            said = await layer.cannot_launch()
++            if said is not None:
++                raise ConfigurationError(CANNOT_LAUNCH.format(pool=pool.id, said=said))
++            self._launching.add(pool.id)
+         labels = {**ref.labels, POOL_OF: pool.id}
+         uid, home, made = await layer.open(tenant, ref.id, labels)
+         box = self._box(layer, ref.model_copy(update={"labels": labels}), uid, home)
+diff --git a/tests/contract/test_sandbox_provider_conformance.py b/tests/contract/test_sandbox_provider_conformance.py
+index d560c4d6..a36f45fd 100644
+--- a/tests/contract/test_sandbox_provider_conformance.py
++++ b/tests/contract/test_sandbox_provider_conformance.py
+@@ -15,6 +15,7 @@ test shows the suite failing a provider that breaks the contract."""
+ from __future__ import annotations
+ 
+ import asyncio
++import functools
+ import shutil
+ import subprocess
+ import uuid
+@@ -126,7 +127,10 @@ async def under(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncIterator
+     elif kind == "docker":
+         yield Under(DockerSandbox(), DockerSandbox, _rm_container)
+     else:
+-        yield Under(SharedDockerSandbox(), SharedDockerSandbox)
++        # a stock host's AppArmor denies the layer's mounts: the deployment's choice
++        # (docs/sandbox.md, the shared sandbox's AppArmor profile)
++        unconfined = functools.partial(SharedDockerSandbox, apparmor="unconfined")
++        yield Under(unconfined(), unconfined)
+ 
+ 
+ def ref() -> SandboxRef:
+@@ -295,8 +299,8 @@ async def test_the_shared_providers_listing_survives_a_stopped_pool_container(
+ ) -> None:
+     if not docker_answers():
+         pytest.skip("no Docker daemon answers")
+-    provider = SharedDockerSandbox()
+-    named, _ = await created(Under(provider, SharedDockerSandbox))
++    provider = SharedDockerSandbox(apparmor="unconfined")
++    named, _ = await created(Under(provider, lambda: SharedDockerSandbox(apparmor="unconfined")))
+     pool = provider.pool_of(TENANT_ID, SandboxSpec())
+     await asyncio.to_thread(_docker, "stop", "-t", "1", pool.id)
+     try:
+diff --git a/tests/integration/test_shared_sandbox.py b/tests/integration/test_shared_sandbox.py
+index da7fc38a..44dc1709 100644
+--- a/tests/integration/test_shared_sandbox.py
++++ b/tests/integration/test_shared_sandbox.py
+@@ -21,12 +21,13 @@ from tests.integration.test_progress import Crash, crash_once
+ from tests.support.arm import arm
+ from tests.support.isolation import as_root, fresh_root, processes_of, root_helper
+ from tests.support.journals import journal_of
+-from tests.support.local_engine import LocalEngine
++from tests.support.local_engine import DENIED, LocalEngine
+ from trellis import Harness, Runtime, Settings
+ from trellis.contracts import ConfigurationError, RunEventType, RunStatus
+ from trellis.harness.runs import LocalRuns
+ from trellis.harness.sandbox import SandboxLost, SandboxRef, SandboxSpec, sandbox
+ from trellis.harness.sandbox.base import RUN, TENANT
++from trellis.harness.sandbox.isolation import PROBE
+ from trellis.harness.sandbox.shared import POOL, POOL_CAPS, POOL_OF, SharedDockerSandbox
+ from trellis.harness.tools import results
+ 
+@@ -98,6 +99,44 @@ async def test_two_tenants_never_share_a_container_and_a_tenants_runs_share_its_
+         await provider.create(ref("r4"), SandboxSpec(network=("api.example.com",)))
+ 
+ 
++async def test_a_container_that_cannot_make_mounts_fails_once_at_creation_saying_why(
++    provider: SharedDockerSandbox, engine: LocalEngine
++) -> None:
++    engine.mounts_denied = True  # Docker's default AppArmor profile on a stock host
++    for run in ("r1", "r2"):  # each run is refused at its creation, not command by command
++        with pytest.raises(ConfigurationError) as refused:
++            await provider.create(ref(run), SandboxSpec())
++        said = str(refused.value)
++        assert DENIED in said and "AppArmor" in said and 'apparmor="unconfined"' in said
++    probes = [c for c in engine.execs.values() if c["Cmd"][2] == PROBE]
++    assert len(probes) == len(engine.execs) == 2  # no workspace was made
++    engine.mounts_denied = False
++    one = await provider.create(ref("r3"), SandboxSpec())
++    await provider.create(ref("r4"), SandboxSpec())
++    assert (await one.exec("echo hi")).stdout == "hi\n"
++    probes = [c for c in engine.execs.values() if c["Cmd"][2] == PROBE]
++    assert len(probes) == 3  # once for the container that works, not once a run
++
++
++async def test_the_apparmor_profile_is_the_deployments_explicit_choice(
++    engine: LocalEngine, root: str
++) -> None:
++    await SharedDockerSandbox(root=root).create(ref("r1", "acme"), SandboxSpec())
++    await SharedDockerSandbox(root=root, apparmor="unconfined").create(
++        ref("r2", "globex"), SandboxSpec()
++    )
++    held = {c.config["Labels"][POOL]: c.config["HostConfig"] for c in engine.containers.values()}
++    assert held["acme"]["SecurityOpt"] == ["no-new-privileges"]  # the daemon's default profile
++    assert held["globex"]["SecurityOpt"] == ["no-new-privileges", "apparmor=unconfined"]
++    # a tenant whose container was made with the refused profile gets one of the new profile's:
++    # the old one, found by its name, would refuse every run all the same
++    await SharedDockerSandbox(root=root, apparmor="unconfined").create(
++        ref("r3", "acme"), SandboxSpec()
++    )
++    acme = [c.config for c in engine.containers.values() if c.config["Labels"][POOL] == "acme"]
++    assert ["apparmor=unconfined" in c["HostConfig"]["SecurityOpt"] for c in acme] == [False, True]
++
++
+ async def test_a_sandbox_of_no_tenant_is_a_container_of_its_own(
+     provider: SharedDockerSandbox, engine: LocalEngine
+ ) -> None:
+diff --git a/tests/live/test_live_files_next_run.py b/tests/live/test_live_files_next_run.py
+index 2359986f..f0501c0b 100644
+--- a/tests/live/test_live_files_next_run.py
++++ b/tests/live/test_live_files_next_run.py
+@@ -50,7 +50,8 @@ async def provider(request: pytest.FixtureRequest) -> AsyncIterator[tuple[Any, s
+     """A container of the run's own, or the tenant's shared one — each tenant the test's own,
+     its containers removed afterwards (by the label naming the tenant)."""
+     tenant = f"live-files-{uuid.uuid4().hex[:6]}"
+-    made = DockerSandbox() if request.param == "docker" else SharedDockerSandbox()
++    shared = SharedDockerSandbox(apparmor="unconfined")  # docs/sandbox.md: a stock host's AppArmor
++    made = DockerSandbox() if request.param == "docker" else shared
+     label = TENANT if request.param == "docker" else POOL
+     yield made, tenant
+     subprocess.run(  # noqa: ASYNC221 - the test's end
+diff --git a/tests/live/test_live_shared_sandbox.py b/tests/live/test_live_shared_sandbox.py
+index ecff256f..79963321 100644
+--- a/tests/live/test_live_shared_sandbox.py
++++ b/tests/live/test_live_shared_sandbox.py
+@@ -2,7 +2,10 @@
+ their own; inside one, a run cannot read, list or write another run's workspace, see its
+ processes or signal them, nor find a secret of the service's or the network; a runaway command
+ is stopped at its limit while another run works; a run's end leaves no workspace, process or
+-uid behind; the tenant's containers are removed afterwards."""
++uid behind; the tenant's containers are removed afterwards. With the daemon's default AppArmor
++profile, a host whose profile denies the layer's mounts (Ubuntu's, GitHub's runners) refuses a
++run once at its creation, saying why and what to set; ``apparmor="unconfined"`` (the deployment's
++explicit choice, docs/sandbox.md) lets it launch commands there."""
+ 
+ from __future__ import annotations
+ 
+@@ -17,6 +20,7 @@ import pytest
+ 
+ from tests.live.conftest import needs_docker
+ from tests.live.test_live_sandbox import engine
++from trellis.contracts import ConfigurationError
+ from trellis.harness.sandbox import Limits, SandboxRef, SandboxSpec
+ from trellis.harness.sandbox.base import RUN, TENANT
+ from trellis.harness.sandbox.shared import POOL, POOL_OF, SharedDockerSandbox
+@@ -32,7 +36,7 @@ PROCESSES: Final = (
+ 
+ @pytest.fixture
+ async def provider() -> AsyncIterator[SharedDockerSandbox]:
+-    shared = SharedDockerSandbox(limits=Limits(cpu_seconds=2))
++    shared = SharedDockerSandbox(limits=Limits(cpu_seconds=2), apparmor="unconfined")
+     yield shared
+     found = await engine("GET", "/containers/json", params={"all": "true"})
+     for container in found.json():
+@@ -42,6 +46,22 @@ async def provider() -> AsyncIterator[SharedDockerSandbox]:
+             await engine("DELETE", f"/containers/{container['Id']}", params={"force": "true"})
+ 
+ 
++async def test_the_daemons_default_profile_launches_commands_or_refuses_once_saying_why(
++    provider: SharedDockerSandbox,
++) -> None:
++    default = SharedDockerSandbox()  # the daemon's own AppArmor profile
++    tenant = f"live-default-{uuid.uuid4().hex[:6]}"
++    try:
++        box = await default.create(ref("l0", tenant), SandboxSpec())
++    except ConfigurationError as exc:  # a stock Ubuntu host: docker-default denies mount
++        assert "AppArmor" in str(exc) and 'apparmor="unconfined"' in str(exc), exc
++        print(f"refused once at creation: {exc}")
++        return
++    said = await box.exec("echo launched")
++    assert (said.exit_code, said.stdout) == (0, "launched\n"), said
++    await default.delete(box.ref)
++
++
+ def ref(run_id: str, tenant: str) -> SandboxRef:
+     return SandboxRef(
+         provider="docker-shared", id=f"trellis-{run_id}", labels={RUN: run_id, TENANT: tenant}
+diff --git a/tests/live/test_live_store_life.py b/tests/live/test_live_store_life.py
+index b36223b3..0b6c3e5d 100644
+--- a/tests/live/test_live_store_life.py
++++ b/tests/live/test_live_store_life.py
+@@ -81,8 +81,13 @@ async def _ran(input: str, agent: Runtime) -> Any:
+ async def test_a_tenants_container_returns_to_its_disk_after_each_run_and_a_full_one_recovers(
+     tenant: str, monkeypatch: pytest.MonkeyPatch
+ ) -> None:
+-    provider = SharedDockerSandbox(limits=Limits(cpu_seconds=10, workspace_mib=BUDGET_MIB))
+-    roomy = SharedDockerSandbox(limits=Limits(cpu_seconds=10, workspace_mib=4 * VOLUME_MIB))
++    unconfined = "unconfined"  # a stock host's AppArmor denies the layer's mounts (docs/sandbox.md)
++    provider = SharedDockerSandbox(
++        limits=Limits(cpu_seconds=10, workspace_mib=BUDGET_MIB), apparmor=unconfined
++    )
++    roomy = SharedDockerSandbox(
++        limits=Limits(cpu_seconds=10, workspace_mib=4 * VOLUME_MIB), apparmor=unconfined
++    )
+     write = (
+         f"head -c {WRITES_MIB * 1024 * 1024} /dev/zero > outputs/out.bin && cp outputs/out.bin x"
+     )
+diff --git a/tests/support/local_engine.py b/tests/support/local_engine.py
+index b3d9d559..29e4b549 100644
+--- a/tests/support/local_engine.py
++++ b/tests/support/local_engine.py
+@@ -22,6 +22,9 @@ import respx
+ from trellis.harness.sandbox.docker import API_VERSION
+ from trellis.harness.sandbox.isolation import ROOT_ENV
+ 
++#: What ``unshare`` says where AppArmor denies it a mount (a stock Docker host, seen in CI).
++DENIED = "unshare: cannot change root filesystem propagation: Permission denied"
++
+ 
+ def frame(stream: int, data: bytes) -> bytes:
+     return bytes([stream, 0, 0, 0]) + len(data).to_bytes(4, "big") + data
+@@ -41,6 +44,9 @@ class LocalEngine:
+         self.execs: dict[str, dict[str, Any]] = {}
+         self.codes: dict[str, int] = {}
+         self.requests: list[str] = []
++        #: as Docker's default AppArmor profile (``deny mount``) does: a command that makes a
++        #: mount namespace fails as ``unshare`` says it there
++        self.mounts_denied = False
+ 
+     @contextmanager
+     def running(self) -> Iterator[LocalEngine]:
+@@ -135,6 +141,10 @@ class LocalEngine:
+     async def _ran(self, exec_id: str) -> AsyncIterator[bytes]:
+         config = self.execs[exec_id]
+         assert config.get("User") == "0:0"  # the layer's commands run as root
++        if self.mounts_denied and any("unshare" in arg for arg in config["Cmd"]):
++            self.codes[exec_id] = 1
++            yield frame(2, f"{DENIED}\n".encode())
++            return
+         proc = await asyncio.create_subprocess_exec(
+             *self.helper,
+             *config["Cmd"],
+-- 
+2.43.0
+

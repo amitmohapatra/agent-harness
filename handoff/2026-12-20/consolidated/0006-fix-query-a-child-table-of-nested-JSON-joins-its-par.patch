@@ -1,0 +1,361 @@
+From 37b31dd7c12393c7b978a2a8fc551b7e8739f718 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 20:59:56 +0000
+Subject: [PATCH 06/38] fix(query): a child table of nested JSON joins its
+ parent on a row column the parent shows
+
+A child's parent held a row number the parent table did not expose, and
+the note did not say what parent meant; real runs burned their turn budget
+joining parent to id. Parent tables of rows now show row first (a child's
+own row is its parent's, a dot and its place: unique, so a grandchild
+names one row), and the note says which column parent refers to.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                                  | 11 ++++
+ docs/tools.md                                 |  2 +-
+ src/trellis/harness/tools/query.py            | 60 ++++++++++++-------
+ src/trellis/harness/tools/results.py          |  4 +-
+ tests/integration/test_query_kept_rows.py     |  2 +-
+ .../integration/test_result_corners_route.py  | 12 ++--
+ tests/unit/test_query_flatten.py              | 27 ++++++++-
+ tests/unit/test_query_nested_map.py           |  5 +-
+ tests/unit/test_query_pages.py                |  5 +-
+ tests/unit/test_query_shapes.py               |  2 +-
+ 10 files changed, 94 insertions(+), 36 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index f54dfe04..e8e9856b 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -31,6 +31,17 @@ search, as a team's own MCP servers' tools are. The harness's own (`list_runs`,
+ tools, `read_file`, `query_result`, memory's) and the app's front-end tools stay listed loaded,
+ up front. A builder-declared `ask_user` is the team's too. No wording changes.
+ 
++### Fixed: a child table of a nested JSON result joins its parent on a column it shows
++
++A child table's `parent` held its parent's row number, which the parent table did not show,
++and the note did not say what `parent` was: real runs spent their turns on joins of
++`parent` to `id` ("Could not convert string 'ORD-00001' to INT64") until their turn limit. A
++table of rows with child tables now shows its own `row` first (from 1; a child table's is its
++parent's, a dot and its place in its array, `3.2`, so a grandchild names one row of its table
++where it named a place shared by every parent's), and the note says "its parent column is the
++row column of <table>" (or the key column of a map). `query_result` and the UI's tables and
++pages routes show the new column; nothing else of their tables or rows changes.
++
+ ### Fixed: a reply reserve past the model's window is said as that
+ 
+ Where the reply a call reserves (`max_tokens`) was as much as the model's window holds, the
+diff --git a/docs/tools.md b/docs/tools.md
+index 87b4d189..608d022a 100644
+--- a/docs/tools.md
++++ b/docs/tools.md
+@@ -392,7 +392,7 @@ each typed as before:
+ |---|---|
+ | an array of objects, at any depth | a row an object, a column a key any of them has |
+ | an object keyed by id (`{"878285": {...}}`: every key a number, one entry too; or values objects alike; or 20 objects or more, whatever their keys: `query.MAP_ENTRIES`) | a row a value, its key the column `key` |
+-| an array of objects inside rows | a child table: its parent's row number (from 1) or `key` in the column `parent` |
++| an array of objects inside rows | a child table: in the column `parent`, the value of its parent table's `row` (a table of rows with child tables shows its own `row` first: its number from 1, a child's its parent's, a dot and its place in its array, `3.2`) or `key` (a map's); the result's note says which, so a query joins `ON child.parent = parent.row` |
+ | an array of arrays | its first row the columns when it is all text and a later one is not, else `c1`…`cn` |
+ | an object of equally long arrays (column-wise) | a row an index |
+ | an object of values only | one row |
+diff --git a/src/trellis/harness/tools/query.py b/src/trellis/harness/tools/query.py
+index c75a6add..f90bd390 100644
+--- a/src/trellis/harness/tools/query.py
++++ b/src/trellis/harness/tools/query.py
+@@ -343,13 +343,20 @@ def part(table: str, name: str) -> str:
+     return column_names([f"{table}_{name}"])[0]
+ 
+ 
+-def also(parts: Sequence[tuple[str | None, list[str]]], table: str) -> str:
+-    """What a result's other parts are (:func:`parts_of`), as tables of ``table``'s query."""
+-    said = [
+-        f'"{name}" is the table {part(table, name)} (columns: {", ".join(columns)})'
+-        for name, columns in parts
+-        if name is not None
+-    ]
++def also(text: Source, table: str) -> str:
++    """What a result's other parts are (:func:`parts_of`), as tables of ``table``'s query: a
++    child table's ``parent`` said to be the ``row`` (or ``key``) of its parent's table."""
++    held = _held(text)
++    tables = {t.name: (table if n == 0 else part(table, t.name), t) for n, t in enumerate(held)}
++    said = []
++    for name, columns in parts_of(text)[1:]:
++        line = f'"{name}" is the table {part(table, str(name))} (columns: {", ".join(columns)})'
++        up = tables[str(name)][1].parent if held else None
++        if up is not None:
++            whose, loaded = tables[up]
++            joined = "key" if loaded.key == "key" else "row"
++            line += f"; its parent column is the {joined} column of {whose}"
++        said.append(line)
+     return f" Its other parts are tables too: {'; '.join(said)}." if said else ""
+ 
+ 
+@@ -2169,10 +2176,15 @@ class JsonPart:
+     name: str = ""
+     #: the ijson backend that streamed the result (``None``: it was read whole)
+     backend: Any = None
++    #: whether a child table's rows are in its rows (:func:`_children`)
++    parent_of: bool = False
+ 
+     def extra(self) -> list[str]:
+-        """The columns a table has before its fields: its key, or its parent's row."""
+-        return ["parent"] if self.parent else ["key"] if self.kind == "map" else []
++        """The columns a table has before its fields: its key, or its parent's row; then, a
++        table of rows with child tables, its own row (``row``), which its children's
++        ``parent`` names."""
++        own = ["parent"] if self.parent else ["key"] if self.kind == "map" else []
++        return [*own, "row"] if self.parent_of and self.kind == "rows" else own
+ 
+     def columns(self) -> list[str]:
+         """Its columns, as a query names them (:func:`column_names`)."""
+@@ -2200,18 +2212,20 @@ class JsonPart:
+                 cells = [*r[:width], *([None] * (width - len(r)))]
+             else:
+                 cells = [r.get(c) if isinstance(r, dict) else None for c in self.fields]
+-            found.append([p if self.parent else i, *cells] if self.extra() else cells)
++            ids = {"key": i, "row": i, "parent": p}
++            found.append([*(ids[c] for c in self.extra()), *cells])
+         return found
+ 
+     def _objects(self, reader: _Whole) -> list[tuple[Any, Any, Any]]:
+-        """Each row's number or key (a child's: its place in its array, from 1, as
+-        :meth:`source` numbers it), its parent's, and its JSON value."""
++        """Each row's number or key (a child's: its parent's, a dot and its place in its array
++        from 1 — ``3.2`` — one of its table's own, as :meth:`source` numbers it), its
++        parent's, and its JSON value."""
+         parent = self.parent
+         if parent is None:
+             return [(i, None, r) for i, r in self.lines_of(reader)]
+         steps = self.path[len(parent.path) :]
+         return [
+-            (n, i, e)
++            (f"{i}.{n}", i, e)
+             for i, _, r in parent._objects(reader)
+             for n, e in enumerate(_at(r, steps), start=1)
+         ]
+@@ -2253,8 +2267,12 @@ class JsonPart:
+         """Its columns and the SQL that reads its rows (:meth:`source`), each cell its value's
+         text (``->>``: a number as written, a nested value its JSON), an empty one ``NULL``."""
+         names = self.columns()
+-        cells = ["NULLIF(CAST(i AS VARCHAR), '')" if self.kind == "map" else "CAST(p AS VARCHAR)"]
+-        cells = cells[: len(self.extra())]
++        ids = {
++            "key": "NULLIF(CAST(i AS VARCHAR), '')",
++            "row": "CAST(i AS VARCHAR)",
++            "parent": "CAST(p AS VARCHAR)",
++        }
++        cells = [ids[c] for c in self.extra()]
+         if self.parent is None:  # each field its own column, read by DuckDB's JSON reader
+             cells += [f"NULLIF({_name(str(n))} ->> '$', '')" for n in range(len(self.fields))]
+             listed = ", ".join(f"{c} AS {_name(n)}" for c, n in zip(cells, names, strict=True))
+@@ -2270,7 +2288,8 @@ class JsonPart:
+         (:func:`json_lines`: by the table's path, with its longest row), each row its number
+         or key (``i``) and each field's value as a column of JSON (``"0"``…; a cell taken out
+         of a whole row, rows of a few MB took DuckDB past its memory); a child's from its
+-        parent's rows, each its number (``i``), its parent's (``p``) and its JSON (``r``)."""
++        parent's rows, each its own number (``i``: its parent's, a dot and its place in its
++        array), its parent's (``p``) and its JSON (``r``)."""
+         if self.parent is None:
+             file, longest = files[self.path]
+             spec = ", ".join(
+@@ -2291,9 +2310,9 @@ class JsonPart:
+             field = _quoted("".join(map(_pointed, steps)))
+             array, kind = f"CAST(r -> {field} AS JSON[])", f"json_type(r, {field})"
+         return (
+-            "SELECT generate_subscripts(a, 1) AS i, s.i AS p, unnest(a) AS r FROM (SELECT i, "
+-            f"CASE WHEN {kind} = 'ARRAY' THEN {array} END AS a "
+-            f"FROM ({parent.source(files)})) s"
++            "SELECT concat(p, '.', n) AS i, p, r FROM (SELECT generate_subscripts(a, 1) AS n, "
++            f"s.i AS p, unnest(a) AS r FROM (SELECT i, CASE WHEN {kind} = 'ARRAY' THEN {array} "
++            f"END AS a FROM ({parent.source(files)})) s)"
+         )
+ 
+ 
+@@ -2590,6 +2609,7 @@ def _children(part: JsonPart) -> list[JsonPart]:
+         return []
+     # a field's own array first, in the fields' order; then those inside a field's object
+     steps = [(f,) for f in part.fields if (f,) in found] + [k for k in found if len(k) > 1]
++    part.parent_of = bool(steps)
+     out: list[JsonPart] = []
+     for at in steps:
+         inside = found[at]
+@@ -2730,7 +2750,7 @@ def _held(text: Source) -> list[_Loaded]:
+                 p.name,
+                 ".".join(p.path),
+                 p.parent and p.parent.name,
+-                (p.extra() or [None])[0],
++                next((c for c in p.extra() if c != "row"), None),
+                 p.columns(),
+             )
+             for p in json_parts(text, digest) or ()
+diff --git a/src/trellis/harness/tools/results.py b/src/trellis/harness/tools/results.py
+index e626fdbe..d1b4540d 100644
+--- a/src/trellis/harness/tools/results.py
++++ b/src/trellis/harness/tools/results.py
+@@ -222,7 +222,7 @@ def table_said(path: str, text: str, name: str) -> str:
+         columns=", ".join(parts[0][1]),
+         path=path,
+         private=private(path),
+-    ) + query.also(parts, name)
++    ) + query.also(text, name)
+     # markup: its lines, said first
+     return table if what is None else f"{query.MARKED.format(path=path)} {table}"
+ 
+@@ -292,7 +292,7 @@ def tabled(
+         columns=", ".join(query.column_names(columns)),
+         path=path,
+         private=private(path),
+-    ) + query.also(query.parts_of(text), name)
++    ) + query.also(text, name)
+     code = coding_tool()  # a sandbox holds the kept file too (``SandboxSource.with_results``)
+     # the sandbox's tool reads it by its own name, which the sandbox holds
+     there = "" if code is None else f" {CODE.format(path=kept, tool=code)}"
+diff --git a/tests/integration/test_query_kept_rows.py b/tests/integration/test_query_kept_rows.py
+index 1bec4078..be38491e 100644
+--- a/tests/integration/test_query_kept_rows.py
++++ b/tests/integration/test_query_kept_rows.py
+@@ -207,7 +207,7 @@ async def test_a_kept_output_past_a_limit_is_said_and_nothing_kept(
+     agent = harness.wrap(ReAct("x", model, tools=[list_orders, list_stores]), id="big")
+     done = await agent.run("go", user="u1")
+     assert done.status is RunStatus.SUCCESS, done.error
+-    assert done.answer.startswith("id,store,units,lines,store,region,address\n")
++    assert done.answer.startswith("row,id,store,units,lines,store,region,address\n")
+     assert said in done.answer and "Every row is kept" not in done.answer
+ 
+ 
+diff --git a/tests/integration/test_result_corners_route.py b/tests/integration/test_result_corners_route.py
+index 00686efc..c884abe5 100644
+--- a/tests/integration/test_result_corners_route.py
++++ b/tests/integration/test_result_corners_route.py
+@@ -82,9 +82,9 @@ SHAPES: dict[str, tuple[str, list[tuple[str, int, list[str]]], list[list[Any]]]]
+     # R-20: a child whose own field is named ``parent`` keeps the harness's ``parent``
+     "child_field_parent": (json.dumps([{"parent": 1, "key": "k", "items": [{"parent": "x",
+                                                                            "v": 1}]}]),
+-                           [("result", 1, ["parent", "key", "items"]),
++                           [("result", 1, ["row", "parent", "key", "items"]),
+                             ("items", 1, ["parent", "parent_2", "v"])],
+-                           [[1, "k", [{"parent": "x", "v": 1}]]]),
++                           [[1, 1, "k", [{"parent": "x", "v": 1}]]]),
+     # R-28, R-29, R-30: id-keyed maps of one, a few and many entries are one ``map`` table
+     "map_of_one": (json.dumps({"878285": {"a": 1, "b": 2}}),
+                    [("result", 1, ["key", "a", "b"])], [["878285", 1, 2]]),
+@@ -109,16 +109,16 @@ SHAPES: dict[str, tuple[str, list[tuple[str, int, list[str]]], list[list[Any]]]]
+                            [("result", 1, ["x"]), ("other.result", 1, ["y"])], [[1]]),
+     "child_named_like_a_top_table": (
+         json.dumps({"orders": [{"id": 1, "lines": [{"x": 1}]}], "lines": [{"y": 2}]}),
+-        [("orders", 1, ["id", "lines"]), ("lines", 1, ["y"]),
++        [("orders", 1, ["row", "id", "lines"]), ("lines", 1, ["y"]),
+          ("orders.lines", 1, ["parent", "x"])],
+-        [[1, [{"x": 1}]]],
++        [[1, 1, [{"x": 1}]]],
+     ),
+     # R-27: deep nesting finds the deepest table
+     "deep_900": (_deep(900), [("a", 1, ["v"])], [[1]]),
+     # R-37, R-38: a child null in some rows, a child mixing objects and scalars
+     "child_null_in_some_rows": (json.dumps([{"id": 1, "c": [{"v": 1}]}, {"id": 2, "c": None}]),
+-                                [("result", 2, ["id", "c"]), ("c", 1, ["parent", "v"])],
+-                                [[1, [{"v": 1}]], [2, None]]),
++                                [("result", 2, ["row", "id", "c"]), ("c", 1, ["parent", "v"])],
++                                [[1, 1, [{"v": 1}]], [2, 2, None]]),
+     # many tables and many columns: every one listed by name
+     "many_tables": (json.dumps({f"t{n}": [{"v": n}] for n in range(40)}),
+                     [(f"t{n}", 1, ["v"]) for n in range(40)], [[0]]),
+diff --git a/tests/unit/test_query_flatten.py b/tests/unit/test_query_flatten.py
+index 9500ded9..2436b675 100644
+--- a/tests/unit/test_query_flatten.py
++++ b/tests/unit/test_query_flatten.py
+@@ -39,11 +39,36 @@ def test_arrays_inside_rows_are_child_tables_with_their_parent() -> None:
+     text = json.dumps(
+         {"orders": [{"id": "A", "items": [{"q": 2}, {"q": 3}]}, {"id": "B", "items": [{"q": 5}]}]}
+     )
+-    assert named(text) == {"orders": ["id", "items"], "items": ["parent", "q"]}
++    assert named(text) == {"orders": ["row", "id", "items"], "items": ["parent", "q"]}
+     sql = "SELECT parent, sum(q) q FROM result_items GROUP BY parent ORDER BY parent"
+     assert ask(text, sql) == "parent,q\n1,5\n2,5"
+ 
+ 
++def test_a_child_joins_its_parent_on_the_row_the_parent_shows() -> None:
++    """A table with child tables shows the ``row`` its children's ``parent`` names: a join on
++    it pairs each item with its order, at any depth (a line's row is its own in its table, so
++    a part names one line), and the note says what ``parent`` is."""
++    orders = [
++        {"id": f"ORD-{n}", "lines": [{"sku": f"S{n}{m}", "parts": [{"q": n}]} for m in range(2)]}
++        for n in range(1, 4)
++    ]
++    text = json.dumps(orders)
++    found = named(text)
++    assert found["result"] == ["row", "id", "lines"]
++    assert found["lines"] == ["parent", "row", "sku", "parts"] and found["parts"] == ["parent", "q"]
++    sql = (
++        "SELECT o.id, count(*) n, sum(p.q) q FROM result o JOIN result_lines l ON l.parent = o.row "
++        "JOIN result_parts p ON p.parent = l.row GROUP BY o.id ORDER BY o.id"
++    )
++    assert ask(text, sql) == "id,n,q\nORD-1,2,2\nORD-2,2,4\nORD-3,2,6"
++    said = query.also(text, "result")
++    assert (
++        "result_lines (columns: parent, row, sku, parts); its parent column is the row column of result;"
++        in said
++    )
++    assert "its parent column is the row column of result_lines." in said
++
++
+ def test_a_child_of_a_map_names_its_key() -> None:
+     text = json.dumps({"s": {"1": {"lines": [{"v": 1}, {"v": 2}]}, "2": {"lines": [{"v": 4}]}}})
+     assert named(text)["lines"] == ["parent", "v"]
+diff --git a/tests/unit/test_query_nested_map.py b/tests/unit/test_query_nested_map.py
+index 088e0bd6..7cceacec 100644
+--- a/tests/unit/test_query_nested_map.py
++++ b/tests/unit/test_query_nested_map.py
+@@ -62,11 +62,12 @@ def test_a_page_serves_each_value_as_the_tool_returned_it(table: str) -> None:
+ 
+ 
+ def test_a_grandchild_page_names_its_parents_place() -> None:
+-    """``orders`` > ``lines`` > ``parts``: a part's ``parent`` is its line's number, as typed."""
++    """``orders`` > ``lines`` > ``parts``: a part's ``parent`` is its line's own ``row`` (its
++    order's row, a dot and its place among the order's lines), one line's of the table."""
+     orders = [
+         {"id": n, "lines": [{"sku": f"S{n}{m}", "parts": [{"p": f"0{m}"}]} for m in range(2)]}
+         for n in range(6)
+     ]
+     text = json.dumps(orders)
+     page = query.page_of(text, "parts", limit=4)
+-    assert page["rows"] == [[1, "00"], [2, "01"], [1, "00"], [2, "01"]], page
++    assert page["rows"] == [["1.1", "00"], ["1.2", "01"], ["2.1", "00"], ["2.2", "01"]], page
+diff --git a/tests/unit/test_query_pages.py b/tests/unit/test_query_pages.py
+index ae88407b..3fef77d6 100644
+--- a/tests/unit/test_query_pages.py
++++ b/tests/unit/test_query_pages.py
+@@ -37,12 +37,13 @@ def test_a_small_results_outline_is_every_table_with_typed_columns_and_samples()
+         "name": "plan",
+         "path": "plan",
+         "rows": 2,
+-        "columns": [
++        "columns": [  # its own row first: the one its child table's parent names
++            {"name": "row", "type": "integer"},
+             {"name": "style", "type": "text"},
+             {"name": "amt", "type": "decimal"},
+             {"name": "lines", "type": "text"},
+         ],
+-        "sample": [["S1", 10.5, '[{"q":1},{"q":2}]'], ["S2", 2.25, '[{"q":5}]']],
++        "sample": [[1, "S1", 10.5, '[{"q":1},{"q":2}]'], [2, "S2", 2.25, '[{"q":5}]']],
+         "parent": None,
+         "key": None,
+     }
+diff --git a/tests/unit/test_query_shapes.py b/tests/unit/test_query_shapes.py
+index 9e589c59..8768de45 100644
+--- a/tests/unit/test_query_shapes.py
++++ b/tests/unit/test_query_shapes.py
+@@ -47,7 +47,7 @@ def test_arrays_inside_rows_missing_keys_and_mixed_types() -> None:
+     ids=["nested-holder", "deeper-holder", "json-lines"],
+ )
+ def test_rows_held_deeper_or_one_per_line_are_a_table(text: str) -> None:
+-    assert query.columns_of(text) == ["id", "items", "tags", "note"]
++    assert query.columns_of(text) == ["row", "id", "items", "tags", "note"]
+     assert len(query.rows_of(text)[1]) == 3
+     assert ask(text, "SELECT count(*) n, count(note) late FROM result") == "n,late\n3,1"
+ 
+-- 
+2.43.0
+

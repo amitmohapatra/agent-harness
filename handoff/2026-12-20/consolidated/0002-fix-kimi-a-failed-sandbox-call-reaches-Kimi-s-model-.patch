@@ -1,0 +1,295 @@
+From cfe1a5a79a3891d58d7a2467e5742541a2400c56 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 20:41:48 +0000
+Subject: [PATCH 02/38] fix(kimi): a failed sandbox call reaches Kimi's model
+ in the sandbox's own words
+
+Every ToolError from a read became 'Resource not found', and a failed
+write or sandbox preparation 'Internal error'. Providers now raise the
+typed NoSuchFile for a missing file, the only case mapped to not-found;
+anything else carries its message, and a terminal whose sandbox failed
+ends with it as output.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                             |  9 +++++
+ src/trellis/harness/adapters/acp.py      | 37 ++++++++++++++-----
+ src/trellis/harness/sandbox/base.py      |  5 +++
+ src/trellis/harness/sandbox/docker.py    |  3 +-
+ src/trellis/harness/sandbox/isolation.py |  4 +-
+ src/trellis/harness/sandbox/local.py     |  3 +-
+ tests/support/sandbox.py                 |  5 +--
+ tests/unit/test_acp_adapter.py           | 47 ++++++++++++++++++++++++
+ 8 files changed, 98 insertions(+), 15 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 17bf05a5..ed67dcf0 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -31,6 +31,15 @@ search, as a team's own MCP servers' tools are. The harness's own (`list_runs`,
+ tools, `read_file`, `query_result`, memory's) and the app's front-end tools stay listed loaded,
+ up front. A builder-declared `ask_user` is the team's too. No wording changes.
+ 
++### Fixed: Kimi Code's model reads why a sandbox call failed
++
++A read, write or command that the run's sandbox failed reached Kimi Code's model as "Resource
++not found" (every failed read) or "Internal error" (a write, or a command whose sandbox could
++not be made ready), so it could not tell what went wrong. Only a file that is not there is now
++"Resource not found" (the providers raise `NoSuchFile`, a `ToolError`); any other failure is
++answered in the sandbox's own words, and a command whose sandbox failed ends with them as its
++output.
++
+ ### Fixed: the shared Docker sandbox says once why it cannot launch a command
+ 
+ On a stock Docker host (Ubuntu's, GitHub's runners) Docker's default AppArmor profile denies
+diff --git a/src/trellis/harness/adapters/acp.py b/src/trellis/harness/adapters/acp.py
+index f2ac6c13..2c1c2e49 100644
+--- a/src/trellis/harness/adapters/acp.py
++++ b/src/trellis/harness/adapters/acp.py
+@@ -155,7 +155,13 @@ from trellis.harness.hooks import Hooks
+ from trellis.harness.journal import Pending, call_key
+ from trellis.harness.prompts import GatewayHeaders
+ from trellis.harness.runtime import Paused, Runtime
+-from trellis.harness.sandbox.base import IDLE_DAYS, made_runnable, runnable, within_budget
++from trellis.harness.sandbox.base import (
++    IDLE_DAYS,
++    NoSuchFile,
++    made_runnable,
++    runnable,
++    within_budget,
++)
+ from trellis.harness.skills import given_set
+ from trellis.harness.tools import bridge, results
+ from trellis.harness.tools.ask import Field, ask_fields, ask_own
+@@ -2843,8 +2849,10 @@ class Sandboxed:
+ 
+         try:
+             data = await (await self.box()).read(path)
+-        except ToolError as exc:  # no such file: what the agent reads of a missing one
++        except NoSuchFile as exc:  # what the agent reads of a missing one
+             raise RequestError.resource_not_found(path) from exc
++        except ToolError as exc:  # the sandbox's own words, for the agent's model to read
++            raise _failed(exc) from exc
+         text = data.decode("utf-8", errors="replace")
+         if line is not None or limit is not None:
+             first = max((line or 1) - 1, 0)
+@@ -2853,7 +2861,10 @@ class Sandboxed:
+         return ReadTextFileResponse(content=text)
+ 
+     async def write(self, path: str, content: str) -> None:
+-        await (await self.box(changes=True)).write(path, content.encode())
++        try:
++            await (await self.box(changes=True)).write(path, content.encode())
++        except ToolError as exc:
++            raise _failed(exc) from exc
+ 
+     async def create(
+         self, command: str, args: list[str], env: dict[str, str], limit: int | None
+@@ -2863,10 +2874,10 @@ class Sandboxed:
+         line = shlex.join([command, *args]) if args else command
+         try:
+             box = await self.box(changes=True)
+-        except ConfigurationError as exc:  # refused (deny: ``sandbox.HOST_DENIED``): said
+-            task = asyncio.ensure_future(_refused(exc))
+-        else:
+             await self._skills_named(box, line)
++        except (ConfigurationError, ToolError) as exc:  # refused (deny: ``sandbox.
++            task = asyncio.ensure_future(_refused(exc))  # HOST_DENIED``) or failed: said
++        else:
+             task = asyncio.ensure_future(self._ran(box, line, env))
+         ident = f"terminal-{len(self.terminals) + 1}"
+         self.terminals[ident] = (task, limit)
+@@ -2921,12 +2932,20 @@ class Sandboxed:
+         await asyncio.gather(*running, return_exceptions=True)
+ 
+ 
+-async def _refused(exc: ConfigurationError) -> Any:
+-    """A command the run's sandbox refused before it ran (``deny`` refuses one on this
+-    machine): its terminal fails, its output saying why, and nothing runs."""
++async def _refused(exc: ConfigurationError | ToolError) -> Any:
++    """A command the run's sandbox refused or failed before it ran (``deny`` refuses one on
++    this machine): its terminal fails, its output saying why, and nothing runs."""
+     raise exc
+ 
+ 
++def _failed(exc: ToolError) -> Any:
++    """A sandbox's failed read or write as the agent is answered: in the sandbox's own words
++    (JSON-RPC's internal error, its message the one the agent's model reads)."""
++    from acp import RequestError
++
++    return RequestError(RequestError.internal_error().code, exc.message)
++
++
+ def _ran(task: asyncio.Task[Any]) -> tuple[str, int | None, str | None]:
+     """A finished command's output (stdout, then stderr), its exit code and the signal that
+     ended it (a command out of time, or killed)."""
+diff --git a/src/trellis/harness/sandbox/base.py b/src/trellis/harness/sandbox/base.py
+index 8f3c12ae..b3e20dfb 100644
+--- a/src/trellis/harness/sandbox/base.py
++++ b/src/trellis/harness/sandbox/base.py
+@@ -242,6 +242,11 @@ class SandboxLost(ToolError):
+     code = "SANDBOX_LOST"
+ 
+ 
++class NoSuchFile(ToolError):
++    """A sandbox's read of a path where there is no file: what an agent reads as not found,
++    any other failure being said in the sandbox's own words."""
++
++
+ class Sandbox(Protocol):
+     """One sandbox, attached: what its tools call."""
+ 
+diff --git a/src/trellis/harness/sandbox/docker.py b/src/trellis/harness/sandbox/docker.py
+index e50188dc..afcc4ff6 100644
+--- a/src/trellis/harness/sandbox/docker.py
++++ b/src/trellis/harness/sandbox/docker.py
+@@ -40,6 +40,7 @@ from trellis.harness.sandbox.base import (
+     OUTPUTS_PATH,
+     PREFIX,
+     ExecResult,
++    NoSuchFile,
+     SandboxLost,
+     SandboxRef,
+     SandboxSpec,
+@@ -275,7 +276,7 @@ class Container:
+                 f"/containers/{self.ref.id}/archive", params={"path": where}
+             )
+         if response.status_code == 404 and "Could not find the file" in response.text:
+-            raise ToolError(f"there is no file {where} in the sandbox", source="tools")
++            raise NoSuchFile(f"there is no file {where} in the sandbox", source="tools")
+         archive = _checked(response, self.ref).content
+         with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+             member = tar.next()
+diff --git a/src/trellis/harness/sandbox/isolation.py b/src/trellis/harness/sandbox/isolation.py
+index 5b80e493..bc87b72c 100644
+--- a/src/trellis/harness/sandbox/isolation.py
++++ b/src/trellis/harness/sandbox/isolation.py
+@@ -67,6 +67,7 @@ from trellis.harness.sandbox.base import (
+     SKILLS_PATH,
+     TENANT,
+     ExecResult,
++    NoSuchFile,
+     SandboxLost,
+     SandboxRef,
+     SandboxSpec,
+@@ -636,8 +637,9 @@ class Workspace:
+         ran = await self.isolation.launch(self, argv, limits=self.limits, keep=None)
+         if ran.code == 0:
+             return bytes(ran.out.kept)
++        if ran.code == 3:
++            raise NoSuchFile(f"there is no file {where} in the sandbox", source="tools")
+         said = {
+-            3: f"there is no file {where} in the sandbox",
+             4: f"{where} in the sandbox is not a file",
+             5: f"{where} is more than the {READ_MAX_BYTES} bytes read at once: read a part of "
+             "it with a command",
+diff --git a/src/trellis/harness/sandbox/local.py b/src/trellis/harness/sandbox/local.py
+index 7dc0700f..ec804c86 100644
+--- a/src/trellis/harness/sandbox/local.py
++++ b/src/trellis/harness/sandbox/local.py
+@@ -47,6 +47,7 @@ from trellis.harness.sandbox.base import (
+     SKILLS_PATH,
+     TENANT,
+     ExecResult,
++    NoSuchFile,
+     SandboxLost,
+     SandboxRef,
+     SandboxSpec,
+@@ -195,7 +196,7 @@ class Folder:
+     async def read(self, path: str) -> bytes:
+         where = self._where(path)
+         if not where.exists():
+-            raise ToolError(f"there is no file {path} in the working folder", source="tools")
++            raise NoSuchFile(f"there is no file {path} in the working folder", source="tools")
+         if not where.is_file():
+             raise ToolError(f"{path} in the working folder is not a file", source="tools")
+         if where.stat().st_size > READ_MAX_BYTES:
+diff --git a/tests/support/sandbox.py b/tests/support/sandbox.py
+index 6260c831..4b57666b 100644
+--- a/tests/support/sandbox.py
++++ b/tests/support/sandbox.py
+@@ -11,7 +11,6 @@ import shlex
+ from collections.abc import Mapping
+ from dataclasses import dataclass, field
+ 
+-from trellis.contracts import ToolError
+ from trellis.harness.sandbox import (
+     LIST_OUTPUTS,
+     OUTPUTS,
+@@ -24,7 +23,7 @@ from trellis.harness.sandbox import (
+     SandboxRef,
+     SandboxSpec,
+ )
+-from trellis.harness.sandbox.base import OUTPUTS_PATH
++from trellis.harness.sandbox.base import OUTPUTS_PATH, NoSuchFile
+ 
+ #: The fake sandbox's working directory: a path under it and a relative one name one file.
+ WORKDIR = "/workspace"
+@@ -224,7 +223,7 @@ class FakeBox:
+     async def read(self, path: str) -> bytes:
+         found = self.provider.live(self.ref).files.get(path.removeprefix(f"{WORKDIR}/"))
+         if found is None:
+-            raise ToolError(f"there is no file {path} in the sandbox", source="tools")
++            raise NoSuchFile(f"there is no file {path} in the sandbox", source="tools")
+         return found
+ 
+     async def write(self, path: str, data: bytes) -> None:
+diff --git a/tests/unit/test_acp_adapter.py b/tests/unit/test_acp_adapter.py
+index e493424c..1948937a 100644
+--- a/tests/unit/test_acp_adapter.py
++++ b/tests/unit/test_acp_adapter.py
+@@ -522,3 +522,50 @@ async def test_the_agents_folder_is_the_sandboxs_folder_or_the_run_says_why(
+     (work / "outputs").mkdir(exist_ok=True)
+     (work / "outputs" / "top20.xlsx").write_text("x")
+     assert (Path(here) / "outputs" / "top20.xlsx").exists()  # the user's file, where it is read
++
++
++async def test_a_sandbox_failure_reaches_the_agent_with_its_own_words() -> None:
++    """A read, write or command the run's sandbox fails is answered with the sandbox's own
++    message (the agent's model reads it), never a bare "Internal error"; only a file that is
++    not there is "Resource not found"."""
++    from acp import RequestError
++
++    from trellis.contracts import ToolError
++    from trellis.harness.sandbox.base import NoSuchFile
++
++    broken = "/w/a.csv was not written: unshare: cannot change root filesystem propagation"
++
++    class Box:
++        async def read(self, path: str) -> bytes:
++            if path == "missing":
++                raise NoSuchFile(f"there is no file /w/{path} in the sandbox", source="tools")
++            raise ToolError(broken, source="tools")
++
++        async def write(self, path: str, data: bytes) -> None:
++            raise ToolError(broken, source="tools")
++
++    async def opened(*_: Any, **__: Any) -> Box:
++        return Box()
++
++    async def unopened(*_: Any, **__: Any) -> Box:
++        raise ToolError(broken, source="tools")
++
++    events = SimpleNamespace(warning=lambda *_: None)
++    runtime = SimpleNamespace(added=[], agent_id="runs-on", events=events, run_id="run_9")
++    target = SimpleNamespace(sandbox=SimpleNamespace())
++    boxed = acp.Sandboxed(target, runtime, SimpleNamespace(work="/w"))  # type: ignore[arg-type]
++    boxed.box = opened  # type: ignore[method-assign]
++    with pytest.raises(RequestError) as missing:
++        await boxed.read("missing", None, None)
++    assert (missing.value.code, str(missing.value)) == (-32002, "Resource not found")
++    for failing in (boxed.read("a.csv", None, None), boxed.write("a.csv", "x")):
++        with pytest.raises(RequestError) as failed:
++            await failing
++        assert str(failed.value) == broken and failed.value.code == -32603
++    boxed.box = unopened  # type: ignore[method-assign]
++    with pytest.raises(RequestError) as unread:
++        await boxed.read("a.csv", None, None)
++    assert str(unread.value) == broken
++    made = await boxed.create("echo", ["hi"], {}, None)
++    await boxed.wait(made.terminal_id)
++    assert broken in boxed.output(made.terminal_id).output
+-- 
+2.43.0
+

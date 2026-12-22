@@ -1,0 +1,276 @@
+From e5e0090091bb881c314d174834ade5107996113e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 22:23:28 +0000
+Subject: [PATCH 29/38] fix(harness): a CLI's own command beside outputs/ in a
+ cwd of yours is named too
+
+The folder a CLI works in was listed as the turn began only when it was
+its conversation's folder, so Kimi Code given a cwd (the benchmark's,
+whose AGENTS.md lives there) that copied inventory.csv beside outputs/
+with its own Bash and said so ended with no word (real-model stage 6,
+W6). The folder is now listed as each turn begins whichever folder it
+is. The note that no file is in outputs/ yet says "only a file written
+in it", as a file in a folder inside it is given too.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                              |  6 +-
+ docs/sandbox.md                           | 18 +++---
+ src/trellis/harness/sandbox/__init__.py   | 28 ++++++---
+ tests/integration/test_files_beside.py    | 77 +++++++++++++++++++++++
+ tests/integration/test_sandbox_backend.py |  4 +-
+ 5 files changed, 114 insertions(+), 19 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index a7498bbe..2bf06054 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -95,14 +95,16 @@ was; the 50 MiB limit stands; two paths that would share a name keep the first).
+ behind silently. A file a run writes anywhere else is still not given to the user, and the
+ model is told so after the call where its framework has a channel for a note: the harness's
+ shells (as before), Claude Code's own tools (its `PostToolUse` context: a file its call left
+-beside `outputs/` in its conversation's folder, or a file its `Write`/`Edit` wrote outside
++beside `outputs/` in the folder it works in, or a file its `Write`/`Edit` wrote outside
+ `outputs/`) and the OpenAI `SandboxAgent`'s shell (its result, read as a harness sandbox's
+ command is: a file left beside `outputs/`, or written by a path the command names outside the
+ workspace). Kimi Code's calls have no such channel. As a run succeeds, each such file its
+ answer names (the file or its folder), and that the user was not given, is named in a
+ `sandbox` warning on the stream and in the run's log ("Written outside outputs/, so not given
+ to the user: reports/summary.html."); a scratch file the answer does not name is not.
+-Claude's and Kimi's tools, prompts and permissions are unchanged.
++Claude's and Kimi's tools, prompts and permissions are unchanged. A command's note that no
++file is in `outputs/` yet now says "only a file written in it is given to the user" (it said
++"directly there").
+ 
+ ### Added: `without={"results"}`, the framework's own handling of a large result
+ 
+diff --git a/docs/sandbox.md b/docs/sandbox.md
+index bd7ecf81..a16484e9 100644
+--- a/docs/sandbox.md
++++ b/docs/sandbox.md
+@@ -453,7 +453,7 @@ says it was saved:
+ 
+ - A command that names an `outputs` folder is told what the kept folder holds and where it is
+   ("In /workspace/outputs/ for the user: report.csv (85731 bytes)." or "No file is in
+-  /workspace/outputs/ yet: only a file written directly there is given to the user."). Another
++  /workspace/outputs/ yet: only a file written in it is given to the user."). Another
+   `outputs` (`/mnt/outputs/`, `~/outputs/`) is not the kept one.
+ - A file written by its path (`write_file`, `sandbox_write`) is told the same when it is
+   in the kept folder, and otherwise that it is not the user's, by its path ("Not in
+@@ -506,8 +506,10 @@ outputs/ of your working folder are given to the user. Write a file the user nam
+ path or folder for, exactly there (a bare name is in your working folder); use outputs/ for a
+ file you make to give the user that they named no place for." — the rule every shell is told
+ (`sandbox.GIVEN`); after a call of its own that left a file past 50 MiB in `outputs/`, or a
+-file beside `outputs/` — in its conversation's own folder, any file the turn made or changed
+-there (one look at the folder after each call; a `cwd` of yours is not looked at); anywhere,
++file beside `outputs/` — in the folder it works in (its conversation's, or a `cwd` of yours),
++any file the turn made or changed there since it began (one look at the folder as the turn
++begins and after each call, hidden folders left out, at most 5,000 files; runs that share a
++`cwd` share what is seen there); anywhere,
+ the file its `Write`, `Edit` or `MultiEdit` wrote — Claude is told which and why, once each,
+ in its `PostToolUse` hook's context (`sandbox.folder_said`: Claude Code's own channel, its
+ tools as they are). Kimi Code's calls pass no seam the harness can answer after, so it is not
+@@ -544,8 +546,9 @@ size kept, or one the sandbox cannot read, is left, said in a warning; the SDK s
+ sandbox.
+ 
+ **What the user was told of but cannot get is said as the run ends.** Each file the run wrote
+-outside `outputs/` that the model was told of (above), and each file of a conversation's own
+-folder the turn made or changed beside `outputs/` (Kimi Code's too), is noted. When the run
++outside `outputs/` that the model was told of (above), and each file of the folder Claude Code
++or Kimi Code works in that the turn made or changed beside `outputs/` (Kimi Code's too), is
++noted. When the run
+ succeeds, those its answer names — by the file's name or the name of the folder it is in, as a
+ word — and that the user was not given (no file kept has its name: one moved into `outputs/`
+ afterwards is), are named in a `sandbox` warning on the stream and in the run's log, "Written
+@@ -553,8 +556,9 @@ outside outputs/, so not given to the user: reports/summary.html.", so a chat sh
+ written but not delivered. A file the answer does not name (a script the model wrote for
+ itself) is not: the user was told of nothing they cannot get, and a run that writes a scratch
+ script is not warned of on every turn. What no seam sees is not known: a file a command of a
+-framework's own shell on this machine (Claude Code's or Kimi Code's `Bash`) writes outside its
+-conversation's folder, or anywhere in a `cwd` of yours, and anything written before a pause, in an attempt before the one that ends the run.
++framework's own shell on this machine (Claude Code's or Kimi Code's `Bash`) writes outside the
++folder it works in, and anything written before a pause, in an attempt before the one that
++ends the run.
+ 
+ **A file the user names without a place is theirs too.** "Save it as `report.md`" is written
+ in the working folder, and the user of a chat cannot reach that folder — nor can the
+diff --git a/src/trellis/harness/sandbox/__init__.py b/src/trellis/harness/sandbox/__init__.py
+index 1693500d..5c982f21 100644
+--- a/src/trellis/harness/sandbox/__init__.py
++++ b/src/trellis/harness/sandbox/__init__.py
+@@ -212,7 +212,7 @@ OUTPUTS_NOW: Final = (
+ #: the user is written.
+ OUTPUTS_HOLD: Final = "In {folder}/ for the user: {files}."
+ OUTPUTS_EMPTY: Final = (
+-    "No file is in {folder}/ yet: only a file written directly there is given to the user."
++    "No file is in {folder}/ yet: only a file written in it is given to the user."
+ )
+ #: What a command that left a new file anywhere but in that folder is told, once per file; and
+ #: a file written by a path that is not in that folder.
+@@ -860,9 +860,12 @@ async def conversation_folder(runtime: Runtime) -> None:
+     ``outputs/`` its next turn works on. A turn after that makes it again at the same path,
+     closing first the conversation's session a process of this one kept (it worked in the
+     folder that went: ``Adapter.live``), so the turn goes on in a new process, resuming the
+-    same session. A ``cwd`` the developer gave is left as it is."""
++    same session. A ``cwd`` the developer gave is left as it is. Either way the folder as the
++    turn begins is listed (:func:`_started_in`)."""
+     target, options = runtime.agent.target, runtime.framework_options
+     if getattr(target, "cwd", "") is not None or options.get("cwd"):
++        if hasattr(target, "cwd") or options.get("cwd"):  # the developer's own
++            await _started_in(runtime)
+         return  # no such folder (no ``cwd`` field), or the developer's own
+     source = default_sandbox()
+     if source is None:
+@@ -882,8 +885,17 @@ async def conversation_folder(runtime: Runtime) -> None:
+             await live.close(runtime.conversation, FOLDER_REAPED)
+     box = await provider.create(ref, source.spec)
+     options["cwd"] = str(getattr(box, "home", ""))
+-    # what the turn writes there beside outputs/ is what differs as it ends (``_folder_beside``)
+-    _AT_START[runtime] = await asyncio.to_thread(_listed, Path(options["cwd"]))
++    await _started_in(runtime)
++
++
++async def _started_in(runtime: Runtime) -> None:
++    """The folder a CLI works in on this machine (``Adapter.workdir``; none for one in a
++    sandbox), listed as the turn begins: what the turn writes there beside ``outputs/`` is what
++    differs (:func:`_folder_beside`)."""
++    agent = runtime.agent
++    folder = agent.adapter.workdir(agent.target, runtime.framework_options)
++    if folder is not None:
++        _AT_START[runtime] = await asyncio.to_thread(_listed, folder)
+ 
+ 
+ def _conversation_id(runtime: Runtime) -> str:
+@@ -1120,8 +1132,8 @@ def _said_once(said: str) -> None:
+ #: ``outputs/`` past the size kept (``outputs/<path>``), a file beside it (its path there, or
+ #: its whole path outside the folder).
+ _FOLDER_SAID: weakref.WeakKeyDictionary[Runtime, set[str]] = weakref.WeakKeyDictionary()
+-#: Each file of a conversation's own folder as its turn began, with its change time and size
+-#: (:func:`conversation_folder`): what the turn wrote there is what differs at its end.
++#: Each file of the folder a CLI works in on this machine as its turn began, with its change
++#: time and size (:func:`_started_in`): what the turn wrote there is what differs at its end.
+ _AT_START: Attached[Runtime, dict[str, tuple[int, int]]] = Attached("folder_at_start")
+ #: What each attempt wrote outside its kept folder, as the model was told it, or as the run's
+ #: end finds it (:func:`left_out`): named as the run ends when its answer names it.
+@@ -1140,7 +1152,7 @@ def folder_said(runtime: Runtime, written: Path | None = None) -> str | None:
+     (``Adapter.workdir``: Claude Code's) is told after a call of its own tools, as a sandbox's
+     command is (:meth:`SandboxSource.outputs_said`): each file in its :data:`OUTPUTS` past the
+     size kept (:data:`OUTPUTS_OVER`), and each file it wrote beside that folder
+-    (:data:`OUTPUTS_BESIDE`) — in its conversation's own folder, what changed there since the
++    (:data:`OUTPUTS_BESIDE`) — in the folder it works in, what changed there since the
+     turn began (:func:`_folder_beside`); anywhere, the file a file tool of its wrote
+     (``written``: :func:`written_beside`) — neither given to the user, once each; ``None``
+     for none."""
+@@ -1221,7 +1233,7 @@ def _folder_beside(runtime: Runtime, folder: Path) -> list[str]:
+     """The files of the conversation's own folder (:func:`conversation_folder`) beside its
+     :data:`OUTPUTS` that the turn made or changed and that are not the user's — not one a file
+     tool wrote by a bare name (``Journal.written``: kept as a copy) — not told before: noted
+-    (:func:`left_out`). None in a folder the harness did not make (a ``cwd`` of yours)."""
++    (:func:`left_out`). None for a folder not listed as the turn began."""
+     start = _AT_START.get(runtime)
+     if start is None:
+         return []
+diff --git a/tests/integration/test_files_beside.py b/tests/integration/test_files_beside.py
+index 973e15b8..589e71ce 100644
+--- a/tests/integration/test_files_beside.py
++++ b/tests/integration/test_files_beside.py
+@@ -402,3 +402,80 @@ async def test_an_sdk_sandbox_that_cannot_be_read_around_a_command_is_said(
+     said = warnings(events)
+     assert "the sandbox was not read before its command: gone" in said, said
+     assert "the sandbox was not read after its command: gone" in said, said
++
++
++async def test_kimis_own_write_beside_outputs_in_a_folder_of_yours_is_named_as_the_run_ends(
++    tmp_path: Path,
++) -> None:
++    """Kimi Code given a ``cwd`` of yours (not its conversation's folder: nothing is listed
++    there) writes ``reports/data.csv`` with its own ``Write``; the answer names it: the run's
++    end names it as not given to the user."""
++    from tests.support.kimi import PlannedEndpoint, kimi_target, needs_kimi
++
++    if needs_kimi.args[0]:
++        pytest.skip(needs_kimi.kwargs["reason"])
++    config = Settings(host_execution="allow", files_url=f"memory://kimi-write-{id(tmp_path)}")
++    async with PlannedEndpoint().serving() as endpoint, Harness(config=config) as h:
++        endpoint.plan = [("Write", {"path": "reports/data.csv", "content": "a,b\n"})]
++        endpoint.final = "Saved reports/data.csv."
++        agent = h.wrap(kimi_target(endpoint, tmp_path), id="kimi-write-beside")
++        events = [e async for e in agent.stream("make the report", user="u1")]
++        succeeded(events)
++        assert (tmp_path / "kimi-work" / "reports" / "data.csv").exists()
++        assert files(events) == []
++        left = [w for w in warnings(events) if w.startswith(LEFT)]
++        assert left == [boxes.LEFT_OUT.format(files="reports/data.csv")], warnings(events)
++
++
++async def test_the_runs_end_warning_reaches_the_chat_before_the_run_finishes(
++    tmp_path: Path,
++) -> None:
++    """Over AG-UI (``serve_chat``) the warning is a ``CUSTOM`` event named ``warning``, its
++    value the ``sandbox`` code and the message, before ``RUN_FINISHED``: what a chat shows as
++    written but not delivered."""
++    import httpx
++    from fastapi import FastAPI
++
++    from trellis.harness.agui.sse import decode
++
++    plan: list[Call] = [("sandbox_exec", {"command": "touch report.html"})]
++    async with Harness(config=Settings(files_url=tmp_path.as_uri())) as h:
++        target, tools = await ARMS["react"](h, [sandbox(FakeSandboxes()).tools()], tmp_path, plan)
++        app = FastAPI()
++        arm(h.wrap(target, id="beside-chat"), tools).serve_chat(app, identity=lambda _: "u")
++        async with httpx.AsyncClient(
++            transport=httpx.ASGITransport(app=app), base_url="http://agui"
++        ) as client:
++            response = await client.post(
++                "/agui/run",
++                json={"threadId": "t", "messages": [{"id": "m", "role": "user", "content": "go"}]},
++            )
++    events = [e for _, e in decode(response.text)]
++    said = [e["value"] for e in events if e.get("name") == "warning"]
++    assert {"code": "sandbox", "message": boxes.LEFT_OUT.format(files="report.html")} in said
++    ended = [i for i, e in enumerate(events) if e["type"] == "RUN_FINISHED"]
++    warned = [i for i, e in enumerate(events) if e.get("name") == "warning"]
++    assert ended and warned and max(warned) < ended[0]
++
++
++async def test_kimis_own_command_beside_outputs_in_a_folder_of_yours_is_named_as_the_run_ends(
++    tmp_path: Path,
++) -> None:
++    """Kimi Code given a ``cwd`` of yours (the benchmark's, whose ``AGENTS.md`` is there)
++    copies a file beside ``outputs/`` with its own ``Bash`` and names it in its answer: the
++    folder as the turn began is what the run's end compares, so the file is named."""
++    from tests.support.kimi import PlannedEndpoint, kimi_target, needs_kimi
++
++    if needs_kimi.args[0]:
++        pytest.skip(needs_kimi.kwargs["reason"])
++    config = Settings(host_execution="allow", files_url=f"memory://kimi-cp-{id(tmp_path)}")
++    async with PlannedEndpoint().serving() as endpoint, Harness(config=config) as h:
++        target = kimi_target(endpoint, tmp_path)
++        (tmp_path / "kimi-work" / "old.csv").write_text("kept from before\n")
++        endpoint.plan = [("Bash", {"command": "printf 'a,b\\n' > inventory.csv"})]
++        endpoint.final = "I saved the full inventory as inventory.csv; old.csv is as it was."
++        agent = h.wrap(target, id="kimi-cp-beside")
++        events = [e async for e in agent.stream("give me the inventory", user="u1")]
++        succeeded(events)
++        left = [w for w in warnings(events) if w.startswith(LEFT)]
++        assert left == [boxes.LEFT_OUT.format(files="inventory.csv")], warnings(events)
+diff --git a/tests/integration/test_sandbox_backend.py b/tests/integration/test_sandbox_backend.py
+index 13038b43..8ad5c362 100644
+--- a/tests/integration/test_sandbox_backend.py
++++ b/tests/integration/test_sandbox_backend.py
+@@ -275,8 +275,8 @@ async def test_a_command_naming_outputs_is_told_what_the_user_gets(harness: Harn
+     assert (await agent.run("save the report", user="u")).answer == "saved"
+     missed, plain = [str(m.content) for m in model.seen[-1] if m.type == "tool"]
+     assert (
+-        "No file is in /workspace/outputs/ yet: only a file written directly there is given "
+-        "to the user." in missed
++        "No file is in /workspace/outputs/ yet: only a file written in it is given to "
++        "the user." in missed
+     ), missed
+     assert "outputs" not in plain  # told only for the one naming it
+ 
+-- 
+2.43.0
+

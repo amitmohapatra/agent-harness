@@ -32,6 +32,7 @@ jobs:
       jobs: ${{ steps.t.outputs.jobs }}
       shards: ${{ steps.t.outputs.shards }}
       cap: ${{ steps.t.outputs.cap }}
+      code: ${{ steps.t.outputs.code }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -74,6 +75,11 @@ jobs:
         with:
           ref: ${{ env.MAIN_SHA }}
           path: agent-harness
+      - name: The patches under test, on that commit
+        if: needs.plan.outputs.code != ''
+        run: |
+          git -C agent-harness -c user.name=ci -c user.email=ci@local am "$GITHUB_WORKSPACE"/handoff/handoff/2026-12-20/${{ needs.plan.outputs.code }}/*.patch
+          git -C agent-harness log --oneline -1
       # main's own setup: the sibling repositories at their main, the venv with every extra,
       # Kimi Code 2.8.1, ripgrep, bubblewrap and socat (Claude Code's sandbox)
       - uses: ./agent-harness/.github/actions/setup

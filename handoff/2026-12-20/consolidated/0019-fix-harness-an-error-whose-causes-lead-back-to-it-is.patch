@@ -1,0 +1,108 @@
+From b2961fd496c725bf0239ef0ad90ccf7b2982bb40 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 07:14:23 +0000
+Subject: [PATCH 19/38] fix(harness): an error whose causes lead back to it is
+ read once round, not without end
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ src/trellis/harness/budget.py                   | 16 +++++++++++++---
+ src/trellis/harness/middleware.py               |  8 ++++----
+ tests/integration/test_context_overflow_code.py | 13 +++++++++++++
+ 3 files changed, 30 insertions(+), 7 deletions(-)
+
+diff --git a/src/trellis/harness/budget.py b/src/trellis/harness/budget.py
+index b5363a48..d81953cf 100644
+--- a/src/trellis/harness/budget.py
++++ b/src/trellis/harness/budget.py
+@@ -356,16 +356,25 @@ def refused_size(exc: BaseException) -> int | None:
+     refusal is read only where LangChain is loaded: nothing raised it otherwise."""
+     loaded = sys.modules.get("langchain_core.exceptions")
+     typed: Any = getattr(loaded, "ContextOverflowError", ())
+-    seen: BaseException | None = exc
+-    while seen is not None:
++    for seen in causes(exc):
+         text = str(seen)
+         if isinstance(seen, typed) or _OVERFLOW.search(text):
+             said = _OVERFLOW_SIZE.search(text)
+             return int(said.group(1)) if said else 0
+-        seen = seen.__cause__
+     return None
+ 
+ 
++def causes(exc: BaseException) -> Iterator[BaseException]:
++    """``exc`` and what caused it, each once: a chain may lead back to itself (an ACP client's
++    error is raised from its own)."""
++    met: set[int] = set()
++    seen: BaseException | None = exc
++    while seen is not None and id(seen) not in met:
++        met.add(id(seen))
++        yield seen
++        seen = seen.__cause__
++
++
+ def _over(run: Runtime) -> str | None:
+     cap: Budget | None = run.budget
+     if cap is None:
+@@ -399,6 +408,7 @@ __all__ = [
+     "account",
+     "account_reply",
+     "cache_written",
++    "causes",
+     "checked",
+     "count_tool_call",
+     "gateway_cost",
+diff --git a/src/trellis/harness/middleware.py b/src/trellis/harness/middleware.py
+index ad270ccf..f46fc181 100644
+--- a/src/trellis/harness/middleware.py
++++ b/src/trellis/harness/middleware.py
+@@ -160,7 +160,7 @@ from trellis.harness.adapters.langgraph import (
+ )
+ from trellis.harness.bounded import LRU, SAID_ONCE, Attached, LRUSet
+ from trellis.harness.bridges.helpers import Kind, inside
+-from trellis.harness.budget import refused_size
++from trellis.harness.budget import causes, refused_size
+ from trellis.harness.clients.memory import TOOL_SEARCH
+ from trellis.harness.conversation import question_id
+ from trellis.harness.gateways import Capability, route_now, routed
+@@ -4562,12 +4562,12 @@ def _calibrated(name: str, counted: int, reply: Any) -> None:
+ def _refused_limit(exc: BaseException) -> int | None:
+     """The window a model server named in refusing a request as over it, or ``None``: ``exc``
+     is no such refusal (:func:`refused_size`), or names none."""
+-    seen: BaseException | None = exc if refused_size(exc) is not None else None
+-    while seen is not None:
++    if refused_size(exc) is None:
++        return None
++    for seen in causes(exc):
+         said = _OVERFLOW_LIMIT.search(str(seen))
+         if said is not None:
+             return int(next(n for n in said.groups() if n))
+-        seen = seen.__cause__
+     return None
+ 
+ 
+diff --git a/tests/integration/test_context_overflow_code.py b/tests/integration/test_context_overflow_code.py
+index fdb18374..1cf1aec5 100644
+--- a/tests/integration/test_context_overflow_code.py
++++ b/tests/integration/test_context_overflow_code.py
+@@ -115,3 +115,16 @@ async def test_any_other_failure_keeps_its_own_code(
+ 
+     done = await harness.wrap(fails, id="other").run("x", user="u1")
+     assert done.error is not None and done.error.code == code, done.error
++
++
++async def test_an_error_whose_causes_lead_back_to_it_still_ends_the_run(harness: Harness) -> None:
++    """Every failed run's causes are read for a refusal: a chain that is a circle (an ACP
++    client's error is) is read once round, never without end."""
++
++    async def fails(input: str, agent: Runtime) -> str:
++        first, second = RuntimeError("the agent went away"), RuntimeError("its client")
++        second.__cause__ = first
++        raise first from second
++
++    done = await harness.wrap(fails, id="circle").run("x", user="u1")
++    assert done.error is not None and done.error.code == "RuntimeError", done.error
+-- 
+2.43.0
+
