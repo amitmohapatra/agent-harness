@@ -1,7 +1,7 @@
 From 5396741adb1058c4e989381c28168ee5d1876518 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 12:09:51 +0000
-Subject: [PATCH 36/38] test(harness): the shared-folder tests hold whether two
+Subject: [PATCH 36/39] test(harness): the shared-folder tests hold whether two
  runs overlap or take turns
 
 On a busy machine a run's sub-agents take turns (its admission limit falls

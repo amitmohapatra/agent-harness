@@ -1,7 +1,7 @@
 From 83b0e4c0adf08f374b62efe9dc1bfa8de2e61696 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Mon, 21 Dec 2026 20:53:05 +0000
-Subject: [PATCH 05/38] fix(middleware): a reply reserve past the window is
+Subject: [PATCH 05/39] fix(middleware): a reply reserve past the window is
  said as that, never a negative room
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>

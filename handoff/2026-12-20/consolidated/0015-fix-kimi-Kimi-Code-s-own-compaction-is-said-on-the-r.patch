@@ -1,7 +1,7 @@
 From b8bab4b637bb312fb9c845042d2aceeb11e5aaf2 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 06:03:18 +0000
-Subject: [PATCH 15/38] fix(kimi): Kimi Code's own compaction is said on the
+Subject: [PATCH 15/39] fix(kimi): Kimi Code's own compaction is said on the
  run's stream
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>

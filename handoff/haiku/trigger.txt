@@ -1,11 +1,7 @@
 parallel: 10
-stage: 1
-args: --code consolidated
 stage: 1b
 args: --code consolidated
 stage: 2
-args: --code consolidated
-stage: 3
 args: --code consolidated
 stage: 4
 args: --parts A --code consolidated
@@ -57,3 +53,5 @@ stage: 10
 args: --cases M1R --arms react,react-deep,middleware --cap 40 --code consolidated
 stage: 10
 args: --cases M1R --arms deepagents,claude_agent_sdk,kimi --cap 40 --code consolidated
+stage: 5
+args: --arms openai-sandbox --max-turns 0 --runs 3 --code consolidated

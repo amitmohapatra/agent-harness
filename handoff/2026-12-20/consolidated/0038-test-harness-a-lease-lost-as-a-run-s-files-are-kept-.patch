@@ -1,7 +1,7 @@
-From b9e32fe97f1148faeaf0538f5e36d0cd89a1088b Mon Sep 17 00:00:00 2001
+From 5103b2b991427690a2ba8fca1878df4fe33b801e Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 12:51:31 +0000
-Subject: [PATCH 38/38] test(harness): a lease lost as a run's files are kept
+Subject: [PATCH 38/39] test(harness): a lease lost as a run's files are kept
  fails nothing
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>

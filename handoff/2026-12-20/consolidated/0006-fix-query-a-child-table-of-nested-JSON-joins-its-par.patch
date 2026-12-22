@@ -1,7 +1,7 @@
 From 37b31dd7c12393c7b978a2a8fc551b7e8739f718 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Mon, 21 Dec 2026 20:59:56 +0000
-Subject: [PATCH 06/38] fix(query): a child table of nested JSON joins its
+Subject: [PATCH 06/39] fix(query): a child table of nested JSON joins its
  parent on a row column the parent shows
 
 A child's parent held a row number the parent table did not expose, and
