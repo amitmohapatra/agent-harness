@@ -515,6 +515,8 @@ class UsageLog:
         #: the error Kimi could not finish the main agent's latest turn for (its provider's,
         #: past Kimi's own retries), when it ended ``failed`` anywhere but at its step limit
         self.failed: dict[str, Any] | None = None
+        #: the main agent's compactions read since the run last said them (:data:`COMPACTED`)
+        self.compactions: list[dict[str, Any]] = []
         #: the agents whose log is not read (a background sub-agent's: its run's to count)
         self.skip: set[str] = set()
 
@@ -642,11 +644,14 @@ class UsageLog:
         return [(path.parent.name, _json_line(line)) for line in data[:end].splitlines()]
 
     def records(self) -> list[dict[str, Any]]:
-        """The usage records written since the last read (and the main agent's turn's end)."""
+        """The usage records written since the last read (and the main agent's turn's end and
+        its compactions)."""
         found: list[dict[str, Any]] = []
-        for _, entry in self.entries():
+        for agent, entry in self.entries():
             if entry.get("type") == USAGE_RECORD and isinstance(entry.get("usage"), dict):
                 found.append(entry)
+            elif entry.get("type") == COMPACTED and agent == "main":
+                self.compactions.append(entry)
             elif entry.get("type") == TURN_ENDED and entry.get("agentId") == "main":
                 self.ended = True
                 self.broken = entry.get("stopReason") == REPEAT_BREAKER
@@ -2144,10 +2149,18 @@ class Attempt(_Records):
 
     def _accounted(self) -> int:
         """The usage records the agent logged since the last read, on the run's budget: how
-        many."""
-        found = self.usage.records() if self.usage is not None else []
+        many. A compaction of its history logged since is the run's ``compaction`` warning, as
+        Claude Code's own is: ACP says nothing of it."""
+        if self.usage is None:
+            return 0
+        found = self.usage.records()
         for record in found:
             accounted(self.runtime, record, self.target.model)
+        for entry in self.usage.compactions:
+            counts = {key: value for key, value in entry.items() if isinstance(value, int)}
+            said = f"Kimi Code: {COMPACTED} {json.dumps(counts, sort_keys=True)}"
+            self.runtime.events.warning("compaction", said)
+        self.usage.compactions.clear()
         return len(found)
 
     # ------------------------------------------------------------------ what the agent did

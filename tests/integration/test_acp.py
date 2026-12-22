@@ -1571,6 +1571,32 @@ async def test_usage_is_read_from_the_agents_log_and_the_budget_stops_the_turn(
     assert recorded(tmp_path)["cancels"]
 
 
+async def test_kimis_own_compaction_is_said_on_the_stream_as_claudes_is(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """Kimi summarizes its session's history as it nears its window and says nothing of it over
+    ACP, only in its log: the run says it, as it does Claude Code's own (a ``compaction``
+    warning, once, with the counts), never the summary's words. A sub-agent's compaction of its
+    own history is not the conversation's."""
+    counts = {"tokensBefore": 180_000, "tokensAfter": 9_000, "compactedCount": 40}
+    script = [
+        {"compacted": {"agentId": "main", "summary": "the locker code is 4242", **counts}},
+        {"compacted": {"agentId": "agent-0", "summary": "x", **counts}, "agent": "agent-0"},
+        {"text": "ok"},
+        {"stop": "end_turn"},
+        {"text": "again"},
+    ]
+    agent = harness.wrap(fake(tmp_path, script), id="compacts")
+    said = []
+    for _ in range(2):
+        events = [e async for e in agent.stream("x", user="u1", thread="t1")]
+        assert events[-1].outcome is RunOutcome.SUCCESS
+        said.append([e.data["message"] for e in events if e.data.get("code") == "compaction"])
+    [[warned], after] = said
+    assert after == []  # the next turn compacted nothing
+    assert "180000" in warned and "9000" in warned and "4242" not in warned
+
+
 async def test_acps_own_usage_counts_when_the_agent_gives_it(
     harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

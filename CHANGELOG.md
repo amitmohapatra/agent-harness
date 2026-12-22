@@ -5,6 +5,12 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: Kimi Code's own compaction is said on the run's stream
+
+Kimi says nothing over ACP when it summarizes its session's history; only its log does
+(`context.apply_compaction`). The run now gives the same `compaction` warning it gives for Claude
+Code's, with the log line's counts and none of the summary's words.
+
 ### Fixed: a request over the model's context window has one error code on every framework
 
 Only `FitWindow`'s own finding was `CONTEXT_TOO_LARGE`: a provider's refusal carried the name of

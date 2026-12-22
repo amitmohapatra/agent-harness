@@ -419,6 +419,9 @@ once ([runs.md](../runs.md#a-message-to-a-busy-conversation-mode)).
   says `repeat_breaker`) and the harness's refusal of a harness call repeated three times
   (`bridge.stalled`) are kept; a turn either ends with no answer is asked once more, told the
   turn stalled (`bridge.TURN_STALLED`), with a `stalled` warning.
+* **Compaction.** Kimi summarizes its session's history itself as it nears its window. ACP says
+  nothing of it, so the run reads it from the main agent's log (`context.apply_compaction`) and
+  gives a `compaction` warning with the line's counts, as for Claude Code's own.
 
 ## Streaming
 

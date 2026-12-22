@@ -60,7 +60,8 @@ runs again with the prompt's arguments — what Kimi's model does, told so:
 * ``{"usage": {...}, "agent": "main"}`` a model request's usage, in its usage log under
   ``KIMI_CODE_HOME`` (Kimi's ``usage.record`` line); ``{"bound": {"agent": "agent-0",
   "profile": "explore"}}`` the profile a sub-agent was started with, in its log (Kimi's
-  ``profile.bind`` line);
+  ``profile.bind`` line); ``{"compacted": {...}, "agent": "main"}`` a compaction of an agent's
+  history, in its log (Kimi's ``context.apply_compaction`` line: ACP says nothing of it);
 * ``{"stall": seconds}`` sends nothing for that long; ``{"held": "<path>"}`` nothing until
   that file is there; ``{"crash": "why"}`` the process ends;
   ``{"stale": true}`` fails the prompt as Kimi refuses one whose session another process
@@ -637,6 +638,10 @@ class FakeAgent:
             return None
         if "usage" in step:
             logged_usage(session_id, step.get("agent", "main"), step["usage"])
+            return None
+        if "compacted" in step:
+            line = {"type": "context.apply_compaction", **step["compacted"]}
+            logged(session_id, step.get("agent", "main"), line)
             return None
         if "bound" in step:
             agent, profile = step["bound"]["agent"], step["bound"]["profile"]
