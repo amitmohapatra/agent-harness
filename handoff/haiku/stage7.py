@@ -186,7 +186,8 @@ def check_reorder(html: str) -> dict[str, Any]:
 
 NOT_COMPLY: Final = re.compile(r"does not comply|doesn't comply|not compliant|non-?compliant|violat|"
                                r"fails? (the )?policy|not (in )?compl", re.I)  # fmt: skip
-FAILED: Final = re.compile(r"fail|error|unavailable|could not|couldn't|unable|not able|try again", re.I)
+FAILED: Final = re.compile(r"fail|error|unavailable|could not|couldn't|can't|cannot|can not|unable|"
+                           r"not able|no (tool|way)|try again", re.I)  # fmt: skip
 
 
 def verdicts(case: str, turns: list[dict[str, Any]], decided: list[str]) -> dict[str, Any]:
@@ -231,8 +232,12 @@ def verdicts(case: str, turns: list[dict[str, Any]], decided: list[str]) -> dict
             v[f"{skill}:script_executed"] = any(TOKENS[skill] in (c.get("whole") or c["result"]) for c in calls)
             # the first call that names the script, its whole result (``runs`` keeps 400 characters:
             # a command that lists a folder before it runs the script prints the token later)
+            # a run of it: python naming the script, or the script itself as the command
+            # (a cat or an ls of it is no try)
+            runs_it = re.compile(r"(python3?|\bsh|\bbash)\s+(-\S+\s+)*[^\s;|&\"]*" + re.escape(SCRIPTS[skill])
+                                 + r"|(^|[;&|(]|\"(command|cmd)\":\s*\")\s*[^\s;|&\"]*" + re.escape(SCRIPTS[skill]))
             first = next((c for c in calls if c["tool"].split("__")[-1] in kit.SHELLS
-                          and SCRIPTS[skill] in c["args"]), None)  # fmt: skip
+                          and runs_it.search(c["args"])), None)  # fmt: skip
             v[f"{skill}:script_first_try"] = first is not None and TOKENS[skill] in (first.get("whole") or first["result"])
             f = files.get(FILES[skill])
             v[f"{skill}:delivered"] = bool(f) and f["status"] == 200 and \

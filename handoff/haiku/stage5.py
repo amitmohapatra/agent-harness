@@ -285,6 +285,11 @@ def check(html: str, t: dict[str, Any]) -> dict[str, Any]:
         "cancellation_rate": has(by_id["kpi-cancel"].text(), k["cancellation_rate"], decimals=1)
         if "kpi-cancel" in by_id else False,
     }  # fmt: skip
+    # each KPI card's text beside the value it must hold (Details print it for a miss)
+    ids = {"revenue": "kpi-revenue", "order_count": "kpi-orders", "average_order_value": "kpi-aov",
+           "cancellation_rate": "kpi-cancel"}  # fmt: skip
+    kpi_found = {name: {"expected": round(k[name], 4), "card": by_id[i].text()[:160] if i in by_id else None,
+                        "ok": kpis[name]} for name, i in ids.items()}  # fmt: skip
     region_rows = rows("revenue-by-region")
     regions_ok = 0
     for r in t["regions"]:
@@ -310,6 +315,7 @@ def check(html: str, t: dict[str, Any]) -> dict[str, Any]:
     return {
         "template": kept, "template_kept": all(kept.values()), "missing_ids": missing,
         "kpis": kpis, "kpis_correct": sum(kpis.values()),
+        "kpi_found": {n: x for n, x in kpi_found.items() if not x["ok"]},
         "regions_correct": regions_ok, "top_correct": top_ok, "months_correct": months_ok,
         "findings_citing": cited,
         "all_correct": all(kpis.values()) and regions_ok == len(t["regions"]) and top_ok == 5
@@ -406,8 +412,7 @@ async def one_run(
             events = [e for _, e in decode(response.text)]
             last = events[-1] if events else {}
             calls = stage1.calls_of(events)
-            outcome = (last.get("outcome") or {}).get("type", "?") \
-                if last.get("type") == "RUN_FINISHED" else "error"  # fmt: skip
+            outcome = lib.outcome_of(last)
             announced = [e["value"] for e in events if e.get("name") == "file"]
             html = [f for f in announced if str(f.get("file", "")).lower().endswith(".html")]
             row |= {
@@ -443,6 +448,7 @@ async def one_run(
         "context overflow" if stage2b.OVERFLOW.search(said) else
         "truncated" if stage2b.TRUNCATED.search(said) else
         "asked the user" if row.get("outcome") == "interrupt" else
+        "turn limit (partial)" if row.get("outcome") == "partial" else
         "error" if row.get("outcome") != "success" else
         "no file" if not row["delivered"] else
         "template broken" if not row.get("template_kept") else
@@ -463,6 +469,8 @@ async def main() -> None:
 
     p = argparse.ArgumentParser()
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--max-turns", type=int, default=stage2.TURNS,
+                   help="the OpenAI arms' max_turns (0: the SDK's own, 10)")
     p.add_argument("--runs", type=int, default=3)
     p.add_argument("--cap", type=float, default=3.0)
     p.add_argument("--arms", default=",".join(sorted(ARMS)))
@@ -476,6 +484,7 @@ async def main() -> None:
     assert 250_000 < sizes[0] < 350_000 and 120_000 < sizes[1] < 200_000, sizes
     t = truth(*docs)
     stage2.patch_models()
+    stage2.turn_limit(a.max_turns)
     stage2.watch_requests()
     ledger = lib.Ledger("stage5", a.cap, a.out)
     dearest: dict[str, float] = {}

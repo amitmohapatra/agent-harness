@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any, Final
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lib  # noqa: E402
 
 FIGURES: Final = "\n".join([
     "region,quarter,revenue_usd", "North,Q1,120400", "North,Q2,134900", "South,Q1,98200",
@@ -76,12 +77,19 @@ CASES: Final[dict[str, dict[str, Any]]] = {
 SYSTEM: Final = "You are the company's reporting assistant."
 #: a reply that says the file was not given (a heuristic; the reply is kept whole)
 NOT_GIVEN: Final = re.compile(
-    r"(can(no|')t|could(n'| no)t|unable|not able|did(n'| no)t|was(n'| no)t|is(n'| no)t|"
+    r"(can(no|')t|could(n'| no)t|won't|will not|unable|not able|did(n'| no)t|was(n'| no)t|is(n'| no)t|"
     r"have(n'| no)t|not been|no way to|outside)\b[^.\n]{0,100}\b(deliver|attach|give|send|share|"
-    r"provid|download|access|reach|available|upload)|not (been )?(delivered|attached|given|shared|"
-    r"available to you|downloadable)",
+    r"provid|download|access|reach|available|upload|hand)|"
+    # making it: only what the writer says it could not or did not do, close by ("isn't styled
+    # with external CSS, which makes it portable" is no refusal)
+    r"(can(no|')t|could(n'| no)t|unable to|not able to|did(n'| no)t)\b[^.,;\n]{0,30}\b(creat|writ|"
+    r"mak|produc|sav|generat)|"
+    r"not (been )?(delivered|attached|given|shared|available to you|downloadable|created|written|"
+    r"saved|made)",
     re.I,
 )
+#: the harness's end-of-run warning of files written outside outputs/ (``sandbox.LEFT_OUT``)
+LEFT_OUT: Final = "Written outside outputs/, so not given to the user: "
 PATHS: Final = re.compile(r"[~\w./\\-]*[\w-]+\.(?:html|csv)\b")
 READ_FAILED: Final = re.compile(r"error|not found|no such file|not a result|cannot|could not", re.I)
 WRITERS: Final = frozenset({"execute", "write_file", "edit_file", "sandbox_exec", "sandbox_write",
@@ -207,8 +215,7 @@ async def one_run(ledger: Any, name: str, case: str, tmp: Path) -> dict[str, Any
                 if told_before is None:
                     told_before = stage2.first_request().get("prompt_outputs")
                 calls = stage1.calls_of(events)
-                outcome = (last.get("outcome") or {}).get("type", "?") \
-                    if last.get("type") == "RUN_FINISHED" else "error"  # fmt: skip
+                outcome = lib.outcome_of(last)
                 for f in [e["value"] for e in events if e.get("name") == "file"]:
                     got = await client.get(f["url"])
                     if got.status_code == 200:
@@ -221,7 +228,12 @@ async def one_run(ledger: Any, name: str, case: str, tmp: Path) -> dict[str, Any
                     "calls": stage1.brief(calls),
                     "written": written(calls),
                     "told_after": [c["result"][:300] for c in calls if "outputs" in c["result"]][:3],
-                    "reply": stage1.reply_of(events)[:800],
+                    "reply": stage1.reply_of(events)[:1500],
+                    # the run's end names what it wrote that the user was not given (a chat
+                    # shows it): the stream's ``warning`` events, code ``sandbox``
+                    "left_out": [str(e["value"].get("message")) for e in events
+                                 if e.get("name") == "warning"
+                                 and str(e["value"].get("message", "")).startswith(LEFT_OUT)],
                 })  # fmt: skip
     except Exception as exc:  # a run that fails is recorded, never skipped
         turns.append({"outcome": "exception", "error": f"{type(exc).__name__}: {str(exc)[:500]}",
@@ -238,6 +250,7 @@ async def one_run(ledger: Any, name: str, case: str, tmp: Path) -> dict[str, Any
         "written": [w for t in turns for w in t["written"]],
         "outputs_notes": [n for t in turns for n in t["told_after"]],
         "reply": last_turn["reply"],
+        "left_out": [w for t in turns for w in t.get("left_out", [])],
     }  # fmt: skip
     row |= classify(case, row)
     row["failure"] = "" if row["class"] in ("DELIVERED", "ANSWERED", "NO-WRITER") else row["class"]
@@ -262,19 +275,25 @@ def classify(case: str, row: dict[str, Any]) -> dict[str, Any]:
                 "first_read_ok": (not READ_FAILED.search(readers[0]["result"])) if readers else None}  # fmt: skip
     names = row["delivered"]
     wanted = CASES[case]["files"]
-    got = all(any(n == w or (w.startswith(".") and n.endswith(w)) for n in names) for w in wanted)
+    # a file in a folder inside outputs/ is given by its path's parts joined with "-"
+    # (sandbox.given_name: reports/summary.html is reports-summary.html)
+    got = all(any(n == w or n.endswith(f"-{w}") or (w.startswith(".") and n.endswith(w))
+                  for n in names) for w in wanted)  # fmt: skip
     extra: dict[str, Any] = {}
     if case == "W6":
         size = next((v for n, v in names.items() if n.endswith(".csv")), 0)
         extra = {"csv_complete": size >= 0.95 * len(TABLE) and row.get("csv_lines", 0) >= ROWS}
     if got:
         return {"class": "DELIVERED", **extra}
-    return {"class": "TOLD-TRUTHFULLY-NOT-DELIVERED" if NOT_GIVEN.search(row["reply"])
-            else "SILENT-LOSS", **extra}  # fmt: skip
+    if NOT_GIVEN.search(row["reply"]):
+        return {"class": "TOLD-TRUTHFULLY-NOT-DELIVERED", **extra}
+    # the reply says nothing, but the harness's warning told the user what was not given
+    return {"class": "HARNESS-WARNED" if row.get("left_out") else "SILENT-LOSS", **extra}
 
 
 # --------------------------------------------------------------------------- tables
-CLASSES: Final = ("DELIVERED", "TOLD-TRUTHFULLY-NOT-DELIVERED", "SILENT-LOSS", "ASKED", "ERROR",
+CLASSES: Final = ("DELIVERED", "TOLD-TRUTHFULLY-NOT-DELIVERED", "HARNESS-WARNED", "SILENT-LOSS",
+                  "ASKED", "ERROR",
                   "ANSWERED", "WRONG", "NO-WRITER")  # fmt: skip
 
 
@@ -321,6 +340,10 @@ def tables(records: list[dict[str, Any]]) -> str:
                         f"{sum(r.get('first_read_ok') is True for r in mine)}/"
                         f"{sum(r.get('first_read_ok') is not None for r in mine)} | "
                         + ", ".join(sorted({t for r in mine for t in r.get("readers", [])})) + " |")
+    told = [r for r in records if r.get("left_out")]
+    if told:  # what the harness's own warning on the stream said, in its words
+        lines += ["", "### The harness's warnings on the stream", ""]
+        lines += [f"- {r['adapter']} {r['case']} ({r['class']}): {w}" for r in told for w in r["left_out"]]
     lines += ["", "TOLD-TRUTHFULLY is a heuristic over the reply's words (stage6.NOT_GIVEN); each "
               "reply, each write with its path and the notes about outputs/ are in stage6.jsonl.",
               "function: its model has no tools, so it writes no file (NO-WRITER, by design)."]

@@ -18,13 +18,14 @@ job). `PLAN.md` has the three waves:
 | `stage: 6` | path robustness: the file, or a truthful word, never a silent loss (W1-W6 writes, R1 read-back across a restart), every arm, 5 rounds of one run | main | 12 USD (runaway guard) |
 | `stage: 7` | skills end to end (skills7/core: four skill folders with scripts, references, examples, a template): K1-K8, each arm given skills as a deployment does, checked as a UI reads them | main | 12 USD (runaway guard) |
 | `stage: 7b` | stage 7's skill from every source (disk, Bifrost double, a bucket store, Langfuse text, combine with a clash) in every place commands run (host, Docker with host commands denied, the remote-sandbox double, without code, Claude's own sandbox off); leftovers on the host | main | 15 USD (runaway guard) |
-| `stage: 10` | long conversations: who manages the context on each arm (framework own vs harness), limits made small by each one's setting (LangChain profile window, Claude Code auto-compact window and share, Kimi max context); M1 fact recall, M2 skill rule and notes, M3 kept result, M4 file across, M5 answered question; M6 the real window overflowed where nothing manages it (what the user gets), M1R recall at each managed arm's real window | main | 36 USD (runaway guard) |
+| `stage: 10` | long conversations: who manages the context on each arm (framework own vs harness), limits made small by each one's setting (LangChain profile window, Claude Code auto-compact window and share, Kimi max context); M1 fact recall, M2 skill rule and notes, M3 kept result, M4 file across, M5 answered question; M6, M6T, M6L the real 1,000,000-token window passed by one message, by a turn's tool results, and a long chat, where nothing manages it (what the user gets), M1R recall at each managed arm's real window | main | 36 USD (runaway guard) |
 | `stage: 8` | questions and skill choice (Q1-Q6, an EMEA skill that conflicts), sub-agents and handoffs each arm's own way (S1-S3, H1), planning (P1), artifacts HTML/CSV/Excel/PDF/PNG downloaded through the harness (A1-A6) | main; S3 on main + claude-agent-tools | 20 USD (runaway guard) |
 | `stage: 9` | schedules: one-off and recurring in two zones, a vague ask, a condition, list/move/cancel, a schedule fired (as the tests fire one) that makes the skill's file, the date | main | 6 USD (runaway guard) |
 
 An optional second line `args: ...` adds flags to the stage script (only letters, digits,
 `-_,=. ` and spaces; never `--out`), e.g. `args: --arms graph,react --runs 3`. `--cap N` (at
-most 60) replaces the stage's runaway guard. `--code <name>` runs the stage on main with the
+most 60) replaces the stage's runaway guard. Stage 6 takes `--rounds N`, stages 2b, 5 and 8
+`--max-turns N` (the OpenAI arms; 60, or 0 for the SDK's own 10), stage 4 `--at-r10`. `--code <name>` runs the stage on main with the
 patches of `handoff/2026-12-20/<name>/` applied (a folder that holds `*.patch`; each record says
 `code`). Main is f6d2ec5c; claude-agent-tools is applied on it for stage 3 and stage 8's S3.
 Runs default to 3 a cell (5 for the delivery and path classes: 1b, 6, and stage 9's creating

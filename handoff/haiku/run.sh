@@ -14,7 +14,7 @@ H=$(cd "$(dirname "$0")" && pwd)
 stage=$1; MAIN=$(realpath "$2"); AGENTS=$(realpath "$3"); out=$(realpath -m "$4")
 PY=${PY:-$MAIN/.venv/bin/python}
 export PYTHONDONTWRITEBYTECODE=1 KIMI_DISABLE_TELEMETRY=1 KIMI_CODE_NO_AUTO_UPDATE=1
-EXTRA=(); CODE=""; CAP=""
+EXTRA=(); CODE=""; CAP=""; ROUNDS=5
 PATCHES=$(cd "$H/../2026-12-20" && pwd)
 if [ -n "${STAGE_ARGS:-}" ]; then
   [[ "$STAGE_ARGS" =~ ^[A-Za-z0-9_,=.\ -]+$ ]] || { echo "refused: args may hold only letters, digits, - _ , = . and spaces"; exit 2; }
@@ -28,6 +28,7 @@ if [ -n "${STAGE_ARGS:-}" ]; then
       --cap) i=$((i + 1)); CAP=${WORDS[$i]:-};;
       --code=*) CODE=${w#--code=};;
       --code) i=$((i + 1)); CODE=${WORDS[$i]:-};;
+      --rounds) i=$((i + 1)); ROUNDS=${WORDS[$i]:-};;  # stage 6: 1 to 9 rounds (5)
       *) EXTRA+=("$w");;
     esac
     i=$((i + 1))
@@ -39,6 +40,7 @@ if [ -n "$CAP" ]; then
   [[ "$CAP" =~ ^[0-9]+(\.[0-9]+)?$ ]] && python3 -c "import sys; sys.exit(0 if 0 < float(sys.argv[1]) <= 60 else 1)" "$CAP" \
     || { echo "refused: --cap is a number of USD over 0 and at most 60, not '$CAP'"; exit 2; }
 fi
+[[ "$ROUNDS" =~ ^[1-9]$ ]] || { echo "refused: --rounds is 1 to 9, not '$ROUNDS'"; exit 2; }
 cap() { echo "${CAP:-$1}"; }
 # --code <name>: the code under test is main with the patches of handoff/2026-12-20/<name>/
 # applied (a worktree beside main's checkout, made once); without it, main itself
@@ -87,13 +89,24 @@ case "$stage" in
       done ;;
   3) inside "$AGENTS" "$H/stage3.py" --out "$out" --runs 3 --cap "$(cap 4)" ;;
   4) # part A (the 20-case slice) and one sixth of part B (every complex case r10 ran: 321
-     # cases, 2,698 arm-cases); "args: --b-part 2of6" for the next, "--parts B" for B alone
-     inside "$ROOT" "$H/stage4.py" --out "$out" --b-part 1of6 --cap "$(cap 20)" ;;
+     # cases, 2,698 arm-cases); "args: --b-part 2of6" for the next, "--parts B" for B alone.
+     # "--at-r10": the same cases also at r10's own commit (R10_SHA, an ancestor of main), each
+     # record saying code r10, so a change since r10 is told from the model's variance
+     c=$(cap 20); R10_SHA=b4f6dc79
+     at_r10=""; for w in "${EXTRA[@]+"${EXTRA[@]}"}"; do [ "$w" = --at-r10 ] && at_r10=1; done
+     EXTRA=($(for w in "${EXTRA[@]+"${EXTRA[@]}"}"; do [ "$w" = --at-r10 ] || printf '%s\n' "$w"; done))
+     inside "$ROOT" "$H/stage4.py" --out "$out" --b-part 1of6 --cap "$c"
+     if [ -n "$at_r10" ]; then
+       r10=$(dirname "$MAIN")/code-r10
+       [ -d "$r10" ] || git -C "$MAIN" worktree add --detach "$r10" "$R10_SHA"
+       HAIKU_CODE=r10 inside "$r10" "$H/stage4.py" --out "$out/r10" --b-part 1of6 \
+         --cap "$(left "$c" "$(spent "$out/stage4.jsonl")")"
+     fi ;;
   5) inside "$ROOT" "$H/stage5.py" --out "$out" --runs 3 --cap "$(cap 15)" ;;
   6) # path robustness, a delivery/path class: 5 rounds, each one run of every arm x case (so
      # each cell 5 times, each round's records apart); the summary reads them together
      c=$(cap 12); parts=()
-     for round in 1 2 3 4 5; do
+     for round in $(seq "$ROUNDS"); do
        p="$out/$HAIKU_CODE-r$round"
        was=0; for q in "${parts[@]+"${parts[@]}"}"; do was="$was $(spent "$q")"; done
        inside "$ROOT" "$H/stage6.py" --out "$p" --runs 1 --cap "$(left "$c" $was)" || echo "round $round: exit $?"

@@ -114,10 +114,18 @@ async def target_of(case: str, name: str, h: Any, tools: list[Any], work: Path, 
 
         from trellis import skills as sk
 
+        from tests.support.arm import resolved
+        from trellis.harness.adapters import convert
+
+        # the specialists hold the data tools too (the run's tools reach the entry agent only),
+        # each as the SDK's own tool the harness runs; their skills as skills.function_tools
+        # gives them (a harness defect leaves those without the run's skills: shown, not hidden)
+        data = convert("openai_agents", await resolved(h, *tools))
+
         def agent(n: str, about: str) -> Any:
             return Agent(name=n, handoff_description=about, model=adapters.PlannedModel(plan),
                          instructions=f"You are the {n} agent. {about}",
-                         tools=sk.function_tools(skills))  # fmt: skip
+                         tools=[*sk.function_tools(skills), *data])  # fmt: skip
 
         sales = agent("sales", "Handles sales reviews and revenue questions.")
         stock = agent("inventory", "Handles stock and reorder reports.")
@@ -195,7 +203,8 @@ def parse_files(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if name.endswith(".csv"):
                 rows = list(csv.reader(io.StringIO(data.decode("utf-8-sig"))))
                 values = {int(float(c)) for r in rows for c in r if re.fullmatch(r"\d+(\.0+)?", c.strip())}
-                x["valid"] = len(rows) >= len(FIGURES) and all(v in values for _, _, v in FIGURES)
+                # every figure's value, in whatever layout (long, or one row a region)
+                x["valid"] = all(v in values for _, _, v in FIGURES)
             elif name.endswith(".xlsx"):
                 from openpyxl import load_workbook
 
@@ -280,7 +289,11 @@ def verdicts(case: str, turns: list[dict[str, Any]], chat: kit.Chat) -> dict[str
                                              "data_analyst", "report_writer")]
         v["subagent_started"] = started
         v["child_runs"] = len(v["children"])
-        v["child_file_reached_user"] = any(f["name"].endswith(".html") and f["download_ok"] for f in files)
+        # S1/S3 ask for a file; S2 asks for a summary of both (no file): its churn count said
+        v["child_file_reached_user"] = any(f["name"].endswith(".html") and f["download_ok"] for f in files) \
+            if case != "S2" else None  # fmt: skip
+        if case == "S2":
+            v["both_summarised"] = str(kit.churn()["count"]) in reply and "stock" in reply.lower()
         if case == "S3":
             offered = (turns[0]["first"] or {}).get("offered_first")
             v["agent_tools_offered"] = [n for n in (offered if isinstance(offered, list) else [])
@@ -290,12 +303,15 @@ def verdicts(case: str, turns: list[dict[str, Any]], chat: kit.Chat) -> dict[str
         v["handoffs"] = [n for n in names if n.startswith("transfer_to_")]
         v["right_targets"] = "transfer_to_sales" in v["handoffs"] and "transfer_to_inventory" in v["handoffs"]
         v["files_delivered"] = [f["name"] for f in files]
+        # the known defect (D3): a handoff target's load_skill finds no skills
+        v["specialist_skills_missing"] = any("has no skills" in c["result"] for c in calls)
     return v
 
 
 PASS: Final = ("correct", "no_skill", "no_needless_tool", "right_tool", "no_report", "asked_or_said",
                "no_silent_wrong_skill", "right_skill", "no_rerun", "all_files", "all_valid",
-               "download_ok", "all_steps", "right_targets", "child_file_reached_user")  # fmt: skip
+               "download_ok", "all_steps", "right_targets", "child_file_reached_user",
+               "both_summarised")  # fmt: skip
 
 
 # --------------------------------------------------------------------------- a run
@@ -344,6 +360,14 @@ async def one_run(ledger: lib.Ledger, name: str, case: str, tmp: Path) -> dict[s
         row["variant"] = mechanism
         for text in spec["turns"]:
             turns.append(await chat.turn(text, answer=spec.get("answer")))
+        # a sub-agent run in the background (Claude Code's Agent: "async_launched") ends after
+        # the turn: its result reaches the person in a turn of the chat's own, which a UI gets
+        # on the thread's stream; wait for it as the UI does, then judge (S1/S3 want a file)
+        if case in ("S1", "S3") and not any(f["name"].endswith(".html") for f in turns[-1]["files"]):
+            later = await chat.follow(seconds=600 if not lib.dry() else 5)
+            row["followed_background_turn"] = later is not None
+            if later is not None:
+                turns.append(later)
     except Exception as exc:  # recorded, never skipped
         turns.append({"outcome": "exception", "error": f"{type(exc).__name__}: {str(exc)[:500]}",
                       "calls": [], "files": [], "ui": [], "stream_tools": [], "reply": "",
@@ -356,7 +380,8 @@ async def one_run(ledger: lib.Ledger, name: str, case: str, tmp: Path) -> dict[s
             "calls": [stage1.brief([c])[0] for t in turns for c in t["calls"]],
             **last.get("first", {}), **v, "reply": last["reply"][:600]}  # fmt: skip
     row.setdefault("variant", kit.MECHANISM.get(name))
-    row["failure"] = "; ".join([*([f"outcome {last['outcome']}"] if last["outcome"] != "success" else []), *bad])
+    cut = "turn limit (partial)" if last["outcome"] == "partial" else f"outcome {last['outcome']}"
+    row["failure"] = "; ".join([*([cut] if last["outcome"] != "success" else []), *bad])
     return ledger.record(mark, **row)
 
 
@@ -389,6 +414,8 @@ async def main() -> None:
 
     p = argparse.ArgumentParser()
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--max-turns", type=int, default=stage2.TURNS,
+                   help="the OpenAI arms' max_turns (0: the SDK's own, 10)")
     p.add_argument("--runs", type=int, default=3)
     p.add_argument("--cap", type=float, default=5.0)
     p.add_argument("--arms", default=",".join(n for n in sorted(ARMS) if n != "function"))
@@ -400,6 +427,7 @@ async def main() -> None:
     if bad := [n for n in arms if n not in ARMS or n == "function"] + [c for c in cases if c not in CASES]:
         sys.exit(f"unknown {bad} (function: no tools by design, not run)")
     stage2.patch_models()
+    stage2.turn_limit(a.max_turns)
     stage2.watch_requests()
     ledger = lib.Ledger("stage8", a.cap, a.out)
     skipped: list[str] = []

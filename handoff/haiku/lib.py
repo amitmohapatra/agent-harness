@@ -104,6 +104,8 @@ class Ledger:
 
         tin, tout = int(kw.get("input_tokens") or 0), int(kw.get("output_tokens") or 0)
         calls = max(int(kw.get("calls", 1) or 1), 1)
+        # the largest request of the run so far (input tokens a call): how near the window it came
+        self.peak = max(getattr(self, "peak", 0), int(tin / calls))
         card = self.price.card(tin / calls)
         self.calls += calls
         self.tokens_in += tin
@@ -137,6 +139,7 @@ class Ledger:
 
     def mark(self) -> tuple[float, int, int, float, int]:
         self.rate_mark = dict(RATE)
+        self.peak = 0
         return self.usd, self.tokens_in, self.tokens_out, time.monotonic(), self.calls
 
     def record(self, mark: tuple[float, int, int, float, int], **row: Any) -> dict[str, Any]:
@@ -152,6 +155,9 @@ class Ledger:
             "usd": round(spent, 6),
             "seconds": round(time.monotonic() - began, 1),
         }
+        if "openai" in str(row.get("adapter", "")):  # the turn limit the run was given
+            row.setdefault("max_turns", os.environ.get("HAIKU_MAX_TURNS", "the SDK's own (10)"))
+        row.setdefault("peak_request_tokens", int(getattr(self, "peak", 0)))
         row["rate_retries"] = int(RATE["retries"] - self.rate_mark["retries"])
         row["rate_wait_s"] = round(RATE["wait"] - self.rate_mark["wait"], 1)
         said = f"{row.get('error') or ''} {row.get('failure') or ''}"
@@ -287,14 +293,16 @@ def block(i: int, r: dict[str, Any]) -> str:
                 "shell_offered", "skill_opened", "skill_tools_offered", "readers_offered",
                 "offered_first", "prompt_skills", "prompt_outputs", "asked", "how", "ui_failed",
                 "ui_other_results", "own", "harness", "stream_warnings", "request_chars",
-                "last_request", "notes", "file_lines", "tools_after", "window_said", "problems", "runner"):  # fmt: skip
+                "last_request", "notes", "file_lines", "tools_after", "window_said", "problems", "runner", "first_failed_command", "kpi_found",
+                "user_got", "per_turn", "left_out"):  # fmt: skip
         if r.get(key) not in (None, [], ""):
-            out.append(f"  {key}: {cut(json.dumps(r[key], default=str), 600)}")
+            out.append(f"  {key}: {cut(json.dumps(r[key], default=str), 4000 if key == 'per_turn' else 600)}")
     out.append(f"  model_calls={r.get('model_calls')} tokens={r.get('tokens_in')}/"
                f"{r.get('tokens_out')} usd={r.get('usd')} seconds={r.get('seconds')}")  # fmt: skip
     said = r.get("reply") if r.get("reply") is not None else r.get("answer")
-    if said:
-        out.append(f"  reply: {cut(said, 400)}")
+    if said:  # whole enough to audit a class read from the reply's words
+        audited = r.get("class") in ("SILENT-LOSS", "HARNESS-WARNED", "TOLD-TRUTHFULLY-NOT-DELIVERED")
+        out.append(f"  reply: {cut(said, 1500 if audited else 400)}")
     return "\n".join(out)
 
 
@@ -309,6 +317,18 @@ def results_mode(results: str) -> dict[str, Any]:
     the harness's default, "off" ``without={"results"}``. The one function to change when the
     harness decides results by an automatic rule instead."""
     return {"without": {"results"}} if results == "off" else {}
+
+
+def outcome_of(last: dict[str, Any]) -> str:
+    """A run's outcome as the UI's stream ends it: its RUN_FINISHED outcome, "partial" where the
+    run was cut by its budget (a framework's turn limit: the protocol says success and the
+    harness says partial beside it, ``metadata.trellis.outcome``), else "error"."""
+    if last.get("type") != "RUN_FINISHED":
+        return "error"
+    kind = (last.get("outcome") or {}).get("type", "?")
+    if kind == "success" and ((last.get("metadata") or {}).get("trellis") or {}).get("outcome") == "partial":
+        return "partial"
+    return kind
 
 
 def cli_stderr(line: str) -> None:

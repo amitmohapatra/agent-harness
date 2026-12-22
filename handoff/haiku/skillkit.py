@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Final
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lib  # noqa: E402
 import stage1  # noqa: E402
 import stage2  # noqa: E402
 import stage5  # noqa: E402
@@ -239,7 +240,7 @@ async def build(name: str, h: Any, tools: list[Any], work: Path, *, skills: Any,
             own = await native_tools(h, *tools, framework="langgraph")
             named = {t.name for t in own}
             given = [*own, *(t for t in await h.harness_tools() if t.name not in named)]
-            given += [t for t in sk.tools(skills) if t.name not in {g.name for g in given}]
+            given += [t for t in (sk.tools(skills) if skills is not None else []) if t.name not in {g.name for g in given}]
             return create_agent(model, tools=given, system_prompt=system), tools
         from deepagents import create_deep_agent
 
@@ -333,7 +334,9 @@ class Chat:
                 if not interrupts:
                     break
                 entry = interrupts[0]
-                question = entry.get("reason") != "APPROVAL"
+                # the harness says "approval" (an approval is answered yes, as a person who
+                # asked for the work would; any other pause is a question)
+                question = str(entry.get("reason") or "").lower() != "approval"
                 if question and (answer is None or any(a["question"] for a in asked)):
                     break  # a question this case does not answer, or answered once already
                 asked.append({"reason": entry.get("reason"), "message": str(entry.get("message"))[:300],
@@ -346,12 +349,45 @@ class Chat:
                 if zone:
                     resume["forwardedProps"] = {"timezone": zone}
                 events += [e for _, e in decode((await client.post("/agui/run", json=resume)).text)]
+            self.last_runs = {str(e.get("runId")) for e in events if e.get("runId")}
             return await self._read(client, events, asked)
+
+    async def follow(self, seconds: float = 600.0) -> dict[str, Any] | None:
+        """The chat's next turn of its own, as a UI on the thread's stream gets it: a run the
+        harness starts in this thread after the last turn (a background sub-agent's end told,
+        ``background.notify``), once it finished; read as a turn is (``_read``). None when none
+        finished within ``seconds``. (The thread's stream, ``/agui/threads/{id}/events``, never
+        ends; its runs are found in the run store and each run's finished events read whole at
+        ``/agui/runs/{id}/events``.)"""
+        import asyncio
+        import time
+
+        import httpx
+
+        from trellis.harness.agui.sse import decode
+
+        end = time.monotonic() + seconds
+        known = set(getattr(self, "last_runs", set()))
+        while time.monotonic() < end:
+            later = [r for r in list(self.runs._runs.values())
+                     if r.run_id not in known and str(r.thread_id or "").endswith(self.thread)
+                     and r.parent_run_id is None
+                     and str(getattr(r.status, "value", r.status)) not in ("QUEUED", "RUNNING", "PAUSED")]  # fmt: skip
+            if later:
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),
+                                             base_url="http://agui", timeout=120) as client:  # fmt: skip
+                    events: list[dict[str, Any]] = []
+                    for r in later:
+                        got = await client.get(f"/agui/runs/{r.run_id}/events", headers={"x-user": "owner"})
+                        events += [e for _, e in decode(got.text)]
+                    self.last_runs = known | {r.run_id for r in later}
+                    return await self._read(client, events, []) if events else None
+            await asyncio.sleep(5)
+        return None
 
     async def _read(self, client: Any, events: list[dict[str, Any]], asked: Any) -> dict[str, Any]:
         last = events[-1] if events else {}
-        outcome = (last.get("outcome") or {}).get("type", "?") \
-            if last.get("type") == "RUN_FINISHED" else "error"  # fmt: skip
+        outcome = lib.outcome_of(last)
         calls = stage1.calls_of(events)
         run_id = last.get("runId")
         files = []

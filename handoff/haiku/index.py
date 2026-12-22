@@ -16,7 +16,9 @@ from pathlib import Path
 
 def job(out: Path, stage: str, args: str) -> None:
     rows = []
-    for p in sorted(out.rglob("*.jsonl")):
+    # the stage's own records (stage<N>.jsonl), not the files its runners write beside them
+    # (stage 4's stage4-runs/*/run.jsonl: counted, they doubled its rows and its spend)
+    for p in sorted(out.rglob("stage*.jsonl")):
         rows += [json.loads(line) for line in p.read_text().splitlines() if line.strip()]
     passed = sum(1 for r in rows if (not r["failure"] if "failure" in r else r.get("passed") is True))
     summary = {"stage": stage, "args": args, "usd": round(sum(float(r.get("usd") or 0) for r in rows), 4),

@@ -265,6 +265,33 @@ def leftovers(since: float, keep: list[Path]) -> list[str]:
     return sorted(found)[:20]
 
 
+async def docker_preflight(tmp: Path) -> str | None:
+    """One ``sandbox_exec "true"`` in the harness's Docker sandbox, the way a function target
+    runs one (docs/sandbox.md), with host commands denied: ``None`` when it works, else what it
+    answered (the whole docker mode is then reported as not working, not as each cell's
+    failure)."""
+    from trellis import Harness, Settings, sandbox
+
+    said: dict[str, Any] = {}
+
+    async def work(input: str, agent: Any) -> str:
+        await agent.tools.use(sandbox().tools())
+        said["exec"] = await agent.tools.call("sandbox_exec", command="true")
+        return "done"
+
+    h = Harness(config=Settings(files_url=(tmp / "preflight").as_uri(), host_execution="deny"))
+    try:
+        done = await h.wrap(work, id="haiku-docker-preflight").run("go", user="owner")
+        got = str(said.get("exec"))
+        if str(getattr(done.status, "value", done.status)).lower() != "success":
+            return f"{done.status}: {str(done.error)[:600]}"
+        return None if '"exit_code": 0' in got or "'exit_code': 0" in got else got[:600]
+    except Exception as exc:
+        return f"{type(exc).__name__}: {str(exc)[:600]}"
+    finally:
+        await h.aclose()
+
+
 async def one_run(ledger: lib.Ledger, arm: str, src: str, mode: str, case: str, tmp: Path) -> dict[str, Any]:
     import time
 
@@ -313,7 +340,14 @@ async def one_run(ledger: lib.Ledger, arm: str, src: str, mode: str, case: str, 
     v["skill_paths_told"] = sorted({m for c in turns[-1]["calls"]
                                     for m in re.findall(r"[\w./-]*regional-sales-review[\w./-]*|"
                                                         r"[\w./-]*customer-churn-brief[\w./-]*", c["result"])})[:6]
-    v["left_on_host"] = leftovers(began, [work, ledger.out])
+    # the first shell call that failed, its output whole enough to see why (a sandbox's error)
+    failed = next((c for t in turns for c in t["calls"] if c["tool"].split("__")[-1] in kit.SHELLS
+                   and re.search(r"exit(_code)?\W+[1-9]|failed|Permission denied|Internal error|not found",
+                                 c["result"])), None)  # fmt: skip
+    v["first_failed_command"] = (f"{failed['tool']} {failed['args'][:300]} -> {failed['result'][:600]}"
+                                 if failed else None)  # fmt: skip
+    # the stage's own folder (each run's work folder, the remote double's root) is not "the host"
+    v["left_on_host"] = leftovers(began, [tmp, ledger.out])
     bad = stage7.failures(v, "K7" if mode == "nocode" and case == "K1" else case)
     last = turns[-1]
     row |= {"outcome": last["outcome"], "error": last.get("error"),
@@ -354,8 +388,14 @@ async def main() -> None:
                     from trellis.harness.sandbox import docker_answers
 
                     docker = docker_answers()
+                    if docker:
+                        broken = await docker_preflight(Path(tmp))
+                        print(f"docker pre-flight: {broken or 'working'}", flush=True)
+                        docker = broken or True
                 if not docker:
                     why = "no Docker daemon on this machine (the runner has one)"
+                elif docker is not True:
+                    why = f"the harness's Docker sandbox is not working: {docker}"
             if why is not None:
                 if [arm, src, mode, case, why] not in skipped:
                     skipped.append([arm, src, mode, case, why])

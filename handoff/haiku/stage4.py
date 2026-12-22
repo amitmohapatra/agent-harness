@@ -228,16 +228,33 @@ def run_unit(
             test_fault=bool(c["r10"][arm].get("test_fault")),
             regression=bool(was and now is not True and not c["r10"][arm].get("test_fault")),
             reply=" | ".join(str(x) for x in ((r or {}).get("answers") or []))[:600]
-            or str(((r or {}).get("turns") or [r or {}])[-1].get("output") or "")[:600],
+            or str(((r or {}).get("turns") or [r or {}])[-1].get("answer") or "")[:600],
             # what the runner saw the model do: its calls, the question channel, the schedule made
-            runner=json.dumps({k: (r or {}).get(k) for k in ("via", "channel", "asked", "calls", "made")
+            asked_via=(r or {}).get("channel") or (r or {}).get("via"),
+            runner=json.dumps({k: (r or {}).get(k) for k in ("via", "channel", "asked", "calls", "made", "harness_side")
                                if (r or {}).get(k) not in (None, [], "")}, default=str)[:600],
-            problems=[str(x)[:300] for x in ((r or {}).get("problems") or [])][:5],
+            problems=[] if now or r is None else misses(r)[:5],
             failure="" if now else ("no row: " + tail if r is None else
-                                    "; ".join(str(x) for x in (r.get("problems") or [])[:3])[:300]),
+                                    "; ".join(misses(r)[:3])[:300]),
         )  # fmt: skip
     print(f"   exit {code}, {time.monotonic() - began:.0f}s", flush=True)
     return dearest
+
+
+def misses(row: dict[str, Any]) -> list[str]:
+    """What a row's runner found wrong: its ``problems``, or (the complex suite, which scores
+    each turn) each failed turn's score, failed checks and what the harness itself showed."""
+    if row.get("problems"):
+        return [str(x)[:300] for x in row["problems"]]
+    found = []
+    for t in row.get("turns") or []:
+        score = t.get("score") or {}
+        if score.get("correct") is not True:
+            wrong = {k: v for k, v in score.items() if k not in ("correct", "kind") and v not in (None, [], "", {})}
+            checks = [c.get("why") for c in t.get("checks") or [] if not c.get("ok")]
+            found.append(f"turn {t.get('turn')}: {json.dumps(wrong, default=str)[:400]} checks {checks} "
+                         f"{t.get('status')} {t.get('error_code') or ''}".strip())  # fmt: skip
+    return found or ["no turn scored correct"]
 
 
 def report(ledger: lib.Ledger, chosen: list[dict[str, Any]]) -> None:
@@ -255,8 +272,18 @@ def report(ledger: lib.Ledger, chosen: list[dict[str, Any]]) -> None:
             ", ".join(r["case"] for r in mine if r["regression"])[:200] or "-",
             f"{sum(r['usd'] for r in mine):.4f}", f"{sum(r['r10_usd'] for r in mine):.4f}",
         ])  # fmt: skip
+    # a question asked in prose or with the question tool, per arm (shape cases want the tool)
+    asked: dict[str, dict[str, int]] = {}
+    for r in ledger.records:
+        if r.get("suite") == "asking" and str(r["case"]).startswith("shape-"):
+            by = asked.setdefault(f"{r['adapter']} {r['case']}", {})
+            how = str(r.get("asked_via") or "not asked")
+            by[how] = by.get(how, 0) + 1
+    asking_note = ("Shape cases, how the question was asked (the tool, or 'text': in prose): "
+                   + "; ".join(f"{k}: {', '.join(f'{h} {n}' for h, n in v.items())}" for k, v in sorted(asked.items()))
+                   if asked else "")  # fmt: skip
     ledger.report(
-        "Stage 4: regression slice of main against r10" + (" [DRY]" if lib.dry() else ""),
+        f"Stage 4 ({os.environ.get('HAIKU_CODE', 'main')}): regression slice against r10" + (" [DRY]" if lib.dry() else ""),
         ["part", "arm", "cases run", "passed in r10", "passed now", "r10 pass -> now fail", "r10 TEST faults",
          "those cases", "usd", "r10 usd"],
         rows,
@@ -267,7 +294,8 @@ def report(ledger: lib.Ledger, chosen: list[dict[str, Any]]) -> None:
          "verdict; r10 TEST faults (10 arm-cases) are marked (test_fault) and not counted as "
          "regressions.",
          "One run each: a pass -> fail is where to look, not a verdict. Each runner's own output "
-         "(rows, answers, log) is in stage4-runs/."],
+         "(rows, answers, log) is in stage4-runs/.",
+         *([asking_note] if asking_note else [])],
     )  # fmt: skip
 
 

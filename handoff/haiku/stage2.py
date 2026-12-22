@@ -169,6 +169,10 @@ def watch_requests() -> None:
     message_parser.parse_message = parsed  # type: ignore[assignment]
 
 
+#: told each request's messages as text (stage 10 records their sizes)
+ON_SENT: list[Any] = []
+
+
 def openai_model() -> Any:
     """The OpenAI Agents SDK's model on the ``LLM_*`` endpoint (Anthropic's ``/v1``)."""
     import httpx
@@ -182,8 +186,10 @@ def openai_model() -> Any:
             body = json.loads(request.content or b"{}")
             names = [(t.get("function") or {}).get("name") for t in body.get("tools") or []]
             OFFERED.add(names)
-            OFFERED.first(names, "\n\n".join(text_of(m.get("content"))
-                                              for m in body.get("messages") or []))  # fmt: skip
+            text = "\n\n".join(text_of(m.get("content")) for m in body.get("messages") or [])
+            OFFERED.first(names, text)
+            for told in ON_SENT:
+                told(text)
 
     client = AsyncOpenAI(
         base_url=os.environ["LLM_BASE_URL"],
@@ -191,6 +197,31 @@ def openai_model() -> Any:
         http_client=DefaultAsyncHttpxClient(event_hooks={"request": [sent]}),
     )
     return OpenAIChatCompletionsModel(model=lib.MODEL, openai_client=client)
+
+
+#: the OpenAI Agents SDK's turn limit these stages give (r10's runner gave its long tasks
+#: ``--max-steps 60``, as ``max_turns``: benchmark/cost/complex.py); 0 = the SDK's own (10)
+TURNS: Final = 60
+
+
+def turn_limit(turns: int) -> None:
+    """The OpenAI arms' ``max_turns`` (``Runner.run``'s, given as ``framework_options`` the way
+    a user gives it): ``turns``, or the SDK's own when 0. Every other arm as it is."""
+    from tests.support import adapters
+
+    if not turns or getattr(adapters, "_haiku_turns", None) is not None:
+        return
+    given = adapters.options_of
+
+    def options_of(target: Any) -> dict[str, Any]:
+        from agents import Agent
+
+        found = given(target)
+        return {**found, "max_turns": turns} if isinstance(target, Agent) else found
+
+    adapters.options_of = options_of
+    adapters._haiku_turns = turns
+    os.environ["HAIKU_MAX_TURNS"] = str(turns)  # each OpenAI arm's record says it
 
 
 def patch_models() -> None:

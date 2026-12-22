@@ -265,9 +265,9 @@ async def one_report_run(
             announced = [e["value"] for e in events if e.get("name") == "file"]
             html = [f for f in announced if str(f.get("file", "")).lower().endswith(".html")]
             row |= {
-                "outcome": (last.get("outcome") or {}).get("type", "?") if finished else "error",
+                "outcome": lib.outcome_of(last) if finished else "error",
                 # the run's last event as it came, where it did not succeed: why it ended so
-                "error": None if (last.get("outcome") or {}).get("type") == "success"
+                "error": None if lib.outcome_of(last) == "success"
                 else json.dumps(last, default=str)[:600],
                 "tools_called": [c["tool"] for c in calls],
                 "calls": stage1.brief(calls),
@@ -301,6 +301,7 @@ async def one_report_run(
     row["kind"] = (
         "context overflow" if OVERFLOW.search(said) else
         "truncated" if TRUNCATED.search(said) else
+        "turn limit (partial)" if row.get("outcome") == "partial" else
         "error" if row.get("outcome") != "success" else
         "no file" if not row["delivered"] else
         "wrong numbers" if not row.get("numbers_correct") else "success"
@@ -317,6 +318,8 @@ def kind_of(row: dict[str, Any]) -> str:
         return "success"
     if OVERFLOW.search(said):
         return "context overflow"
+    if row.get("outcome") == "partial":  # cut by its budget: the framework's turn limit
+        return "turn limit (partial)"
     if TRUNCATED.search(said) or row.get("outcome") == "success":
         return "truncated"
     return "error"
@@ -416,6 +419,8 @@ async def main() -> None:
 
     p = argparse.ArgumentParser()
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--max-turns", type=int, default=stage2.TURNS,
+                   help="the OpenAI arms' max_turns (0: the SDK's own, 10)")
     p.add_argument("--runs", type=int, default=2)
     p.add_argument("--cap", type=float, default=4.0)
     p.add_argument("--arms", default=",".join(sorted(ARMS)))
@@ -428,6 +433,7 @@ async def main() -> None:
     assert 1_900_000 < len(docs.get("large", "x" * 2_000_000)) < 2_200_000
     asked = {s: questions(json.loads(d)) for s, d in docs.items()}
     stage2.patch_models()
+    stage2.turn_limit(a.max_turns)
     stage2.watch_requests()
     window = None
     if not lib.dry():
