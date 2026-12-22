@@ -1,17 +1,2 @@
-parallel: 6
-stage: 5
-args: --arms react,react-deep,openai_agents,openai-sandbox
-stage: 5
-args: --arms openai-sandbox --max-turns 0 --runs 3
-stage: 8
-args: --cases S1,S2,H1,A6 --arms claude_agent_sdk,react,react-deep,langgraph,middleware
-stage: 8
-args: --cases S1,S2,H1,A6 --arms kimi,graph,deepagents,openai_agents,openai-sandbox
-stage: 10
-args: --cases M6,M6T,M6L --arms langgraph,graph,openai_agents,openai-sandbox --cap 40
-stage: 10
-args: --cases M1R --arms react,react-deep,middleware --cap 40
-stage: 10
-args: --cases M1R --arms deepagents,claude_agent_sdk,kimi --cap 40
-stage: 4
-args: --parts A --arms claude --cases extend-march,shape-combine --runs 3 --at-r10
+parallel: 2
+stage: 9
