@@ -1805,8 +1805,8 @@ class _Records:
         (``Shell.made``: a file the user named without a place): the user's too, kept once
         for them (``Runtime.wrote_file``) — in the run's sandbox, where that folder is at the
         path the agent names, or on this machine. A call that failed wrote none. One it wrote
-        beside its ``outputs/`` on this machine is noted (``sandbox.written_beside``): no seam
-        tells the agent after its call, so the run's end names it."""
+        beside its ``outputs/`` on this machine is noted (``sandbox.written_beside``) for the
+        run's end, which gives it when the answer names it: no seam tells the agent."""
         made, boxed = self.shell.made(call.name, call.args), self.boxed
         if not failed and boxed is None:
             sandbox.written_beside(self.runtime, self.shell.written(call.name, call.args))

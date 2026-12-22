@@ -92,19 +92,27 @@ A file in a folder inside `outputs/` (`outputs/reports/summary.html`) is the use
 announced and served under its path's parts joined by `-` (`reports-summary.html`), each part a
 safe file name (a `..`, hidden or unsafe part is left behind with a warning, as an unsafe name
 was; the 50 MiB limit stands; two paths that would share a name keep the first). It was left
-behind silently. A file a run writes anywhere else is still not given to the user, and the
-model is told so after the call where its framework has a channel for a note: the harness's
-shells (as before), Claude Code's own tools (its `PostToolUse` context: a file its call left
-beside `outputs/` in the folder it works in, or a file its `Write`/`Edit` wrote outside
-`outputs/`) and the OpenAI `SandboxAgent`'s shell (its result, read as a harness sandbox's
-command is: a file left beside `outputs/`, or written by a path the command names outside the
-workspace). Kimi Code's calls have no such channel. As a run succeeds, each such file its
-answer names (the file or its folder), and that the user was not given, is named in a
-`sandbox` warning on the stream and in the run's log ("Written outside outputs/, so not given
-to the user: reports/summary.html."); a scratch file the answer does not name is not.
-Claude's and Kimi's tools, prompts and permissions are unchanged. A command's note that no
-file is in `outputs/` yet now says "only a file written in it is given to the user" (it said
-"directly there").
+behind silently.
+
+A file the run wrote beside `outputs/`, in the place it works in, now reaches the user by itself
+when the answer names it: one mechanism for every adapter (`sandbox.delivered`), in the run's
+sandbox or folder (Docker, the shared container, a provider of yours), Claude Code's and Kimi
+Code's folder, the OpenAI `SandboxAgent`'s own sandbox and a Deep Agents graph's own state,
+whichever tool of the framework's wrote it, before a pause or after. "Names" is the file's own
+name as a whole word, in any case, or the name of the folder it is directly in; at most 20 files
+a place, those named by their own name first. The same names, limit and refusals as a file of
+`outputs/`. Never given: a link, a hidden folder's file, one outside that place (`/tmp/x`,
+`~/Desktop/x`), one the run did not write — in a `cwd` of yours, one no call of the run names.
+Each of those the answer names is said in a `sandbox` warning on the stream and in the run's
+log ("Written outside outputs/, so not given to the user: /tmp/report.html."); a scratch file
+the answer does not name is neither given nor said. A failed run gives nothing.
+
+The model is told after the call where its framework has a channel for a note: the harness's
+shells, Claude Code's own tools (its `PostToolUse` context) and the `SandboxAgent`'s shell read
+"Not in …/outputs/, so given to the user only if your answer names it: chart.png."; Kimi Code's
+calls have no such channel. "No file is in …/outputs/ yet" goes on "write the user's files
+there."; Deep Agents' scratch note says the user is given a copy only if the answer names it (it
+said they could not open it). Claude's and Kimi's tools, prompts and permissions are unchanged.
 
 ### Added: `without={"results"}`, the framework's own handling of a large result
 

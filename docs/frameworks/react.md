@@ -268,8 +268,9 @@ Each capability's guidance travels in its tool's description, offered that turn 
 instructions — so
 the system prompt is the same from the first call to the last and a provider's prompt cache
 keeps its prefix. A run's first scratch write on the graph's state says, in its result, that the file is the
-run's own scratch copy, which the user cannot open or download (`middleware.SCRATCH_NOTE`):
-asked for a chart, a model had saved an SVG there and told the user to open it.
+run's own scratch copy, which the user is given only if the answer names it
+(`middleware.SCRATCH_NOTE`, [sandbox.md](../sandbox.md#files-for-the-user-outputs)): asked for a
+chart, a model had saved an SVG there and told the user to open it.
 
 ## The middleware
 

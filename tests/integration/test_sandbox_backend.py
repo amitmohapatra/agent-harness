@@ -274,10 +274,7 @@ async def test_a_command_naming_outputs_is_told_what_the_user_gets(harness: Harn
     agent = harness.wrap(ReAct("s", model, backend=sandbox(provider)), id="saver")
     assert (await agent.run("save the report", user="u")).answer == "saved"
     missed, plain = [str(m.content) for m in model.seen[-1] if m.type == "tool"]
-    assert (
-        "No file is in /workspace/outputs/ yet: only a file written in it is given to "
-        "the user." in missed
-    ), missed
+    assert "No file is in /workspace/outputs/ yet: write the user's files there." in missed, missed
     assert "outputs" not in plain  # told only for the one naming it
 
     async def work(input: str, runtime: Runtime) -> Any:
@@ -319,13 +316,12 @@ async def test_a_file_written_outside_the_kept_folder_is_known_at_once_not_to_be
     agent = harness.wrap(ReAct("s", model, backend=made), id="charter")
     assert (await agent.run("chart it", user="u")).answer == "saved"
     root, own, beside, plain, kept = [str(m.content) for m in model.seen[-1] if m.type == "tool"]
-    assert own.endswith(  # whichever path: outside the kept folder is not the user's
-        "Not in /workspace/outputs/, so not given to the user: /workspace/plot.py."
-    ), own
+    only = "Not in /workspace/outputs/, so given to the user only if your answer names it: "
+    assert own.endswith(f"{only}/workspace/plot.py."), own
     assert root.endswith(
         "Not in /workspace/outputs/, so not given to the user: /mnt/outputs/chart.svg."
     ), root
-    assert "Not in /workspace/outputs/, so not given to the user: chart.png." in beside, beside
+    assert f"{only}chart.png." in beside, beside
     assert "outputs" not in plain, plain  # said once, and never of the file it started with
     assert kept.endswith("In /workspace/outputs/ for the user: chart.svg (6 bytes)."), kept
 
@@ -341,7 +337,7 @@ async def test_a_file_written_outside_the_kept_folder_is_known_at_once_not_to_be
     assert wrote.endswith(
         "Not in /workspace/outputs/, so not given to the user: /mnt/outputs/a.svg."
     ), wrote
-    assert ran["outputs"] == "Not in /workspace/outputs/, so not given to the user: b.png.", ran
+    assert ran["outputs"] == f"{only}b.png.", ran
     assert "outputs" not in then, then
 
 
@@ -391,8 +387,7 @@ async def test_whichever_tool_wrote_a_file_the_model_knows_whether_the_user_has_
         said = str(done.answer)
     given = "In /workspace/outputs/ for the user: chart.svg" in said
     not_given = (
-        "Not in /workspace/outputs/, so not given to the user" in said
-        or "No file is in /workspace/outputs/ yet" in said
+        "Not in /workspace/outputs/, so " in said or "No file is in /workspace/outputs/ yet" in said
     )
     assert (given, not_given) == (PLACES[path], not PLACES[path]), said
 

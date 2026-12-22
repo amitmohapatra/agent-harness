@@ -172,7 +172,7 @@ from trellis.harness.outbound import TargetRefused
 from trellis.harness.prompts import ResolvedPrompt, Stored, message_text
 from trellis.harness.removed import removed
 from trellis.harness.runtime import DEFERRED, ModelTimeout, Runtime, current
-from trellis.harness.sandbox import gives_exec
+from trellis.harness.sandbox import gives_exec, left_out
 from trellis.harness.schedules import schedule_tools
 from trellis.harness.skills import FOR_COMMANDS, SKILLS_ROOT, apart, relevance, serves_skills
 from trellis.harness.telemetry import failed, gateway_headers, model_span, tool_span, usage
@@ -261,22 +261,22 @@ STATE_TOOLS: Final = frozenset(
     }
 )
 #: The state tools that write a file, and what their result then says of it: the run's own
-#: scratch copy, which the user cannot reach (asked for a chart, a model saved an SVG in the
-#: graph's state and told the user to open it).
+#: scratch copy, which reaches the user only as the answer names it (``sandbox.delivered``).
 SCRATCH_WRITES: Final = frozenset({"write_file", "edit_file"})
 #: The runs whose model was told :data:`SCRATCH_NOTE` (once a run, however many it writes).
 _SCRATCH_SAID: LRUSet[str] = LRUSet(maxsize=SAID_ONCE)
 SCRATCH_NOTE: Final = (
-    "This file is in this run's own scratch space: the user cannot open or download it."
+    "This file is in this run's own scratch space: the user is given a copy only if your answer "
+    "names it."
 )
-#: What :data:`SCRATCH_NOTE` goes on to say, by what the run has to give the user a file
+#: What :data:`SCRATCH_NOTE` goes on to say, by what else the run has to give the user a file
 #: (:func:`_scratch_to_user`): ``query_result``'s ``save_as`` over a result it keeps; code of
-#: its own; or nothing — said, so the model tells the user why (told only "give them its
-#: content", a Deep Agents model answered "I can't produce a native Excel file" with no reason).
+#: its own; or nothing — said, so the model tells the user why (told nothing of it, a Deep
+#: Agents model answered "I can't produce a native Excel file" with no reason).
 SCRATCH_TO_USER: Final = {
-    "save": " query_result's save_as saves a file they can.",
-    "code": " Nor can your commands: a file for them is one a command writes in outputs/.",
-    "none": " No tool of this run makes a file they can: give them its content, and say so.",
+    "save": " It is text; query_result's save_as saves a workbook too.",
+    "code": " Your commands cannot open it: a file they make for the user goes in outputs/.",
+    "none": " It is text: no tool of this run makes another kind of file, so say it if asked.",
 }
 #: The metadata key marking a file tool whose backend is outside the graph's state (a disk, a
 #: store, a sandbox: ``ReAct(backend=)``): governed as any other tool, its risk as declared.
@@ -610,15 +610,21 @@ _GOVERNING: ContextVar[tuple[str, str] | None] = ContextVar("trellis_governing",
 
 
 def _scratch_said(
-    runtime: Runtime, tool: str, done: ToolMessage | Command[Any], state: Any = None
+    runtime: Runtime, call: Mapping[str, Any], done: ToolMessage | Command[Any], state: Any = None
 ) -> ToolMessage | Command[Any]:
     """A state tool's result: the run's first scratch write that worked says
     :data:`SCRATCH_NOTE` and what gives the user a file (:func:`_scratch_to_user`) — once a
-    run: its history keeps saying it."""
-    if tool not in SCRATCH_WRITES or runtime.run_id in _SCRATCH_SAID:
+    run: its history keeps saying it. Each file it wrote is noted for the run's end, which gives
+    one its answer names (``sandbox.left_out``)."""
+    if call["name"] not in SCRATCH_WRITES:
         return done
     noted = _scratch_noted(done, SCRATCH_NOTE + _scratch_to_user(runtime, state))
     if noted is not done:
+        # by its path from the state's root, as the state holds it (``reports/a.csv`` too)
+        path = str(call["args"].get("file_path")).lstrip("/")
+        left_out(runtime, [posixpath.normpath(f"/{path}")])
+        if runtime.run_id in _SCRATCH_SAID:
+            return done
         _SCRATCH_SAID.add(runtime.run_id)
     return noted
 
@@ -739,6 +745,9 @@ async def governed_call(
             failure = ToolError(text_of(done.content), source="tools")
             reported[:] = [(done, failure)]
             raise failure
+        if call["name"] in SCRATCH_WRITES and framework_made(own) and not in_sandbox(own):
+            # on a disk or a store of yours: never given, said should the answer name it
+            left_out(runtime, [str(args.get("file_path", ""))])
         if tasks is not None:
             # a task started is a child run; one Deep Agents found ended, ends (``async_tasks``)
             try:
@@ -1647,7 +1656,7 @@ async def _scratch_call(
     finally:
         _GOVERNING.reset(token)
     await _scratch_recorded(runtime, call, traced, started, after=True)
-    return _scratch_said(runtime, call["name"], traced, request.state)
+    return _scratch_said(runtime, call, traced, request.state)
 
 
 async def _scratch_recorded(

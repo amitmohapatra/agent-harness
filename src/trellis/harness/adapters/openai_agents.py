@@ -451,13 +451,13 @@ class OpenAIAgentsAdapter(Keeps):
         """The files in ``outputs/`` of the sandboxes the run's ``SandboxAgent``\\ s
         worked in (:func:`_watched`): what the SDK's own pre-stop hook read of each sandbox the
         SDK made and deleted, and what a session the app keeps holds now, taken from it once
-        kept."""
+        kept; and the files beside ``outputs/`` the run's answer names (:func:`_beside_in`)."""
         left = _LEFT.pop(runtime, None)
         if left is None:
             return []
         found = dict(left.staged)
         for session in left.kept:
-            found.update({f.name: f for f in await _outputs_in(session, runtime, now=False)})
+            found.update(await _left_in(session, runtime, left.answer, now=False))
         return list(found.values())
 
     async def native(self, target: Any) -> list[ToolSpec]:
@@ -902,14 +902,21 @@ class _Box:
 @functools.cache
 def _look() -> boxes.SandboxSource:
     """What reads an SDK sandbox as the harness reads its own after a command: no provider of
-    its own, only its readings (:class:`_Box`)."""
-    return boxes.sandbox()
+    its own, only its readings (:class:`_Box`), told apart from the run's own sandbox's."""
+    look = boxes.sandbox()
+    look.place = "openai_agents"
+    return look
+
+
+def _folder_of(runtime: Runtime) -> str:
+    """The SDK's sandbox's working directory in its workspace (the run config's ``cwd``)."""
+    given = _sandbox_of(runtime.framework_options.get("run_config"))
+    return getattr(given, "cwd", None) or ""
 
 
 def _box_of(runtime: Runtime, session: Any) -> Sandbox:
     """``session`` as the harness's readings take a sandbox: they only run commands in it."""
-    given = _sandbox_of(runtime.framework_options.get("run_config"))
-    return cast("Sandbox", _Box(session, getattr(given, "cwd", None) or ""))
+    return cast("Sandbox", _Box(session, _folder_of(runtime)))
 
 
 async def _said_after(runtime: Runtime, given: Mapping[str, Any], *, session: Any) -> str | None:
@@ -960,10 +967,12 @@ class _Sessions:
 
     #: every session watched, once each (several capabilities bind the same one)
     watched: list[Any] = field(default_factory=list)
-    #: the files read from ``outputs/`` of the sessions the SDK made, at their pre-stop hook
-    staged: dict[str, Left] = field(default_factory=dict)
+    #: the files read of the sessions the SDK made, at their pre-stop hook (:func:`_left_in`)
+    staged: dict[tuple[bool, str], Left] = field(default_factory=dict)
     #: the sessions the app keeps, which outlive the run: read when it ends
     kept: list[Any] = field(default_factory=list)
+    #: what the run answered with (:func:`_answered`); ``None``: it paused, or has not ended
+    answer: Any = None
 
 
 #: Each attempt's sandbox sessions (:class:`_Sessions`), until its outputs are read. Kept on the
@@ -989,10 +998,42 @@ def _watched(runtime: Runtime, session: Any) -> None:
         return
 
     async def staged() -> None:
-        found = await _outputs_in(session, runtime, now=True)
-        sessions.staged.update({f.name: f for f in found})
+        sessions.staged.update(await _left_in(session, runtime, sessions.answer, now=True))
 
     session.register_pre_stop_hook(staged)
+
+
+async def _left_in(
+    session: Any, runtime: Runtime, answer: Any, *, now: bool
+) -> dict[tuple[bool, str], Left]:
+    """What the run left for its user in ``session``: the files of its ``outputs/``
+    (:func:`_outputs_in`) and those beside it the ``answer`` names (:func:`_beside_in`)."""
+    found = [
+        *await _outputs_in(session, runtime, now=now),
+        *await _beside_in(session, runtime, answer, now=now),
+    ]
+    return {(f.beside, f.name): f for f in found}
+
+
+async def _beside_in(session: Any, runtime: Runtime, answer: Any, *, now: bool) -> list[Left]:
+    """The files the run wrote beside ``outputs/`` in ``session``'s working directory that its
+    ``answer`` names, read as a harness's sandbox is (``SandboxSource.beside``): ``now``, or
+    when they are kept; none for a run that has not answered. Never raises, as
+    :func:`_outputs_in`: a sandbox that cannot be read is said in a warning."""
+    if answer is None:
+        return []
+    box, found = _box_of(runtime, session), []
+    try:
+        named = await _look().beside(runtime, box, answer)
+    except Exception as exc:  # any failure of the SDK's sandbox is said
+        runtime.events.warning(boxes.EVENT, f"the sandbox was not read for its files: {exc}")
+        return []
+    for size, name in named:
+        read = functools.partial(_read_from, session, posixpath.join(_folder_of(runtime), name))
+        if now and size <= boxes.OUTPUT_MAX_BYTES:
+            read = functools.partial(_given, await _outcome(read))
+        found.append(Left(name, size, read, beside=True))
+    return found
 
 
 async def _outputs_in(session: Any, runtime: Runtime, *, now: bool) -> list[Left]:
@@ -1005,8 +1046,7 @@ async def _outputs_in(session: Any, runtime: Runtime, *, now: bool) -> list[Left
     from agents.sandbox.errors import ExecNonZeroError
     from agents.sandbox.files import EntryKind
 
-    given = _sandbox_of(runtime.framework_options.get("run_config"))
-    folder = posixpath.join(getattr(given, "cwd", None) or "", boxes.OUTPUTS)
+    folder = posixpath.join(_folder_of(runtime), boxes.OUTPUTS)
     try:
         entries = await session.ls(folder)
     except ExecNonZeroError:
@@ -2438,7 +2478,16 @@ def _hooks(theirs: Any = None) -> Any:
     the SDK reports."""
     from trellis.harness.hooks.openai_agents import ModelHooks
 
-    return ModelHooks(theirs)
+    return ModelHooks(theirs, _answered)
+
+
+def _answered(output: Any) -> None:
+    """What an agent of the current run answered with, as it ends: the files its answer names
+    are read before the SDK deletes the sandbox they are in (:func:`_beside_in`). The last to
+    end is the run's own."""
+    sessions = _LEFT.get(current())  # type: ignore[arg-type] # inside the run, always
+    if sessions is not None:
+        sessions.answer = output
 
 
 async def _deltas(result: Any) -> AsyncIterator[str]:

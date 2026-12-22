@@ -96,7 +96,8 @@ async def test_every_adapter_works_in_its_runs_sandbox_governed_and_deleted_at_t
         (
             "sandbox_write",
             "wrote 5 bytes to notes.txt\n"
-            "Not in /workspace/outputs/, so not given to the user: notes.txt.",
+            "Not in /workspace/outputs/, so given to the user only if your answer names it: "
+            "notes.txt.",
         ),
         ("sandbox_exec", {"exit_code": 0, "stdout": "hi", "stderr": ""}),
         ("sandbox_read", "hello"),
@@ -180,7 +181,7 @@ async def test_only_a_file_a_command_names_and_changed_outside_its_folder_is_sai
     assert "not given to the user" not in told[0], told[0]
     assert told[1].count(beside) == 1 and f"the user: {report}." in told[1], told[1]
     assert "not given to the user" not in told[2], told[2]
-    assert told[3].count(beside) == 1 and "the user: here.txt." in told[3], told[3]
+    assert told[3].count(beside) == 1 and "names it: here.txt." in told[3], told[3]
 
 
 @pytest.mark.parametrize(
@@ -199,7 +200,7 @@ async def test_a_file_a_command_leaves_at_any_depth_is_known_to_be_the_users_or_
 ) -> None:
     """A command leaves a new file somewhere under the working directory: in the kept folder,
     at any depth, it is the user's, and anywhere else — beside the folder, in a folder of its
-    own — the model is told, with the command's result, that it is not given to the user.
+    own — the model is told, with the command's result, that only its answer gives it.
     Only files directly in the working directory were looked at, so one written a folder
     down was neither: the answer said it was delivered."""
     from langchain_core.messages import ToolMessage

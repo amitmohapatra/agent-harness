@@ -16,7 +16,7 @@ the same arguments) are kept for the harness's tools to answer without running t
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from agents import Agent, ComputerTool, RunContextWrapper, RunHooks
@@ -34,9 +34,12 @@ class ModelHooks(RunHooks[Any]):
     calls recorded, the usage counted toward the run's budget. ``theirs``: the run's own
     ``RunHooks``, called with every event the SDK reports (its agents starting and ending,
     its handoffs, its tool calls, its model calls), as ``Runner.run(hooks=theirs)`` calls
-    them."""
+    them. ``ended``: told what each agent answered with as it ends."""
 
-    def __init__(self, theirs: RunHooks[Any] | None = None) -> None:
+    def __init__(
+        self, theirs: RunHooks[Any] | None = None, ended: Callable[[Any], None] = lambda _: None
+    ) -> None:
+        self._ended = ended
         #: the model each agent of the run is calling, by its name, and when the call began
         self._calls: dict[str, tuple[str | None, float]] = {}
         self._theirs = theirs if theirs is not None else RunHooks()
@@ -45,6 +48,7 @@ class ModelHooks(RunHooks[Any]):
         await self._theirs.on_agent_start(context, agent)
 
     async def on_agent_end(self, context: Any, agent: Any, output: Any) -> None:
+        self._ended(output)
         await self._theirs.on_agent_end(context, agent, output)
 
     async def on_handoff(self, context: Any, from_agent: Any, to_agent: Any) -> None:

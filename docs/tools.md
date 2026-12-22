@@ -470,8 +470,9 @@ A small result is saved the same way: a table of 5 rows or more read whole is ke
 it just read. In a run that saves, a kept result's note says so in the place of "never offer
 it as a file" (`results.PRIVATE_SAVING`, no longer: no token added): "the user cannot open or
 download it; its save_as saves one they can" (its: `query_result`'s, named just before). A file the model wrote in Deep
-Agents' scratch space says what the run has instead (`middleware.SCRATCH_TO_USER`): `save_as`,
-its code, or that no tool of the run makes a file — which the model is to tell the user. Deep
+Agents' scratch space, given to the user as text when the answer names it, says what the run has
+besides (`middleware.SCRATCH_TO_USER`): `save_as`, its code, or that no tool of the run makes
+another kind of file — which the model is to tell the user. Deep
 Agents' `execute` on a backend that runs no command (its default `StateBackend`, which takes
 the tool off each model call) is no tool that runs code. A `create_agent` or Deep Agents graph
 built without `middleware()` keeps its results the same way (the harness sets its model calls'

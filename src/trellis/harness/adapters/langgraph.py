@@ -92,6 +92,7 @@ from trellis.contracts import (
     InterruptResolution,
     ToolSpec,
 )
+from trellis.harness import sandbox
 from trellis.harness.adapters.base import (
     DEFAULT_CODE,
     PROVIDER_TOOLS,
@@ -990,8 +991,11 @@ async def own_thread_state(target: Any, runtime: Any) -> Mapping[str, Any]:
 def _ended_with(target: Any, runtime: Any, values: Any) -> None:
     """What the run's conversation carries to its next turn (:data:`CARRIED`), read from the
     state the graph ended its turn with (``values``, whole: a checkpoint holds a channel kept
-    as deltas — Deep Agents' ``files`` — only now and then), over what the turn began with
+    as deltas — Deep Agents' ``files`` — only now and then; its files are read from there for
+    the run's user too: ``sandbox.in_state``), over what the turn began with
     (:func:`carried_of`)."""
+    if isinstance(values, Mapping) and isinstance(files := values.get("files"), Mapping):
+        sandbox.in_state(runtime, files)  # what its answer names of them is its user's
     if carries(target) and isinstance(values, Mapping):
         runtime.carried = carried_of(values, getattr(runtime, "carried", None) or {})
 

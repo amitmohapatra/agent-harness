@@ -8,7 +8,7 @@ SDK's in-process MCP servers (the ``mcp_message`` control requests the real CLI 
 "args": {...}}`` calls a tool of the ``trellis`` server (``"server": "<name>"``: of another
 in-process server), ``{"builtin": "Bash", "args": {...}}``
 one of Claude Code's own (a line in the ``FAKE_CLAUDE_BUILTINS`` file; with ``"run": true``
-its ``Bash`` and ``Read`` run on this machine in the CLI's folder: :func:`run_here`; ``{told}``
+its ``Bash``, ``Read`` and ``Write`` run on this machine in the CLI's folder: :func:`run_here`; ``{told}``
 in any call's arguments the path the last result named by the step's ``"told"`` pattern:
 :func:`told_in`), ``{"text":
 "..."}`` answers (``{last}`` in it is the text of the last tool result, so an answer shows what
@@ -1548,13 +1548,18 @@ def told_in(item: dict[str, Any], read: str) -> dict[str, Any]:
 def run_here(builtin: str, args: dict[str, Any]) -> tuple[str, str | None]:
     """A built-in a script marks ``"run": true`` run on this machine as Claude Code runs it, in
     the folder the CLI works in: ``Bash``'s command with ``sh -c`` (its output; failed where it
-    exits non-zero), ``Read``'s file (its text). What it read, and why it failed (``None``)."""
+    exits non-zero), ``Read``'s file (its text), ``Write``'s (written). What it read, and why it failed (``None``)."""
     if builtin == "Read":
         path = str(args.get("file_path", ""))
         try:
             return Path(path).read_text(), None
         except OSError as exc:
             return "", f"{exc.strerror}: {path}"
+    if builtin == "Write":
+        path = Path(str(args.get("file_path", "")))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(str(args.get("content", "")))
+        return f"File created successfully at: {path}", None
     done = subprocess.run(
         ["sh", "-c", str(args.get("command", ""))],
         capture_output=True,

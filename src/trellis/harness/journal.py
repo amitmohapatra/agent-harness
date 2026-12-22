@@ -673,6 +673,13 @@ class Journal(BaseModel):
     #: the run's own sandbox) — kept once, when the attempt pauses or the run succeeds
     #: (``Runtime.wrote_file``)
     written: dict[str, str] = Field(default_factory=dict)
+    #: the files each sandbox of the run's held beside its ``outputs/`` before the run's first
+    #: command there (the harness's, the OpenAI Agents SDK's own): every other file in it is the
+    #: run's, whichever attempt wrote it (``SandboxSource.beside``)
+    held: dict[str, list[str]] = Field(default_factory=dict)
+    #: as the run pauses: the files it wrote outside ``outputs/``, by their path, and whether
+    #: each is its own in the folder a CLI works in on this machine (``sandbox.left_out``)
+    left_out: dict[str, bool] = Field(default_factory=dict)
     pending: Pending | None = None
     #: the segments the run store holds, and the journal they make: what a save adds to
     #: (a constant default: a default factory costs pydantic a signature look-up per journal)

@@ -18,6 +18,7 @@ from trellis.harness.sandbox import (
     PROBE,
     PROBE_LABEL,
     SIZE_OF,
+    SIZES_OF,
     ExecResult,
     SandboxLost,
     SandboxRef,
@@ -39,6 +40,8 @@ def placed(path: str) -> str:
 
 #: What the command that sizes the file it names starts and ends with (``SIZE_OF``).
 SIZE_HEAD, SIZE_TAIL = SIZE_OF.split("{path}")
+#: The same of the one that sizes several (``SIZES_OF``).
+SIZES_HEAD, SIZES_TAIL = SIZES_OF.split("{paths}")
 
 
 @dataclass
@@ -160,7 +163,7 @@ class FakeBox:
         self.provider = provider
         self.ref = ref
 
-    async def exec(
+    async def exec(  # noqa: PLR0911 - each command the harness asks of a sandbox
         self,
         command: str,
         *,
@@ -194,6 +197,11 @@ class FakeBox:
                 and not any(part.startswith(".") for part in p.split("/")[:-1])
             )
             return ExecResult(exit_code=0, stdout=f"{WORKDIR}\n{listed}\n{beside}")
+        if command.startswith(SIZES_HEAD) and command.endswith(SIZES_TAIL):  # the files named
+            asked = shlex.split(command.removeprefix(SIZES_HEAD).removesuffix(SIZES_TAIL))
+            sizes = [(n, box.files.get(p)) for n, p in enumerate(asked)]
+            listed = "".join(f"{n} {len(c)}\n" for n, c in sizes if c is not None)
+            return ExecResult(exit_code=0, stdout=listed)
         if command.startswith(SIZE_HEAD) and command.endswith(SIZE_TAIL):  # the file named
             [asked] = shlex.split(command.removeprefix(SIZE_HEAD).removesuffix(SIZE_TAIL))
             found = box.files.get(asked.removeprefix(f"{WORKDIR}/"))

@@ -142,12 +142,14 @@ class Output:
 class Left:
     """A file the run's framework left for its user in a sandbox of its own, one the harness
     did not make (``Adapter.outputs``): its name and size, what reads it, and what takes it
-    from there once it is kept (``None``: nothing to take, the sandbox gone)."""
+    from there once it is kept (``None``: nothing to take, the sandbox gone). ``beside``: not in
+    its ``outputs/`` but beside it, ``name`` its path there, one the run's answer names."""
 
     name: str
     size: int
     read: Callable[[], Awaitable[bytes]]
     taken: Callable[[], Awaitable[None]] | None = None
+    beside: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -411,9 +413,10 @@ class Adapter(Protocol):
         ...
 
     async def outputs(self, runtime: Runtime) -> list[Left]:
-        """The files ``runtime``'s run left directly in ``outputs/`` of a sandbox its framework
-        made itself (an OpenAI ``SandboxAgent``'s), for its user (``sandbox.delivered``): read
-        when the run has succeeded."""
+        """The files ``runtime``'s run left in ``outputs/`` of a sandbox its framework made
+        itself (an OpenAI ``SandboxAgent``'s), and those beside it its answer names
+        (``Left.beside``), for its user (``sandbox.delivered``): read when the run has
+        succeeded."""
         ...
 
     def code(self, target: Any, options: Mapping[str, Any]) -> Code:

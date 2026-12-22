@@ -1,11 +1,11 @@
 """A file a run writes for its user is never lost without a word, on every arm. A file in a
 folder inside ``outputs/`` is the user's: kept, announced and served under its path's name
-(``reports/data.csv`` as ``reports-data.csv``). A file written anywhere else is not given to
-the user: the model is told so after the call where its framework has a channel for it (the
-harness's shells' results, Claude Code's ``PostToolUse`` context, the OpenAI ``SandboxAgent``'s
-shell result), and the run's end says it in a warning — on the stream and in the run's log —
-naming each such file its answer names (one a reply tells the user of), never a scratch
-file the answer does not name, nor one the user was given."""
+(``reports/data.csv`` as ``reports-data.csv``). The model is told of a file written anywhere
+else after the call, where its framework has a channel for it (the harness's shells' results,
+Claude Code's ``PostToolUse`` context, the OpenAI ``SandboxAgent``'s shell result): given only
+if its answer names it, or — outside the folder the run works in — not given at all, which the
+run's end says in a warning, on the stream and in the run's log, when the answer names it all
+the same. (What is given of the first: ``test_files_named.py``.)"""
 
 from __future__ import annotations
 
@@ -59,10 +59,10 @@ def folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LocalFolders:
 
 
 #: Each plan, in a sandbox of the harness's, and whether the run's end warns: a file the answer
-#: names left beside ``outputs/``; one the user is given; a scratch file the answer does not
+#: names left outside the sandbox's folder; one the user is given; a scratch file the answer does not
 #: name; nothing written at all.
 CASES: Final[dict[str, tuple[list[Call], bool]]] = {
-    "beside-named": ([("sandbox_exec", {"command": "touch report.html"})], True),
+    "outside-named": ([("sandbox_write", {"path": "/mnt/report.html", "content": "x"})], True),
     "given": ([("sandbox_write", {"path": "outputs/report.html", "content": "<p/>"})], False),
     "scratch": (
         [("sandbox_exec", {"command": "touch build.py"}), ("sandbox_exec", {"command": "echo hi"})],
@@ -84,7 +84,7 @@ CASES: Final[dict[str, tuple[list[Call], bool]]] = {
 async def test_the_runs_end_names_a_file_its_answer_names_that_the_user_was_not_given(
     harness: Harness, framework: str, case: str, tmp_path: Path
 ) -> None:
-    """Every arm, the harness's sandbox: a file the answer names left beside ``outputs/`` is
+    """Every arm, the harness's sandbox: a file the answer names left outside its folder is
     named in a warning as the run ends, and given to nobody; a run that gave its file, left
     only a scratch file its answer does not name, or wrote nothing, warns of nothing."""
     plan, warns = CASES[case]
@@ -98,7 +98,7 @@ async def test_the_runs_end_names_a_file_its_answer_names_that_the_user_was_not_
     succeeded(events)
     left = [w for w in warnings(events) if w.startswith(LEFT)]
     if warns:
-        assert left == [boxes.LEFT_OUT.format(files="report.html")], warnings(events)
+        assert left == [boxes.LEFT_OUT.format(files="/mnt/report.html")], warnings(events)
         assert files(events) == []
     else:
         assert left == [], left
@@ -115,8 +115,8 @@ async def test_a_file_in_a_folder_inside_outputs_is_given_under_its_paths_name(
 ) -> None:
     """``outputs/reports/data.csv`` is the user's as ``reports-data.csv``; a name with a part
     that is not one safe path part, one whose joined name is too long or is another's, and a
-    file past the size kept are left, each said in a warning; nothing is given from beside the
-    folder."""
+    file past the size kept are left, each said in a warning; one beside the folder that the
+    answer names is given too."""
     provider = FakeSandboxes()
     plan: list[Call] = [
         ("sandbox_write", {"path": "outputs/reports/data.csv", "content": "a\n"}),
@@ -133,7 +133,7 @@ async def test_a_file_in_a_folder_inside_outputs_is_given_under_its_paths_name(
         patch.setattr(boxes, "OUTPUT_MAX_BYTES", 10)
         events = [e async for e in agent.stream("make the report", user="u")]
     succeeded(events)
-    assert files(events) == ["reports-data.csv", "q-1.csv"]
+    assert files(events) == ["reports-data.csv", "q-1.csv", "reports-summary.html"]
     said = warnings(events)
     assert any("q/1.csv was not kept: its name q-1.csv is another output's" in w for w in said)
     joined = LONG.replace("/", "-")  # each part a name, the whole longer than one is kept
@@ -162,12 +162,16 @@ async def test_claude_is_told_after_its_own_call_of_a_file_it_left_beside_output
 ) -> None:
     """Claude Code's own ``Bash`` copies a kept result beside ``outputs/``, its ``Write``
     writes a file in a folder of its own: after each call Claude is told once, in its
-    ``PostToolUse`` context (its tools and words as they are), that the file is not the
-    user's; the answer names both, so the run's end names both. A file in ``outputs/reports/``
-    is the user's."""
+    ``PostToolUse`` context (its tools and words as they are), that the file is the
+    user's only if its answer names it; it names both, so both are given. A file in
+    ``outputs/reports/`` is the user's."""
     script = [
         {"builtin": "Bash", "args": {"command": "printf 'a,b\\n' > inventory.csv"}, "run": True},
-        {"builtin": "Write", "args": {"file_path": "reports/summary.html", "content": "<p/>"}},
+        {
+            "builtin": "Write",
+            "args": {"file_path": "reports/summary.html", "content": "<p/>"},
+            "run": True,
+        },
         {"builtin": "Write", "args": {"file_path": "reports/summary.html", "content": "<b/>"}},
         {"builtin": "Write", "args": {"file_path": "outputs/reports/s.html", "content": "<p/>"}},
         {"builtin": "Bash", "args": {"command": "echo 1 >> inventory.csv"}, "run": True},
@@ -185,11 +189,10 @@ async def test_claude_is_told_after_its_own_call_of_a_file_it_left_beside_output
     succeeded(events)
     added = [json.loads(line) for line in (tmp_path / "cli.json.added").read_text().splitlines()]
     assert len(added) == 2, added
-    assert added[0].endswith("so not given to the user: inventory.csv."), added
-    assert added[1].endswith("so not given to the user: reports/summary.html."), added
-    assert files(events) == ["reports-q.csv"]
-    left = [w for w in warnings(events) if w.startswith(LEFT)]
-    assert left == [boxes.LEFT_OUT.format(files="inventory.csv, reports/summary.html")], left
+    assert added[0].endswith("only if your answer names it: inventory.csv."), added
+    assert added[1].endswith("only if your answer names it: reports/summary.html."), added
+    assert files(events) == ["reports-q.csv", "inventory.csv", "reports-summary.html"]
+    assert [w for w in warnings(events) if w.startswith(LEFT)] == []
 
 
 @pytest.mark.host_execution
@@ -225,11 +228,11 @@ def _claude(tmp_path: Path, script: list[dict[str, Any]], record: Path) -> Any:
     )
 
 
-async def test_kimi_has_no_channel_after_its_call_so_the_runs_end_names_the_files(
+async def test_kimi_has_no_channel_after_its_call_so_the_runs_end_gives_the_files(
     tmp_path: Path, folders: LocalFolders
 ) -> None:
     """Kimi Code's calls pass no seam the harness can answer after: what it left beside
-    ``outputs/`` in its conversation's folder is named as the run ends (the answer names it),
+    ``outputs/`` in its conversation's folder is given as the run ends (the answer names it),
     its requests carry no word of it; what it left in ``outputs/reports/`` is the user's."""
     from tests.support.kimi import PlannedEndpoint, kimi_target, needs_kimi
 
@@ -244,10 +247,9 @@ async def test_kimi_has_no_channel_after_its_call_so_the_runs_end_names_the_file
         agent = h.wrap(target, id="kimi-beside")
         events = [e async for e in agent.stream("make the reports", user="u1")]
         succeeded(events)
-        assert files(events) == ["reports-q.csv"]
-        left = [w for w in warnings(events) if w.startswith(LEFT)]
-        assert left == [boxes.LEFT_OUT.format(files="reports/data.csv")], warnings(events)
-        assert "so not given to the user" not in endpoint.said()
+        assert files(events) == ["reports-q.csv", "reports-data.csv"]
+        assert [w for w in warnings(events) if w.startswith(LEFT)] == []
+        assert "Not in " not in endpoint.said()
 
 
 @pytest.mark.host_execution
@@ -404,12 +406,11 @@ async def test_an_sdk_sandbox_that_cannot_be_read_around_a_command_is_said(
     assert "the sandbox was not read after its command: gone" in said, said
 
 
-async def test_kimis_own_write_beside_outputs_in_a_folder_of_yours_is_named_as_the_run_ends(
+async def test_kimis_own_write_beside_outputs_in_a_folder_of_yours_is_given_as_the_run_ends(
     tmp_path: Path,
 ) -> None:
-    """Kimi Code given a ``cwd`` of yours (not its conversation's folder: nothing is listed
-    there) writes ``reports/data.csv`` with its own ``Write``; the answer names it: the run's
-    end names it as not given to the user."""
+    """Kimi Code given a ``cwd`` of yours writes ``reports/data.csv`` with its own ``Write``;
+    the answer names it: the run's end gives it."""
     from tests.support.kimi import PlannedEndpoint, kimi_target, needs_kimi
 
     if needs_kimi.args[0]:
@@ -422,9 +423,7 @@ async def test_kimis_own_write_beside_outputs_in_a_folder_of_yours_is_named_as_t
         events = [e async for e in agent.stream("make the report", user="u1")]
         succeeded(events)
         assert (tmp_path / "kimi-work" / "reports" / "data.csv").exists()
-        assert files(events) == []
-        left = [w for w in warnings(events) if w.startswith(LEFT)]
-        assert left == [boxes.LEFT_OUT.format(files="reports/data.csv")], warnings(events)
+        assert files(events) == ["reports-data.csv"], warnings(events)
 
 
 async def test_the_runs_end_warning_reaches_the_chat_before_the_run_finishes(
@@ -438,7 +437,7 @@ async def test_the_runs_end_warning_reaches_the_chat_before_the_run_finishes(
 
     from trellis.harness.agui.sse import decode
 
-    plan: list[Call] = [("sandbox_exec", {"command": "touch report.html"})]
+    plan: list[Call] = [("sandbox_write", {"path": "/mnt/report.html", "content": "x"})]
     async with Harness(config=Settings(files_url=tmp_path.as_uri())) as h:
         target, tools = await ARMS["react"](h, [sandbox(FakeSandboxes()).tools()], tmp_path, plan)
         app = FastAPI()
@@ -452,18 +451,19 @@ async def test_the_runs_end_warning_reaches_the_chat_before_the_run_finishes(
             )
     events = [e for _, e in decode(response.text)]
     said = [e["value"] for e in events if e.get("name") == "warning"]
-    assert {"code": "sandbox", "message": boxes.LEFT_OUT.format(files="report.html")} in said
+    assert {"code": "sandbox", "message": boxes.LEFT_OUT.format(files="/mnt/report.html")} in said
     ended = [i for i, e in enumerate(events) if e["type"] == "RUN_FINISHED"]
     warned = [i for i, e in enumerate(events) if e.get("name") == "warning"]
     assert ended and warned and max(warned) < ended[0]
 
 
-async def test_kimis_own_command_beside_outputs_in_a_folder_of_yours_is_named_as_the_run_ends(
+async def test_kimis_own_command_beside_outputs_in_a_folder_of_yours_is_given_as_the_run_ends(
     tmp_path: Path,
 ) -> None:
     """Kimi Code given a ``cwd`` of yours (the benchmark's, whose ``AGENTS.md`` is there)
     copies a file beside ``outputs/`` with its own ``Bash`` and names it in its answer: the
-    folder as the turn began is what the run's end compares, so the file is named."""
+    folder as the turn began is what the run's end compares, so the file is given — and one that was
+    there before, which the answer names too, is not."""
     from tests.support.kimi import PlannedEndpoint, kimi_target, needs_kimi
 
     if needs_kimi.args[0]:
@@ -477,8 +477,7 @@ async def test_kimis_own_command_beside_outputs_in_a_folder_of_yours_is_named_as
         agent = h.wrap(target, id="kimi-cp-beside")
         events = [e async for e in agent.stream("give me the inventory", user="u1")]
         succeeded(events)
-        left = [w for w in warnings(events) if w.startswith(LEFT)]
-        assert left == [boxes.LEFT_OUT.format(files="inventory.csv")], warnings(events)
+        assert files(events) == ["inventory.csv"], warnings(events)
 
 
 @pytest.mark.host_execution
@@ -510,7 +509,7 @@ async def test_claude_in_a_folder_of_yours_is_told_of_a_copy_it_left_beside_outp
     harness: Harness, tmp_path: Path
 ) -> None:
     """Claude Code given a ``cwd`` of yours (the benchmark's W6) copies a file into it with its
-    own ``Bash`` and says it saved it: told after the call, and named as the run ends."""
+    own ``Bash`` and says it saved it: told after the call, and given as the run ends."""
     from claude_agent_sdk import ClaudeAgentOptions
 
     work = tmp_path / "claude-cwd"
@@ -525,6 +524,5 @@ async def test_claude_in_a_folder_of_yours_is_told_of_a_copy_it_left_beside_outp
     events = [e async for e in harness.wrap(target, id="claude-cwd").stream("go", user="u1")]
     succeeded(events)
     added = (tmp_path / "cli.json.added").read_text()
-    assert "so not given to the user: inventory.csv." in added and "notes.md" not in added
-    left = [w for w in warnings(events) if w.startswith(LEFT)]
-    assert left == [boxes.LEFT_OUT.format(files="inventory.csv")], warnings(events)
+    assert "only if your answer names it: inventory.csv." in added and "notes.md" not in added
+    assert files(events) == ["inventory.csv"], warnings(events)

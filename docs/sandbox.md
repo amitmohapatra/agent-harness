@@ -380,7 +380,7 @@ files it writes directly in `outputs/` (in the working directory) are given to t
 in the file store — one in a folder inside it too, named by its path's parts joined by `-`
 (`outputs/reports/summary.html` is `reports-summary.html`), so nothing written there is left
 behind for its folder — (`TRELLIS_FILES_URL`, [configuration.md](configuration.md)) before the sandbox
-is deleted. The file is named in the run's journal and announced with the `file` event, whose
+is deleted; so is each file beside it that the answer names (below). The file is named in the run's journal and announced with the `file` event, whose
 `url` is where `serve_chat` serves it to the run's user — a picture shown where it is, any other
 file a download ([surfaces.md](surfaces.md)). The shell the harness gives by itself (a folder on
 this machine, no sandbox) keeps its `outputs/` the same way. A file the store cannot
@@ -448,19 +448,21 @@ a sandbox finds them at `/files/<run>/<name>` there. The OpenAI Agents SDK's `Sa
 working in a sandbox of the SDK's own (its `Shell` capability) is not given them: its run reads
 them with `read_file`, or works with the harness's `sandbox_exec`.
 
-A file that is not the user's is known at once, with the call that wrote it, before the answer
-says it was saved:
+Where a file stands is known at once, with the call that wrote it, before the answer says it
+was saved:
 
 - A command that names an `outputs` folder is told what the kept folder holds and where it is
   ("In /workspace/outputs/ for the user: report.csv (85731 bytes)." or "No file is in
-  /workspace/outputs/ yet: only a file written in it is given to the user."). Another
+  /workspace/outputs/ yet: write the user's files there."). Another
   `outputs` (`/mnt/outputs/`, `~/outputs/`) is not the kept one.
 - A file written by its path (`write_file`, `sandbox_write`) is told the same when it is
-  in the kept folder, and otherwise that it is not the user's, by its path ("Not in
-  /workspace/outputs/, so not given to the user: /mnt/outputs/chart.svg.").
+  in the kept folder; elsewhere in the working directory, that the answer must name it ("Not in
+  /workspace/outputs/, so given to the user only if your answer names it: plot.py."); outside
+  it, that it is not the user's ("Not in /workspace/outputs/, so not given to the user:
+  /mnt/outputs/chart.svg.").
 - A command that left a new file anywhere under the working directory but in the kept folder
   (`chart.png`, `reports/summary.html`) is told so, once per file ("Not in /workspace/outputs/,
-  so not given to the user: chart.png.").
+  so given to the user only if your answer names it: chart.png.").
 - A command that names a path outside the working directory, from the root or the home
   folder, that is a file changed within the longest a command takes (one it may have
   written: `echo ... > /tmp/sales-report.html`), is told so, once per file, as the command
@@ -513,7 +515,7 @@ begins and after each call, hidden folders left out, at most 5,000 files; runs t
 the file its `Write`, `Edit` or `MultiEdit` wrote — Claude is told which and why, once each,
 in its `PostToolUse` hook's context (`sandbox.folder_said`: Claude Code's own channel, its
 tools as they are). Kimi Code's calls pass no seam the harness can answer after, so it is not
-told: the run's end names the file (below). A file the user names (`hello.txt`: the working
+told: the run's end gives the file its answer names (below). A file the user names (`hello.txt`: the working
 folder) is written where they said, as the SDK's own `Write` does without the harness, and is
 not named; when the run succeeds each file
 in that `outputs/`, at any depth, is kept, announced and served as above, then removed from the folder
@@ -533,9 +535,8 @@ Unix-local, hosted), and its `outputs/` (in the run config's `cwd`, else the wor
 at any depth, is the user's the same way. After each command of its `Shell` capability's
 (`exec_command`, `write_stdin`) the harness reads the sandbox as it reads one of its own and
 adds the same note to the command's result: a file left beside `outputs/`, or written by a path
-the command names outside the workspace (`/tmp/report.html`). A file its `apply_patch` writes
-is named only by a later command's look. Its `Shell` capability's instructions end with "Only files you write
-directly in outputs/ are given to the user.", as a library's shell is told. The SDK deletes
+the command names outside the workspace (`/tmp/report.html`). Its `Shell` capability's instructions end with "Files you write
+directly in outputs/ of your working folder are given to the user.", as a library's shell is told. The SDK deletes
 the sandbox it made for a run when the run ends or pauses (keeping its workspace in a snapshot
 to resume from), so the files are read just before, at the session's pre-stop hook (the SDK's
 own seam, where its `Memory` flushes); they are kept only when the run succeeds, once, with
@@ -545,20 +546,42 @@ the run succeeds and taken from it, so the next run does not give them again. A 
 size kept, or one the sandbox cannot read, is left, said in a warning; the SDK still stops its
 sandbox.
 
-**What the user was told of but cannot get is said as the run ends.** Each file the run wrote
-outside `outputs/` that the model was told of (above), and each file of the folder Claude Code
-or Kimi Code works in that the turn made or changed beside `outputs/` (Kimi Code's too), is
-noted. When the run
-succeeds, those its answer names — by the file's name or the name of the folder it is in, as a
-word — and that the user was not given (no file kept has its name: one moved into `outputs/`
-afterwards is), are named in a `sandbox` warning on the stream and in the run's log, "Written
-outside outputs/, so not given to the user: reports/summary.html.", so a chat shows them as
-written but not delivered. A file the answer does not name (a script the model wrote for
-itself) is not: the user was told of nothing they cannot get, and a run that writes a scratch
-script is not warned of on every turn. What no seam sees is not known: a file a command of a
-framework's own shell on this machine (Claude Code's or Kimi Code's `Bash`) writes outside the
-folder it works in, and anything written before a pause, in an attempt before the one that
-ends the run.
+**A file the answer names reaches the user by itself.** When the run succeeds, each file it wrote
+beside `outputs/`, in the place it works in, that its answer names is kept, announced and served
+as a file of `outputs/` is (`sandbox.delivered`, one implementation for every adapter: its name
+from its path, `reports/q3.html` as `reports-q3.html`; at most 50 MiB) — as a copy: the file stays
+where it is.
+
+- **What names a file.** The file's own name, whole and in any case (`q3.html`; not `3.html`, not
+  `my-q3.html`), or the name of the folder it is directly in ("the reports folder"). At most 20
+  files a place, those named by their own name first; the rest are said in the warning below. A
+  file the answer does not name (a script the model wrote for itself) stays where it is, and
+  nothing is said of it.
+- **Which places.** The run's sandbox or folder, whichever provider's (Docker, the shared
+  container, a service of yours); the folder Claude Code or Kimi Code works in; the sandbox the
+  OpenAI Agents SDK makes for a `SandboxAgent`; the files of a Deep Agents graph's own state
+  (`/reports/q3.html` on its default backend, which no command sees). Whichever tool of the
+  framework's own wrote it, a sandboxed Kimi's `Bash` too, before a pause or after it.
+- **Only what the run wrote.** In a sandbox, all but what it held before the run's first write
+  there (`Journal.held`; a file its spec put there counts once its text is no longer the
+  spec's; one its image or manifest put there never does). In a CLI's folder, what changed since
+  the turn began — and in a `cwd` of yours, which other runs may write in meanwhile, only a file
+  a call of this run's names too: a script that makes up its file's name there is warned of,
+  not given. (Two runs that write one name at once in a folder they share share that file, as
+  they share its `outputs/`.)
+- **Never** a link, a file reached through one, a hidden folder's, one outside that place
+  (`/tmp/x.html`, `~/Desktop/x.html`), or one on a disk or a store of yours a Deep Agents
+  backend writes to.
+
+What is not given is not silent. One past the size, with an unsafe name, or whose name another
+file of the run's has with another text is left with a warning that says why (a copy of a file
+already given is given once). Any other file the run wrote that the answer names is named in a
+`sandbox` warning on the stream and in the run's log, "Written outside outputs/, so not given to
+the user: /tmp/report.html.", so a chat shows it as written but not delivered. What no seam
+sees is not known: a file a command of Claude Code's or Kimi Code's own `Bash` writes outside the
+folder it works in; one a command builds the outside path of, never writing it out; past the
+first 5,000 files of a folder. A `SandboxAgent` run that pauses for a question of the harness's
+(not an approval) starts again in an empty sandbox: what it wrote before is gone, and said.
 
 **A file the user names without a place is theirs too.** "Save it as `report.md`" is written
 in the working folder, and the user of a chat cannot reach that folder — nor can the
