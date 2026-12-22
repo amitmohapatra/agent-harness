@@ -567,9 +567,12 @@ async def _closed(
     timed_out: AgentError | None,
 ) -> Result:
     """The attempt concluded (:func:`_concluded`), then what follows its end."""
-    result = await _concluded(
-        agent, runtime, journal, extracted, pushed=pushed, error=error, timed_out=timed_out
-    )
+    try:
+        result = await _concluded(
+            agent, runtime, journal, extracted, pushed=pushed, error=error, timed_out=timed_out
+        )
+    finally:
+        sandbox.leaves(runtime)
     _traced_end(span, runtime, result)
     _kept_session(agent, runtime, journal, result)
     await _kept_results(agent, runtime, journal, result)
@@ -1618,13 +1621,7 @@ async def _concluded(
         result = await _failed(agent, runtime, unanswered, extracted)
     else:
         assert extracted is not None
-        try:  # what the run's code wrote for its user, kept before its sandbox goes
-            await sandbox.delivered(runtime, extracted.answer)
-            await sandbox.folder_within_budget(runtime)
-        except (sandbox.OutputsNotKept, sandbox.OverBudget) as exc:  # the run fails, said why
-            result = await _failed(agent, runtime, AgentError.of(exc), extracted)
-        else:
-            result = await _succeeded(agent, runtime, extracted, pushed)
+        result = await _answered(agent, runtime, extracted, pushed)
     if not _again(runtime, result):
         # the run's end is final: its open children end with it, as it ended
         await _ended_with_children(
@@ -1633,6 +1630,23 @@ async def _concluded(
         await _let_go(journal, runtime.run_id)
         await sandbox.ended(agent, journal.sandbox, runtime.run_id, runtime.added)
     return result
+
+
+async def _answered(
+    agent: Agent, runtime: Runtime, extracted: Extracted, pushed: PromptContext | None
+) -> Result:
+    """The run answered: what it wrote for its user kept (``sandbox.delivered``), before its
+    sandbox goes, then its success recorded. Whatever goes wrong with its files, the run ends:
+    it fails, said why (a lost lease aside: another worker has the run)."""
+    try:
+        await sandbox.delivered(runtime, extracted.answer)
+        await sandbox.folder_within_budget(runtime)
+    except LeaseLostError:
+        raise
+    except Exception as exc:
+        log.warning("run %s: its files were not kept: %s", runtime.run_id, exc)
+        return await _failed(agent, runtime, AgentError.of(exc), extracted)
+    return await _succeeded(agent, runtime, extracted, pushed)
 
 
 async def _timed_out_elsewhere(agent: Agent, runtime: Runtime) -> Result | None:

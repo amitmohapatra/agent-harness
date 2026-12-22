@@ -953,7 +953,21 @@ async def _started_in(runtime: Runtime, *, made: bool) -> None:
     agent = runtime.agent
     folder = agent.adapter.workdir(agent.target, runtime.framework_options)
     if folder is not None:
+        _AT_WORK.setdefault(_place(folder), set()).add(runtime)
         _AT_START[runtime] = (await asyncio.to_thread(_listed, folder), made)
+
+
+def _place(folder: Path) -> str:
+    """``folder`` by its one whole path, however it is named (:data:`_AT_WORK`)."""
+    return os.path.realpath(folder)
+
+
+def leaves(runtime: Runtime) -> None:
+    """``runtime``'s attempt has ended, its files given: it is no longer at work in its folder."""
+    for folder, runs in list(_AT_WORK.items()):
+        runs.discard(runtime)
+        if not runs:
+            del _AT_WORK[folder]
 
 
 def _conversation_id(runtime: Runtime) -> str:
@@ -1195,13 +1209,17 @@ _FOLDER_SAID: weakref.WeakKeyDictionary[Runtime, set[str]] = weakref.WeakKeyDict
 #: and whether the harness made that folder, for one conversation (else a ``cwd`` of yours,
 #: which other runs may write in meanwhile).
 _AT_START: Attached[Runtime, tuple[dict[str, tuple[int, int]], bool]] = Attached("folder_at_start")
+#: The attempts at work in each folder of this machine, by its whole path (:func:`_started_in`,
+#: until each has ended: :func:`leaves`): runs may share one (a ``cwd`` of yours, a sub-agent's).
+_AT_WORK: dict[str, set[Runtime]] = {}
 #: What each attempt wrote outside its kept folder, as its calls or the run's end found it
 #: (:func:`left_out`), and whether it is in the folder a CLI works in on this machine.
 _LEFT_OUT: Attached[Runtime, dict[str, bool]] = Attached("left_out")
 #: The files a graph's own state held as its turn ended (Deep Agents' ``files``: its default
 #: backend's, whose paths are no folder's), as the state has them (:func:`in_state`).
 _IN_STATE: Attached[Runtime, Mapping[str, Any]] = Attached("in_state")
-#: The SHA-256 of each file the attempt gave its user, by its name (:func:`_saved`).
+#: The SHA-256 of each file the attempt, or a sub-agent's of its, gave their user, by its name
+#: (:func:`_kept`).
 _GIVEN: Attached[Runtime, dict[str, str]] = Attached("given")
 
 
@@ -1233,8 +1251,8 @@ def folder_said(runtime: Runtime, written: Path | None = None) -> str | None:
         return None
     told = _FOLDER_SAID.setdefault(runtime, set())
     here, over = folder / OUTPUTS, []
-    for name, path in _outputs_of(here):
-        if f"{OUTPUTS}/{name}" not in told and path.lstat().st_size > OUTPUT_MAX_BYTES:
+    for name, _, size in _outputs_of(here):
+        if f"{OUTPUTS}/{name}" not in told and size > OUTPUT_MAX_BYTES:
             over.append(name)
             told.add(f"{OUTPUTS}/{name}")
     wrote = [*_folder_beside(runtime, folder), *written_beside(runtime, written)]
@@ -1271,16 +1289,14 @@ def written_beside(runtime: Runtime, written: Path | None) -> list[str]:
     return [name]
 
 
-def _outputs_of(here: Path) -> list[tuple[str, Path]]:
+def _outputs_of(here: Path) -> list[tuple[str, Path, int]]:
     """Each file in the folder ``here`` (an :data:`OUTPUTS`), at any depth, hidden folders
-    left out: its path below it, and where it is."""
-    if not here.is_dir():
-        return []
+    left out: its path below it, where it is, and its size."""
     found = []
     for path in sorted(here.rglob("*")):
         name = path.relative_to(here)
-        if path.is_file() and not any(p.startswith(".") for p in name.parts[:-1]):
-            found.append((name.as_posix(), path))
+        if not any(p.startswith(".") for p in name.parts[:-1]):
+            found += [(name.as_posix(), path, size) for size, _ in _sized(path)]
     return found
 
 
@@ -1398,12 +1414,14 @@ def _noted(runtime: Runtime) -> dict[str, bool]:
 
 
 def _called(runtime: Runtime, path: str) -> bool:
-    """Whether a call of the run's (its framework's own too) names the file at ``path`` in its
-    arguments, by its name."""
+    """Whether a call of the run's (its framework's own too, and one still at work) names the
+    file at ``path`` in its arguments, by its name."""
     journal = runtime.replay.journal
-    calls = [call for call, _ in journal.trajectory] + [c for _, c, _ in journal.seen.observed]
+    ended = [call.args for call, _ in journal.trajectory]  # an earlier attempt's too
+    ended += [call.args for _, call, _ in journal.seen.observed]
     word = _word(posixpath.basename(path))
-    return any(word.search(str(value)) for call in calls for value in call.args.values())
+    calls = [*ended, *journal.seen.begun.values()]
+    return any(word.search(str(value)) for args in calls for value in args.values())
 
 
 async def _folder_beside_kept(runtime: Runtime, names: Sequence[str]) -> set[str]:
@@ -1414,21 +1432,20 @@ async def _folder_beside_kept(runtime: Runtime, names: Sequence[str]) -> set[str
     folder = agent.adapter.workdir(agent.target, runtime.framework_options)
     if folder is None:
         return set()
-    paths = await asyncio.to_thread(_there, folder, names)
+    sized = await asyncio.to_thread(_there, folder, names)
 
     async def read(name: str) -> bytes:
-        return await asyncio.to_thread(_written, paths[name])
+        return await asyncio.to_thread(_written, folder / name)
 
-    sized = [(path.lstat().st_size, name) for name, path in paths.items()]
     await _kept(runtime, sized, read, agent.adapter.name, beside=True)
     return {name for _, name in sized}
 
 
-def _there(folder: Path, names: Sequence[str]) -> dict[str, Path]:
-    """Where each of ``names`` in ``folder`` is, those that are files there themselves."""
+def _there(folder: Path, names: Sequence[str]) -> list[tuple[int, str]]:
+    """Those of ``names`` that are files in ``folder`` themselves, each with its size."""
     home = folder.resolve()
-    found = {name: home / name for name in names}
-    return {n: p for n, p in found.items() if p.is_file() and p.resolve() == p}
+    itself = [name for name in names if (home / name).resolve() == home / name]
+    return [(size, name) for name in itself for size, _ in _sized(home / name)]
 
 
 async def _state_beside(runtime: Runtime, names: Sequence[str]) -> set[str]:
@@ -1533,23 +1550,57 @@ def _shell(runtime: Runtime) -> str:
 
 async def _folder_outputs(runtime: Runtime) -> list[str]:
     """The files in :data:`OUTPUTS` of the folder the run's framework works in on this
-    machine, at any depth, kept and moved out of it; their paths there."""
+    machine, at any depth, taken out of it (:func:`_taken`) and kept; one that is not kept goes
+    back where it was. Their paths there."""
     agent = runtime.agent
     folder = agent.adapter.workdir(agent.target, runtime.framework_options)
     if folder is None:
         return []
     here = folder / OUTPUTS
-    files = _outputs_of(here)
+    mine = here / f".{runtime.run_id}"
 
     async def read(name: str) -> bytes:
-        return await asyncio.to_thread(_written, here / name)
+        return await asyncio.to_thread(_written, mine / name)
 
     async def moved(name: str) -> None:
-        await asyncio.to_thread((here / name).unlink)
+        await asyncio.to_thread((mine / name).unlink)
 
-    sized = [(path.lstat().st_size, name) for name, path in files]
-    await _kept(runtime, sized, read, agent.adapter.name, moved=moved)
+    try:
+        files = await asyncio.to_thread(_taken, runtime, here, mine)
+        sized = [(size, name) for name, _, size in files]
+        await _kept(runtime, sized, read, agent.adapter.name, moved=moved)
+    finally:
+        _back(here, mine)
     return [name for _, name in sized]
+
+
+def _taken(runtime: Runtime, here: Path, mine: Path) -> list[tuple[str, Path, int]]:
+    """The files of ``here`` (the :data:`OUTPUTS` of a folder runs may share) this run gives,
+    moved to ``mine``, a hidden folder of its own there — one step of the file system's, so of
+    runs that end together, in this process or another, one has each file: the run whose calls
+    name it, while it is at work there in this process; one no run's calls name (or several's
+    do), the first to end. With those an attempt of this run took before it was cut off."""
+    others = _AT_WORK.get(_place(here.parent), set()) - {runtime}
+    for name, path, _ in _outputs_of(here):
+        if not _called(runtime, name) and any(_called(run, name) for run in others):
+            continue  # that run's to give, as it ends
+        try:
+            (mine / name).parent.mkdir(parents=True, exist_ok=True)
+            path.rename(mine / name)
+        except FileNotFoundError:  # another run, ending with this one, has it
+            continue
+        except OSError as exc:
+            runtime.events.warning(EVENT, f"the output {name} was not kept: {exc}")
+    return _outputs_of(mine)
+
+
+def _back(here: Path, mine: Path) -> None:
+    """What is left in ``mine`` (:func:`_taken`: not kept, each said) back in ``here``, but for
+    one another file has the place of since; ``mine`` removed."""
+    for name, path, _ in _outputs_of(mine):
+        if not (here / name).exists():
+            path.rename(here / name)
+    shutil.rmtree(mine, ignore_errors=True)
 
 
 async def _framework_outputs(
@@ -1625,7 +1676,10 @@ async def _as_left(path: Path, left: str, _: str) -> bytes:
 
 def _sized(path: Path) -> list[tuple[int, str]]:
     """The file at ``path``, with its size; none when no file is there."""
-    return [(path.lstat().st_size, path.name)] if path.is_file() else []
+    try:
+        return [(path.lstat().st_size, path.name)] if path.is_file() else []
+    except OSError:  # gone since it was looked for: another run's of the folder took it
+        return []
 
 
 def _written(path: Path) -> bytes:
@@ -1634,6 +1688,8 @@ def _written(path: Path) -> bytes:
     link put there after it was listed is refused too)."""
     try:
         opened = unfollowed(path)
+    except FileNotFoundError as exc:
+        raise ToolError("it is no longer there", source="tools") from exc
     except OSError as exc:  # ELOOP: a link
         raise ToolError("a link, not a file written there", source="tools") from exc
     with opened:
@@ -1658,8 +1714,9 @@ async def _kept(
     never takes the place of a file the run gave already; a copy of one is passed over."""
     # a queued run's attempt is made again by agent-runs; nobody makes a direct run's again
     retries = 0 if runtime.worker_id is not None else READ_RETRIES
-    shas = _GIVEN.get(runtime) or {}
-    names = {str(f["name"]) for f in runtime.replay.journal.files} | set(shas) if beside else set()
+    kept_for = _watched_by(runtime)
+    names = set(_GIVEN.get(runtime) or {}) | {str(f["name"]) for f in runtime.replay.journal.files}
+    names = names if beside else set()
     for size, name in sized:
         try:
             if size > OUTPUT_MAX_BYTES:
@@ -1667,11 +1724,14 @@ async def _kept(
             given = given_name(name)
             data = await read(name)
             sha = hashlib.sha256(data).hexdigest()
+            shas = _GIVEN.get(kept_for[-1]) or {}
             if beside and _was_given(name, [n for n, was in shas.items() if was == sha]):
                 continue
             if given in names:
                 raise ToolError(f"its name {given} is another output's", source="tools")
             names.add(given)
+            for run in kept_for:  # before it waits: a run ending with this one gives it no more
+                _GIVEN.setdefault(run, {})[given] = sha
             await retried(
                 functools.partial(_saved, runtime, given, data, source),
                 retries=retries,
@@ -1682,6 +1742,15 @@ async def _kept(
             continue
         if moved is not None:
             await moved(name)
+
+
+def _watched_by(runtime: Runtime) -> list[Runtime]:
+    """``runtime``, then each run it works for as a sub-agent, to the one its user watches:
+    its files are kept for that one (``Runtime.save_file``)."""
+    runs = [runtime]
+    while runs[-1].parent is not None:
+        runs.append(runs[-1].parent)
+    return runs
 
 
 async def _saved(runtime: Runtime, name: str, data: bytes, source: str) -> None:
@@ -1696,7 +1765,6 @@ async def _saved(runtime: Runtime, name: str, data: bytes, source: str) -> None:
         raise OutputsNotKept(
             f"the file store did not keep the output {name}: {exc}", source="tools"
         ) from exc
-    _GIVEN.setdefault(runtime, {})[name] = hashlib.sha256(data).hexdigest()
 
 
 class OverBudget(HarnessError):

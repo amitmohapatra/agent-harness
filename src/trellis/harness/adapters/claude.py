@@ -1692,6 +1692,7 @@ class Steps:
 
     def started(self, call_id: str, name: str, args: dict[str, Any]) -> None:
         self.calls[call_id] = (name, args, time.time())
+        self.runtime.replay.begun(call_id, args)
         self.runtime.model_ended(STEP)
         from trellis.harness.tools.convert.claude import bare
 

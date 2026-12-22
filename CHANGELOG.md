@@ -114,6 +114,15 @@ calls have no such channel. "No file is in …/outputs/ yet" goes on "write the 
 there."; Deep Agents' scratch note says the user is given a copy only if the answer names it (it
 said they could not open it). Claude's and Kimi's tools, prompts and permissions are unchanged.
 
+### Fixed: runs that end together in one working folder
+
+Two runs sharing a `cwd` (a parent and its sub-agent, two sub-agents at once) both swept its
+`outputs/` as they ended: a file reached both users, and the second run raised
+`FileNotFoundError` and never finished. Each file now reaches the user of exactly one run: the
+one whose calls name it, else the first to end; a run moves a file out before it keeps it, and
+one not kept goes back. Any error in keeping a run's files now ends the run `ERROR`
+(an unreachable sandbox service's own error left it unfinished too).
+
 ### Added: `without={"results"}`, the framework's own handling of a large result
 
 An eleventh `without=` name, per agent or per run, on every adapter: the harness keeps no tool

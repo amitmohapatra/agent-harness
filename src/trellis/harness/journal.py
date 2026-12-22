@@ -69,7 +69,7 @@ import json
 import logging
 import time
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -470,13 +470,15 @@ class Seen:
     (``observed``: each with how many steps the trajectory held then); and when the harness saw
     each call made (``called_at``, by its idempotency key, until its step is recorded); and the
     whole result each cut ``TOOL_CALL_RESULT`` stands for, by its call (``shown``:
-    ``events.RunEvents.whole``)."""
+    ``events.RunEvents.whole``); and the arguments of each call from when it is made, whoever
+    runs it, by its id (``begun``: a call still at work is the run's already)."""
 
     whole: dict[int, Any] = field(default_factory=dict)
     timing: dict[int, tuple[float | None, float | None, str]] = field(default_factory=dict)
     observed: list[tuple[int, ToolCall, ToolOutcome]] = field(default_factory=list)
     called_at: dict[str, float] = field(default_factory=dict)
     shown: dict[str, Any] = field(default_factory=dict)
+    begun: dict[str, Mapping[str, Any]] = field(default_factory=dict)
 
 
 #: What a run that has taken no step keeps of its steps (:attr:`Journal.seen_so_far`): read,
@@ -1358,7 +1360,14 @@ class Replay:
 
     def began(self, call: ToolCall) -> None:
         """The harness saw ``call`` made: when its step began (:meth:`record_step`)."""
-        self.journal.seen.called_at.setdefault(call.idempotency_key or call.tool, time.time())
+        ident = call.idempotency_key or call.tool
+        self.journal.seen.called_at.setdefault(ident, time.time())
+        self.begun(ident, call.args)
+
+    def begun(self, ident: str, args: Mapping[str, Any]) -> None:
+        """A call was made, the harness's or one its framework runs itself (``ident``), with
+        ``args`` as far as they are known: what the run names from now on (``Seen.begun``)."""
+        self.journal.seen.begun[ident] = args
 
     def record_observed(self, call: ToolCall, outcome: ToolOutcome, started: float) -> None:
         """A call its framework ran itself (``tools.bridge.observed``), for the run's record

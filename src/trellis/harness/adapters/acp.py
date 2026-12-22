@@ -2342,6 +2342,9 @@ class Attempt(_Records):
                 streamed = _streamed(update.content)
                 if streamed is not None:
                     known.args = streamed
+        made = self.calls.get(getattr(update, "tool_call_id", ""))
+        if made is not None:
+            self.runtime.replay.begun(update.tool_call_id, made.args)
         self.queue.put_nowait(update)
 
     async def stopped(self) -> None:

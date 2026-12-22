@@ -9,12 +9,14 @@ in a folder they share, is never given: the run's end names it in a warning
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 import re
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Final
+from types import SimpleNamespace
+from typing import Any, Final, cast
 
 import httpx
 import pytest
@@ -33,7 +35,7 @@ from tests.support.planned import FINAL, Call, PlannedChat
 from tests.support.remote_sandbox import PausingRemoteSandboxes, RemoteSandboxes
 from tests.support.sandbox import FakeSandboxes
 from trellis import Harness, ReAct, Settings, ask_user, sandbox
-from trellis.contracts import RunEvent, RunEventType, RunStatus
+from trellis.contracts import RunEvent, RunEventType, RunStatus, ToolError
 from trellis.harness import sandbox as boxes
 from trellis.harness.agui.sse import decode
 from trellis.harness.sandbox.local import LocalFolders
@@ -564,3 +566,185 @@ async def test_a_file_on_a_disk_of_yours_is_said_not_to_be_the_users(
     succeeded(events)
     assert (tmp_path / "plan.md").exists() and files(events) == []
     assert left(events) == [boxes.LEFT_OUT.format(files="/plan.md")]
+
+
+def _together(tmp_path: Path, work: Path, name: str, other: str) -> ClaudeAgentOptions:
+    """Claude Code working in ``work``: writes ``outputs/<name>.csv`` and a file whose name it
+    makes up, then ends once the ``other`` run in that folder has written its own too — or after a
+    while: a busy machine's sub-agents take turns (``admission``)."""
+    command = (
+        f"mkdir -p outputs && echo {name} > outputs/{name}.csv && "
+        f"echo x > outputs/part-$(echo c | tr c d).csv && touch {tmp_path}/{name}.ready && "
+        f"for n in $(seq 100); do [ -f {tmp_path}/{other}.ready ] && break; sleep 0.05; done"
+    )
+    own = tmp_path / name
+    own.mkdir()
+    script = [{"builtin": "Bash", "args": {"command": command}, "run": True}, {"text": "Done."}]
+    return claude(own, script, cwd=str(work))
+
+
+def _slowly(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The file store takes a moment: runs that end together keep their files at once."""
+    put = harness.files.put
+
+    async def slow(*args: Any, **kwargs: Any) -> Any:
+        await asyncio.sleep(0.3)
+        return await put(*args, **kwargs)
+
+    monkeypatch.setattr(harness.files, "put", slow)
+
+
+@pytest.mark.host_execution
+async def test_two_runs_ending_together_in_one_folder_each_give_their_own_files_once(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two runs share a ``cwd`` and end at once: each file in ``outputs/`` reaches one user —
+    the one whose run's calls name it; one neither names, the first to end — and both runs end."""
+    work = tmp_path / "work"
+    work.mkdir()
+    _slowly(harness, monkeypatch)
+
+    async def one(name: str, other: str) -> list[RunEvent]:
+        agent = harness.wrap(_together(tmp_path, work, name, other), id=f"shares-{name}")
+        return [e async for e in agent.stream("write", user=name)]
+
+    ada, bob = await asyncio.wait_for(asyncio.gather(one("ada", "bob"), one("bob", "ada")), 60)
+    for events in (ada, bob):
+        succeeded(events)
+        assert left(events) == []
+    assert "ada.csv" in files(ada) and "bob.csv" in files(bob)
+    assert sorted([*files(ada), *files(bob)]) == ["ada.csv", "bob.csv", "part-d.csv"]
+    assert list((work / "outputs").rglob("*")) == []  # each taken, nothing left behind
+
+
+@pytest.mark.host_execution
+async def test_two_sub_agents_ending_together_in_one_folder_give_each_file_once(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two sub-agents of one run, working at once in one folder: their user gets each file once,
+    on the run they watch, and the run ends."""
+    work = tmp_path / "work"
+    work.mkdir()
+    _slowly(harness, monkeypatch)
+    makers = [
+        harness.wrap(_together(tmp_path, work, name, other), id=name, description="Writes.")
+        for name, other in (("ada", "bob"), ("bob", "ada"))
+    ]
+
+    async def asks(input: str, agent: Any) -> str:
+        calls = [agent.tools.call(name, message="write") for name in ("ada", "bob")]
+        return " ".join(str(said) for said in await asyncio.gather(*calls))
+
+    parent = arm(harness.wrap(asks, id="parent"), makers)
+    events = await asyncio.wait_for(_events(parent), 60)
+    succeeded(events)
+    assert sorted(files(events)) == ["ada.csv", "bob.csv", "part-d.csv"], left(events)
+
+
+async def _events(agent: Any) -> list[RunEvent]:
+    return [e async for e in agent.stream("write", user="u")]
+
+
+@pytest.mark.host_execution
+async def test_a_file_the_store_refuses_goes_back_where_it_was(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store is down as the run ends: the run fails, and its files are in ``outputs/`` as
+    it left them, for the attempt made again; one written there since is not overwritten."""
+    work = tmp_path / "work"
+    work.mkdir()
+    (tmp_path / "bob.ready").touch()
+
+    async def down(*args: Any, **kwargs: Any) -> Any:
+        (work / "outputs" / "part-d.csv").write_text("newer")
+        raise ConnectionError("the store is down")
+
+    monkeypatch.setattr(harness.files, "put", down)
+    agent = harness.wrap(_together(tmp_path, work, "ada", "bob"), id="refused")
+    done = await agent.run("write", user="u")
+    assert done.error is not None and done.error.code == "OUTPUTS_NOT_KEPT"
+    assert (work / "outputs" / "ada.csv").read_text() == "ada\n"
+    assert (work / "outputs" / "part-d.csv").read_text() == "newer"
+    assert sorted(p.name for p in (work / "outputs").rglob("*")) == ["ada.csv", "part-d.csv"]
+
+
+@pytest.mark.host_execution
+async def test_an_error_reading_a_runs_files_never_leaves_it_unfinished(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """The sandbox's service is unreachable as the run ends, an error of its own kind: the run
+    ends ``ERROR``, saying so."""
+    service = RemoteSandboxes(tmp_path / "service")
+
+    async def cut_off(input: str, agent: Any) -> str:
+        await agent.tools.call("sandbox_exec", command=WRITE)
+        service.down = True
+        return "The report is reports/q3.html."
+
+    agent = arm(harness.wrap(cut_off, id="cut-off"), [sandbox(service).tools()])
+    done = await agent.run("go", user="u")
+    assert done.status is RunStatus.ERROR and done.error is not None
+    assert "unreachable" in done.error.message
+
+
+def test_a_file_that_cannot_be_taken_is_said_and_one_gone_is_passed_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each step meets a file another run took since it was listed: passed over, never an error;
+    one this process may not move is left, said."""
+
+    class Run:
+        warned: Final[list[str]] = []
+        events = SimpleNamespace(warning=lambda _code, said: Run.warned.append(said))
+        seen = SimpleNamespace(observed=[], begun={})
+        replay = SimpleNamespace(journal=SimpleNamespace(trajectory=[], seen=seen))
+
+    here, run = tmp_path / "outputs", cast("Any", Run())
+    here.mkdir()
+    (here / "held.csv").write_text("x")
+    gone = here / "gone.csv"
+    listed = boxes._outputs_of(here)
+    monkeypatch.setattr(boxes, "_outputs_of", lambda _: [("gone.csv", gone, 1)])
+    boxes._taken(run, here, here / ".run")
+    assert Run.warned == []
+
+    def refused(self: Path, target: Path) -> Path:
+        raise PermissionError("not yours")
+
+    monkeypatch.setattr(boxes, "_outputs_of", lambda _: listed)
+    monkeypatch.setattr(Path, "rename", refused)
+    boxes._taken(run, here, here / ".run")
+    assert Run.warned == ["the output held.csv was not kept: not yours"]
+    assert (here / "held.csv").exists()
+    with pytest.raises(ToolError, match="no longer there"):
+        boxes._written(gone)
+    monkeypatch.setattr(Path, "is_file", lambda _: True)  # there as it is asked, then gone
+    assert boxes._sized(gone) == []
+
+
+@pytest.mark.host_execution
+@pytest.mark.parametrize("framework", ["claude_agent_sdk", "kimi"])
+async def test_a_file_a_run_is_still_writing_is_left_to_it(
+    harness: Harness, framework: str, tmp_path: Path
+) -> None:
+    """A run ends while another's call is still at work in their folder, its file already there:
+    the file is that run's, given as it ends — not the first to end's."""
+    work = tmp_path / "work"
+    work.mkdir()
+    command = (
+        f"mkdir -p outputs && echo ada > outputs/ada.csv && touch {tmp_path}/written && "
+        f"for n in $(seq 400); do [ -f {tmp_path}/first ] && break; sleep 0.05; done"
+    )
+    slow = await ran(harness, framework, tmp_path, [command], "Done.")
+    slow = harness.wrap(dataclasses.replace(slow.target, cwd=str(work)), id="slow")
+    quick = harness.wrap(claude(tmp_path, [{"text": "hi"}], cwd=str(work)), id="quick")
+    at_work = asyncio.create_task(_events(slow))
+    while not (tmp_path / "written").exists():  # noqa: ASYNC110 - the CLI's own shell writes it
+        await asyncio.sleep(0.02)
+    first = await _events(quick)
+    succeeded(first)
+    assert files(first) == [] and (work / "outputs" / "ada.csv").exists()
+    (tmp_path / "first").touch()
+    events = await asyncio.wait_for(at_work, 60)
+    succeeded(events)
+    assert files(events) == ["ada.csv"]

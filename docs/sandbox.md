@@ -391,7 +391,8 @@ a file over 50 MiB. A run that fails keeps none. A store that does not answer (o
 sandbox, and the next attempt keeps the file; a run no worker runs again (a direct
 `agent.run`) tries the store's write of each file again, 3 tries in all with a short backoff,
 then fails with `OUTPUTS_NOT_KEPT` and loses the file with its sandbox: its sandbox is not
-held for a later delivery. A sandbox lost before its files are read is a warning, the run ending as it would. A sub-agent's are kept for the run its user watches
+held for a later delivery. A sandbox lost before its files are read is a warning, the run ending as it would; any other
+error in keeping a run's files ends it `ERROR`, never leaves it unfinished. A sub-agent's are kept for the run its user watches
 ([subagents.md](subagents.md#files-for-the-user)). The sandbox is the run's, whichever attempt worked in
 it: a file written before the run paused for a person is kept when the run succeeds, though the
 attempt that ends it ran nothing there.
@@ -520,7 +521,12 @@ folder) is written where they said, as the SDK's own `Write` does without the ha
 not named; when the run succeeds each file
 in that `outputs/`, at any depth, is kept, announced and served as above, then removed from the folder
 (so a later run does not give it again); the rest of the folder is left alone. Runs that share a
-working folder share its `outputs/`: a `cwd` you give is shared by every run given it. A sandboxed
+working folder (a `cwd` you give, a sub-agent's given its parent's) share its `outputs/`, and
+each file there reaches the user of exactly one of them, also when they end together: a run
+moves a file out before it keeps it (one step of the file system's, so of two runs, in one
+process or two, one has it), and one that is not kept goes back where it was. Which run: the
+one whose calls name the file, while it is at work there in the same process (a run that ends
+first leaves it to it); one no run's calls name, or several's do, the first to end. A sandboxed
 Kimi run writes in its sandbox instead, and is told the same: the folder it works in is its
 sandbox's working directory (a workspace of the isolation layer's takes that path; in another
 sandbox, a plain `DockerSandbox` among them, the path is a link to the directory its commands

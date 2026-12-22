@@ -331,7 +331,7 @@ def test_an_outputs_folder_that_is_none_holds_nothing(tmp_path: Path) -> None:
     (tmp_path / "outputs" / ".hid").mkdir(parents=True)
     (tmp_path / "outputs" / ".hid" / "x.csv").write_text("x")
     (tmp_path / "outputs" / "y.csv").write_text("y")
-    assert [name for name, _ in boxes._outputs_of(tmp_path / "outputs")] == ["y.csv"]
+    assert [name for name, _, _ in boxes._outputs_of(tmp_path / "outputs")] == ["y.csv"]
 
 
 async def test_the_sdk_sandboxs_outputs_are_listed_at_any_depth_and_a_failed_look_is_said() -> None:
