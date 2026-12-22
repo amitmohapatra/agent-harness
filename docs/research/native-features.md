@@ -40,7 +40,7 @@ Human in the loop, every arm: `hitl-approve`, `hitl-reject`, `hitl-edit`, `hitl-
 | langchain | langgraph, graph | 99 | 16 | 26 | 34 | 6 | 0 | 1 | 14 | 2 |
 | deepagents | deepagents, react-deep | 47 | 21 | 0 | 16 | 4 | 0 | 3 | 3 | 0 |
 | react | react, react-deep | 18 | 8 | 1 | 8 | 0 | 0 | 1 | 0 | 0 |
-| harness | react, react-deep, langgraph, graph, deepagents, openai, claude, kimi | 117 | 34 | 35 | 9 | 26 | 0 | 10 | 3 | 0 |
+| harness | react, react-deep, langgraph, graph, deepagents, openai, claude, kimi | 118 | 34 | 35 | 9 | 27 | 0 | 10 | 3 | 0 |
 
 ## Counts before (bb625948) and now
 
@@ -52,7 +52,7 @@ Human in the loop, every arm: `hitl-approve`, `hitl-reject`, `hitl-edit`, `hitl-
 | langchain | 16 -> 16 | 26 -> 26 | 11 -> 34 | 0 -> 6 | 0 -> 0 | 1 -> 1 | 12 -> 14 | 33 -> 2 |
 | deepagents | 21 -> 21 | 0 -> 0 | 6 -> 16 | 2 -> 4 | 0 -> 0 | 3 -> 3 | 3 -> 3 | 12 -> 0 |
 | react | 8 -> 8 | 1 -> 1 | 1 -> 8 | 0 -> 0 | 0 -> 0 | 1 -> 1 | 0 -> 0 | 7 -> 0 |
-| harness | 34 -> 34 | 35 -> 35 | 8 -> 9 | 24 -> 26 | 0 -> 0 | 10 -> 10 | 3 -> 3 | 1 -> 0 |
+| harness | 34 -> 34 | 35 -> 35 | 8 -> 9 | 24 -> 27 | 0 -> 0 | 10 -> 10 | 3 -> 3 | 1 -> 0 |
 
 ## Findings: where the harness blocks or alters a native feature
 
@@ -1107,6 +1107,7 @@ NOT COVERED (tools):
 | `agent:schedule` | matrix | F95, F06; the schedules suite |
 | `agent:serve_a2a` | matrix | F63 |
 | `agent:serve_chat` | matrix | F62 |
+| `agent:skills_by_tool` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
 | `agent:start` | case | every case |
 | `agent:still_unwritten` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
 | `agent:stop` | case | hitl-cancel (cancel while waiting); matrix F05 |
