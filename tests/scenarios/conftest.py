@@ -17,6 +17,7 @@ the real path, no stand-in in between: scenario 10 is every other scenario's tra
 
 from __future__ import annotations
 
+import os
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -27,7 +28,11 @@ import pytest
 from tests.support.stack import env as _env
 from tests.support.stack import reachable as _reachable
 from trellis import Harness, Settings
+from trellis.harness import settings as settings_module
 from trellis.memory import MemoryClient
+
+#: the real one, before the suite's ``no_spool_on_this_machine`` takes it from this process
+DEFAULT_SPOOL: Final = settings_module.default_spool
 
 #: How long a memory call may take here (the services share one busy development machine).
 TIMEOUT: Final = 60.0
@@ -74,8 +79,12 @@ PLAN: dict[str, tuple[str, ...]] = {
 
 def settings(**changes: object) -> Settings:
     """The environment's deployment with ``changes``; the scenarios run Claude Code and Kimi
-    Code in folders of this machine, so it allows commands here (``TRELLIS_HOST_EXECUTION``)."""
-    return Settings(**{**Settings.from_env().model_dump(), "host_execution": "allow", **changes})
+    Code in folders of this machine, so it allows commands here (``TRELLIS_HOST_EXECUTION``).
+    Its undelivered writes are where its servers' are, in this process too: what one left there
+    as it stopped is this one's to deliver, as any next process's of the deployment."""
+    found = Settings.from_env()
+    given = {"spool_dir": found.spool_dir or DEFAULT_SPOOL(os.environ), "host_execution": "allow"}
+    return Settings(**{**found.model_dump(), **given, **changes})
 
 
 def harness(*, key: str | None = None, memory: bool = True, **changes: object) -> Harness:
