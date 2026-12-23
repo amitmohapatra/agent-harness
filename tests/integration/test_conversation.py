@@ -757,6 +757,25 @@ async def test_a_steered_runs_structured_answer_is_its_result_without_text(
     assert events[-1].outcome is RunOutcome.SUCCESS
 
 
+async def test_a_steered_run_its_store_ended_first_ends_as_the_store_says(
+    harness: Harness,
+) -> None:
+    from trellis.harness import pipeline
+    from trellis.harness.result import Result
+
+    async def answer(input: str, agent: Runtime) -> str:
+        return "unused"
+
+    agent = harness.wrap(answer, id="steered")
+    record = await agent._opened("q", user="ada", thread=THREAD, tenant=None)
+    await harness.runs.finish(record.run_id, RunStatus.CANCELLED)
+    events: list[Any] = []
+    answered = Result(run_id="run_x", status=RunStatus.SUCCESS, answer={"total": 3})
+    result = await pipeline._answered_by(agent, record, answered, events.append)
+    assert result.status is RunStatus.CANCELLED and result.answer is None
+    assert [e.outcome for e in events if e.type is RunEventType.RUN_FINISHED] == ["cancelled"]
+
+
 async def test_turns_give_each_message_to_the_run_holding_the_turn_once() -> None:
     turns = Turns()
     async with turns.taken("c", "run_1", steers=True) as live:

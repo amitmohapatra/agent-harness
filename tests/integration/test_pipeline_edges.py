@@ -24,6 +24,7 @@ from trellis.contracts import (
     InterruptDecision,
     InterruptResolution,
     RunEventType,
+    RunOutcome,
     RunRecord,
     RunStatus,
     ToolError,
@@ -431,6 +432,51 @@ async def test_a_conflict_on_a_finish_that_did_not_happen_raises(
     monkeypatch.setattr(harness.runs, "get", gone)
     with pytest.raises(ConflictError):
         await harness.wrap(echo, id="echo2").run("q", user="u")
+
+
+def ended_first_by_its_store(harness: Harness, ending: RunStatus, asks: bool = False) -> Any:
+    """A function whose run the run store ends (its hold lapsed while the store was away: its
+    sweep) before the function answers, or asks: the ending written here is refused."""
+
+    async def work(input: str, agent: Runtime) -> str:
+        why = None
+        if ending is not RunStatus.CANCELLED:
+            category = ErrorCategory.TIMEOUT
+            why = AgentError(code="holder_lost", category=category, message="its holder stopped")
+        await harness.runs.finish(agent.run_id, ending, error=why)
+        return await agent.ask("Go on?") if asks else f"the answer to {input}"
+
+    return work
+
+
+@pytest.mark.parametrize("ending", [RunStatus.ERROR, RunStatus.TIMEOUT, RunStatus.CANCELLED])
+@pytest.mark.parametrize("asks", [False, True])
+async def test_a_run_its_store_ended_before_its_end_was_written_ends_as_the_store_says(
+    memory_harness: Harness, ending: RunStatus, asks: bool
+) -> None:
+    """The store ended the run while its attempt worked, and the attempt ended before a refused
+    heartbeat stopped it: its result and its ``RUN_FINISHED`` say how the store ended it and
+    why, not that one status cannot become another, and what it said is in its conversation."""
+    h = memory_harness
+    agent = h.wrap(ended_first_by_its_store(h, ending, asks), id="late")
+    events = [e async for e in agent.stream("q", user="u", thread="t")]
+    [finished] = [e for e in events if e.type is RunEventType.RUN_FINISHED]
+    assert finished is events[-1] and finished.outcome is RunOutcome.from_status(ending)
+    record = await h.runs.get(finished.run_id)
+    assert record is not None and record.status is ending  # one ending, the store's
+    assert finished.error == record.error
+    if ending is not RunStatus.CANCELLED:
+        assert finished.error is not None and finished.error.code == "holder_lost"
+    result = await agent.run("q", user="u", thread="t")
+    assert (result.status, result.error) == (ending, record.error)
+    scope = await h._tenant()
+    assert h.memory is not None
+    chat = await h.conversation(user="u", thread="t")
+    kept = await h.memory.client.bind(
+        tenant_id=scope, user_id="u", agent_id=agent.id, thread_id=chat
+    ).history()
+    said = [m.content for m in kept]
+    assert "q" in said and ("the answer to q" in said) is not asks
 
 
 async def test_a_lost_lease_on_the_write_is_never_read_as_a_conflict(

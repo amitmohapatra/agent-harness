@@ -1021,7 +1021,10 @@ claim whose answer was lost leaves that run leased to this worker unworked until
 lapses (60 s), when agent-runs queues it again — late, never lost or run twice at once. A
 pause or finish the store refuses as a conflict (`ConflictError`) is read back once: when the
 run already is what was written (the first attempt landed, its answer did not), the run goes on
-as recorded — it is not failed, queued again or executed again.
+as recorded — it is not failed, queued again or executed again. When agent-runs had ended the run
+otherwise first (`holder_lost`: its hold lapsed while agent-runs could not be reached; a cancel on
+another process), the run ends here as the record says, with its status and error; what the agent
+said is kept in its conversation.
 
 A refusal raises the SDK's errors (`trellis.runs`), read from agent-runs' problem document
 (RFC 9457) by its `code`: every one is a `RunsError` with the problem's `code`, the `status` and

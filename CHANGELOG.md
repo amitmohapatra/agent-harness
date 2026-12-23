@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a run agent-runs ended first ends with agent-runs' reason
+
+A run whose hold lapsed while agent-runs could not be reached is ended there (`holder_lost`). An
+attempt that then came to its own end before a refused heartbeat stopped it had that end refused,
+and raised the refusal: a chat read "cannot move from ERROR to SUCCESS", and what the agent said
+was missing from its conversation. The run now ends with the status and the error agent-runs
+recorded, and what was said is kept in its conversation.
+
 ### Fixed: the host isolation layer makes no folder on the host
 
 A command in a `HostSandbox` workspace finds the run's own folders at `/outputs`, `/skills`,

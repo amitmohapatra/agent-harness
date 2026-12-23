@@ -9,6 +9,8 @@ attempt, and for deciding that the run store ended a run while this process work
   store means for the process still working on the run: it stops, and writes nothing.
 * **A refused ending write** (:func:`unless_ended`) is the same knowledge reached by writing:
   the store ended the run first, or another holder has it, so the write is nobody's to make.
+  An attempt that had come to its own end is told how the store ended it (:class:`EndedFirst`),
+  which is then how the run ended here too.
 """
 
 from __future__ import annotations
@@ -28,6 +30,14 @@ if TYPE_CHECKING:
 CANCELLED_ELSEWHERE: Final = "cancelled from another process"
 #: Why a run the run store ended meanwhile (its hold lapsed: ``holder_lost``) stops here.
 ENDED_ELSEWHERE: Final = "ended in the run store while it worked here"
+
+
+class EndedFirst(Exception):
+    """An attempt's pause or ending was refused: the run store had ended the run (``record``)."""
+
+    def __init__(self, record: RunRecord) -> None:
+        super().__init__(f"run {record.run_id} was ended {record.status.value} by its run store")
+        self.record = record
 
 
 def stop_attempt(runtime: Runtime, reason: str) -> asyncio.Task[Any]:

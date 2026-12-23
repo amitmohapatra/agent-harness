@@ -400,6 +400,12 @@ async def _left_the_line(
             await _let_go(journal, record.run_id)
             await sandbox.ended(agent, journal.sandbox if journal else None, record.run_id)
         return Result(run_id=record.run_id, status=RunStatus.CANCELLED)
+    return await _as_the_store_ended(agent, events, found)
+
+
+async def _as_the_store_ended(agent: Agent, events: RunEvents, found: RunRecord) -> Result:
+    """A run the run store ended (``found``) ends here as the store says: its ``RUN_FINISHED``
+    and its result have the store's status and error, and nothing is written."""
     outcome = RunOutcome.from_status(found.status)
 
     async def written() -> None:
@@ -439,7 +445,10 @@ async def _answered_by(
             lambda r: r.status is RunStatus.SUCCESS,
         )
 
-    await events.settle(lambda: events.finished(RunOutcome.SUCCESS, result=answer), write)
+    try:
+        await events.settle(lambda: events.finished(RunOutcome.SUCCESS, result=answer), write)
+    except stopping.EndedFirst as first:
+        return await _as_the_store_ended(agent, events, first.record)
     metrics.run_finished(agent.id, RunOutcome.SUCCESS.value)
     return Result(run_id=identity.run_id, status=RunStatus.SUCCESS, answer=answered.answer)
 
@@ -579,6 +588,8 @@ async def _closed(
         result = await _concluded(
             agent, runtime, journal, extracted, pushed=pushed, error=error, timed_out=timed_out
         )
+    except stopping.EndedFirst as first:
+        result = await _ended_first(agent, runtime, journal, extracted, first.record)
     finally:
         sandbox.leaves(runtime)
     _traced_end(span, runtime, result)
@@ -1640,6 +1651,28 @@ async def _concluded(
     return result
 
 
+async def _ended_first(
+    agent: Agent,
+    runtime: Runtime,
+    journal: Journal,
+    extracted: Extracted | None,
+    found: RunRecord,
+) -> Result:
+    """The attempt came to its end after the run store had ended the run (``found``: its hold
+    lapsed while the store was away, a cancel on another process), before a refused heartbeat
+    stopped it here: the run ends as the store says. What it said is kept in its conversation,
+    and what it leaves at work or behind goes, as for one stopped here (:func:`_concluded`)."""
+    log.warning("run %s ended %s in its run store first", runtime.run_id, found.status.value)
+    runtime.cancelled = stopping.ended_elsewhere(found)
+    result = await _as_the_store_ended(agent, runtime.events, found)
+    said = _transcript(runtime, extracted, found.status, error=found.error)
+    await agent.recorded_run(runtime, said)
+    await _ended_with_children(agent, runtime, journal, result.status, ended=False)
+    await _let_go(journal, runtime.run_id)
+    await sandbox.ended(agent, journal.sandbox, runtime.run_id, runtime.added)
+    return result
+
+
 async def _answered(
     agent: Agent, runtime: Runtime, extracted: Extracted, pushed: PromptContext | None
 ) -> Result:
@@ -2323,14 +2356,16 @@ async def _recorded(
     and agent-runs answers a repeat with the stored record; a store that refuses the repeat
     instead (``ConflictError``) is read, and when the run already is what was written, it was
     written — the run is not failed, queued again or executed again because an answer got
-    lost on the way. A lost lease (``LeaseLostError``, not a conflict) is never read away. An
-    ending is kept as the agent's later turns read it (``conversation.ended_here``), not read
-    back."""
+    lost on the way. A run the store ended otherwise first is told so (``stopping.EndedFirst``).
+    A lost lease (``LeaseLostError``, not a conflict) is never read away. An ending is kept
+    as the agent's later turns read it (``conversation.ended_here``), not read back."""
     try:
         written = await write()
     except ConflictError:
         record = await agent.harness.runs.get(run_id, tenant=tenant)
         if record is None or not holds(record):
+            if record is not None and record.status.final:
+                raise stopping.EndedFirst(record) from None
             raise
         log.info("run %s was already recorded as %s", run_id, record.status.value)
         return
