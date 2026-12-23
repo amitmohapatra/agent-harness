@@ -26,6 +26,7 @@ import httpx
 
 from trellis import Harness, Hooks, Result, Runtime
 from trellis.contracts import RunEvent, RunEventType, RunOutcome, ToolCall, ToolOutcome
+from trellis.harness.evals import made
 from trellis.harness.governance import Decision
 from trellis.harness.journal import content_key
 from trellis.harness.tools.base import FIX_ARGUMENTS
@@ -266,7 +267,8 @@ def recorded(run: Run, proof: Proof, decisions: list[tuple[str, Decision]]) -> N
     outcome its hooks saw, it is on the run's journal (its trajectory, and its output kept
     for a re-run when it succeeded), and governance decided it first. A call whose arguments
     did not fit its tool's schema was refused before any of that (the model reads why and
-    calls again), so it is on the stream only."""
+    calls again): on the stream, and a step of the trajectory said to be refused (``made``
+    leaves it out), with no hook and nothing decided."""
     ran = [(call.tool, outcome.status.value) for call, outcome in proof.calls]
     on_stream = [
         (r["tool"], r["status"])
@@ -274,7 +276,10 @@ def recorded(run: Run, proof: Proof, decisions: list[tuple[str, Decision]]) -> N
         if not str(r.get("output", "")).endswith(FIX_ARGUMENTS)
     ]
     assert sorted(on_stream) == sorted(ran), (on_stream, ran)
-    assert [c.tool for c, _ in proof.trajectory] == [c.tool for c, _ in proof.calls]
+    steps = [call.tool for call, _ in proof.trajectory]
+    ran_steps = [call.tool for call, _ in made(proof.trajectory)]
+    assert ran_steps == [call.tool for call, _ in proof.calls], (steps, ran)
+    assert len(steps) == len(run.results()), (steps, run.summary())  # a refused one is on both
     for call, outcome in proof.calls:
         if outcome.ok:  # a re-run of the run gets this output, and runs nothing: journaled
             # (still held as the run ends, or dropped once a checkpoint holds its step)
