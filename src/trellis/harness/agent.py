@@ -285,6 +285,21 @@ def fitting_line(candidates: Sequence[str], context: str) -> str | None:
     return FITTING.format(tools=", ".join(left)) if left else None
 
 
+#: The line beside a memory context that names tools behind Code Mode (as the next step, a
+#: learned skill's steps), by names the model cannot call: how each is reached.
+SCRIPTED: Final = (
+    "Not callable by name: {tools}. Call each inside an execute_tool_code script, "
+    "server-tool as server.tool(param=value)."
+)
+
+
+def scripted_line(behind: Sequence[str], context: str) -> str | None:
+    """:data:`SCRIPTED` for the tools ``behind`` Code Mode the ``context`` names (none:
+    ``None``)."""
+    named = named_in(context, behind)
+    return SCRIPTED.format(tools=", ".join(n for n in behind if n in named)) if named else None
+
+
 #: The line beside a memory context the service answered at its deadline without some of its
 #: parts (its ``missing_sections``): a fact, said once, with where the rest is when the run
 #: has the search tool (:data:`PARTIAL_SEARCH`), else a full stop.
@@ -1719,7 +1734,8 @@ class Agent:
         (:func:`fitting_line`, those the context does not name already) and kept in the
         runtime (``Runtime.fitting``); every tool stays offered as its framework offers it.
         The tenant's first hints wait for its tools to be indexed (``Toolbox.indexed``); hints
-        below :data:`HINT_FLOOR` name none; the tools behind Code Mode are asked about too.
+        below :data:`HINT_FLOOR` name none; the tools behind Code Mode are asked about too, and
+        those the context names are said to be reached by a script (:func:`scripted_line`).
         ``budget``: its tokens (else the agent's :attr:`context_budget`). A failure is a
         warning."""
         memory = runtime.run_memory
@@ -1728,7 +1744,8 @@ class Agent:
         own = runtime.tool_set()
         hints = runtime.uses("hints")
         box = self._toolbox(runtime.tenant)
-        behind = box.hidden(code_mode=runtime.uses("code_mode")) if hints else []
+        hidden = box.hidden(code_mode=runtime.uses("code_mode"))
+        behind = [n for n in hidden if n not in own]
         if hints:
             await box.indexed()
         window = await self.asked_window(runtime)
@@ -1742,7 +1759,7 @@ class Agent:
             try:
                 pushed = await memory.context(
                     runtime.task,
-                    tools=[*own, *behind] or None,
+                    tools=[*own, *(behind if hints else ())] or None,
                     window=window,
                     hints=hints,
                     budget=self.context_budget if budget is None else budget,
@@ -1790,6 +1807,7 @@ class Agent:
         parts = (
             told_once(pushed.rendered, note),
             fitting_line(runtime.fitting, pushed.rendered),
+            scripted_line(behind, pushed.rendered),
             partial_line(missing, search=SEARCH_TOOL in runtime.toolbox),
             self.unwritten_said(runtime, pushed.rendered, on_its_way),
             note,

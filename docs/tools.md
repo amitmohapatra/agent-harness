@@ -711,7 +711,13 @@ Of your tools, these fit this request, best first: find_sku, get_stock.
 Below the floor — the service names no tools, nothing matched the task (as before the index has
 the tools), or the context call failed — there is no line and nothing is kept. A confident hint
 also means a tool answers the question: the "Memory holds nothing … do not guess" note is then
-left out of the context. The tools behind Code Mode are asked about too.
+left out of the context. The tools behind Code Mode are asked about too: the context may name
+one, as the next step or a learned skill's step, by a name the model cannot call, so a line
+beside it says how those it names are reached (`agent.scripted_line`):
+
+```
+Not callable by name: wiki-read_page. Call each inside an execute_tool_code script, server-tool as server.tool(param=value).
+```
 
 The hints change what the model is offered in one case: `middleware.FitWindow`, which fits a
 request into a small model window, ranks the `fitting` tools first when the window cannot hold

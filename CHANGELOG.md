@@ -5,6 +5,13 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a tool behind Code Mode that the memory context names is said to be reached by a script
+
+The memory context may name a tool behind Code Mode, as the next step or a learned skill's step.
+The model is not offered that name, and a small one called it all the same, which is refused. A
+line beside the context now says that those it names are called inside an `execute_tool_code`
+script, `server-tool` as `server.tool(param=value)`.
+
 ### Fixed: a run agent-runs ended first ends with agent-runs' reason
 
 A run whose hold lapsed while agent-runs could not be reached is ended there (`holder_lost`). An

@@ -42,6 +42,7 @@ from trellis.harness.agent import (
     PARTIAL,
     PARTIAL_SEARCH,
     REMEMBERED,
+    SCRIPTED,
     WHEN_TO_ASK,
 )
 from trellis.harness.clients.bifrost import CODE_MODE_TOOLS, Gateway
@@ -549,6 +550,35 @@ async def test_a_hint_behind_code_mode_is_asked_about_and_every_tool_stays_offer
     offered = {t["function"]["name"] for t in model.requests[0]["tools"]}
     assert {s.name for s in CODE_MODE_TOOLS} | {f"t{i}" for i in range(6)} <= offered
     assert fitting("t3") in pushed(model.requests[0])  # wiki-t4 is reached by a script
+
+
+async def test_a_tool_the_context_names_behind_code_mode_is_said_to_be_reached_by_a_script(
+    memory_service: FakeMemoryService,
+) -> None:
+    """The context may name a tool behind Code Mode as the next step, by the name the model
+    cannot call: it is told those the context names, and only those, are called in a script.
+    A learned skill names its steps the same way, with the hints off too."""
+    stub = StubGateway([Def(f"wiki-t{i}", "wiki") for i in range(20)])
+    memory_service.candidates = ["wiki-t4", "t3"]
+    memory_service.learned_skills = "- read docs: wiki-t7 -> t2 (worked 100% of 3 runs)"
+    model = ScriptedChat(["done", "done", "done"])
+    async with Harness(
+        config=Settings(), memory=memory_service.client(), gateway=cast("Gateway", stub)
+    ) as h:
+        agent = arm(h.wrap(ReAct(system_prompt="s", model=model), id="cm"), many(6))
+        for without in (set[str](), {"tool_search"}, {"code_mode"}):
+            result = await agent.run("what do the docs say", user="u", without=without)
+            assert result.status is RunStatus.SUCCESS, result.error
+    hinted, unhinted, direct = (pushed(r) for r in model.requests)
+    assert "## Tools\n- wiki-t4 " in hinted
+    offered = {t["function"]["name"] for t in model.requests[0]["tools"]}
+    assert "wiki-t4" not in offered and "execute_tool_code" in offered
+    assert SCRIPTED.format(tools="wiki-t4, wiki-t7") in hinted
+    assert "## Tools\n" not in unhinted
+    assert SCRIPTED.format(tools="wiki-t7") in unhinted
+    # without Code Mode each is a tool the model calls by its name
+    assert "wiki-t4" in {t["function"]["name"] for t in model.requests[2]["tools"]}
+    assert SCRIPTED.split("{", 1)[0] not in direct
 
 
 async def test_a_create_agent_graph_is_offered_every_tool_with_the_hints(
