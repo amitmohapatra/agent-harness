@@ -224,6 +224,7 @@ class Served:
             "SCEN_SPEC": json.dumps({"tmp": str(tmp / name), **spec}),
             "SCEN_READY": str(self.ready),
             "SCEN_TRAFFIC": str(self.out),
+            "SCEN_FOLDERS": str(tmp / "folders"),
         }
         (tmp / name).mkdir(parents=True, exist_ok=True)
         self.proc = subprocess.Popen(
