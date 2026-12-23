@@ -1,0 +1,266 @@
+From 647b3a0df87c6a063d009acedee5d8d52ce2f98a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 17:25:40 +0000
+Subject: [PATCH 07/14] fix(runs): a run its store ended first ends with the
+ store's reason
+
+An attempt that came to its own end after the run store had ended the run (its hold lapsed while the store was away, a cancel elsewhere) raised the refused write: a chat read a state conflict, and what the agent said was missing from its conversation. The run now ends with the store's status and error, and what was said is kept.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                             |  8 +++++
+ docs/runs.md                             |  5 ++-
+ src/trellis/harness/pipeline.py          | 43 +++++++++++++++++++---
+ src/trellis/harness/stopping.py          | 10 ++++++
+ tests/integration/test_conversation.py   | 19 ++++++++++
+ tests/integration/test_pipeline_edges.py | 46 ++++++++++++++++++++++++
+ 6 files changed, 126 insertions(+), 5 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 6185a225..8d88bcc3 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
+ 
+ ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
+ 
++### Fixed: a run agent-runs ended first ends with agent-runs' reason
++
++A run whose hold lapsed while agent-runs could not be reached is ended there (`holder_lost`). An
++attempt that then came to its own end before a refused heartbeat stopped it had that end refused,
++and raised the refusal: a chat read "cannot move from ERROR to SUCCESS", and what the agent said
++was missing from its conversation. The run now ends with the status and the error agent-runs
++recorded, and what was said is kept in its conversation.
++
+ ### Fixed: the host isolation layer makes no folder on the host
+ 
+ A command in a `HostSandbox` workspace finds the run's own folders at `/outputs`, `/skills`,
+diff --git a/docs/runs.md b/docs/runs.md
+index fa6591ac..207d0d91 100644
+--- a/docs/runs.md
++++ b/docs/runs.md
+@@ -1021,7 +1021,10 @@ claim whose answer was lost leaves that run leased to this worker unworked until
+ lapses (60 s), when agent-runs queues it again — late, never lost or run twice at once. A
+ pause or finish the store refuses as a conflict (`ConflictError`) is read back once: when the
+ run already is what was written (the first attempt landed, its answer did not), the run goes on
+-as recorded — it is not failed, queued again or executed again.
++as recorded — it is not failed, queued again or executed again. When agent-runs had ended the run
++otherwise first (`holder_lost`: its hold lapsed while agent-runs could not be reached; a cancel on
++another process), the run ends here as the record says, with its status and error; what the agent
++said is kept in its conversation.
+ 
+ A refusal raises the SDK's errors (`trellis.runs`), read from agent-runs' problem document
+ (RFC 9457) by its `code`: every one is a `RunsError` with the problem's `code`, the `status` and
+diff --git a/src/trellis/harness/pipeline.py b/src/trellis/harness/pipeline.py
+index 417eeb0e..21ce950f 100644
+--- a/src/trellis/harness/pipeline.py
++++ b/src/trellis/harness/pipeline.py
+@@ -400,6 +400,12 @@ async def _left_the_line(
+             await _let_go(journal, record.run_id)
+             await sandbox.ended(agent, journal.sandbox if journal else None, record.run_id)
+         return Result(run_id=record.run_id, status=RunStatus.CANCELLED)
++    return await _as_the_store_ended(agent, events, found)
++
++
++async def _as_the_store_ended(agent: Agent, events: RunEvents, found: RunRecord) -> Result:
++    """A run the run store ended (``found``) ends here as the store says: its ``RUN_FINISHED``
++    and its result have the store's status and error, and nothing is written."""
+     outcome = RunOutcome.from_status(found.status)
+ 
+     async def written() -> None:
+@@ -439,7 +445,10 @@ async def _answered_by(
+             lambda r: r.status is RunStatus.SUCCESS,
+         )
+ 
+-    await events.settle(lambda: events.finished(RunOutcome.SUCCESS, result=answer), write)
++    try:
++        await events.settle(lambda: events.finished(RunOutcome.SUCCESS, result=answer), write)
++    except stopping.EndedFirst as first:
++        return await _as_the_store_ended(agent, events, first.record)
+     metrics.run_finished(agent.id, RunOutcome.SUCCESS.value)
+     return Result(run_id=identity.run_id, status=RunStatus.SUCCESS, answer=answered.answer)
+ 
+@@ -579,6 +588,8 @@ async def _closed(
+         result = await _concluded(
+             agent, runtime, journal, extracted, pushed=pushed, error=error, timed_out=timed_out
+         )
++    except stopping.EndedFirst as first:
++        result = await _ended_first(agent, runtime, journal, extracted, first.record)
+     finally:
+         sandbox.leaves(runtime)
+     _traced_end(span, runtime, result)
+@@ -1640,6 +1651,28 @@ async def _concluded(
+     return result
+ 
+ 
++async def _ended_first(
++    agent: Agent,
++    runtime: Runtime,
++    journal: Journal,
++    extracted: Extracted | None,
++    found: RunRecord,
++) -> Result:
++    """The attempt came to its end after the run store had ended the run (``found``: its hold
++    lapsed while the store was away, a cancel on another process), before a refused heartbeat
++    stopped it here: the run ends as the store says. What it said is kept in its conversation,
++    and what it leaves at work or behind goes, as for one stopped here (:func:`_concluded`)."""
++    log.warning("run %s ended %s in its run store first", runtime.run_id, found.status.value)
++    runtime.cancelled = stopping.ended_elsewhere(found)
++    result = await _as_the_store_ended(agent, runtime.events, found)
++    said = _transcript(runtime, extracted, found.status, error=found.error)
++    await agent.recorded_run(runtime, said)
++    await _ended_with_children(agent, runtime, journal, result.status, ended=False)
++    await _let_go(journal, runtime.run_id)
++    await sandbox.ended(agent, journal.sandbox, runtime.run_id, runtime.added)
++    return result
++
++
+ async def _answered(
+     agent: Agent, runtime: Runtime, extracted: Extracted, pushed: PromptContext | None
+ ) -> Result:
+@@ -2323,14 +2356,16 @@ async def _recorded(
+     and agent-runs answers a repeat with the stored record; a store that refuses the repeat
+     instead (``ConflictError``) is read, and when the run already is what was written, it was
+     written — the run is not failed, queued again or executed again because an answer got
+-    lost on the way. A lost lease (``LeaseLostError``, not a conflict) is never read away. An
+-    ending is kept as the agent's later turns read it (``conversation.ended_here``), not read
+-    back."""
++    lost on the way. A run the store ended otherwise first is told so (``stopping.EndedFirst``).
++    A lost lease (``LeaseLostError``, not a conflict) is never read away. An ending is kept
++    as the agent's later turns read it (``conversation.ended_here``), not read back."""
+     try:
+         written = await write()
+     except ConflictError:
+         record = await agent.harness.runs.get(run_id, tenant=tenant)
+         if record is None or not holds(record):
++            if record is not None and record.status.final:
++                raise stopping.EndedFirst(record) from None
+             raise
+         log.info("run %s was already recorded as %s", run_id, record.status.value)
+         return
+diff --git a/src/trellis/harness/stopping.py b/src/trellis/harness/stopping.py
+index b5fb793d..de6fd15f 100644
+--- a/src/trellis/harness/stopping.py
++++ b/src/trellis/harness/stopping.py
+@@ -9,6 +9,8 @@ attempt, and for deciding that the run store ended a run while this process work
+   store means for the process still working on the run: it stops, and writes nothing.
+ * **A refused ending write** (:func:`unless_ended`) is the same knowledge reached by writing:
+   the store ended the run first, or another holder has it, so the write is nobody's to make.
++  An attempt that had come to its own end is told how the store ended it (:class:`EndedFirst`),
++  which is then how the run ended here too.
+ """
+ 
+ from __future__ import annotations
+@@ -30,6 +32,14 @@ CANCELLED_ELSEWHERE: Final = "cancelled from another process"
+ ENDED_ELSEWHERE: Final = "ended in the run store while it worked here"
+ 
+ 
++class EndedFirst(Exception):
++    """An attempt's pause or ending was refused: the run store had ended the run (``record``)."""
++
++    def __init__(self, record: RunRecord) -> None:
++        super().__init__(f"run {record.run_id} was ended {record.status.value} by its run store")
++        self.record = record
++
++
+ def stop_attempt(runtime: Runtime, reason: str) -> asyncio.Task[Any]:
+     """Stop the attempt ``runtime`` runs, for ``reason``: the first reason given stands and its
+     task is cancelled once; later stops change nothing. The task, to wait on."""
+diff --git a/tests/integration/test_conversation.py b/tests/integration/test_conversation.py
+index 19c42fc2..79d9d194 100644
+--- a/tests/integration/test_conversation.py
++++ b/tests/integration/test_conversation.py
+@@ -757,6 +757,25 @@ async def test_a_steered_runs_structured_answer_is_its_result_without_text(
+     assert events[-1].outcome is RunOutcome.SUCCESS
+ 
+ 
++async def test_a_steered_run_its_store_ended_first_ends_as_the_store_says(
++    harness: Harness,
++) -> None:
++    from trellis.harness import pipeline
++    from trellis.harness.result import Result
++
++    async def answer(input: str, agent: Runtime) -> str:
++        return "unused"
++
++    agent = harness.wrap(answer, id="steered")
++    record = await agent._opened("q", user="ada", thread=THREAD, tenant=None)
++    await harness.runs.finish(record.run_id, RunStatus.CANCELLED)
++    events: list[Any] = []
++    answered = Result(run_id="run_x", status=RunStatus.SUCCESS, answer={"total": 3})
++    result = await pipeline._answered_by(agent, record, answered, events.append)
++    assert result.status is RunStatus.CANCELLED and result.answer is None
++    assert [e.outcome for e in events if e.type is RunEventType.RUN_FINISHED] == ["cancelled"]
++
++
+ async def test_turns_give_each_message_to_the_run_holding_the_turn_once() -> None:
+     turns = Turns()
+     async with turns.taken("c", "run_1", steers=True) as live:
+diff --git a/tests/integration/test_pipeline_edges.py b/tests/integration/test_pipeline_edges.py
+index 5738d4e1..2853ff23 100644
+--- a/tests/integration/test_pipeline_edges.py
++++ b/tests/integration/test_pipeline_edges.py
+@@ -24,6 +24,7 @@ from trellis.contracts import (
+     InterruptDecision,
+     InterruptResolution,
+     RunEventType,
++    RunOutcome,
+     RunRecord,
+     RunStatus,
+     ToolError,
+@@ -433,6 +434,51 @@ async def test_a_conflict_on_a_finish_that_did_not_happen_raises(
+         await harness.wrap(echo, id="echo2").run("q", user="u")
+ 
+ 
++def ended_first_by_its_store(harness: Harness, ending: RunStatus, asks: bool = False) -> Any:
++    """A function whose run the run store ends (its hold lapsed while the store was away: its
++    sweep) before the function answers, or asks: the ending written here is refused."""
++
++    async def work(input: str, agent: Runtime) -> str:
++        why = None
++        if ending is not RunStatus.CANCELLED:
++            category = ErrorCategory.TIMEOUT
++            why = AgentError(code="holder_lost", category=category, message="its holder stopped")
++        await harness.runs.finish(agent.run_id, ending, error=why)
++        return await agent.ask("Go on?") if asks else f"the answer to {input}"
++
++    return work
++
++
++@pytest.mark.parametrize("ending", [RunStatus.ERROR, RunStatus.TIMEOUT, RunStatus.CANCELLED])
++@pytest.mark.parametrize("asks", [False, True])
++async def test_a_run_its_store_ended_before_its_end_was_written_ends_as_the_store_says(
++    memory_harness: Harness, ending: RunStatus, asks: bool
++) -> None:
++    """The store ended the run while its attempt worked, and the attempt ended before a refused
++    heartbeat stopped it: its result and its ``RUN_FINISHED`` say how the store ended it and
++    why, not that one status cannot become another, and what it said is in its conversation."""
++    h = memory_harness
++    agent = h.wrap(ended_first_by_its_store(h, ending, asks), id="late")
++    events = [e async for e in agent.stream("q", user="u", thread="t")]
++    [finished] = [e for e in events if e.type is RunEventType.RUN_FINISHED]
++    assert finished is events[-1] and finished.outcome is RunOutcome.from_status(ending)
++    record = await h.runs.get(finished.run_id)
++    assert record is not None and record.status is ending  # one ending, the store's
++    assert finished.error == record.error
++    if ending is not RunStatus.CANCELLED:
++        assert finished.error is not None and finished.error.code == "holder_lost"
++    result = await agent.run("q", user="u", thread="t")
++    assert (result.status, result.error) == (ending, record.error)
++    scope = await h._tenant()
++    assert h.memory is not None
++    chat = await h.conversation(user="u", thread="t")
++    kept = await h.memory.client.bind(
++        tenant_id=scope, user_id="u", agent_id=agent.id, thread_id=chat
++    ).history()
++    said = [m.content for m in kept]
++    assert "q" in said and ("the answer to q" in said) is not asks
++
++
+ async def test_a_lost_lease_on_the_write_is_never_read_as_a_conflict(
+     harness: Harness, monkeypatch: pytest.MonkeyPatch
+ ) -> None:
+-- 
+2.43.0
+

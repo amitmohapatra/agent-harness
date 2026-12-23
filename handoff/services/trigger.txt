@@ -1,6 +1,5 @@
-suite: live
-k: test_every_code_mode_call_of_a_react_run_goes_through_the_bridge
-code: twelve
-shards: 1
-cap: 1
-# run 1922
+suite: all
+code: fourteen
+shards: 6
+cap: 2
+# run 1945

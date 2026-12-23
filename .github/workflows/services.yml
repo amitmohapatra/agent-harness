@@ -172,6 +172,17 @@ jobs:
       - name: Services' logs (on failure)
         if: failure()
         run: SVC_LOG_LINES=80 bash handoff/handoff/services/svc.sh logs
+      - name: Whole logs, keys redacted, kept with the job's artifact (on failure)
+        if: failure()
+        env:
+          SVC_HOME: ${{ runner.temp }}/svc
+        run: |
+          out=build/services/logs; mkdir -p "$out"
+          { find "$SVC_HOME/stack/logs" "$SVC_HOME/logs" "$SVC_HOME/stack/tmp" -type f -name '*.log' 2>/dev/null || true; } |
+          while IFS= read -r f; do
+            rel=${f#"$SVC_HOME"/}
+            agent-harness/.venv/bin/python handoff/handoff/services/report.py redact < "$f" | gzip > "$out/${rel//\//_}.gz"
+          done
       - name: Stop
         if: always()
         run: bash handoff/handoff/services/svc.sh down
