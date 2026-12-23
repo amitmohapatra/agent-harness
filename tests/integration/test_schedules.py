@@ -199,7 +199,8 @@ async def test_a_fired_run_is_offered_no_schedule_tools_and_a_chat_the_day_and_h
         assert start[1] in {f"{now:%H:%M}", f"{now + timedelta(minutes=1):%H:%M}"}
         due = later.next_fire_at
         assert later.metadata[TASK]["once"] is True and due is not None
-        assert timedelta(minutes=119) <= due - now <= timedelta(minutes=121)
+        # counted from its own minute, the one after ``now``'s at the latest, up to a whole one
+        assert timedelta(minutes=119) <= due - now <= timedelta(minutes=122)
 
 
 async def test_a_task_set_in_chat_is_the_users_in_its_thread_with_the_agents_limits() -> None:
