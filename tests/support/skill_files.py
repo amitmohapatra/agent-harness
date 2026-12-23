@@ -71,8 +71,10 @@ def skill_folder(tmp: Path, *, rows: str = "a,5\nb,9\n", assets: bool = False) -
 def told(text: str, name: str = "report") -> str:
     """The folder of skill ``name`` ``text`` names last; :data:`SKILL` itself where none."""
     # a path into it (``.../skills/report/SKILL.md``) or the folder alone, as Kimi's
-    # ``<skill-loaded ... dir="...">`` gives it
-    found = re.findall(rf"(/[\w./-]*?skills/{re.escape(name)})(?=[/\"'\s`]|$)", text)
+    # ``<skill-loaded ... dir="...">`` gives it — or the SDK sandbox's, in its workspace
+    # (``.agents/report``)
+    pattern = rf"(?<![\w.-])((?:/[\w./-]*?skills|\.agents)/{re.escape(name)})(?=[/\"'\s`]|$)"
+    found = re.findall(pattern, text)
     return found[-1] if found else SKILL
 
 

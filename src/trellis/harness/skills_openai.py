@@ -31,7 +31,13 @@ from trellis.harness.skills import SkillSet
 UNAVAILABLE: Final = "unavailable"
 #: What ``load_skill`` says where the run's commands run in the SDK's own sandbox: the folder a
 #: skill's text names its files by (the harness's, ``SKILLS_PATH``) is the SDK's there.
-PATHS_HERE: Final = "The {named}/ paths of this skill are at {here}/ here."
+#: Where a skill loaded in the SDK's own sandbox is (its ``Skills`` folder, never the harness's
+#: ``/skills``): the true path, in one sentence; and where the skill's text names the harness's
+#: folder, that it is this one (:data:`NAMED_HERE`).
+PATHS_HERE: Final = (
+    "The files of this skill are at {here}/ in your workspace: run its scripts there."
+)
+NAMED_HERE: Final = " Where its text says {named}/, it means {here}/."
 
 
 class TrellisSkillSource(LazySkillSource):
@@ -89,7 +95,9 @@ class TrellisSkillSource(LazySkillSource):
         if scripts:  # its scripts run by their path, as in the skill's own folder
             await session.exec("chmod", "+x", *scripts, shell=False, user=user)
         read_skill(runtime, skill_name)  # one the run used, as the harness's load_skill notes
-        said = {} if held else {"note": PATHS_HERE.format(named=named, here=here)}
+        names = any(f"{named}/".encode() in data for data in files.values())
+        note = PATHS_HERE + (NAMED_HERE if names else "")
+        said = {} if held else {"note": note.format(named=named, here=here)}
         return {"status": "loaded", **loaded, **said}
 
 

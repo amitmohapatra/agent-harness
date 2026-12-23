@@ -12,6 +12,12 @@ process's lifetime. Removed meanwhile (a temp cleaner, a test rig clearing its t
 every later query of a text typed before failed (`No such file or directory:
 '/tmp/trellis-typed-…/1.parquet'`). Such a text is now typed again, and the folder made again.
 
+### Fixed: a `SandboxAgent`'s `load_skill` names only the folder the skill is in
+
+In the SDK's own sandbox its note named the harness's `/skills/<name>/` first, a folder that is not
+there, and a model ran a script by it. It now says the skill's true folder, and names
+`/skills/<name>/` only where the skill's own text does, as what it means there.
+
 ### Fixed: a chat's turn keeps its folder when the reaper is still deleting the old one
 
 A chat idle past its days (`IDLE_DAYS`) whose next turn began while the reaper was removing its working folder

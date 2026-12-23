@@ -307,7 +307,12 @@ async def test_an_openai_sandbox_agents_load_skill_says_where_its_skills_paths_a
     assert done.status is RunStatus.SUCCESS, done.error
     loaded = str(model.outputs()[0])
     assert "'path': '.agents/report'" in loaded, loaded
-    assert "The /skills/report/ paths of this skill are at .agents/report/ here." in loaded, loaded
+    true = (
+        "The files of this skill are at .agents/report/ in your workspace: run its scripts there."
+    )
+    assert true in loaded, loaded
+    named = any("/skills/report/" in p.read_text() for p in (tmp_path / "skills").rglob("*.md"))
+    assert ("Where its text says /skills/report/, it means .agents/report/." in loaded) is named
 
 
 @pytest.mark.parametrize("mode", ["sandbox", "remote"])
