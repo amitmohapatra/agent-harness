@@ -158,7 +158,11 @@ async def test_what_a_user_said_in_one_run_decides_anothers_result_and_no_other_
             said = " ".join(item.text for item in await scope.search(f"{customer} tier currency"))
             return tier in said and currency in said
 
-        assert await eventually(remembered), "the run kept neither fact for its user"
+        assert await eventually(remembered), (
+            "the user's memory lacks the tier or the currency",
+            [item.text for item in await scope.search(f"{customer} tier currency")],
+            [call.tool for call in sales.seen.asked],
+        )
         ask = f"Get a quote for the customer {customer} in my reporting currency."
         done = await sales.run(ask, user=user, thread=f"asked-{suffix}")
         assert done.status is RunStatus.SUCCESS, done

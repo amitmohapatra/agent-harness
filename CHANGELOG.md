@@ -15,6 +15,14 @@ to it. It needs `pivot_root`: a service that isolates commands inside a containe
 be allowed it, else each command fails, saying so. The empty folders earlier versions left are
 yours to delete.
 
+### Fixed: a new agent's first message is read by its own model
+
+Where the framework calls its model itself (LangGraph, Deep Agents, Claude Code, a function), the
+harness learns the model from the run's first reply and tells the memory service, which reads the
+turn's message with it. It told it in the background, beside writing the turn: memory could read the
+message first, with no model, and put it off a minute. It is now told before the turn is written,
+for at most 5 seconds; past that in the background, as before.
+
 ### Fixed: a query of a text typed before, after the process's temporary folder was removed
 
 `query_result` keeps each text's typed tables as Parquet in one temporary folder for the

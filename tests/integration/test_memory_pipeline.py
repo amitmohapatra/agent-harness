@@ -1087,6 +1087,28 @@ async def test_an_agent_whose_runs_name_its_model_tells_the_endpoint_again_with_
     ]
 
 
+@pytest.mark.parametrize("down", [False, True])
+async def test_the_service_has_the_agents_model_before_the_turn_it_reads_with_it(
+    memory_service: FakeMemoryService, monkeypatch: pytest.MonkeyPatch, down: bool
+) -> None:
+    """A model known only once it replied is told before the run's turn is written, however long
+    the service takes: it reads a message as it is stored, and one read with no model named is
+    put off a minute. A service that cannot take it now is told by the queue, and the turn is
+    written all the same."""
+    from trellis.harness import agent as agent_module
+
+    monkeypatch.setattr(agent_module, "TURN_WRITE_SECONDS", 0.5)
+    async with harness_with(memory_service, llm_base_url=ENDPOINT, llm_api_key="sk") as h:
+        memory_service.slow["model_key"] = 1.0 if down else 0.2
+        await h.wrap(called, id="own").run("a", user="u")
+        memory_service.slow.clear()
+        written = [c.name for c in memory_service.calls if c.name in ("model_key", "messages")]
+        assert written == (["messages"] if down else ["model_key", "model_key", "messages"])
+        await h.writes.drain()
+    told = [c.body["endpoint"]["model"] for c in memory_service.named("model_key")]
+    assert "claude-test-1" in told
+
+
 async def test_an_endpoint_refused_before_its_model_is_known_is_told_again_with_it(
     memory_service: FakeMemoryService, caplog: pytest.LogCaptureFixture
 ) -> None:

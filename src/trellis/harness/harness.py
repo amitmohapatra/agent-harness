@@ -761,7 +761,14 @@ class Harness:
             for spec in await run_memory.agent_tools()
         ]
 
-    async def _registered(self, memory: Memory, identity: Identity, model: str | None) -> None:
+    async def _registered(
+        self,
+        memory: Memory,
+        identity: Identity,
+        model: str | None,
+        *,
+        within: float | None = None,
+    ) -> None:
         """Tell the memory service the agent's model endpoint — the route's
         (:meth:`~trellis.harness.gateways.ModelGateway.endpoint`: ``LLM_BASE_URL``, the route,
         the auth, the bearer key when it is one, the agent's ``model`` and its profile) — so its
@@ -773,7 +780,9 @@ class Harness:
         not configured), or refuses this one (it cannot reach it: a ``localhost`` only this
         machine reaches), is said so once per process, in the log, and not asked again (a
         refusal with no model named, only for that agent until its model is known): its own
-        settings serve then."""
+        settings serve then. Queued (``writes``), so no run waits for it — or, ``within``
+        seconds given, sent now: a turn is about to be written, which the service reads with
+        its model as it is stored; what fails then, or takes longer, is queued like the rest."""
         scope = (identity.tenant, identity.agent_id)
         told = self._endpoints_told.get(scope, "")
         if self._endpoints_off or told or (told is None and model is None):
@@ -798,6 +807,12 @@ class Harness:
                     f"refused {endpoint.base_url}", exc, logging.WARNING, off=model is not None
                 )
 
+        if within is not None:
+            try:
+                async with asyncio.timeout(within):
+                    return await register()
+            except Exception as exc:
+                log.warning("the agent's model was not told before its turn; queued: %r", exc)
         await self.writes.submit("memory.model_key", register)
 
     def _endpoints_unused(self, why: str, exc: Exception, level: int, *, off: bool = True) -> None:
