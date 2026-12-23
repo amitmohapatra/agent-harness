@@ -190,7 +190,7 @@ async def test_stress_many_chats_on_three_servers(uid: str, tmp_path: Path) -> N
     chats = int(os.environ.get("SCEN_STRESS_CHATS", "100"))
     rng = random.Random(seed)
     agent_id = f"s14x-{uid}"
-    spec = {"mode": "agui", "hold": 10, "agents": [{"adapter": "function", "id": agent_id}]}
+    spec = {"mode": "agui", "agents": [{"adapter": "function", "id": agent_id}]}
     servers = [
         await Served({**spec, "port": free_port()}, tmp_path, f"s{n}").started() for n in range(3)
     ]

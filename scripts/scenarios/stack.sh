@@ -18,6 +18,9 @@
 #   SCEN_MEM_CONNECTIONS=56         the memory process's PostgreSQL connections (API and jobs in one
 #                                   process here: the default 28 is one API process's share, too few
 #                                   for the stress scenario's 100 chats on three servers)
+#   SCEN_RUNS_CONNECTIONS=56        agent-runs' API's, for the same stress (its default is 20; the
+#                                   ticker keeps its own 20). All three at their most are 132: a
+#                                   cluster of max_connections=100 needs more, or less given here
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")/../.." && pwd)
 # this script by its absolute path: `runs` changes directory before `start` relaunches it
@@ -75,7 +78,8 @@ runs() {  # runs migrate|api|ticker
   cd "$SCEN_RUNS_ROOT" || exit 1
   case $1 in
     migrate) env -i "${env[@]}" "$SCEN_RUNS_PY" "$(dirname "$SCEN_RUNS_PY")/alembic" upgrade head ;;
-    api) exec env -i "${env[@]}" "$SCEN_RUNS_PY" -m agent_runs ;;
+    api) exec env -i "${env[@]}" RUNS__DATABASE__CONNECTION_BUDGET="${SCEN_RUNS_CONNECTIONS:-56}" \
+      "$SCEN_RUNS_PY" -m agent_runs ;;
     ticker) exec env -i "${env[@]}" "$SCEN_RUNS_PY" -m agent_runs.ticker ;;
   esac
 }
