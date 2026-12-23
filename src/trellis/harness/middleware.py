@@ -159,6 +159,7 @@ from trellis.harness.adapters.langgraph import (
     screened,
 )
 from trellis.harness.bounded import LRU, SAID_ONCE, Attached, LRUSet
+from trellis.harness.bridges import resumed
 from trellis.harness.bridges.helpers import Kind, inside
 from trellis.harness.budget import causes, refused_size
 from trellis.harness.clients.memory import TOOL_SEARCH
@@ -2893,10 +2894,10 @@ def _asked_again(messages: Sequence[BaseMessage], runtime: Runtime | None) -> Hu
     if any(isinstance(m, HumanMessage) and runtime.task in m.text for m in messages):
         return None
     said: list[str | dict[str, Any]] = [{"type": "text", "text": runtime.task}]
-    context, note = snapshots.parted(runtime.pushed_context or "")
+    context, after_it = _said_after(runtime.pushed_context or "")
     context = apart(context, runtime.skills_said)  # after the instructions: _skills_after
-    if note is not None:  # after the question, as a thread the framework keeps is told it
-        said = [{"type": "text", "text": noted_after(runtime.task, note)}]
+    if after_it:  # after the question, as a thread the framework keeps is told it
+        said = [{"type": "text", "text": functools.reduce(noted_after, after_it, runtime.task)}]
     if context:
         told = marked(screened(runtime.agent.target, context), memory=_remembers(runtime))
         said.insert(0, {"type": "text", "text": told})
@@ -3010,12 +3011,12 @@ def with_question(
         return request.override(messages=messages)
     # the freshness note of a replayed window after the question, as a thread the framework
     # keeps is told it (:func:`_stale_noted`), not in the context before it
-    context, note = snapshots.parted(messages[at].text)
+    context, after_it = _said_after(messages[at].text)
     context = apart(context, skills)
     del messages[at]
-    if not context and note is None:
+    if not context and not after_it:
         return request.override(messages=messages)
-    content = question.content if note is None else noted_after(question.content, note)
+    content = functools.reduce(noted_after, after_it, question.content)
     said = content if isinstance(content, list) else [{"type": "text", "text": content}]
     told = [
         *([{"type": "text", "text": marked(context, memory=memory)}] if context else []),
@@ -3023,6 +3024,14 @@ def with_question(
     ]
     messages[asked - 1] = question.model_copy(update={"content": told})
     return request.override(messages=messages)
+
+
+def _said_after(context: str) -> tuple[str, list[str]]:
+    """``context`` without what is said after the question, and that: its freshness note
+    (``snapshots.parted``), and the call a person answered about (``resumed.parted``)."""
+    context, told = resumed.parted(context)
+    context, note = snapshots.parted(context)
+    return context, [said for said in (note, told) if said is not None]
 
 
 def _remembers(runtime: Runtime | None) -> bool:

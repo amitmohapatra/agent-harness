@@ -69,3 +69,14 @@ def resumed_call(
         bridge.rejected_on_resume(call, why, occurrence)
     told = RESUMED_DENIED if denied else RESUMED_ASKED if asked else RESUMED_CALL
     return told.format(tool=name, args=json.dumps(call.args, default=str))
+
+
+def parted(context: str) -> tuple[str, str | None]:
+    """``context`` without the call a run made again from its input is told of
+    (:data:`RESUMED_ASKED`, the last thing ``pipeline`` adds to it), and what it is told
+    (``None``: nothing) — said after the question, as the freshness note is
+    (``snapshots.parted``): it is no part of what the question was asked with."""
+    at = context.rfind(RESUMED_ASKED.partition("{")[0])
+    if at < 0:
+        return context, None
+    return context[:at].rstrip(), context[at:]

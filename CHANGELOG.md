@@ -15,6 +15,14 @@ to it. A service that isolates commands inside a container of its own needs `SYS
 which Docker gives by default, else each command fails, saying so; Docker's default seccomp profile
 is enough. The empty folders earlier versions left are yours to delete.
 
+### Fixed: a person's answer reaches the model a function or a graph asks again
+
+A function, and a graph with no checkpointer, run again from their input when a run resumes. A
+model asked again could decide otherwise: it asked its question in words instead of calling
+`ask_user` again, and the run ended `SUCCESS` with the person's answer read by nobody. The
+run's context (`agent.context` for a function) now says which call the person answered about,
+as a resumed Claude or Kimi session and an OpenAI agent are told.
+
 ### Fixed: a chat's turns replayed from the spool are stored in order
 
 A stopping process writes the turns it could not deliver to the spool as its workers give them up,

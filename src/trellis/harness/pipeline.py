@@ -96,6 +96,7 @@ from trellis.harness.adapters.langgraph import (
 )
 from trellis.harness.asking import Question, RunCancelled
 from trellis.harness.bridges.helpers import held
+from trellis.harness.bridges.resumed import resumed_call
 from trellis.harness.budget import BUDGET as KEPT_BUDGET
 from trellis.harness.budget import Budget as Spending
 from trellis.harness.clients.memory import DOCUMENTS
@@ -130,7 +131,14 @@ from trellis.harness.line import Line
 from trellis.harness.result import Result
 from trellis.harness.runlog import RunLog, event_log
 from trellis.harness.runs import ERROR_SAID
-from trellis.harness.runtime import STALLED, Runtime, _call, _current, interrupt_id
+from trellis.harness.runtime import (
+    STALLED,
+    Runtime,
+    _call,
+    _current,
+    add_context,
+    interrupt_id,
+)
 from trellis.harness.schedules import Fired
 from trellis.harness.telemetry import RunTrace, agent_span, concluded, decided, metrics, output
 from trellis.harness.tools import actions, bridge, past_runs, query, results, shown, stored
@@ -1882,11 +1890,18 @@ async def _invoked(
     """The framework's part: its input (resumed where it paused), the run's tools in its
     format, and what it produced."""
     adapter, target = agent.adapter, agent.target
-    history = runtime.history or ()
-    prepared = adapter.prepare_input(target, input, runtime.pushed_context, history)
+    history, pushed = runtime.history or (), runtime.pushed_context
+    prepared = adapter.prepare_input(target, input, pushed, history)
     native_input = prepared
     if pending is not None and resolution is not None:
         native_input = adapter.resume_input(target, native_input, pending, resolution)
+        call = pending.call
+        if native_input is prepared and call is not None and pending.interrupt.tool_call is None:
+            # run again from its input (a function, a graph with no checkpointer) after a
+            # question a tool asked: a model asked again may decide otherwise, and the answer
+            # reaches it only through that call. It is told which, with the run's context
+            add_context(runtime, resumed_call(call, call.tool, denied=False, asked=True))
+            native_input = adapter.prepare_input(target, input, runtime.pushed_context, history)
     run_tools = [] if adapter.fixed_tools else tools
     if adapter.narrows == "run":
         run_tools = [t for t in run_tools if runtime.offers(t.name)]
@@ -1895,7 +1910,7 @@ async def _invoked(
     # the input had no place for it: handed on as it was (an adapter may hand on a copy); a
     # graph sent it with each model call instead (``notes_per_call``) is never handed it here
     handed = not getattr(adapter, "notes_per_call", False)
-    if runtime.pushed_context and handed and (prepared is input or prepared == input):
+    if pushed and handed and (prepared is input or prepared == input):
         agent.unreached(runtime)
     return adapter.extract(target, produced)
 

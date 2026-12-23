@@ -562,7 +562,9 @@ and only a run assigned to that person or to nobody; never a run assigned to a g
   question; the tool and its arguments) and consumed in order. A model asked for a step again
   rarely repeats its call word for word, so the tool call a question was asked in is kept as
   the model made it, and the model is told which call the person answered about (a resumed
-  Claude or Kimi session, an OpenAI agent run again from its input). The call of that tool
+  Claude or Kimi session, an OpenAI agent run again from its input; after a question a tool
+  asked, a graph with no checkpointer with its context, and a function in `agent.context`). The
+  call of that tool
   made at its place among the run's tool calls runs as that call, with the arguments the
   person saw, and is not asked about again. Any other call with other arguments is a new
   call, and an approval is always for the exact call.

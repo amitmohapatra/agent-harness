@@ -12,11 +12,14 @@ from pathlib import Path
 from typing import Any, Final
 
 import pytest
+from langchain.agents import create_agent
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from pydantic import BaseModel
 
 import trellis
 from tests.support.adapters import ARMS, BUILDERS, MORE_ARMS, options_of
-from tests.support.arm import arm
+from tests.support.arm import arm, native_tools
+from tests.support.chat_model import ScriptedChatModel
 from tests.support.planned import Call, Reworded
 from trellis import Harness, Hooks, Rewrite, Runtime, Settings, ask_user, tool
 from trellis.contracts import (
@@ -31,6 +34,7 @@ from trellis.contracts import (
 )
 from trellis.harness.adapters.claude import QUESTION_TOOL
 from trellis.harness.asking import Question
+from trellis.harness.bridges.resumed import RESUMED_ASKED
 from trellis.harness.events import DECISION
 from trellis.harness.result import Result
 from trellis.harness.runs import LocalRuns
@@ -193,6 +197,78 @@ async def test_a_question_is_asked_once_though_the_model_words_its_call_anew(
     assert done.status is RunStatus.SUCCESS, done.interrupt  # asked once
     # and the answer is what the model read, for the question the person saw
     assert read(framework, tmp_path, hooked, ("Which day?", "Friday")), hooked.answers
+
+
+class Reconsiders(ScriptedChatModel):
+    """A model that, asked again from the same input, asks the user in words — unless it is told
+    which call the person answered about, which it then makes again, in other words."""
+
+    def _generate(self, messages: Any, *args: Any, **kwargs: Any) -> Any:
+        read = [m.text for m in messages if isinstance(m, ToolMessage)]
+        told = any("paused at your call to ask_user" in m.text for m in messages)
+        if read:
+            turn: Any = f"Refunded the {read[-1]}."
+        elif not self.seen:
+            turn = (ASK_USER, {"question": "Which order?"})
+        elif told:
+            turn = (ASK_USER, {"question": "Which order do you mean?"})
+        else:
+            turn = "There are two orders. Which one should I refund?"
+        self.turns.append(turn)
+        return super()._generate(messages, *args, **kwargs)
+
+
+@pytest.mark.usefixtures("attended")
+@pytest.mark.parametrize("framework", ["function", "langgraph"])
+async def test_a_model_asked_again_from_the_input_is_told_the_question_the_person_answered(
+    harness: Harness, framework: str
+) -> None:
+    """A function, and a graph with no checkpointer, run again from their input when a run
+    resumes, and a model may decide otherwise this time: it is told which call the person
+    answered about, as a resumed Claude session and an OpenAI agent are. Told nothing, it
+    asked again in words: the run ended ``SUCCESS``, the answer read by nobody."""
+    model = Reconsiders(turns=[])
+    tools = await native_tools(harness, ask_user(), framework="langgraph", without=["runs"])
+
+    async def loop(input: str, agent: Runtime) -> str:
+        messages: list[Any] = [SystemMessage(agent.context or "-"), HumanMessage(input)]
+        while True:
+            reply = await model.bind_tools(tools).ainvoke(messages)
+            messages.append(reply)
+            if not reply.tool_calls:
+                return reply.text
+            by_name = {t.name: t for t in tools}
+            messages += [await by_name[c["name"]].ainvoke(c) for c in reply.tool_calls]
+
+    target = loop if framework == "function" else create_agent(model, tools=tools)
+    agent = arm(harness.wrap(target, id=f"told-{framework}"), [ask_user()])
+    paused = await agent.run("Refund the Smith order.", user="ada")
+    assert paused.interrupt is not None and paused.interrupt.question == "Which order?", paused
+    done = await agent.resume(
+        paused.interrupt.interrupt_id, "answer", answer="lamp", reviewer="ada"
+    )
+    assert done.status is RunStatus.SUCCESS and done.answer == "Refunded the lamp.", done
+    args = json.dumps({"question": "Which order?"})
+    told = RESUMED_ASKED.format(tool=ASK_USER, args=args)
+    assert not any(told in m.text for m in model.seen[0])
+    assert any(told in m.text for m in model.seen[-1])
+
+
+async def test_a_function_that_reads_no_context_is_not_warned_of_the_call_it_is_told_of(
+    harness: Harness,
+) -> None:
+    """Plain code makes the call again by itself: what a model would be told of it is no memory
+    context that reached nothing."""
+
+    async def code(input: str, agent: Runtime) -> str:
+        return str(await agent.tools.call(pick_plans, customer="Acme"))
+
+    agent = harness.wrap(code, id="plain-code")
+    paused = await agent.run("offer", user="ada")
+    assert paused.interrupt is not None
+    done = await agent.resume(paused.interrupt.interrupt_id, "answer", answer=["a"], reviewer="lee")
+    assert done.status is RunStatus.SUCCESS and done.answer == "a", done
+    assert not agent._unreached_said
 
 
 class Decided(Answers):

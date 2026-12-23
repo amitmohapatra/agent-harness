@@ -108,7 +108,9 @@ memory's window is in `agent.context`. A function has no step the harness sees, 
 
 * A resume calls the function again from its input: code outside tool calls and `ask` runs
   again on every attempt (the journal answers the calls and questions already made, in order),
-  so keep side effects in tool calls.
+  so keep side effects in tool calls. A model the function calls is asked again too, and may
+  decide otherwise: after a question a tool asked (`ask_user()`), `agent.context` says which
+  call the person answered about, so give it to the model.
 * The memory context reaches the function only through what it reads: `agent.context`, or an
   input that is a list of messages (the context as its leading system message); a run whose
   code reads neither is said once in the log.
