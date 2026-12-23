@@ -5,6 +5,13 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a query of a text typed before, after the process's temporary folder was removed
+
+`query_result` keeps each text's typed tables as Parquet in one temporary folder for the
+process's lifetime. Removed meanwhile (a temp cleaner, a test rig clearing its temp folder),
+every later query of a text typed before failed (`No such file or directory:
+'/tmp/trellis-typed-…/1.parquet'`). Such a text is now typed again, and the folder made again.
+
 ### Fixed: a chat's turn keeps its folder when the reaper is still deleting the old one
 
 A chat idle past its days (`IDLE_DAYS`) whose next turn began while the reaper was removing its working folder

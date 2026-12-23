@@ -61,3 +61,21 @@ def test_the_least_recently_used_text_is_forgotten_past_the_bound() -> None:
     typed.put(b"c", [(None, b"1")])  # past the bound: "a" goes, used before "b" was replaced
     assert (typed.get(b"a"), typed.size) == (None, 5)
     assert typed.get(b"b") is not None and typed.get(b"c") is not None
+
+
+@pytest.mark.parametrize("kind", ["held", "csv"])
+def test_a_typed_folder_that_vanished_is_made_again(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The process's typed folder is a temporary one: a temp cleaner (or a test rig) may remove
+    it while the process lives. A later query of a text typed before, or of a new one, answers
+    as it does parsed afresh — never a cached file that is no longer there."""
+    import shutil
+
+    monkeypatch.setattr(query, "TYPED", query.Typed())
+    text = TEXTS[kind]
+    first = ask(text, "SELECT * FROM result")
+    shutil.rmtree(query.TYPED._folder)
+    assert ask(text, "SELECT * FROM result") == first  # typed before
+    other = TEXTS["json"]
+    assert ask(other, "SELECT count(*) n FROM result") == "n\n2"  # a new one

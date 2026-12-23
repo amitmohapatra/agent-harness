@@ -2007,9 +2007,13 @@ class Typed:
         """The tables kept for the text of ``key``, each a file of the reader's own, which a
         later eviction leaves: a typed one linked as ``<path>_<n>.parquet``, the rows of those
         not typed yet as ``<path>_rows_<m>.json`` (:class:`Untyped`); ``None`` when none
-        are."""
+        are — or when a file of them is gone (the folder is a temporary one, which a temp
+        cleaner may remove while the process lives): forgotten, typed again."""
         with self._lock:
             found = self._kept.get(key)
+            if found is not None and not _intact(found):
+                self._vanished()
+                found = None
             if found is None:
                 return None
             self._kept.move_to_end(key)
@@ -2063,16 +2067,29 @@ class Typed:
         return adopted[id(data)]
 
     def _linked(self, file: Path) -> Path:
+        os.makedirs(self._folder, exist_ok=True)  # made again where a temp cleaner removed it
         name = f"{next(self._made)}{file.suffix}"
         return _link(file, os.path.join(self._folder, name))
 
+    def _vanished(self) -> None:
+        """Every entry a file of which is gone, forgotten (its other files removed), and the
+        size counted again from those left."""
+        for key in [k for k, tables in self._kept.items() if not _intact(tables)]:
+            _removed(self._kept.pop(key))
+        self.size = sum(_bytes(tables) for tables in self._kept.values())
+
     def _forget(self, tables: list[tuple[str | None, Kept]]) -> None:
         self.size -= _bytes(tables)
-        for data in {id(d): d for _, d in tables}.values():
-            if isinstance(data, Path):
-                data.unlink(missing_ok=True)
-            elif isinstance(data, Untyped):
-                data.remove()
+        _removed(tables)
+
+
+def _removed(tables: list[tuple[str | None, Kept]]) -> None:
+    """The files an entry's tables are (:class:`Typed`), removed: those still there."""
+    for data in {id(d): d for _, d in tables}.values():
+        if isinstance(data, Path):
+            data.unlink(missing_ok=True)
+        elif isinstance(data, Untyped):
+            data.remove()
 
 
 @dataclasses.dataclass(eq=False)
@@ -2102,6 +2119,16 @@ class Untyped:
 #: A table a text's entry keeps (:class:`Typed`): its Parquet, or the rows it is typed from.
 Kept = bytes | Path | Untyped
 _COUNT: Final = itertools.count()
+
+
+def _intact(tables: list[tuple[str | None, Kept]]) -> bool:
+    """Whether every file an entry's tables are (:class:`Typed`) is still there."""
+    return all(
+        os.path.isfile(d)
+        if isinstance(d, Path)
+        else isinstance(d, bytes) or all(os.path.isfile(f) for f, _ in d.files.values())
+        for _, d in tables
+    )
 
 
 def _bytes(tables: list[tuple[str | None, Kept]]) -> int:
