@@ -1,0 +1,91 @@
+From 0885a5fc46b42c26c2aef2282cd8ab20e9df5b6b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 17:25:40 +0000
+Subject: [PATCH 08/15] test(live): a context without the seeded memory says
+ what memory answered
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/integration/test_live_proof.py | 21 +++++++++++++++++++++
+ tests/live/proof.py                  | 11 ++++++++---
+ tests/live/test_live_frameworks.py   |  2 +-
+ 3 files changed, 30 insertions(+), 4 deletions(-)
+
+diff --git a/tests/integration/test_live_proof.py b/tests/integration/test_live_proof.py
+index 4daa8958..94bbd6a8 100644
+--- a/tests/integration/test_live_proof.py
++++ b/tests/integration/test_live_proof.py
+@@ -36,3 +36,24 @@ async def test_a_call_refused_for_its_arguments_is_a_step_of_the_run_that_no_hoo
+         run = await streamed("react", agent.stream("stock?", user="u1"))
+     assert (len(run.results()), len(proof.trajectory), len(proof.calls)) == (2, 2, 1)
+     recorded(run, proof, decisions)
++
++
++async def test_the_proof_says_what_memory_answered_for_the_context() -> None:
++    """A context without the memory a live test seeded says why: how memory answered, and how
++    many memories it gave."""
++    service = FakeMemoryService()
++    settings = Settings(memory_url="http://memory", api_key="k")
++    async with Harness(config=settings, memory=service.client()) as h:
++
++        async def answered(ident: str, **without: list[str]) -> str:
++            proof = Proof()
++            model = ScriptedChatModel(turns=[AIMessage(content="42")])
++            agent = h.wrap(ReAct("s", model), id=ident, hooks=[proof])
++            await agent.run("stock?", user="u1", **without)
++            return proof.answered
++
++        service.evidence_status, service.shown = "INSUFFICIENT", []
++        assert await answered("a") == "memory answered INSUFFICIENT, with 0 memories"
++        service.evidence_status, service.shown = "COMPLETE", ["mem_1", "mem_2"]
++        assert await answered("b") == "memory answered COMPLETE, with 2 memories"
++        assert await answered("c", without=["memory"]) == "memory gave the run no context"
+diff --git a/tests/live/proof.py b/tests/live/proof.py
+index 0a33ebba..d86242cf 100644
+--- a/tests/live/proof.py
++++ b/tests/live/proof.py
+@@ -126,12 +126,14 @@ class Filed(dict[str, list[Any]]):
+ 
+ 
+ class Proof(Hooks):
+-    """The run as the harness ran it, read from its own hooks: the context it pushed, the
+-    calls it ran and their outcomes, every call its journal filed a record of while it ran
+-    (``filed``), and its journal as the run ended."""
++    """The run as the harness ran it, read from its own hooks: the context it pushed (and what
++    memory answered for it: ``answered``), the calls it ran and their outcomes, every call its
++    journal filed a record of while it ran (``filed``), and its journal as the run ended."""
+ 
+     def __init__(self) -> None:
+         self.context: str | None = None
++        #: what the memory service answered for the context, for a failed check of it to say
++        self.answered = "memory gave the run no context"
+         self.calls: list[tuple[ToolCall, ToolOutcome]] = []
+         self.trajectory: list[tuple[ToolCall, ToolOutcome]] = []
+         self.journaled: dict[str, list[Any]] = {}
+@@ -140,6 +142,9 @@ class Proof(Hooks):
+ 
+     async def on_run_start(self, run: Runtime) -> None:
+         self.context = run.context
++        if run.pushed:
++            shown = len(run.pushed["memory_ids"])
++            self.answered = f"memory answered {run.evidence}, with {shown} memories"
+         journal = run.replay.journal
+         journal.calls = Filed(journal.calls, self.filed)
+ 
+diff --git a/tests/live/test_live_frameworks.py b/tests/live/test_live_frameworks.py
+index b2e2a8a0..8234ff74 100644
+--- a/tests/live/test_live_frameworks.py
++++ b/tests/live/test_live_frameworks.py
+@@ -225,7 +225,7 @@ async def checked(h: Harness, name: str, built: Built, wiki: str, tenant: str) -
+     harness_ok(run)
+     loaded = [e for e in run.events if e.type is RunEventType.CONTEXT_LOADED]
+     assert loaded and loaded[0].data["chars"] > 0  # push
+-    assert proof.context is not None and "Berlin" in proof.context
++    assert proof.context is not None and "Berlin" in proof.context, proof.answered
+     if built.wire is not None:  # what the model was sent: the context, and the run's tools
+         assert built.wire.requests, run.summary(built.wire)
+         assert "Berlin" in built.wire.said()
+-- 
+2.43.0
+

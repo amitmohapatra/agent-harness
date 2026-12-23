@@ -1,0 +1,32 @@
+From 0afb42c923cb22dbb77cef5a16ab7beaacf95d0d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 17:26:34 +0000
+Subject: [PATCH 09/15] test(live): the memory seeded for a target's run is one
+ its question needs
+
+Memory packs a context for the question asked and leaves out what is about something
+else: the warehouse's city answers nothing of a question about SKU A-1's stock, so
+the run was pushed a context without it in three full-shard runs of four.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/live/test_live_frameworks.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/tests/live/test_live_frameworks.py b/tests/live/test_live_frameworks.py
+index 8234ff74..f1890be9 100644
+--- a/tests/live/test_live_frameworks.py
++++ b/tests/live/test_live_frameworks.py
+@@ -211,7 +211,7 @@ async def checked(h: Harness, name: str, built: Built, wiki: str, tenant: str) -
+     proof = Proof()
+     agent = arm(h.wrap(built.target, id=f"live-{name}-{suffix}", hooks=[proof]), built.tools)
+     scope = await memory_scope(h, user=user, agent_id=agent.id, thread=thread)
+-    await seed(scope, f"The warehouse of {user} is in Berlin.", visibility="USER")
++    await seed(scope, f"SKU A-1 of {user} is kept in the Berlin warehouse.", visibility="USER")
+     decisions = governed(h, tenant)
+     stream = agent.stream(
+         QUESTION, user=user, thread=thread, run_timeout=RUN_SECONDS, framework_options=built.options
+-- 
+2.43.0
+

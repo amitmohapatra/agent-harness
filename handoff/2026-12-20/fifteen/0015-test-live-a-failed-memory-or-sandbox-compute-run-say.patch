@@ -1,0 +1,82 @@
+From a2a47b333e1c29c50beb72c3a716ea4f3b3cd9fc Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 20:54:43 +0000
+Subject: [PATCH 15/15] test(live): a failed memory or sandbox-compute run says
+ what was written and what the code ran
+
+The memory failure now shows the told conversation as the memory service holds it and the
+harness's failed and spooled writes; the sandbox one shows the whole answer and each call's
+arguments and output, shortened. Both are one string: pytest cuts any other message to 240
+characters. The conditions asserted are unchanged.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/live/test_live_assistant_behaviour.py | 11 ++++++++++-
+ tests/live/test_live_workflows.py           | 20 +++++++++++++++++---
+ 2 files changed, 27 insertions(+), 4 deletions(-)
+
+diff --git a/tests/live/test_live_assistant_behaviour.py b/tests/live/test_live_assistant_behaviour.py
+index 7d363112..0fb8a3fa 100644
+--- a/tests/live/test_live_assistant_behaviour.py
++++ b/tests/live/test_live_assistant_behaviour.py
+@@ -717,7 +717,16 @@ async def test_code_in_the_sandbox_computes_a_statistic_and_delivers_a_file(
+             "outputs/revenue.csv, and tell me the highest region's revenue.",
+             user=user,
+         )
+-        assert done.status is RunStatus.SUCCESS and says(done.answer, top), (done, revenue)
++        ran = [
++            f"{call.tool}, {len(args)} characters of arguments: {args[:300]} ... {args[-300:]}\n"
++            f"  -> {str(outcome.output)[:500]}"
++            for call, outcome in analyst.seen.ended
++            for args in [str(dict(call.args))]
++        ]
++        # one string: pytest cuts any other message to 240 characters
++        assert done.status is RunStatus.SUCCESS and says(done.answer, top), "\n".join(
++            [f"answer: {done.answer}", *ran, f"revenue: {revenue}", f"{done}"]
++        )
+         kept = await h.files.files(f"{part(await h._tenant())}/{part(user)}")
+         [(folder, name, _)] = [found for found in kept if found[1] == "revenue.csv"]
+         delivered = (await h.files.read(folder, name) or b"").decode()
+diff --git a/tests/live/test_live_workflows.py b/tests/live/test_live_workflows.py
+index 17ae0fb1..74c866b7 100644
+--- a/tests/live/test_live_workflows.py
++++ b/tests/live/test_live_workflows.py
+@@ -31,6 +31,7 @@ from trellis import Runtime, skills, tool
+ from trellis.contracts import RunStatus
+ from trellis.harness.schedules import TASK
+ from trellis.harness.skills import SkillSet
++from trellis.memory.errors import NotFoundError
+ 
+ pytestmark = [pytest.mark.live, pytest.mark.usefixtures("writes_unasked")]
+ 
+@@ -158,10 +159,23 @@ async def test_what_a_user_said_in_one_run_decides_anothers_result_and_no_other_
+             said = " ".join(item.text for item in await scope.search(f"{customer} tier currency"))
+             return tier in said and currency in said
+ 
++        async def written() -> list[str]:
++            """The told conversation as the memory service holds it."""
++            thread = await memory_scope(
++                h, user=user, agent_id=sales.agent.id, thread=f"told-{suffix}"
++            )
++            try:
++                return [f"{m.role}: {m.content}" for m in await thread.history()]
++            except NotFoundError as exc:  # nothing of it was written
++                return [str(exc)]
++
++        # one string: pytest cuts any other message to 240 characters
+         assert await eventually(remembered), (
+-            "the user's memory lacks the tier or the currency",
+-            [item.text for item in await scope.search(f"{customer} tier currency")],
+-            [call.tool for call in sales.seen.asked],
++            "the user's memory lacks the tier or the currency\n"
++            f"found: {[item.text for item in await scope.search(f'{customer} tier currency')]}\n"
++            f"calls: {[call.tool for call in sales.seen.asked]}\n"
++            f"history: {await written()}\n"
++            f"writes failed: {h.writes.failed}, spooled: {h.writes.spooled}"
+         )
+         ask = f"Get a quote for the customer {customer} in my reporting currency."
+         done = await sales.run(ask, user=user, thread=f"asked-{suffix}")
+-- 
+2.43.0
+
