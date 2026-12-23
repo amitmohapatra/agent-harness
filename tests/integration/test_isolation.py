@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import uuid
 from collections.abc import AsyncIterator, Iterator, Sequence
 from pathlib import Path
 from types import SimpleNamespace
@@ -315,6 +316,48 @@ async def test_the_outputs_folder_named_from_the_root_is_the_runs_own(
     made = await old.exec("echo x > /outputs/d.txt && ls -ld outputs | cut -c1-4 && ls outputs")
     assert made.exit_code == 0, made.stderr
     assert made.stdout.split() == ["drwx", "d.txt"]  # the run's own folder, written as it
+
+
+async def test_a_path_a_run_finds_its_folder_at_is_never_made_on_the_host(
+    layer: HostSandbox, helper: tuple[str, ...]
+) -> None:
+    """A path the host has no folder at (``/outputs``, a skill's, the folder an agent works in
+    elsewhere), at its root or deeper, is the run's own in its namespace alone: the host gains
+    no folder there, and its links, files and read-only
+    filesystems are as they are without it."""
+    name = f"trellis-{uuid.uuid4().hex}"
+    deep = f"/usr/local/{name}"
+    tops = ("/", "/usr/local")
+    before = {top: set(os.listdir(top)) for top in tops}
+    ws = await layer.workspace("acme", "ada", "r1")
+    ws.aliases |= {f"{deep}/a/b": ws.home, f"/{name}": f"{ws.home}/outputs"}
+    ran = await ws.exec(
+        f"echo one > /{name}/a.txt && cat {deep}/a/b/outputs/a.txt /outputs/a.txt; pwd; "
+        f"ls -A / /usr/local >&2; readlink /bin; for d in / /usr /usr/local {deep} /etc; do "
+        "touch $d/planted 2>/dev/null && echo wrote $d; done; "
+        "echo x > /tmp/x"
+    )
+    assert ran.exit_code == 0, ran.stderr
+    link = as_root(helper, "readlink", "/bin").stdout.split()
+    assert ran.stdout.split() == ["one", "one", ws.home, *link]  # nothing written elsewhere
+    assert before["/"] | before["/usr/local"] | {name} <= set(ran.stderr.splitlines())
+    ours = {name, "outputs", "skills", "files", "large_tool_results"}
+    assert {top: ours & set(os.listdir(top)) for top in tops} == {
+        top: ours & before[top] for top in tops
+    }
+
+
+async def test_in_a_container_of_the_tenants_own_the_path_is_a_folder_of_the_containers(
+    layer: HostSandbox, helper: tuple[str, ...], root: str
+) -> None:
+    """Where the machine is the tenant's own container (``contained``: its default security
+    profile lets no command change its root), the path is made there, once, and bound."""
+    layer.isolation.contained = True
+    ws = await layer.workspace("acme", "ada", "r1")
+    ws.aliases = {f"{root}/named/here": f"{ws.home}/outputs"}
+    ran = await ws.exec("cat /proc/self/mounts")
+    assert ran.exit_code == 0 and f" {root}/named/here " in ran.stdout, ran
+    assert as_root(helper, "test", "-d", f"{root}/named/here").returncode == 0
 
 
 async def test_the_skills_a_run_was_given_are_found_at_their_path_and_no_other_runs(

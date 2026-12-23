@@ -234,16 +234,22 @@ KILL_PID: Final = (
     'for i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$0" ] && break; sleep 0.1; done; '
     '[ -s "$0" ] && kill -KILL "$(cat "$0")" 2>/dev/null; rm -f "$0"; true'
 )
+#: What :data:`STAGE` says, alone, of a workspace released while a handle of it is held.
+GONE: Final = "the command was not started: its workspace is gone"
 #: Inside the command's own namespaces, as root: the service's paths hidden, the workspace (and
 #: its temporary folder, as /tmp, /var/tmp and /dev/shm) the only writable places — each other
 #: filesystem read-only — the run's aliases bound (each a folder of its workspace, made the
 #: run's when it has none: a workspace made before the alias was; one marked ``?`` only while
 #: its folder is there, never made), the limits set, then the command run as the run's uid
 #: with no capability and an environment of its own (``env -i``).
-#: What :data:`STAGE` says, alone, of a workspace released while a handle of it is held.
-GONE: Final = "the command was not started: its workspace is gone"
+#: An alias's path the machine has no folder at is made in the namespace alone (``mirror``):
+#: the deepest folder over it that is there is covered with a tmpfs of its entries, each bound
+#: (or linked) as it was — at the root, the tmpfs is made the namespace's root. A mount namespace
+#: keeps mounts apart, not folders: made in the machine's own, one would stay there. Everything
+#: is read-only by then, so none can be. ``stage`` is where that tmpfs is put together; empty in a
+#: container of the tenant's own, whose folders those then are.
 STAGE: Final = r"""w=$1 u=$2 hide=$3 alias=$4 cpu=$5 cpuhard=$6 mem=$7 nproc=$8 fsize=$9; shift 9
-nofile=$1 cwd=$2; shift 2
+nofile=$1 cwd=$2 stage=$3; shift 3
 fail() { echo "the command was not started: $1" >&2; exit 126; }
 for p in $hide; do
   [ -e "$p" ] || continue
@@ -258,19 +264,44 @@ for d in /tmp /var/tmp /dev/shm; do
   mount --bind "$w/.tmp" "$d" || fail "$d cannot be its own"
   keep="$keep$d "
 done
-for a in $alias; do
+[ -n "$stage" ] || for a in $alias; do
   case $a in "?"*) a=${a#?}; [ -d "${a%%=*}" ] || continue ;; esac
-  src=${a%%=*} dst=${a#*=}
-  [ -d "$src" ] || { mkdir -p "$src" && chown "$u:$u" "$src" && chmod 700 "$src"; } \
-    || fail "$dst has no folder"
-  { mkdir -p "$dst" && mount --bind "$src" "$dst"; } || fail "$dst cannot be its own"
-  keep="$keep$dst "
+  mkdir -p "${a#*=}"
 done
 mounts=$(while read -r _ m _; do printf '%s\n' "$m"; done < /proc/self/mounts)
 for m in $mounts; do
   case "$keep" in *" $m "*) continue ;; esac
   case "$m" in /proc|/proc/*|/sys|/sys/*|/dev|/dev/*) continue ;; esac
   mount -o remount,bind,ro "$m" 2>/dev/null || [ "$m" != / ] || fail "the filesystem stays writable"
+done
+mirrored=
+mirror() {
+  p=$1; while [ -n "$p" ] && [ ! -d "$p" ]; do p=${p%/*}; done
+  mount -t tmpfs -o "size=64k,mode=$(stat -c %a "${p:-/}")" trellis-root "$stage" \
+    && mount --make-unbindable "$stage" || return 1
+  for e in "$p"/* "$p"/.[!.]* "$p"/..?*; do
+    to=$stage/${e##*/}
+    if [ -L "$e" ]; then ln -s "$(readlink "$e")" "$to"
+    elif [ -d "$e" ]; then mkdir "$to" && mount --rbind "$e" "$to"
+    elif [ -e "$e" ]; then : > "$to" && mount --bind "$e" "$to"
+    fi || return 1
+  done
+  if [ -n "$p" ]; then mount -n --move "$stage" "$p"
+  else
+    mkdir "$stage/.was" && pivot_root "$stage" "$stage/.was" && umount -n -l /.was && rmdir /.was
+  fi && mount --make-private "${p:-/}" && mirrored="$mirrored ${p:-/}"
+}
+for a in $alias; do
+  case $a in "?"*) a=${a#?}; [ -d "${a%%=*}" ] || continue ;; esac
+  src=${a%%=*} dst=${a#*=}
+  [ -d "$src" ] || { mkdir -p "$src" && chown "$u:$u" "$src" && chmod 700 "$src"; } \
+    || fail "$dst has no folder"
+  [ -d "$dst" ] || mkdir -p "$dst" 2>/dev/null || { mirror "${dst%/*}" && mkdir -p "$dst"; } \
+    || fail "$dst cannot be made for it alone"
+  mount --bind "$src" "$dst" || fail "$dst cannot be its own"
+done
+for m in $mirrored; do
+  mount -o remount,bind,ro "$m" || fail "$m stays writable"
 done
 echo 1000 > /proc/self/oom_score_adj 2>/dev/null
 cd "$cwd" || fail "no folder $cwd"
@@ -392,7 +423,9 @@ class Isolation:
     """The layer: workspaces under ``root`` made, found, listed and removed, and commands run
     in them (:meth:`launch`), every one as root through ``runner`` (this machine's, a
     container's). ``network``: ``"none"`` (each command in a network namespace of its own) or
-    ``"open"`` (the machine's or the container's own); ``hidden``: paths a command finds empty."""
+    ``"open"`` (the machine's or the container's own); ``hidden``: paths a command finds empty;
+    ``contained``: the workspaces are in a container of the tenant's own, where the paths a run
+    finds its folders at (:attr:`Workspace.aliases`) may be made — on any other machine, never."""
 
     def __init__(
         self,
@@ -404,6 +437,7 @@ class Isolation:
         uid_base: int = UID_BASE,
         tenant_uids: int = TENANT_UIDS,
         tenants: int = TENANTS,
+        contained: bool = False,
     ) -> None:
         self.runner = runner
         self.root = _safe(root, "the workspaces' root")
@@ -415,6 +449,7 @@ class Isolation:
         self.hidden = tuple(hidden)
         self.network: Literal["none", "open"] = network
         self.uid_base, self.tenant_uids, self.tenants = uid_base, tenant_uids, tenants
+        self.contained = contained
 
     @property
     def registry(self) -> str:
@@ -526,6 +561,7 @@ class Isolation:
             str(limits.file_mib * 1024 * 1024),
             str(limits.open_files),
             box.cwd,
+            "" if self.contained else f"{self.registry}/stage",
             *(f"{k}={v}" for k, v in variables.items()),
             *argv,
         ]

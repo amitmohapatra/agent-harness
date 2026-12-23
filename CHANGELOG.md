@@ -5,6 +5,16 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: the host isolation layer makes no folder on the host
+
+A command in a `HostSandbox` workspace finds the run's own folders at `/outputs`, `/skills`,
+`/files`, `/large_tool_results` and, for Kimi Code, the folder it works in. The layer made each path
+the host had no folder at on the host's own filesystem, and it stayed there, empty. Such a path is
+now made in the command's mount namespace alone, after every filesystem of the host's is read-only
+to it. It needs `pivot_root`: a service that isolates commands inside a container of its own must
+be allowed it, else each command fails, saying so. The empty folders earlier versions left are
+yours to delete.
+
 ### Fixed: a query of a text typed before, after the process's temporary folder was removed
 
 `query_result` keeps each text's typed tables as Parquet in one temporary folder for the

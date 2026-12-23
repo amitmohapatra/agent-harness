@@ -315,7 +315,11 @@ environment of its own, the network off (a network namespace of its own; `HostSa
 root: the service itself, or a helper that runs a command as root (`HostSandbox(helper=("sudo",
 "-n"))`). **Without it, host execution refuses to start** (`cannot_isolate()` says why;
 `isolated_run` raises `ConfigurationError`), never running a command as the service's own user.
-Kept results are bound at `/large_tool_results` (an empty mount point the layer makes once).
+A run's folders bound at a path of the root's (`/large_tool_results`, `/outputs`, `/skills`,
+`/files`, the folder Kimi Code works in) are there for its commands alone: a path the machine has
+no folder at is made in the command's own mount namespace, never on the machine (this needs
+`pivot_root`, which a service in a container of its own must be allowed). Earlier versions made
+such folders, empty, on the machine itself and left them: delete those you did not make.
 
 ### Where the harness cannot enforce it
 

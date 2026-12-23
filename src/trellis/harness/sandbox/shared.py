@@ -185,6 +185,7 @@ class SharedDockerSandbox:
             self.root,
             network="open",  # the container's own: none unless the spec opens it
             uid_base=UID_BASE + block * TENANT_UIDS,
+            contained=True,
         )
 
     async def create(self, ref: SandboxRef, spec: SandboxSpec) -> Any:
