@@ -259,7 +259,10 @@ async def test_loading_past_its_time_or_waiting_past_a_turn_says_so(
         loads(self, db, texts, own)  # a load that does not look at its time: done, but late
 
     monkeypatch.setattr(query.DuckDB, "load", whole)
-    assert "took too long" in await ask(harness, table(10), "SELECT 1")  # said all the same
+    with monkeypatch.context() as unwatched:
+        # no interrupt ends it either (one would, of a load longer than this)
+        unwatched.setattr(query, "INTERRUPT_SECONDS", 60.0)
+        assert "took too long" in await ask(harness, table(10), "SELECT 1")  # said all the same
     monkeypatch.setattr(query.DuckDB, "load", loads)
     monkeypatch.setattr(query, "WAIT_SECONDS", 0.01)
     held = [query._RUNNING.acquire() for _ in range(4)]  # 4 at once in a process
