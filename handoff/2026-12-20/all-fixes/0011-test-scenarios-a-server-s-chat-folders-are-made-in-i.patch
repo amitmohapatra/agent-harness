@@ -1,0 +1,122 @@
+From ffc6fd0608e4534ec1743b2b81f82b13d9eeb964 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 09:44:36 +0000
+Subject: [PATCH 11/13] test(scenarios): a server's chat folders are made in
+ its test's own folder
+
+Claude Code works in its conversation's own folder, kept until the chat is idle for days, under
+the machine's temporary folder: the first scenario to serve one left trellis-runs there
+(INV-9), and hid it from every later test. The harness keeps it by design; the servers a test
+starts now keep theirs in one folder of the test's, shared as one machine's are. Shown with no
+service, by the servers' own process.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/integration/test_scenario_servers.py | 50 ++++++++++++++++++++++
+ tests/scenarios/kit.py                     |  1 +
+ tests/scenarios/serve.py                   |  5 +++
+ 3 files changed, 56 insertions(+)
+ create mode 100644 tests/integration/test_scenario_servers.py
+
+diff --git a/tests/integration/test_scenario_servers.py b/tests/integration/test_scenario_servers.py
+new file mode 100644
+index 00000000..87729dd5
+--- /dev/null
++++ b/tests/integration/test_scenario_servers.py
+@@ -0,0 +1,50 @@
++"""The scenarios' server process (``tests/scenarios/serve.py``) on this machine alone, no
++service: what it keeps of its chats is kept in its test's own folder."""
++
++from __future__ import annotations
++
++from pathlib import Path
++
++import httpx
++import pytest
++
++from tests.scenarios.brains import parse, token
++from tests.scenarios.kit import Served, free_port
++from tests.support.invariants import left_in
++from trellis.harness.agui.sse import decode
++from trellis.harness.sandbox import CONVERSATION
++
++
++@pytest.mark.parametrize("servers", [1, 2])
++async def test_a_servers_chat_folder_is_in_the_tests_own_folder(
++    servers: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """Claude Code works in its conversation's own folder, kept past the turn (for days, until
++    the chat is idle) and found by every server of the machine: a test's servers share one place
++    for them, in the test's folder. Left in the temporary folder, INV-9 found it."""
++    temp = tmp_path / "temp"
++    temp.mkdir()
++    monkeypatch.setenv("TMPDIR", str(temp))
++    for service in ("MEMORY_URL", "RUNS_URL"):
++        monkeypatch.delenv(service, raising=False)
++    made = tmp_path / "test"
++    for n in range(servers):
++        port = free_port()
++        agents = [{"adapter": "claude_agent_sdk", "id": "chatty"}]
++        spec = {"mode": "agui", "port": port, "agents": agents}
++        served = await Served(spec, made, f"s{n}").started()
++        try:
++            said = {"id": f"m{n}", "role": "user", "content": f"{token('c', n)} hi"}
++            async with httpx.AsyncClient(timeout=60) as c:
++                answered = await c.post(
++                    f"http://127.0.0.1:{port}/agui/chatty/run",
++                    headers={"x-user": "ada"},
++                    json={"threadId": "t", "messages": [said]},
++                )
++        finally:
++            served.stop()
++        finished = decode(answered.text)[-1][1]
++        assert finished.get("outcome") == {"type": "success"}, served.log.read_text()[-2000:]
++        assert parse(finished["result"]).mine == token("c", n)
++    assert left_in(temp, set(), str(made)) == []
++    assert len([p for p in made.rglob(f"{CONVERSATION}*") if p.is_dir()]) == 1  # the one chat's
+diff --git a/tests/scenarios/kit.py b/tests/scenarios/kit.py
+index 1804d5ee..71f57131 100644
+--- a/tests/scenarios/kit.py
++++ b/tests/scenarios/kit.py
+@@ -224,6 +224,7 @@ class Served:
+             "SCEN_SPEC": json.dumps({"tmp": str(tmp / name), **spec}),
+             "SCEN_READY": str(self.ready),
+             "SCEN_TRAFFIC": str(self.out),
++            "SCEN_FOLDERS": str(tmp / "folders"),
+         }
+         (tmp / name).mkdir(parents=True, exist_ok=True)
+         self.proc = subprocess.Popen(
+diff --git a/tests/scenarios/serve.py b/tests/scenarios/serve.py
+index 2542be79..188cdef3 100644
+--- a/tests/scenarios/serve.py
++++ b/tests/scenarios/serve.py
+@@ -11,6 +11,8 @@
+ 
+ It writes ``ready`` to ``SCEN_READY`` once serving. Its traffic with the services is checked
+ into ``SCEN_TRAFFIC`` for the test's invariants (``tests/support/invariants.py``).
++The runs' folders (Claude Code's of a chat, kept until the chat is idle for days) are made in
++``SCEN_FOLDERS``, a folder of the test's own its servers share, as those of one machine do.
+ The identity is the ``x-user`` header (a deployment's edge sets ``x-trellis-identity``).
+ """
+ 
+@@ -29,6 +31,7 @@ from tests.scenarios.kit import TOOLS
+ from tests.support.arm import writes_unasked_here
+ from tests.support.invariants import record_in_process
+ from trellis.harness import holding
++from trellis.harness.sandbox import local
+ 
+ 
+ async def main() -> None:
+@@ -37,6 +40,8 @@ async def main() -> None:
+     faults.install(spec.get("faults", {}))  # under the recorder: a cut request is not recorded
+     record_in_process()
+     holding.HOLD_SECONDS = spec.get("hold", holding.HOLD_SECONDS)  # type: ignore[misc]
++    folders = Path(os.environ["SCEN_FOLDERS"])
++    local.default_root = lambda: folders
+     tmp = Path(spec.get("tmp") or tempfile.mkdtemp())
+     async with harness() as h:
+         agents = []
+-- 
+2.43.0
+

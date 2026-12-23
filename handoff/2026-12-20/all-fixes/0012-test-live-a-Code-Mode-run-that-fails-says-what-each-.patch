@@ -1,0 +1,41 @@
+From e71e2da3a2ff9c5a833bfd164043965befa4a4f2 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 09:45:34 +0000
+Subject: [PATCH 12/13] test(live): a Code Mode run that fails says what each
+ of its calls was answered
+
+The run ended NO_ANSWER after 3 model calls and 1 tool call: one of the two forced calls was not
+run, and the log could not say which or why (a call with malformed arguments has no event).
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/live/test_live_gateway_features.py | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/tests/live/test_live_gateway_features.py b/tests/live/test_live_gateway_features.py
+index 7b0dea42..dbac51c0 100644
+--- a/tests/live/test_live_gateway_features.py
++++ b/tests/live/test_live_gateway_features.py
+@@ -219,7 +219,17 @@ async def test_every_code_mode_call_of_a_react_run_goes_through_the_bridge(
+             )
+         ]
+         finished = next(e for e in events if e.type is RunEventType.RUN_FINISHED)
+-        assert finished.outcome is not None and finished.outcome.value == "success", finished
++        # what each call was answered with, as the last model call read it: a call never run
++        # (its arguments malformed, or cut at the output limit) has no event of its own
++        read = [
++            str(m.get("content"))[:500]
++            for m in (sent.requests[-1]["messages"] if sent.requests else [])
++            if m.get("role") == "tool"
++        ]
++        assert finished.outcome is not None and finished.outcome.value == "success", (
++            read,
++            finished,
++        )
+         # every call the model made is a harness tool, run by the bridge (a small model may
+         # make a forced call twice in one step)
+         calls = started(events)
+-- 
+2.43.0
+

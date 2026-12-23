@@ -1,0 +1,245 @@
+From 7c83c67c0846827b48a19f63424b635690868958 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 08:00:36 +0000
+Subject: [PATCH 03/13] fix(memory): a chat's spooled turns are replayed in the
+ order they were said
+
+A stopping process spools its writes as its workers give them up, and several workers
+replayed them at once: a chat could be stored out of order (1, 3, 4, 5, 2 on a real stack).
+Each spooled turn carries when it was queued and is sent after its chat's earlier ones.
+The scenarios' reader is the deployment's next process: it delivers what the servers stopped
+under load left in the spool before it reads a chat (the 100-chat stress case).
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                  |  7 ++++
+ src/trellis/harness/agent.py  |  5 ++-
+ src/trellis/harness/writes.py | 39 ++++++++++++++++++++++-
+ tests/scenarios/kit.py        |  5 ++-
+ tests/unit/test_writes.py     | 60 ++++++++++++++++++++++++++++++++++-
+ 5 files changed, 112 insertions(+), 4 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index c983ab05..23d0b56c 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -15,6 +15,13 @@ to it. It needs `pivot_root`: a service that isolates commands inside a containe
+ be allowed it, else each command fails, saying so. The empty folders earlier versions left are
+ yours to delete.
+ 
++### Fixed: a chat's turns replayed from the spool are stored in order
++
++A stopping process writes the turns it could not deliver to the spool as its workers give them up,
++and the next one replayed them with several workers at once: one chat's turns could reach memory out
++of order, and stay so (seen with 100 chats on a busy memory service: 1, 3, 4, 5, 2). Each spooled
++turn now carries when it was queued, and is replayed after its chat's earlier ones.
++
+ ### Fixed: a new agent's first message is read by its own model
+ 
+ Where the framework calls its model itself (LangGraph, Deep Agents, Claude Code, a function), the
+diff --git a/src/trellis/harness/agent.py b/src/trellis/harness/agent.py
+index 92710a05..8b28adaa 100644
+--- a/src/trellis/harness/agent.py
++++ b/src/trellis/harness/agent.py
+@@ -7,6 +7,7 @@ import contextlib
+ import functools
+ import json
+ import logging
++import time
+ from collections.abc import (
+     AsyncGenerator,
+     AsyncIterator,
+@@ -145,6 +146,7 @@ from trellis.harness.tools.base import Source, Tool, arguments_problem
+ from trellis.harness.tools.results import Conversations
+ from trellis.harness.tools.sources import as_source
+ from trellis.harness.tools.toolbox import Toolbox, said_undeclared
++from trellis.harness.writes import ORDER
+ from trellis.memory.models import PromptContext
+ from trellis.runs import Job, RateLimitedError
+ from trellis.runs.answers import answer_problem
+@@ -2101,7 +2103,8 @@ class Agent:
+                 messages=[recorded(m) for m in messages],
+                 run_id=run_id,
+                 attempt=attempt,
+-            ),
++            )
++            | {ORDER: [conversation_key, time.time()]},
+         )
+ 
+     async def recorded_outcome(self, runtime: Runtime, status: RunStatus, note: str | None) -> None:
+diff --git a/src/trellis/harness/writes.py b/src/trellis/harness/writes.py
+index 3a1847c9..89704f54 100644
+--- a/src/trellis/harness/writes.py
++++ b/src/trellis/harness/writes.py
+@@ -47,6 +47,7 @@ does the same explicitly.
+ from __future__ import annotations
+ 
+ import asyncio
++import functools
+ import json
+ import logging
+ import os
+@@ -86,6 +87,9 @@ WRITE_ATTEMPTS: Final = FAILURE_THRESHOLD + 1
+ WRITE_BACKOFF_SECONDS: Final = 0.5
+ #: The spool file, in the spool directory.
+ SPOOL_FILE: Final = "trellis-writes.jsonl"
++#: The key of a record whose place among others matters: its series and when it was queued
++#: (``time.time()``); a replay keeps each series in that order (:func:`_in_order`).
++ORDER: Final = "order"
+ #: The most the spool file may hold, in bytes: past it a write given up is lost, not kept (a
+ #: long outage must not fill the disk), said once until the spool is replayed.
+ MAX_SPOOL_BYTES: Final = 64 * 1024 * 1024
+@@ -401,7 +405,7 @@ class Writes:
+             return
+         lines = claimed.read_text(encoding="utf-8").splitlines()
+         claimed.unlink()
+-        replayed = 0
++        found: list[tuple[dict[str, Any], Work]] = []
+         for line in lines:
+             try:
+                 record = json.loads(line)
+@@ -412,6 +416,9 @@ class Writes:
+             if work is None:
+                 log.error("nothing here replays the spooled write %.200s", line)
+                 continue
++            found.append((record, work))
++        replayed = 0
++        for record, work in _in_order(found):
+             item = _Item(str(record.get("label", "replay")), work, None, record)
+             try:
+                 queue.put_nowait(item)
+@@ -422,6 +429,36 @@ class Writes:
+         log.info("replaying %d spooled write(s) from %s", replayed, self._spool)
+ 
+ 
++def _in_order(found: list[tuple[dict[str, Any], Work]]) -> list[tuple[dict[str, Any], Work]]:
++    """The spooled writes to replay, those of one series (:data:`ORDER`: a conversation's
++    turns, which memory keeps as they arrive) in the order they were first queued: the spool has
++    them as the stopping workers gave them up, and several workers replay it at once. Each is
++    sent after those before it in its series that are not sent yet, so whichever a worker
++    takes first, the series lands in order; one refused before it holds back no other."""
++    series: dict[Any, list[Work]] = {}
++    sent: set[Work] = set()
++
++    async def upto(*works: Work) -> None:
++        for work in works:
++            if work in sent:
++                continue
++            try:
++                await work()
++            except Exception as exc:
++                if work is works[-1] or _passing(exc):
++                    raise
++            else:
++                sent.add(work)
++
++    ordered: list[tuple[dict[str, Any], Work]] = []
++    by_time = sorted(found, key=lambda kept: kept[0].get(ORDER, ["", 0.0])[1])
++    for n, (record, work) in enumerate(by_time):
++        turns = series.setdefault(record.get(ORDER, [n])[0], [])
++        turns.append(work)
++        ordered.append((record, functools.partial(upto, *turns)))
++    return ordered
++
++
+ #: What became of a write given up (``trellis.writes.undelivered``'s ``outcome``).
+ SPOOLED: Final = "spooled"
+ LOST: Final = "lost"
+diff --git a/tests/scenarios/kit.py b/tests/scenarios/kit.py
+index 64d61ee3..1804d5ee 100644
+--- a/tests/scenarios/kit.py
++++ b/tests/scenarios/kit.py
+@@ -160,7 +160,10 @@ async def user_scope(h: Harness, *, user: str, agent_id: str) -> MemoryContext:
+ 
+ 
+ async def history(h: Harness, *, user: str, agent_id: str, thread: str) -> list[tuple[str, str]]:
+-    """The conversation as the memory service keeps it: (role, content), oldest first."""
++    """The conversation as the memory service keeps it: (role, content), oldest first — with
++    what a server stopped before could not deliver in its time (a busy service), which it left
++    in the deployment's spool for its next process: this one."""
++    h.writes.start()
+     await h.writes.drain()
+     scope = await thread_scope(h, user=user, agent_id=agent_id, thread=thread)
+     return [(str(m.role), m.content) for m in await scope.history(limit=500)]
+diff --git a/tests/unit/test_writes.py b/tests/unit/test_writes.py
+index a99f9f70..3b892a07 100644
+--- a/tests/unit/test_writes.py
++++ b/tests/unit/test_writes.py
+@@ -16,7 +16,7 @@ import pytest
+ from trellis.contracts import AgentExecutionContext, RunEvent
+ from trellis.harness import writes as module
+ from trellis.harness.events import RunEvents
+-from trellis.harness.writes import SPOOL_FILE, Writes
++from trellis.harness.writes import ORDER, SPOOL_FILE, Writes
+ from trellis.memory.breaker import CircuitBreaker
+ from trellis.memory.errors import CircuitOpenError, DependencyUnavailableError, ValidationError
+ from trellis.memory.errors import TimeoutError as MemoryTimeoutError
+@@ -668,6 +668,64 @@ async def test_a_process_replays_only_its_own_deployments_spooled_writes(tmp_pat
+     await stopped.aclose()
+ 
+ 
++async def test_a_chats_spooled_turns_are_replayed_in_the_order_they_were_said(
++    tmp_path: Path,
++) -> None:
++    """Memory keeps a chat's messages in the order they arrive. A stopping process spools what
++    its workers hold after what waits behind them, and a replay's workers send several at once:
++    each spooled turn is replayed with the turns before it, so the chat is in order whichever
++    lands first (a real stack's chat came back 1, 3, 4, 5, 2)."""
++    from tests.support.memory import FakeMemoryService
++    from trellis import Harness, Settings
++
++    service = FakeMemoryService()
++    settings = Settings(memory_url="http://memory", api_key="k", spool_dir=str(tmp_path))
++
++    async def answer(input: str, agent: Any) -> str:
++        return f"re {input}"
++
++    service.failures["messages"] = 503
++    async with Harness(config=settings, memory=service.client()) as stopped:
++        agent = stopped.wrap(answer, id="echo")
++        for said in ("one", "two", "three"):
++            await agent.run(said, user="u1", thread="t1")
++    service.failures.clear()
++    spool = Path(str(stopped.writes._spool)) / SPOOL_FILE
++    lines = [r for line in spool.read_text().splitlines() if (r := json.loads(line))]
++    turns = [r for r in lines if r["op"] == "record_messages"]
++    assert len(turns) == 3
++    spool.write_text("".join(json.dumps(r) + "\n" for r in reversed(lines)))
++
++    async with Harness(config=settings, memory=service.client()) as h:
++        h.writes.start()
++        await h.writes.drain()
++    arrived = [c.body["messages"][0]["content"] for c in service.named("messages")]
++    assert list(dict.fromkeys(arrived)) == ["one", "two", "three"]  # stored once each
++
++
++async def test_a_refused_write_of_a_series_holds_back_none_after_it(tmp_path: Path) -> None:
++    """The refused one is said lost, by its own write; those after it land, in order."""
++    lines = [
++        {"op": "x", "scope": {}, "args": {"n": n}, ORDER: ["chat", float(n)]} for n in (3, 1, 2)
++    ]
++    (tmp_path / SPOOL_FILE).write_text("".join(json.dumps(line) + "\n" for line in lines))
++    landed: list[int] = []
++
++    def replay(record: dict[str, Any]) -> Any:
++        async def work() -> None:
++            if record["args"]["n"] == 1:
++                raise ValidationError("no such run", retryable=False)
++            landed.append(record["args"]["n"])
++
++        return work
++
++    writes = Writes(spool=tmp_path, replay=replay)
++    writes.start()
++    await writes.drain()
++    assert landed == [2, 3] and (writes.failed, writes.spooled) == (1, 0)
++    await writes.aclose()
++
++
+ async def test_background_writes_belong_to_no_run() -> None:
+     from trellis.harness import runtime as runtime_module
+ 
+-- 
+2.43.0
+

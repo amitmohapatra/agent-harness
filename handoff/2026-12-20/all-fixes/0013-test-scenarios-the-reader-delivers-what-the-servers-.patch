@@ -1,0 +1,177 @@
+From 57d7b393378cf6fe3760c9120eed230631af61fc Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 09:53:25 +0000
+Subject: [PATCH 13/13] test(scenarios): the reader delivers what the servers
+ left in their spool
+
+The stress case's servers, stopped under load, kept their last turns in the deployment's spool
+for its next process, and the test's reader is meant to be that process. The suite's
+no_spool_on_this_machine fixture left it with no spool, so it replayed nothing and read each
+chat's start alone (c94 stopped at turn 3 of 5). The scenarios' harness now has its servers'
+spool. Shown with three server processes and the memory fake over HTTP: every turn a run
+reported finished is read back, in order.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/integration/test_scenario_servers.py | 91 +++++++++++++++++++++-
+ tests/scenarios/conftest.py                | 13 +++-
+ 2 files changed, 100 insertions(+), 4 deletions(-)
+
+diff --git a/tests/integration/test_scenario_servers.py b/tests/integration/test_scenario_servers.py
+index 87729dd5..de5296ed 100644
+--- a/tests/integration/test_scenario_servers.py
++++ b/tests/integration/test_scenario_servers.py
+@@ -1,16 +1,27 @@
+ """The scenarios' server process (``tests/scenarios/serve.py``) on this machine alone, no
+-service: what it keeps of its chats is kept in its test's own folder."""
++service (or the memory fake over HTTP): what it keeps of its chats is kept in its test's own
++folder, and what it could not deliver reaches the process that reads the chat."""
+ 
+ from __future__ import annotations
+ 
++import asyncio
++import contextlib
++from collections.abc import AsyncIterator
+ from pathlib import Path
+ 
+ import httpx
+ import pytest
++import uvicorn
++from starlette.applications import Starlette
++from starlette.requests import Request
++from starlette.responses import Response
++from starlette.routing import Route
+ 
++from tests.scenarios import conftest as scenarios
+ from tests.scenarios.brains import parse, token
+-from tests.scenarios.kit import Served, free_port
++from tests.scenarios.kit import Served, answered, free_port, history
+ from tests.support.invariants import left_in
++from tests.support.memory import FakeMemoryService
+ from trellis.harness.agui.sse import decode
+ from trellis.harness.sandbox import CONVERSATION
+ 
+@@ -48,3 +59,79 @@ async def test_a_servers_chat_folder_is_in_the_tests_own_folder(
+         assert parse(finished["result"]).mine == token("c", n)
+     assert left_in(temp, set(), str(made)) == []
+     assert len([p for p in made.rglob(f"{CONVERSATION}*") if p.is_dir()]) == 1  # the one chat's
++
++
++@contextlib.asynccontextmanager
++async def over_http(service: FakeMemoryService) -> AsyncIterator[str]:
++    """``service`` at a URL, for processes of their own."""
++
++    async def answer(request: Request) -> Response:
++        if request.url.path.startswith("/health"):
++            return Response()
++        sent = httpx.Request(
++            request.method, str(request.url), headers=request.headers, content=await request.body()
++        )
++        got = await service._served(sent)
++        return Response(got.content, got.status_code, dict(got.headers))
++
++    methods = ["GET", "POST", "PUT", "PATCH", "DELETE"]
++    app = Starlette(routes=[Route("/{path:path}", answer, methods=methods)])
++    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error"))
++    server.capture_signals = contextlib.nullcontext  # type: ignore[method-assign]
++    task = asyncio.create_task(server.serve())
++    while not server.started:  # noqa: ASYNC110 - uvicorn says so with a flag only
++        await asyncio.sleep(0.01)
++    try:
++        yield f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
++    finally:
++        server.should_exit = True
++        await task
++
++
++async def test_every_turn_the_servers_left_undelivered_is_read_by_the_next_process(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """Three servers whose memory takes no turn after each chat's first, stopped with the rest
++    in their deployment's spool; memory back, the scenarios' reader is the deployment's next
++    process: it delivers every turn a run reported finished, in order, before it reads. With
++    no spool (the suite's fixture gives this process none) it read each chat's start alone."""
++    service = FakeMemoryService()
++    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
++    monkeypatch.setenv("TRELLIS_API_KEY", "deployment")
++    monkeypatch.delenv("RUNS_URL", raising=False)
++    monkeypatch.delenv("TRELLIS_SPOOL_DIR", raising=False)
++    sent: dict[str, list[str]] = {}
++    async with over_http(service) as url, httpx.AsyncClient(timeout=60) as c:
++        monkeypatch.setenv("MEMORY_URL", url)
++        agents = [{"adapter": "function", "id": "busy"}]
++        ports = [free_port() for _ in range(3)]
++        servers = [
++            Served({"mode": "agui", "port": port, "agents": agents}, tmp_path, f"s{n}")
++            for n, port in enumerate(ports)
++        ]
++
++        async def say(chat: int, n: int) -> None:
++            tok = token(f"c{chat}", n)
++            said = {"id": f"m{chat}-{n}", "role": "user", "content": f"{tok} hi"}
++            done = await c.post(
++                f"http://127.0.0.1:{ports[chat % 3]}/agui/busy/run",
++                headers={"x-user": "ada"},
++                json={"threadId": f"c{chat}", "messages": [said]},
++            )
++            finished = decode(done.text)[-1][1]
++            assert finished.get("outcome") == {"type": "success"}, finished
++            sent.setdefault(f"c{chat}", []).append(tok)
++
++        try:
++            await asyncio.gather(*(s.started() for s in servers))
++            await asyncio.gather(*(say(chat, 1) for chat in range(6)))
++            service.failures["messages"] = 503
++            for n in range(2, 6):
++                await asyncio.gather(*(say(chat, n) for chat in range(6)))
++        finally:
++            await asyncio.gather(*(asyncio.to_thread(s.stop) for s in servers))
++        service.failures.clear()
++        async with scenarios.harness() as h:
++            for thread, tokens in sent.items():
++                kept = await history(h, user="ada", agent_id="busy", thread=thread)
++                assert answered(kept) == tokens, (thread, kept)
+diff --git a/tests/scenarios/conftest.py b/tests/scenarios/conftest.py
+index 5ef6eb5b..33e38f13 100644
+--- a/tests/scenarios/conftest.py
++++ b/tests/scenarios/conftest.py
+@@ -17,6 +17,7 @@ the real path, no stand-in in between: scenario 10 is every other scenario's tra
+ 
+ from __future__ import annotations
+ 
++import os
+ import uuid
+ from collections.abc import AsyncIterator
+ from pathlib import Path
+@@ -27,8 +28,12 @@ import pytest
+ from tests.support.stack import env as _env
+ from tests.support.stack import reachable as _reachable
+ from trellis import Harness, Settings
++from trellis.harness import settings as settings_module
+ from trellis.memory import MemoryClient
+ 
++#: the real one, before the suite's ``no_spool_on_this_machine`` takes it from this process
++DEFAULT_SPOOL: Final = settings_module.default_spool
++
+ #: How long a memory call may take here (the services share one busy development machine).
+ TIMEOUT: Final = 60.0
+ 
+@@ -74,8 +79,12 @@ PLAN: dict[str, tuple[str, ...]] = {
+ 
+ def settings(**changes: object) -> Settings:
+     """The environment's deployment with ``changes``; the scenarios run Claude Code and Kimi
+-    Code in folders of this machine, so it allows commands here (``TRELLIS_HOST_EXECUTION``)."""
+-    return Settings(**{**Settings.from_env().model_dump(), "host_execution": "allow", **changes})
++    Code in folders of this machine, so it allows commands here (``TRELLIS_HOST_EXECUTION``).
++    Its undelivered writes are where its servers' are, in this process too: what one left there
++    as it stopped is this one's to deliver, as any next process's of the deployment."""
++    found = Settings.from_env()
++    given = {"spool_dir": found.spool_dir or DEFAULT_SPOOL(os.environ), "host_execution": "allow"}
++    return Settings(**{**found.model_dump(), **given, **changes})
+ 
+ 
+ def harness(*, key: str | None = None, memory: bool = True, **changes: object) -> Harness:
+-- 
+2.43.0
+

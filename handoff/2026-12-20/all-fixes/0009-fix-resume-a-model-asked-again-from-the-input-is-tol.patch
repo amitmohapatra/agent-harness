@@ -1,0 +1,318 @@
+From d4895e523edb942430be305c5a45aecab53a7e8e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 09:41:16 +0000
+Subject: [PATCH 09/13] fix(resume): a model asked again from the input is told
+ the call a person answered
+
+A function, and a graph with no checkpointer, run again from their input when a run resumes:
+the answer reaches the model only if it makes the call that asked again. A resumed Claude or
+Kimi session and an OpenAI agent are told which call that is; these two were told nothing, so
+a model that asked in words this time ended the run SUCCESS with the answer read by nobody
+(live: a refund the user had chosen was never made). The run's context now says it, in the same
+words: agent.context for a function, after the question for a graph.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                           |  8 +++
+ docs/frameworks/functions.md           |  4 +-
+ docs/interrupts.md                     |  4 +-
+ src/trellis/harness/bridges/resumed.py | 11 ++++
+ src/trellis/harness/middleware.py      | 21 +++++--
+ src/trellis/harness/pipeline.py        | 23 ++++++--
+ tests/integration/test_questions.py    | 78 +++++++++++++++++++++++++-
+ 7 files changed, 136 insertions(+), 13 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index e570c656..1dee57e5 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -15,6 +15,14 @@ to it. A service that isolates commands inside a container of its own needs `SYS
+ which Docker gives by default, else each command fails, saying so; Docker's default seccomp profile
+ is enough. The empty folders earlier versions left are yours to delete.
+ 
++### Fixed: a person's answer reaches the model a function or a graph asks again
++
++A function, and a graph with no checkpointer, run again from their input when a run resumes. A
++model asked again could decide otherwise: it asked its question in words instead of calling
++`ask_user` again, and the run ended `SUCCESS` with the person's answer read by nobody. The
++run's context (`agent.context` for a function) now says which call the person answered about,
++as a resumed Claude or Kimi session and an OpenAI agent are told.
++
+ ### Fixed: a chat's turns replayed from the spool are stored in order
+ 
+ A stopping process writes the turns it could not deliver to the spool as its workers give them up,
+diff --git a/docs/frameworks/functions.md b/docs/frameworks/functions.md
+index fdb73d2b..3557ed6b 100644
+--- a/docs/frameworks/functions.md
++++ b/docs/frameworks/functions.md
+@@ -108,7 +108,9 @@ memory's window is in `agent.context`. A function has no step the harness sees,
+ 
+ * A resume calls the function again from its input: code outside tool calls and `ask` runs
+   again on every attempt (the journal answers the calls and questions already made, in order),
+-  so keep side effects in tool calls.
++  so keep side effects in tool calls. A model the function calls is asked again too, and may
++  decide otherwise: after a question a tool asked (`ask_user()`), `agent.context` says which
++  call the person answered about, so give it to the model.
+ * The memory context reaches the function only through what it reads: `agent.context`, or an
+   input that is a list of messages (the context as its leading system message); a run whose
+   code reads neither is said once in the log.
+diff --git a/docs/interrupts.md b/docs/interrupts.md
+index 19598bfd..0ccba44e 100644
+--- a/docs/interrupts.md
++++ b/docs/interrupts.md
+@@ -562,7 +562,9 @@ and only a run assigned to that person or to nobody; never a run assigned to a g
+   question; the tool and its arguments) and consumed in order. A model asked for a step again
+   rarely repeats its call word for word, so the tool call a question was asked in is kept as
+   the model made it, and the model is told which call the person answered about (a resumed
+-  Claude or Kimi session, an OpenAI agent run again from its input). The call of that tool
++  Claude or Kimi session, an OpenAI agent run again from its input; after a question a tool
++  asked, a graph with no checkpointer with its context, and a function in `agent.context`). The
++  call of that tool
+   made at its place among the run's tool calls runs as that call, with the arguments the
+   person saw, and is not asked about again. Any other call with other arguments is a new
+   call, and an approval is always for the exact call.
+diff --git a/src/trellis/harness/bridges/resumed.py b/src/trellis/harness/bridges/resumed.py
+index e23945ba..54b8beaf 100644
+--- a/src/trellis/harness/bridges/resumed.py
++++ b/src/trellis/harness/bridges/resumed.py
+@@ -69,3 +69,14 @@ def resumed_call(
+         bridge.rejected_on_resume(call, why, occurrence)
+     told = RESUMED_DENIED if denied else RESUMED_ASKED if asked else RESUMED_CALL
+     return told.format(tool=name, args=json.dumps(call.args, default=str))
++
++
++def parted(context: str) -> tuple[str, str | None]:
++    """``context`` without the call a run made again from its input is told of
++    (:data:`RESUMED_ASKED`, the last thing ``pipeline`` adds to it), and what it is told
++    (``None``: nothing) — said after the question, as the freshness note is
++    (``snapshots.parted``): it is no part of what the question was asked with."""
++    at = context.rfind(RESUMED_ASKED.partition("{")[0])
++    if at < 0:
++        return context, None
++    return context[:at].rstrip(), context[at:]
+diff --git a/src/trellis/harness/middleware.py b/src/trellis/harness/middleware.py
+index de6fc1af..db3001fc 100644
+--- a/src/trellis/harness/middleware.py
++++ b/src/trellis/harness/middleware.py
+@@ -159,6 +159,7 @@ from trellis.harness.adapters.langgraph import (
+     screened,
+ )
+ from trellis.harness.bounded import LRU, SAID_ONCE, Attached, LRUSet
++from trellis.harness.bridges import resumed
+ from trellis.harness.bridges.helpers import Kind, inside
+ from trellis.harness.budget import causes, refused_size
+ from trellis.harness.clients.memory import TOOL_SEARCH
+@@ -2893,10 +2894,10 @@ def _asked_again(messages: Sequence[BaseMessage], runtime: Runtime | None) -> Hu
+     if any(isinstance(m, HumanMessage) and runtime.task in m.text for m in messages):
+         return None
+     said: list[str | dict[str, Any]] = [{"type": "text", "text": runtime.task}]
+-    context, note = snapshots.parted(runtime.pushed_context or "")
++    context, after_it = _said_after(runtime.pushed_context or "")
+     context = apart(context, runtime.skills_said)  # after the instructions: _skills_after
+-    if note is not None:  # after the question, as a thread the framework keeps is told it
+-        said = [{"type": "text", "text": noted_after(runtime.task, note)}]
++    if after_it:  # after the question, as a thread the framework keeps is told it
++        said = [{"type": "text", "text": functools.reduce(noted_after, after_it, runtime.task)}]
+     if context:
+         told = marked(screened(runtime.agent.target, context), memory=_remembers(runtime))
+         said.insert(0, {"type": "text", "text": told})
+@@ -3010,12 +3011,12 @@ def with_question(
+         return request.override(messages=messages)
+     # the freshness note of a replayed window after the question, as a thread the framework
+     # keeps is told it (:func:`_stale_noted`), not in the context before it
+-    context, note = snapshots.parted(messages[at].text)
++    context, after_it = _said_after(messages[at].text)
+     context = apart(context, skills)
+     del messages[at]
+-    if not context and note is None:
++    if not context and not after_it:
+         return request.override(messages=messages)
+-    content = question.content if note is None else noted_after(question.content, note)
++    content = functools.reduce(noted_after, after_it, question.content)
+     said = content if isinstance(content, list) else [{"type": "text", "text": content}]
+     told = [
+         *([{"type": "text", "text": marked(context, memory=memory)}] if context else []),
+@@ -3025,6 +3026,14 @@ def with_question(
+     return request.override(messages=messages)
+ 
+ 
++def _said_after(context: str) -> tuple[str, list[str]]:
++    """``context`` without what is said after the question, and that: its freshness note
++    (``snapshots.parted``), and the call a person answered about (``resumed.parted``)."""
++    context, told = resumed.parted(context)
++    context, note = snapshots.parted(context)
++    return context, [said for said in (note, told) if said is not None]
++
++
+ def _remembers(runtime: Runtime | None) -> bool:
+     """Whether ``runtime`` has memory: the note sent with its question is marked memory's
+     (``history.marked``) only then."""
+diff --git a/src/trellis/harness/pipeline.py b/src/trellis/harness/pipeline.py
+index ac3edc1d..417eeb0e 100644
+--- a/src/trellis/harness/pipeline.py
++++ b/src/trellis/harness/pipeline.py
+@@ -96,6 +96,7 @@ from trellis.harness.adapters.langgraph import (
+ )
+ from trellis.harness.asking import Question, RunCancelled
+ from trellis.harness.bridges.helpers import held
++from trellis.harness.bridges.resumed import resumed_call
+ from trellis.harness.budget import BUDGET as KEPT_BUDGET
+ from trellis.harness.budget import Budget as Spending
+ from trellis.harness.clients.memory import DOCUMENTS
+@@ -130,7 +131,14 @@ from trellis.harness.line import Line
+ from trellis.harness.result import Result
+ from trellis.harness.runlog import RunLog, event_log
+ from trellis.harness.runs import ERROR_SAID
+-from trellis.harness.runtime import STALLED, Runtime, _call, _current, interrupt_id
++from trellis.harness.runtime import (
++    STALLED,
++    Runtime,
++    _call,
++    _current,
++    add_context,
++    interrupt_id,
++)
+ from trellis.harness.schedules import Fired
+ from trellis.harness.telemetry import RunTrace, agent_span, concluded, decided, metrics, output
+ from trellis.harness.tools import actions, bridge, past_runs, query, results, shown, stored
+@@ -1882,11 +1890,18 @@ async def _invoked(
+     """The framework's part: its input (resumed where it paused), the run's tools in its
+     format, and what it produced."""
+     adapter, target = agent.adapter, agent.target
+-    history = runtime.history or ()
+-    prepared = adapter.prepare_input(target, input, runtime.pushed_context, history)
++    history, pushed = runtime.history or (), runtime.pushed_context
++    prepared = adapter.prepare_input(target, input, pushed, history)
+     native_input = prepared
+     if pending is not None and resolution is not None:
+         native_input = adapter.resume_input(target, native_input, pending, resolution)
++        call = pending.call
++        if native_input is prepared and call is not None and pending.interrupt.tool_call is None:
++            # run again from its input (a function, a graph with no checkpointer) after a
++            # question a tool asked: a model asked again may decide otherwise, and the answer
++            # reaches it only through that call. It is told which, with the run's context
++            add_context(runtime, resumed_call(call, call.tool, denied=False, asked=True))
++            native_input = adapter.prepare_input(target, input, runtime.pushed_context, history)
+     run_tools = [] if adapter.fixed_tools else tools
+     if adapter.narrows == "run":
+         run_tools = [t for t in run_tools if runtime.offers(t.name)]
+@@ -1895,7 +1910,7 @@ async def _invoked(
+     # the input had no place for it: handed on as it was (an adapter may hand on a copy); a
+     # graph sent it with each model call instead (``notes_per_call``) is never handed it here
+     handed = not getattr(adapter, "notes_per_call", False)
+-    if runtime.pushed_context and handed and (prepared is input or prepared == input):
++    if pushed and handed and (prepared is input or prepared == input):
+         agent.unreached(runtime)
+     return adapter.extract(target, produced)
+ 
+diff --git a/tests/integration/test_questions.py b/tests/integration/test_questions.py
+index 75c11cb8..b3a0c840 100644
+--- a/tests/integration/test_questions.py
++++ b/tests/integration/test_questions.py
+@@ -12,11 +12,14 @@ from pathlib import Path
+ from typing import Any, Final
+ 
+ import pytest
++from langchain.agents import create_agent
++from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+ from pydantic import BaseModel
+ 
+ import trellis
+ from tests.support.adapters import ARMS, BUILDERS, MORE_ARMS, options_of
+-from tests.support.arm import arm
++from tests.support.arm import arm, native_tools
++from tests.support.chat_model import ScriptedChatModel
+ from tests.support.planned import Call, Reworded
+ from trellis import Harness, Hooks, Rewrite, Runtime, Settings, ask_user, tool
+ from trellis.contracts import (
+@@ -31,6 +34,7 @@ from trellis.contracts import (
+ )
+ from trellis.harness.adapters.claude import QUESTION_TOOL
+ from trellis.harness.asking import Question
++from trellis.harness.bridges.resumed import RESUMED_ASKED
+ from trellis.harness.events import DECISION
+ from trellis.harness.result import Result
+ from trellis.harness.runs import LocalRuns
+@@ -195,6 +199,78 @@ async def test_a_question_is_asked_once_though_the_model_words_its_call_anew(
+     assert read(framework, tmp_path, hooked, ("Which day?", "Friday")), hooked.answers
+ 
+ 
++class Reconsiders(ScriptedChatModel):
++    """A model that, asked again from the same input, asks the user in words — unless it is told
++    which call the person answered about, which it then makes again, in other words."""
++
++    def _generate(self, messages: Any, *args: Any, **kwargs: Any) -> Any:
++        read = [m.text for m in messages if isinstance(m, ToolMessage)]
++        told = any("paused at your call to ask_user" in m.text for m in messages)
++        if read:
++            turn: Any = f"Refunded the {read[-1]}."
++        elif not self.seen:
++            turn = (ASK_USER, {"question": "Which order?"})
++        elif told:
++            turn = (ASK_USER, {"question": "Which order do you mean?"})
++        else:
++            turn = "There are two orders. Which one should I refund?"
++        self.turns.append(turn)
++        return super()._generate(messages, *args, **kwargs)
++
++
++@pytest.mark.usefixtures("attended")
++@pytest.mark.parametrize("framework", ["function", "langgraph"])
++async def test_a_model_asked_again_from_the_input_is_told_the_question_the_person_answered(
++    harness: Harness, framework: str
++) -> None:
++    """A function, and a graph with no checkpointer, run again from their input when a run
++    resumes, and a model may decide otherwise this time: it is told which call the person
++    answered about, as a resumed Claude session and an OpenAI agent are. Told nothing, it
++    asked again in words: the run ended ``SUCCESS``, the answer read by nobody."""
++    model = Reconsiders(turns=[])
++    tools = await native_tools(harness, ask_user(), framework="langgraph", without=["runs"])
++
++    async def loop(input: str, agent: Runtime) -> str:
++        messages: list[Any] = [SystemMessage(agent.context or "-"), HumanMessage(input)]
++        while True:
++            reply = await model.bind_tools(tools).ainvoke(messages)
++            messages.append(reply)
++            if not reply.tool_calls:
++                return reply.text
++            by_name = {t.name: t for t in tools}
++            messages += [await by_name[c["name"]].ainvoke(c) for c in reply.tool_calls]
++
++    target = loop if framework == "function" else create_agent(model, tools=tools)
++    agent = arm(harness.wrap(target, id=f"told-{framework}"), [ask_user()])
++    paused = await agent.run("Refund the Smith order.", user="ada")
++    assert paused.interrupt is not None and paused.interrupt.question == "Which order?", paused
++    done = await agent.resume(
++        paused.interrupt.interrupt_id, "answer", answer="lamp", reviewer="ada"
++    )
++    assert done.status is RunStatus.SUCCESS and done.answer == "Refunded the lamp.", done
++    args = json.dumps({"question": "Which order?"})
++    told = RESUMED_ASKED.format(tool=ASK_USER, args=args)
++    assert not any(told in m.text for m in model.seen[0])
++    assert any(told in m.text for m in model.seen[-1])
++
++
++async def test_a_function_that_reads_no_context_is_not_warned_of_the_call_it_is_told_of(
++    harness: Harness,
++) -> None:
++    """Plain code makes the call again by itself: what a model would be told of it is no memory
++    context that reached nothing."""
++
++    async def code(input: str, agent: Runtime) -> str:
++        return str(await agent.tools.call(pick_plans, customer="Acme"))
++
++    agent = harness.wrap(code, id="plain-code")
++    paused = await agent.run("offer", user="ada")
++    assert paused.interrupt is not None
++    done = await agent.resume(paused.interrupt.interrupt_id, "answer", answer=["a"], reviewer="lee")
++    assert done.status is RunStatus.SUCCESS and done.answer == "a", done
++    assert not agent._unreached_said
++
++
+ class Decided(Answers):
+     """A framework's own question as the decision point saw it: the words each ``before_tool``
+     hook was asked about, and each ``decision`` entry on the run's stream; ``rewrite``: the
+-- 
+2.43.0
+

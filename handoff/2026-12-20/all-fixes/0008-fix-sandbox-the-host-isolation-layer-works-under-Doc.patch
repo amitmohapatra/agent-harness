@@ -1,0 +1,214 @@
+From cc16cfa9fbd6c611d44be7fd4b0d5286c43fb72c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 09:48:39 +0000
+Subject: [PATCH 08/13] fix(sandbox): the host isolation layer works under
+ Docker's default seccomp profile
+
+A path missing at the machine's root was made in a mirror of it that pivot_root switched to,
+which Docker's default seccomp profile denies whatever the capabilities: in a service's own
+container every command failed. The mirror is now moved over / and the command started in it
+by chroot, everywhere.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                             |  6 +--
+ docs/sandbox.md                          |  5 ++-
+ src/trellis/harness/sandbox/isolation.py | 48 +++++++++++++++---------
+ tests/integration/test_isolation.py      | 18 +++++++--
+ tests/support/isolation.py               | 20 ++++++++++
+ 5 files changed, 72 insertions(+), 25 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 23d0b56c..e570c656 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -11,9 +11,9 @@ A command in a `HostSandbox` workspace finds the run's own folders at `/outputs`
+ `/files`, `/large_tool_results` and, for Kimi Code, the folder it works in. The layer made each path
+ the host had no folder at on the host's own filesystem, and it stayed there, empty. Such a path is
+ now made in the command's mount namespace alone, after every filesystem of the host's is read-only
+-to it. It needs `pivot_root`: a service that isolates commands inside a container of its own must
+-be allowed it, else each command fails, saying so. The empty folders earlier versions left are
+-yours to delete.
++to it. A service that isolates commands inside a container of its own needs `SYS_CHROOT` for it,
++which Docker gives by default, else each command fails, saying so; Docker's default seccomp profile
++is enough. The empty folders earlier versions left are yours to delete.
+ 
+ ### Fixed: a chat's turns replayed from the spool are stored in order
+ 
+diff --git a/docs/sandbox.md b/docs/sandbox.md
+index d0c3b12a..30efb38b 100644
+--- a/docs/sandbox.md
++++ b/docs/sandbox.md
+@@ -317,8 +317,9 @@ root: the service itself, or a helper that runs a command as root (`HostSandbox(
+ `isolated_run` raises `ConfigurationError`), never running a command as the service's own user.
+ A run's folders bound at a path of the root's (`/large_tool_results`, `/outputs`, `/skills`,
+ `/files`, the folder Kimi Code works in) are there for its commands alone: a path the machine has
+-no folder at is made in the command's own mount namespace, never on the machine (this needs
+-`pivot_root`, which a service in a container of its own must be allowed). Earlier versions made
++no folder at is made in the command's own mount namespace, never on the machine. A service in a
++container of its own needs `SYS_ADMIN`, an AppArmor profile that allows mounts, and `SYS_CHROOT`
++(Docker gives it by default); Docker's default seccomp profile is enough. Earlier versions made
+ such folders, empty, on the machine itself and left them: delete those you did not make.
+ 
+ ### Where the harness cannot enforce it
+diff --git a/src/trellis/harness/sandbox/isolation.py b/src/trellis/harness/sandbox/isolation.py
+index 32067fb4..937cc37e 100644
+--- a/src/trellis/harness/sandbox/isolation.py
++++ b/src/trellis/harness/sandbox/isolation.py
+@@ -244,10 +244,13 @@ GONE: Final = "the command was not started: its workspace is gone"
+ #: with no capability and an environment of its own (``env -i``).
+ #: An alias's path the machine has no folder at is made in the namespace alone (``mirror``):
+ #: the deepest folder over it that is there is covered with a tmpfs of its entries, each bound
+-#: (or linked) as it was — at the root, the tmpfs is made the namespace's root. A mount namespace
+-#: keeps mounts apart, not folders: made in the machine's own, one would stay there. Everything
+-#: is read-only by then, so none can be. ``stage`` is where that tmpfs is put together; empty in a
+-#: container of the tenant's own, whose folders those then are.
++#: (or linked) as it was. A mount namespace keeps mounts apart, not folders: made in the
++#: machine's own, one would stay there. Everything is read-only by then, so none can be. The
++#: root's comes last, with every mount made before it: moved over ``/``, and the command started
++#: in it by ``chroot``, as ``switch_root`` does — not by ``pivot_root``, which Docker's default
++#: seccomp profile denies, whatever the capabilities. What it covers is as read-only and hidden
++#: as it is. ``stage`` is where that tmpfs is put together; empty in a container of the tenant's
++#: own, whose folders those then are.
+ STAGE: Final = r"""w=$1 u=$2 hide=$3 alias=$4 cpu=$5 cpuhard=$6 mem=$7 nproc=$8 fsize=$9; shift 9
+ nofile=$1 cwd=$2 stage=$3; shift 3
+ fail() { echo "the command was not started: $1" >&2; exit 126; }
+@@ -274,38 +277,49 @@ for m in $mounts; do
+   case "$m" in /proc|/proc/*|/sys|/sys/*|/dev|/dev/*) continue ;; esac
+   mount -o remount,bind,ro "$m" 2>/dev/null || [ "$m" != / ] || fail "the filesystem stays writable"
+ done
+-mirrored=
+ mirror() {
+-  p=$1; while [ -n "$p" ] && [ ! -d "$p" ]; do p=${p%/*}; done
+-  mount -t tmpfs -o "size=64k,mode=$(stat -c %a "${p:-/}")" trellis-root "$stage" \
++  mount -t tmpfs -o "size=64k,mode=$(stat -c %a "${1:-/}")" trellis-root "$stage" \
+     && mount --make-unbindable "$stage" || return 1
+-  for e in "$p"/* "$p"/.[!.]* "$p"/..?*; do
++  for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+     to=$stage/${e##*/}
+     if [ -L "$e" ]; then ln -s "$(readlink "$e")" "$to"
+     elif [ -d "$e" ]; then mkdir "$to" && mount --rbind "$e" "$to"
+     elif [ -e "$e" ]; then : > "$to" && mount --bind "$e" "$to"
+     fi || return 1
+   done
+-  if [ -n "$p" ]; then mount -n --move "$stage" "$p"
+-  else
+-    mkdir "$stage/.was" && pivot_root "$stage" "$stage/.was" && umount -n -l /.was && rmdir /.was
+-  fi && mount --make-private "${p:-/}" && mirrored="$mirrored ${p:-/}"
++  mount --make-private "$stage"
+ }
++mirrored= rooted=
+ for a in $alias; do
+   case $a in "?"*) a=${a#?}; [ -d "${a%%=*}" ] || continue ;; esac
+-  src=${a%%=*} dst=${a#*=}
++  src=${a%%=*} dst=${a#*=} top=${a#*=/}
+   [ -d "$src" ] || { mkdir -p "$src" && chown "$u:$u" "$src" && chmod 700 "$src"; } \
+     || fail "$dst has no folder"
+-  [ -d "$dst" ] || mkdir -p "$dst" 2>/dev/null || { mirror "${dst%/*}" && mkdir -p "$dst"; } \
+-    || fail "$dst cannot be made for it alone"
++  [ -d "/${top%%/*}" ] || { rooted="$rooted $a"; continue; }
++  if [ ! -d "$dst" ] && ! mkdir -p "$dst" 2>/dev/null; then
++    p=${dst%/*}; while [ ! -d "$p" ]; do p=${p%/*}; done
++    mirror "$p" && mount -n --move "$stage" "$p" && mkdir -p "$dst" \
++      || fail "$dst cannot be made for it alone"
++    mirrored="$mirrored $p"
++  fi
+   mount --bind "$src" "$dst" || fail "$dst cannot be its own"
+ done
+ for m in $mirrored; do
+   mount -o remount,bind,ro "$m" || fail "$m stays writable"
+ done
++if [ -n "$rooted" ]; then
++  mirror "" || fail "${rooted##*=} cannot be made for it alone"
++  for a in $rooted; do
++    mkdir -p "$stage/${a#*=/}" && mount --bind "${a%%=*}" "$stage/${a#*=/}" \
++      || fail "${a#*=} cannot be its own"
++  done
++  mount -o remount,bind,ro "$stage" || fail "/ stays writable"
++  cd "$stage" && mount -n --move . / && chroot . true || fail "/ cannot be its own"
++fi
+ echo 1000 > /proc/self/oom_score_adj 2>/dev/null
+-cd "$cwd" || fail "no folder $cwd"
+-prlimit --cpu="$cpu:$cpuhard" --as="$mem" --nproc="$nproc" --fsize="$fsize" --nofile="$nofile" \
++${rooted:+chroot .} sh -c 'cd "$0" || {
++  echo "the command was not started: no folder $0" >&2; exit 126; }; exec "$@"' "$cwd" \
++  prlimit --cpu="$cpu:$cpuhard" --as="$mem" --nproc="$nproc" --fsize="$fsize" --nofile="$nofile" \
+   --core=0 -- setpriv --reuid="$u" --regid="$u" --clear-groups --inh-caps=-all \
+   --bounding-set=-all --no-new-privs -- env -i "$@"
+ """
+diff --git a/tests/integration/test_isolation.py b/tests/integration/test_isolation.py
+index 2adff9ae..23b079cb 100644
+--- a/tests/integration/test_isolation.py
++++ b/tests/integration/test_isolation.py
+@@ -23,7 +23,13 @@ from typing import Any, Final
+ 
+ import pytest
+ 
+-from tests.support.isolation import as_root, fresh_root, processes_of, root_helper
++from tests.support.isolation import (
++    as_root,
++    fresh_root,
++    processes_of,
++    root_helper,
++    without_pivot_root,
++)
+ from tests.support.kimi import needs_kimi
+ from trellis import Harness, Runtime, Settings
+ from trellis.contracts import ConfigurationError, RunEventType, RunStatus, ToolError
+@@ -318,13 +324,19 @@ async def test_the_outputs_folder_named_from_the_root_is_the_runs_own(
+     assert made.stdout.split() == ["drwx", "d.txt"]  # the run's own folder, written as it
+ 
+ 
++@pytest.mark.parametrize("contained", [False, True], ids=["machine", "docker's seccomp"])
+ async def test_a_path_a_run_finds_its_folder_at_is_never_made_on_the_host(
+-    layer: HostSandbox, helper: tuple[str, ...]
++    root: str, helper: tuple[str, ...], contained: bool
+ ) -> None:
+     """A path the host has no folder at (``/outputs``, a skill's, the folder an agent works in
+     elsewhere), at its root or deeper, is the run's own in its namespace alone: the host gains
+     no folder there, and its links, files and read-only
+-    filesystems are as they are without it."""
++    filesystems are as they are without it. The same where the service is itself in a container
++    with Docker's default seccomp profile, which denies ``pivot_root``."""
++    if contained:
++        helper = without_pivot_root(helper)
++        assert "not permitted" in as_root(helper, "pivot_root", "/", "/").stderr
++    layer = HostSandbox(root, helper=helper)
+     name = f"trellis-{uuid.uuid4().hex}"
+     deep = f"/usr/local/{name}"
+     tops = ("/", "/usr/local")
+diff --git a/tests/support/isolation.py b/tests/support/isolation.py
+index 6a998d30..64b5a5d9 100644
+--- a/tests/support/isolation.py
++++ b/tests/support/isolation.py
+@@ -34,6 +34,26 @@ def as_root(helper: tuple[str, ...], *argv: str) -> subprocess.CompletedProcess[
+     return subprocess.run([*helper, *argv], check=False, capture_output=True, text=True)
+ 
+ 
++#: Runs ``argv[1:]`` with ``pivot_root`` denied (EPERM) to it and all it starts, as Docker's
++#: default seccomp profile does whatever the capabilities: a filter of four instructions (load
++#: the call's number; is it ``pivot_root``; refuse it; allow any other).
++_NO_PIVOT_ROOT = """
++import ctypes, os, platform, struct, sys
++nr = {"x86_64": 155, "aarch64": 41}[platform.machine()]
++code = [(0x20, 0, 0, 0), (0x15, 0, 1, nr), (0x06, 0, 0, 0x00050001), (0x06, 0, 0, 0x7FFF0000)]
++filled = ctypes.create_string_buffer(b"".join(struct.pack("HBBI", *line) for line in code))
++program = ctypes.create_string_buffer(struct.pack("HP", len(code), ctypes.addressof(filled)))
++if ctypes.CDLL(None, use_errno=True).prctl(22, 2, program, 0, 0):
++    sys.exit(f"no seccomp filter: {os.strerror(ctypes.get_errno())}")
++os.execvp(sys.argv[1], sys.argv[1:])
++"""
++
++
++def without_pivot_root(helper: tuple[str, ...]) -> tuple[str, ...]:
++    """``helper``, its commands denied ``pivot_root`` as in a container of Docker's."""
++    return (*helper, sys.executable, "-c", _NO_PIVOT_ROOT)
++
++
+ def fresh_root(helper: tuple[str, ...]) -> Iterator[str]:
+     """A workspace root of the test's own (under ``/var/lib``, out of the paths a run's command
+     gets of its own), removed with everything in it afterwards."""
+-- 
+2.43.0
+
