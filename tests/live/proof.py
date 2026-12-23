@@ -126,12 +126,14 @@ class Filed(dict[str, list[Any]]):
 
 
 class Proof(Hooks):
-    """The run as the harness ran it, read from its own hooks: the context it pushed, the
-    calls it ran and their outcomes, every call its journal filed a record of while it ran
-    (``filed``), and its journal as the run ended."""
+    """The run as the harness ran it, read from its own hooks: the context it pushed (and what
+    memory answered for it: ``answered``), the calls it ran and their outcomes, every call its
+    journal filed a record of while it ran (``filed``), and its journal as the run ended."""
 
     def __init__(self) -> None:
         self.context: str | None = None
+        #: what the memory service answered for the context, for a failed check of it to say
+        self.answered = "memory gave the run no context"
         self.calls: list[tuple[ToolCall, ToolOutcome]] = []
         self.trajectory: list[tuple[ToolCall, ToolOutcome]] = []
         self.journaled: dict[str, list[Any]] = {}
@@ -140,6 +142,9 @@ class Proof(Hooks):
 
     async def on_run_start(self, run: Runtime) -> None:
         self.context = run.context
+        if run.pushed:
+            shown = len(run.pushed["memory_ids"])
+            self.answered = f"memory answered {run.evidence}, with {shown} memories"
         journal = run.replay.journal
         journal.calls = Filed(journal.calls, self.filed)
 

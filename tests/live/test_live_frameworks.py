@@ -225,7 +225,7 @@ async def checked(h: Harness, name: str, built: Built, wiki: str, tenant: str) -
     harness_ok(run)
     loaded = [e for e in run.events if e.type is RunEventType.CONTEXT_LOADED]
     assert loaded and loaded[0].data["chars"] > 0  # push
-    assert proof.context is not None and "Berlin" in proof.context
+    assert proof.context is not None and "Berlin" in proof.context, proof.answered
     if built.wire is not None:  # what the model was sent: the context, and the run's tools
         assert built.wire.requests, run.summary(built.wire)
         assert "Berlin" in built.wire.said()
