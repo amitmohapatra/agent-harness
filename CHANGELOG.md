@@ -15,6 +15,14 @@ to it. A service that isolates commands inside a container of its own needs `SYS
 which Docker gives by default, else each command fails, saying so; Docker's default seccomp profile
 is enough. The empty folders earlier versions left are yours to delete.
 
+### Fixed: a closed harness leaves no typed tables in the temporary folder
+
+`query_result` keeps each text's typed tables in a `trellis-typed-*` folder of the process's, which
+stayed until the process exited, its harnesses closed long before: a service that opens and closes
+one went on holding its users' rows on disk. The folder now goes with the last harness of the
+process to close. Two threads that each kept the process's first table at once made two folders,
+one of them forgotten: they now make one.
+
 ### Fixed: a person's answer reaches the model a function or a graph asks again
 
 A function, and a graph with no checkpointer, run again from their input when a run resumes. A

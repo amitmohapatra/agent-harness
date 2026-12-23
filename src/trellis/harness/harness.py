@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import weakref
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, Literal, TypeVar
 
@@ -68,10 +69,9 @@ from trellis.harness.runtime import Runtime, current, reason_of
 from trellis.harness.schedules import LimitsHook, schedule_tools
 from trellis.harness.settings import Settings, default_files_url, deployment_spool
 from trellis.harness.skills import SKILLS_GIVEN
-from trellis.harness.tools import ask
+from trellis.harness.tools import ask, query
 from trellis.harness.tools.base import Source, Tool
 from trellis.harness.tools.mcp import MCPSource
-from trellis.harness.tools.query import sweep_typed
 from trellis.harness.tools.toolbox import Toolbox
 from trellis.harness.worker import Worker
 from trellis.harness.writes import Writes
@@ -113,6 +113,9 @@ REMOVED_METHODS: Final = {
 #: follows at most: past that the newest are returned and a warning is logged.
 INBOX_LIMIT: Final = 500
 INBOX_MAX_PAGES: Final = 10
+#: This process's harnesses not closed yet: the last to close takes what they share with it
+#: (the typed tables their runs' queries keep: ``query.TYPED``).
+_OPEN: Final[weakref.WeakSet[Harness]] = weakref.WeakSet()
 
 
 class Harness:
@@ -243,6 +246,7 @@ class Harness:
         #: the gateway's stored prompts (``stored``, :meth:`prompt`)
         self.prompts = Prompts(self.gateway)
         telemetry.configure()
+        _OPEN.add(self)
         log.info(
             "trellis harness: models %s, memory %s, runs %s, spool %s, files %s, traces %s "
             "(trellis doctor prints each setting and its source)",
@@ -506,7 +510,8 @@ class Harness:
         the queued writes, export the queued spans and close the clients built here (the blocks
         given are their owner's to close). Every part is closed whatever closing another
         meets (a run store that cannot be reached as a live session ends its background
-        runs): the first error is raised once all are, any other logged."""
+        runs): the first error is raised once all are, any other logged. The process's last
+        harness to close takes the typed tables its queries kept in the temporary folder."""
         judge = self.evals.judge_gateway
         judge = judge if judge is not self.gateway else None
         clients = (*self._made, judge, self.evals.langfuse)
@@ -523,7 +528,10 @@ class Harness:
         await close(telemetry.flush())
         await close(*(s.aclose() for s in self._mcp_sources()))
         await close(*(c.aclose() for c in clients if c is not None))
-        await close(asyncio.to_thread(sweep_typed))  # what a process killed meanwhile left
+        await close(asyncio.to_thread(query.sweep_typed))  # what a killed process left
+        _OPEN.discard(self)
+        if not _OPEN:
+            await close(asyncio.to_thread(query.TYPED.close))
         for later in failed[1:]:
             log.warning("closing the harness: %s", later, exc_info=later)
         if failed:

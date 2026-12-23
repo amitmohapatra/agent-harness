@@ -5,6 +5,7 @@ the one its text gives parsed afresh: the same values, types, order and parts.""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import gc
 import json
 import os
@@ -12,6 +13,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +23,7 @@ import pytest
 from tests.unit.test_query import ask, journal  # noqa: F401 - the fixture
 from tests.unit.test_query_shapes import ORDERS
 from trellis import Harness
+from trellis.harness import harness as harness_module
 from trellis.harness.tools import query
 
 pytestmark = pytest.mark.usefixtures("journal")
@@ -260,3 +264,60 @@ async def test_a_worker_sweeps_a_killed_processs_typed_tables_as_it_starts(
                 await asyncio.sleep(0.01)
         worker.stop()
         await running
+
+
+def typed_in(temp: Path) -> set[Path]:
+    return set(temp.glob(f"{query.TYPED_PREFIX}*"))
+
+
+async def test_the_last_harness_closed_leaves_no_typed_tables_of_its_process(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The typed tables are kept for the process's harnesses: one closed while another is open
+    leaves them, the last takes the folder with it. Another live process's stays, and a query
+    after that (a harness opened again) makes a new one."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(query, "TYPED", query.Typed())
+    monkeypatch.setattr(harness_module, "_OPEN", weakref.WeakSet())
+    elsewhere = query.Typed()  # held as another live process holds its own
+    other = Path(elsewhere._home())
+    text, sql = TEXTS["held"], "SELECT count(*) n FROM result_refunds"
+    async with Harness(memory=False):
+        async with Harness(memory=False):
+            assert await asyncio.to_thread(ask, text, sql) == "n\n1"
+            [own] = typed_in(tmp_path) - {other}
+        assert own.is_dir() and query.TYPED.get(query.Typed.key(text)) is not None
+    assert not own.exists() and query.TYPED.size == 0
+    assert query.TYPED.get(query.Typed.key(text)) is None
+    async with Harness(memory=False):
+        assert await asyncio.to_thread(ask, text, sql) == "n\n1"  # typed again
+    assert typed_in(tmp_path) == {other}
+
+
+def test_calls_made_at_once_keep_their_tables_in_one_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Two threads that each type the process's first table make one folder between them: a
+    second one, no longer named by the process, stayed after its tables were let go."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    typed, both = query.Typed(), threading.Barrier(2)
+    made = tempfile.mkdtemp
+
+    def slowly(*args: Any, **kwargs: Any) -> str:
+        with contextlib.suppress(threading.BrokenBarrierError):
+            both.wait(0.5)  # the other thread is here too, unless it waits for this one
+        return made(*args, **kwargs)
+
+    monkeypatch.setattr(query.tempfile, "mkdtemp", slowly)
+    source = tmp_path / "t.parquet"
+    source.write_bytes(b"x")
+    threads = [
+        threading.Thread(target=typed.put, args=(key, [(None, source)])) for key in (b"a", b"b")
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(typed_in(tmp_path)) == 1
+    typed.close()
+    assert typed_in(tmp_path) == set()

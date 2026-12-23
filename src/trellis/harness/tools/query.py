@@ -2035,7 +2035,8 @@ class Typed:
     typed then. The least recently used text's are forgotten (their files removed) past
     :data:`TYPED_BYTES`, the newest kept whatever its size. Queries load in worker threads:
     one lock. The folder is made at the first table kept, never at import, and locked while the
-    process lives (:func:`_owned`): one a killed process left is swept (:func:`sweep_typed`)."""
+    process keeps it (:func:`_owned`): it goes with the process's last harness (:meth:`close`),
+    and one a killed process left is swept (:func:`sweep_typed`)."""
 
     def __init__(self, most: int = TYPED_BYTES) -> None:
         self.most = most
@@ -2043,6 +2044,7 @@ class Typed:
         self._kept: OrderedDict[bytes, list[tuple[str | None, Kept]]] = OrderedDict()
         self._lock = threading.Lock()
         self._folder: str | None = None
+        self._unheld: Callable[[], Any] | None = None
         self._made = itertools.count()
 
     def _home(self) -> str:
@@ -2051,9 +2053,19 @@ class Typed:
         if self._folder is None or not os.path.isdir(self._folder):
             sweep_typed()
             folder = tempfile.mkdtemp(prefix=TYPED_PREFIX)
-            weakref.finalize(self, _unheld, folder, _owned(folder))
+            self._unheld = weakref.finalize(self, _unheld, folder, _owned(folder))
             self._folder = folder
         return self._folder
+
+    def close(self) -> None:
+        """Every table forgotten and the folder removed: no harness of the process is left to
+        read them (``Harness.aclose``). A table kept after that is in a new folder."""
+        with self._lock:
+            self._kept.clear()
+            self.size = 0
+            if self._unheld is not None:
+                self._unheld()
+            self._folder = self._unheld = None
 
     @staticmethod
     def key(text: str) -> bytes:
@@ -2107,8 +2119,8 @@ class Typed:
         """The tables of the text of ``key``, kept: a file (a ``Path``) and the rows of the
         tables not typed yet (:class:`Untyped`) linked into the folder."""
         adopted: dict[int, Kept] = {}
-        kept = [(k, self._adopted(d, adopted)) for k, d in tables]
         with self._lock:
+            kept = [(k, self._adopted(d, adopted)) for k, d in tables]
             self._forget(self._kept.pop(key, []))
             self._kept[key] = kept
             self.size += _bytes(kept)
@@ -2118,12 +2130,11 @@ class Typed:
     def typed(self, key: bytes, n: int, file: Path) -> None:
         """The ``n``-th table of the text of ``key`` typed, as ``file``: kept in its rows'
         place, which are let go once no table of the text is typed from them."""
-        made = self._linked(file)
         with self._lock:
             found = self._kept.get(key)
             if found is None or not isinstance(found[n][1], Untyped):  # gone, or typed
-                made.unlink()
                 return
+            made = self._linked(file)
             before, rows = _bytes(found), cast(Untyped, found[n][1])
             found[n] = (found[n][0], made)
             if all(data is not rows for _, data in found):
