@@ -37,7 +37,7 @@ from trellis.contracts import Option, RunStatus, ToolError
 from trellis.harness.adapters.claude import PLAN_TOOL
 from trellis.harness.automatic import TODOS
 from trellis.harness.files import part
-from trellis.harness.schedules import TASK
+from trellis.harness.schedules import CONFIRM, TASK
 from trellis.harness.task_tools import START
 from trellis.harness.tools.ask import ASK_USER
 
@@ -838,8 +838,10 @@ async def test_in_two_hours_every_weekday_and_tell_me_when_are_three_shapes_of_s
     engine: str, tmp_path: Path
 ) -> None:
     """The shape alone is asserted, as ``schedule_task`` made it: once or not, the cron's
-    day-of-week field, a condition or none. The hour a request does not say, and the zone of a
-    run whose app sent none, are the tool's defaults (9:00, UTC) and are not read here."""
+    day-of-week field, a condition or none. What a request leaves out ("at 9": morning or
+    evening; the zone of a run whose app sent none; when a check ends) the model fills in and
+    marks assumed, and the user confirms it in the schedule's one question, before anything is
+    scheduled: answered here as a user would, and only that question."""
     suffix = uuid.uuid4().hex[:8]
     asks = {
         "once": "Remind me in 2 hours to call the supplier.",
@@ -856,12 +858,22 @@ async def test_in_two_hours_every_weekday_and_tell_me_when_are_three_shapes_of_s
     async with live_harness() as h:
         planner = await made(engine, h, Kit([stock]), tmp_path, "planner")
         tenant = await h._tenant()
+
+        async def listed(user: str) -> Any:
+            return await h.runs.schedules.list(
+                agent_id=planner.agent.id, on_behalf_of=user, tenant=tenant
+            )
+
         for shape, ask in asks.items():
             user = f"live-{shape}-{suffix}"
             done = await planner.run(ask, user=user, thread=f"{shape}-{suffix}")
-            page = await h.runs.schedules.list(
-                agent_id=planner.agent.id, on_behalf_of=user, tenant=tenant
-            )
+            if done.status is RunStatus.PAUSED:
+                asked = done.interrupt
+                assert asked is not None and asked.question is not None, (shape, done)
+                assert asked.question.startswith("Set up this schedule?"), (shape, asked)
+                assert (await listed(user)).items == [], (shape, "made before it was confirmed")
+                done = await planner.resume(done, "answer", user=user, answer=CONFIRM)
+            page = await listed(user)
             for schedule in page.items:  # nothing is left to fire once the test has read them
                 await h.runs.schedules.delete(schedule.schedule_id, tenant=tenant)
             assert done.status is RunStatus.SUCCESS and len(page.items) == 1, (shape, done)
