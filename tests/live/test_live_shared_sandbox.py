@@ -28,6 +28,9 @@ from trellis.harness.sandbox.shared import POOL, POOL_OF, SharedDockerSandbox
 pytestmark = [pytest.mark.live, needs_docker]
 
 SECRET: Final = "sk-live-service-0123456789"
+#: What a run's own file holds: a string of its own, which no script of the layer's has (a
+#: command sees the command line it was itself launched with, the layer's script in it).
+PRIVATE: Final = "only-l1-may-read-0123456789"
 #: The processes a command sees (the image has no ps): their uid and command line.
 PROCESSES: Final = (
     "for p in /proc/[0-9]*; do echo \"$(stat -c %u $p) $(tr '\\0' ' ' < $p/cmdline)\"; done"
@@ -73,7 +76,7 @@ async def test_the_boundaries_hold_in_a_real_shared_container(
 ) -> None:
     monkeypatch.setenv("TRELLIS_LIVE_SECRET", SECRET)
     acme, globex = f"live-acme-{uuid.uuid4().hex[:6]}", f"live-globex-{uuid.uuid4().hex[:6]}"
-    one = await provider.create(ref("l1", acme), SandboxSpec(files={"secret.txt": "private"}))
+    one = await provider.create(ref("l1", acme), SandboxSpec(files={"secret.txt": PRIVATE}))
     two = await provider.create(ref("l2", acme), SandboxSpec())
     other = await provider.create(ref("l3", globex), SandboxSpec())
     assert one.ref.labels[POOL_OF] == two.ref.labels[POOL_OF] != other.ref.labels[POOL_OF]
@@ -91,7 +94,7 @@ async def test_the_boundaries_hold_in_a_real_shared_container(
         "python3 -c \"import socket; socket.create_connection(('1.1.1.1', 53), 3)\"; echo rc=$?"
     )
     said = seen.stdout
-    assert "private" not in said and "sleep 30" not in said and SECRET not in said
+    assert PRIVATE not in said and "sleep 30" not in said and SECRET not in said
     assert re.findall(r"rc=(\d+)", said) == ["1", "2", "2", "1", "1", "2", "2", "1"], seen
     assert not sleeper.done()  # its kill reached its own processes only
     processes = [line for line in said.splitlines() if re.match(r"^\d+ ", line)]
