@@ -497,9 +497,11 @@ def _records(folder: str) -> Check:
     for path in sorted(Path(folder).glob(f"{SPOOL_FILE}*")):
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:  # replayed to its end meanwhile
+            continue
         except OSError as exc:
             return Check(RECORDS, False, f"{path} cannot be read ({exc.strerror or exc})")
-        for line in lines:
+        for line in filter(str.strip, lines):  # a blank one is delivered (being replayed)
             try:
                 kinds[str(json.loads(line).get("op") or "unknown")] += 1
             except (ValueError, AttributeError):

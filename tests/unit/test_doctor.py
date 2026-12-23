@@ -486,7 +486,7 @@ def test_records_failing_lists_the_memory_writes_waiting_in_the_spool(tmp_path: 
         "not json",
     ]
     (tmp_path / SPOOL_FILE).write_text("\n".join(lines[:3]) + "\n")
-    (tmp_path / f"{SPOOL_FILE}.7.replaying").write_text(lines[3] + "\n")
+    (tmp_path / f"{SPOOL_FILE}.7.replaying").write_text("  \n" + lines[3] + "\n")
     failing = doctor._records(str(tmp_path))
     assert not failing.ok
     assert failing.said.startswith("4 memory write(s) failed and wait in")

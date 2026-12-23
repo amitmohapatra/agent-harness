@@ -38,6 +38,14 @@ and the next one replayed them with several workers at once: one chat's turns co
 of order, and stay so (seen with 100 chats on a busy memory service: 1, 3, 4, 5, 2). Each spooled
 turn now carries when it was queued, and is replayed after its chat's earlier ones.
 
+### Fixed: a process killed while it replays the spool loses none of it
+
+The spool file was removed before its writes were delivered, so a process killed during a replay
+took them with it. A replayed write now leaves the disk once it is delivered (or refused, or kept in
+the spool again), and the next start replays what a killed process left, files left by earlier
+versions included. One killed between a delivery and its note on disk sends that write again, which
+the memory service stores once. `trellis doctor` counts the writes still to deliver.
+
 ### Fixed: a write spooled as another process claims the spool is kept
 
 A process could add a write to the spool file just after the next one (a rolling deploy) had claimed

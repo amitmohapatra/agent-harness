@@ -197,9 +197,11 @@ Every write above is queued and the run moves on (`writes.py`); four writers dra
   stopping with it queued (shutdown drains for at most 10 s) — is logged and counted
   (`trellis.writes.undelivered`). With `TRELLIS_SPOOL_DIR` set, a write that is data (a
   transcript, a tool record, the run's outcome, a decision, catalog entries) is appended to
-  `<dir>/<deployment>/trellis-writes.jsonl` and replayed — the file claimed by renaming it
-  under its lock (no write is added to it meanwhile), then removed — the next time a harness of the same deployment starts writing (a worker at
-  its start, any other process at its first write). `<deployment>` names the memory service
+  `<dir>/<deployment>/trellis-writes.jsonl` and replayed the next time a harness of the same
+  deployment starts writing (a worker at its start, any other process at its first write). That
+  process claims the file by renaming it, under its lock (no write is added to it meanwhile);
+  each write leaves the disk once it is delivered (or refused, or kept again), so a process
+  killed during a replay loses none: the next start replays what is left. `<deployment>` names the memory service
   and the key the writes are made with (`MEMORY_URL`, `TRELLIS_API_KEY`; a digest, never the
   key), so processes of other deployments sharing the directory leave each other's writes,
   which their own key could not make. The service stores a replayed write that had in fact
@@ -216,7 +218,7 @@ Every write above is queued and the run moves on (`writes.py`); four writers dra
 So: delivered at least once while the process lives or, with a spool directory on a volume that
 outlives the process, after its next start; never silently dropped. What is still lost: the
 writes waiting in the queue when the process dies without stopping (killed, out of memory) —
-the queue is in its memory, spool or not; with no spool (a container, where none is found by
+the queue is in its memory, and only a replayed write is on disk too; with no spool (a container, where none is found by
 default), also those a clean stop could not deliver in its 10 s — during an outage, every write
 held since it began. A write whose six attempts fail while the circuit stays closed — the
 service failing this call while it answers others; a service down for every call opens the

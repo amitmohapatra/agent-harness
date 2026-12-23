@@ -29,14 +29,16 @@ spool directory (``TRELLIS_SPOOL_DIR``), after the next start. A write given up 
 spent on failures that may pass, a queue that stayed full, the process stopping with it still
 queued) is appended to ``<spool>/trellis-writes.jsonl`` when it can be described as data (a
 transcript, a tool record, an outcome, a decision, catalog entries: ``record=``), and the next
-harness that starts writing with the same directory replays the file and removes it — a
+harness that starts writing with the same directory claims the file and replays it — a
 harness's directory is its deployment's own (``settings.deployment_spool``), so it replays
-only the writes its own deployment left. Writes
+only the writes its own deployment left. A replayed write leaves the disk once it is done with
+(delivered, refused, or kept again), the file with its last one: what a process killed during
+a replay left is replayed by the next start. Writes
 are idempotent, so a replayed write that had in fact landed is stored once. Without a spool
 directory — or for a write that is not data (a grounding check, the model key) — it is lost:
 logged, counted (``trellis.writes.undelivered``, ``outcome=lost``) and reported. The queue is in
 the process's memory: a process that dies without stopping (killed, out of memory) loses what
-waits in it, spool or not.
+waits in it that no spool holds.
 
 Draining is automatic: when the event loop shuts down (``asyncio.run`` returning, a server
 stopping) it cancels the workers, and a cancelled worker finishes the queue first, bounded by
@@ -60,7 +62,7 @@ from collections.abc import Awaitable, Callable
 from contextvars import Context
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, Any, Final
+from typing import IO, Any, Final, Protocol
 
 from tenacity import AsyncRetrying, RetryCallState, retry_if_exception, stop_after_attempt
 
@@ -94,6 +96,8 @@ WRITE_ATTEMPTS: Final = FAILURE_THRESHOLD + 1
 WRITE_BACKOFF_SECONDS: Final = 0.5
 #: The spool file, in the spool directory.
 SPOOL_FILE: Final = "trellis-writes.jsonl"
+#: The spool files being replayed, beside it: each named by its claim.
+CLAIMED: Final = f"{SPOOL_FILE}.*.replaying"
 #: How long a process waits before it tries the spool file's lock again: another holds it for
 #: one line, or one rename.
 LOCK_POLL_SECONDS: Final = 0.001
@@ -111,6 +115,12 @@ Work = Callable[[], Awaitable[object]]
 Replay = Callable[[dict[str, Any]], Work | None]
 
 
+class Done(Protocol):
+    """A replayed write's line let go; ``stays``: on disk, for the next start."""
+
+    def __call__(self, *, stays: bool = False) -> None: ...
+
+
 @dataclass(frozen=True, slots=True)
 class _Item:
     label: str
@@ -118,6 +128,62 @@ class _Item:
     events: RunEvents | None
     #: the write as data, for the spool: what replays it after a restart
     record: dict[str, Any] | None = None
+    #: a replayed write: its line in the claimed file, which goes once the write is done with
+    #: (delivered, refused, or kept in the spool again)
+    line: Done | None = None
+
+    def done(self) -> None:
+        if self.line is not None:
+            self.line()
+
+
+class _Claimed:
+    """A spool file this process replays, locked while it does: its lines stay on disk until
+    their writes are done with, so a process that dies meanwhile loses none — the next start
+    finds the file with no lock on it, and replays what is left."""
+
+    def __init__(self, path: Path, file: IO[bytes]) -> None:
+        self.path = path
+        self._file = file
+        #: the lines not done with: where each starts, and its length
+        self._left: dict[int, int] = {}
+        #: whether a line stays for the next start, its write neither delivered nor kept elsewhere
+        self._stays = False
+
+    def lines(self) -> list[tuple[bytes, Done]]:
+        found: list[tuple[bytes, Done]] = []
+        at = 0
+        for line in self._file.read().split(b"\n"):
+            if line.strip():  # else one done with (blanked)
+                self._left[at] = len(line)
+                found.append((line, functools.partial(self._done, at)))
+            at += len(line) + 1
+        self._ended()
+        return found
+
+    def _done(self, at: int, *, stays: bool = False) -> None:
+        """The line blanked where it is, unless it ``stays``."""
+        length = self._left.pop(at, None)
+        if length is None:  # done with already (a write given up at the close that landed after)
+            return
+        self._stays |= stays
+        if not stays:
+            try:
+                self._file.seek(at)
+                self._file.write(b" " * length)
+                self._file.flush()
+            except OSError as exc:
+                self._stays = True
+                log.error("%s: a write done with stays, and is sent again: %s", self.path, exc)
+        self._ended()
+
+    def _ended(self) -> None:
+        """With no line left: the lock let go, the file removed unless a line stays."""
+        if self._left:
+            return
+        self._file.close()
+        if not self._stays:
+            self.path.unlink(missing_ok=True)
 
 
 class Writes:
@@ -340,6 +406,7 @@ class Writes:
                 ):
                     with attempt:
                         await item.work()
+                item.done()
                 return
             except CircuitOpenError as down:
                 # the service is down (its client's circuit is open): nothing was sent, and the
@@ -362,6 +429,7 @@ class Writes:
             outcome, said = SPOOLED, f"{item.label} failed and is kept for the next start"
         else:
             self.failed += 1
+            item.done()
             outcome, said = LOST, f"{item.label} failed and is lost"
         metrics.write_failed(item.label)
         metrics.write_undelivered(item.label, outcome)
@@ -383,10 +451,11 @@ class Writes:
             return False
         line = json.dumps({"label": item.label, **item.record}, default=str)
         path = self._spool / SPOOL_FILE
+        replayed = item.line is not None  # on disk already, and counted
         try:
             self._spool.mkdir(parents=True, exist_ok=True)
-            held = _size(path)
-            if held + len(line) + 1 > MAX_SPOOL_BYTES:
+            held = sum(map(_size, [path, *self._spool.glob(CLAIMED)]))
+            if not replayed and held + len(line) + 1 > MAX_SPOOL_BYTES:
                 if not self._full:
                     log.error(
                         "the write spool %s is full (%d bytes): writes given up are lost "
@@ -403,43 +472,38 @@ class Writes:
                 spool.write(f"{line}\n".encode())
         except OSError as exc:
             log.error("the write spool %s cannot be written: %s", self._spool, exc)
-            return False
+            if item.line is not None:
+                item.line(stays=True)
+            return replayed
+        item.done()
         return True
 
     def _replayed(self, queue: asyncio.Queue[_Item]) -> None:
-        """Queue what an earlier process kept. The file is claimed first (renamed, under its
-        lock: no process is adding a line to it, and none adds one after), so two processes
-        sharing the directory replay it once."""
+        """Queue what earlier processes kept, each write on disk until it is done with
+        (:class:`_Claimed`)."""
         if self._spool is None or self._replay is None:
             return
-        spool = self._spool / SPOOL_FILE
-        claimed = self._spool / f"{SPOOL_FILE}.{uuid.uuid4().hex}.replaying"
-        try:
-            while (held := _locked(spool)) is None:  # a line is being added
-                time.sleep(LOCK_POLL_SECONDS)
-            with held:
-                if fcntl is None:  # Windows renames no open file
-                    held.close()
-                spool.replace(claimed)
-        except OSError:  # nothing kept (or another process took it)
-            return
-        lines = claimed.read_text(encoding="utf-8").splitlines()
-        claimed.unlink()
         found: list[tuple[dict[str, Any], Work]] = []
-        for line in lines:
+        lines: dict[int, Done] = {}  # each record's line, by its identity
+        for line, done in [line for file in self._claimed(self._spool) for line in file.lines()]:
             try:
                 record = json.loads(line)
                 work = self._replay(record)
             except (ValueError, KeyError, TypeError) as exc:
                 log.error("a spooled write cannot be read, dropped: %s: %.200s", exc, line)
+                done()
                 continue
             if work is None:
                 log.error("nothing here replays the spooled write %.200s", line)
+                done()
                 continue
             found.append((record, work))
+            lines[id(record)] = done
+        if not found:
+            return
         replayed = 0
         for record, work in _in_order(found):
-            item = _Item(str(record.get("label", "replay")), work, None, record)
+            item = _Item(str(record.get("label", "replay")), work, None, record, lines[id(record)])
             try:
                 queue.put_nowait(item)
             except asyncio.QueueFull:
@@ -447,6 +511,40 @@ class Writes:
                 continue
             replayed += 1
         log.info("replaying %d spooled write(s) from %s", replayed, self._spool)
+
+    def _claimed(self, folder: Path) -> list[_Claimed]:
+        """The files to replay: those claimed by a process that died before their end (no lock
+        is on them), and the spool file, renamed under its lock — no process is adding a line
+        to it, and none adds one after — so two processes sharing the directory replay each
+        once."""
+        found: list[_Claimed] = []
+        for path in folder.glob(CLAIMED):
+            try:
+                file = _locked(path)
+            except FileNotFoundError:  # replayed to its end meanwhile
+                continue
+            except OSError as exc:
+                log.error("the spooled writes in %s cannot be read: %s", path, exc)
+                continue
+            if file is not None:
+                found.append(_Claimed(path, file))
+        spool = folder / SPOOL_FILE
+        claimed = folder / CLAIMED.replace("*", uuid.uuid4().hex)
+        try:
+            while (file := _locked(spool)) is None:  # a line is being added
+                time.sleep(LOCK_POLL_SECONDS)
+            if fcntl is None:  # Windows renames no open file
+                file.close()
+                spool.replace(claimed)
+                file = claimed.open("r+b")
+            else:
+                spool.replace(claimed)
+        except FileNotFoundError:  # nothing kept (or another process took it)
+            return found
+        except OSError as exc:
+            log.error("the write spool %s cannot be replayed: %s", spool, exc)
+            return found
+        return [*found, _Claimed(claimed, file)]
 
 
 def _locked(path: Path, mode: str = "r+b") -> IO[bytes] | None:
