@@ -1,0 +1,100 @@
+From 65c206bbdd72549bbe83cb8a04b71cc97da90017 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 04:25:08 +0000
+Subject: [PATCH 2/3] fix(skills): a SandboxAgent's load_skill tells only the
+ skill's true folder
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                                     |  6 ++++++
+ src/trellis/harness/skills_openai.py             | 12 ++++++++++--
+ tests/integration/test_skill_files_in_sandbox.py |  7 ++++++-
+ tests/support/skill_files.py                     |  6 ++++--
+ 4 files changed, 26 insertions(+), 5 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index dc3f87e7..cfc39fd0 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -12,6 +12,12 @@ process's lifetime. Removed meanwhile (a temp cleaner, a test rig clearing its t
+ every later query of a text typed before failed (`No such file or directory:
+ '/tmp/trellis-typed-…/1.parquet'`). Such a text is now typed again, and the folder made again.
+ 
++### Fixed: a `SandboxAgent`'s `load_skill` names only the folder the skill is in
++
++In the SDK's own sandbox its note named the harness's `/skills/<name>/` first, a folder that is not
++there, and a model ran a script by it. It now says the skill's true folder, and names
++`/skills/<name>/` only where the skill's own text does, as what it means there.
++
+ ### Fixed: a chat's turn keeps its folder when the reaper is still deleting the old one
+ 
+ A chat idle past its days (`IDLE_DAYS`) whose next turn began while the reaper was removing its working folder
+diff --git a/src/trellis/harness/skills_openai.py b/src/trellis/harness/skills_openai.py
+index 21fcedba..cce69e80 100644
+--- a/src/trellis/harness/skills_openai.py
++++ b/src/trellis/harness/skills_openai.py
+@@ -31,7 +31,13 @@ from trellis.harness.skills import SkillSet
+ UNAVAILABLE: Final = "unavailable"
+ #: What ``load_skill`` says where the run's commands run in the SDK's own sandbox: the folder a
+ #: skill's text names its files by (the harness's, ``SKILLS_PATH``) is the SDK's there.
+-PATHS_HERE: Final = "The {named}/ paths of this skill are at {here}/ here."
++#: Where a skill loaded in the SDK's own sandbox is (its ``Skills`` folder, never the harness's
++#: ``/skills``): the true path, in one sentence; and where the skill's text names the harness's
++#: folder, that it is this one (:data:`NAMED_HERE`).
++PATHS_HERE: Final = (
++    "The files of this skill are at {here}/ in your workspace: run its scripts there."
++)
++NAMED_HERE: Final = " Where its text says {named}/, it means {here}/."
+ 
+ 
+ class TrellisSkillSource(LazySkillSource):
+@@ -89,7 +95,9 @@ class TrellisSkillSource(LazySkillSource):
+         if scripts:  # its scripts run by their path, as in the skill's own folder
+             await session.exec("chmod", "+x", *scripts, shell=False, user=user)
+         read_skill(runtime, skill_name)  # one the run used, as the harness's load_skill notes
+-        said = {} if held else {"note": PATHS_HERE.format(named=named, here=here)}
++        names = any(f"{named}/".encode() in data for data in files.values())
++        note = PATHS_HERE + (NAMED_HERE if names else "")
++        said = {} if held else {"note": note.format(named=named, here=here)}
+         return {"status": "loaded", **loaded, **said}
+ 
+ 
+diff --git a/tests/integration/test_skill_files_in_sandbox.py b/tests/integration/test_skill_files_in_sandbox.py
+index 8fc8317f..b49066ab 100644
+--- a/tests/integration/test_skill_files_in_sandbox.py
++++ b/tests/integration/test_skill_files_in_sandbox.py
+@@ -307,7 +307,12 @@ async def test_an_openai_sandbox_agents_load_skill_says_where_its_skills_paths_a
+     assert done.status is RunStatus.SUCCESS, done.error
+     loaded = str(model.outputs()[0])
+     assert "'path': '.agents/report'" in loaded, loaded
+-    assert "The /skills/report/ paths of this skill are at .agents/report/ here." in loaded, loaded
++    true = (
++        "The files of this skill are at .agents/report/ in your workspace: run its scripts there."
++    )
++    assert true in loaded, loaded
++    named = any("/skills/report/" in p.read_text() for p in (tmp_path / "skills").rglob("*.md"))
++    assert ("Where its text says /skills/report/, it means .agents/report/." in loaded) is named
+ 
+ 
+ @pytest.mark.parametrize("mode", ["sandbox", "remote"])
+diff --git a/tests/support/skill_files.py b/tests/support/skill_files.py
+index 70c63ae6..a92df866 100644
+--- a/tests/support/skill_files.py
++++ b/tests/support/skill_files.py
+@@ -71,8 +71,10 @@ def skill_folder(tmp: Path, *, rows: str = "a,5\nb,9\n", assets: bool = False) -
+ def told(text: str, name: str = "report") -> str:
+     """The folder of skill ``name`` ``text`` names last; :data:`SKILL` itself where none."""
+     # a path into it (``.../skills/report/SKILL.md``) or the folder alone, as Kimi's
+-    # ``<skill-loaded ... dir="...">`` gives it
+-    found = re.findall(rf"(/[\w./-]*?skills/{re.escape(name)})(?=[/\"'\s`]|$)", text)
++    # ``<skill-loaded ... dir="...">`` gives it — or the SDK sandbox's, in its workspace
++    # (``.agents/report``)
++    pattern = rf"(?<![\w.-])((?:/[\w./-]*?skills|\.agents)/{re.escape(name)})(?=[/\"'\s`]|$)"
++    found = re.findall(pattern, text)
+     return found[-1] if found else SKILL
+ 
+ 
+-- 
+2.43.0
+

@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  MAIN_SHA: f6d2ec5ceb090a3e6e4935f1222b130b90a08cb6
+  MAIN_SHA: 411c45b56f63baa55d74fceeb1568b455a1522c6
   KIMI_DISABLE_TELEMETRY: "1"
   KIMI_CODE_NO_AUTO_UPDATE: "1"
 

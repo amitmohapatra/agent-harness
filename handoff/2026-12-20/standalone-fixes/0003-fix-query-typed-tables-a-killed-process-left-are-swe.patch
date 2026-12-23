@@ -1,0 +1,447 @@
+From c82c6a169ab42ef27cb0bf3c56a388aef506afdc Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 04:27:53 +0000
+Subject: [PATCH 3/3] fix(query): typed tables a killed process left are swept,
+ never a live process's
+
+Every process made its folder at import and only an orderly exit removed it. It is made at
+the first table kept and marked by a lock its process holds; a worker as it starts, the next
+process to type a table and a harness as it closes remove those whose lock is free. A folder
+with no marker, an earlier version's, may be in use and is never removed.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                           |   9 ++
+ src/trellis/harness/harness.py         |   2 +
+ src/trellis/harness/skills_openai.py   |   8 +-
+ src/trellis/harness/tools/query.py     |  84 ++++++++++-
+ src/trellis/harness/worker/__init__.py |   5 +
+ tests/unit/test_query_cache.py         | 185 ++++++++++++++++++++++++-
+ 6 files changed, 281 insertions(+), 12 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index cfc39fd0..0559f765 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -18,6 +18,15 @@ In the SDK's own sandbox its note named the harness's `/skills/<name>/` first, a
+ there, and a model ran a script by it. It now says the skill's true folder, and names
+ `/skills/<name>/` only where the skill's own text does, as what it means there.
+ 
++### Fixed: a killed process left the rows its queries typed in the temporary folder
++
++Every process made a `trellis-typed-…` folder as it imported the harness, removed only by an
++orderly exit: a killed one left it, with the rows of its users' results. The folder is now made at
++the first table kept, and its process holds a lock on a marker in it while it lives. A worker as it
++starts, the next process to type a table, and any harness as it closes remove the folders whose
++lock is free. One with no marker is never removed, however old: a process of an earlier version may
++still use it. Those that earlier versions left behind are yours to delete once no such process runs.
++
+ ### Fixed: a chat's turn keeps its folder when the reaper is still deleting the old one
+ 
+ A chat idle past its days (`IDLE_DAYS`) whose next turn began while the reaper was removing its working folder
+diff --git a/src/trellis/harness/harness.py b/src/trellis/harness/harness.py
+index 2a1af2a4..d06d75a2 100644
+--- a/src/trellis/harness/harness.py
++++ b/src/trellis/harness/harness.py
+@@ -71,6 +71,7 @@ from trellis.harness.skills import SKILLS_GIVEN
+ from trellis.harness.tools import ask
+ from trellis.harness.tools.base import Source, Tool
+ from trellis.harness.tools.mcp import MCPSource
++from trellis.harness.tools.query import sweep_typed
+ from trellis.harness.tools.toolbox import Toolbox
+ from trellis.harness.worker import Worker
+ from trellis.harness.writes import Writes
+@@ -522,6 +523,7 @@ class Harness:
+         await close(telemetry.flush())
+         await close(*(s.aclose() for s in self._mcp_sources()))
+         await close(*(c.aclose() for c in clients if c is not None))
++        await close(asyncio.to_thread(sweep_typed))  # what a process killed meanwhile left
+         for later in failed[1:]:
+             log.warning("closing the harness: %s", later, exc_info=later)
+         if failed:
+diff --git a/src/trellis/harness/skills_openai.py b/src/trellis/harness/skills_openai.py
+index cce69e80..20e0c4ff 100644
+--- a/src/trellis/harness/skills_openai.py
++++ b/src/trellis/harness/skills_openai.py
+@@ -29,11 +29,9 @@ from trellis.harness.skills import SkillSet
+ 
+ #: The ``status`` of a skill ``load_skill`` could not load (``"loaded"`` is the SDK's own).
+ UNAVAILABLE: Final = "unavailable"
+-#: What ``load_skill`` says where the run's commands run in the SDK's own sandbox: the folder a
+-#: skill's text names its files by (the harness's, ``SKILLS_PATH``) is the SDK's there.
+-#: Where a skill loaded in the SDK's own sandbox is (its ``Skills`` folder, never the harness's
+-#: ``/skills``): the true path, in one sentence; and where the skill's text names the harness's
+-#: folder, that it is this one (:data:`NAMED_HERE`).
++#: What ``load_skill`` says where the run's commands run in the SDK's own sandbox: the folder the
++#: skill is in there (its ``Skills`` folder, never the harness's ``/skills``); and, where the
++#: skill's text names its files by the harness's (``SKILLS_PATH``), that it is that one.
+ PATHS_HERE: Final = (
+     "The files of this skill are at {here}/ in your workspace: run its scripts there."
+ )
+diff --git a/src/trellis/harness/tools/query.py b/src/trellis/harness/tools/query.py
+index 2853987c..85a69356 100644
+--- a/src/trellis/harness/tools/query.py
++++ b/src/trellis/harness/tools/query.py
+@@ -95,6 +95,9 @@ from trellis.harness.tools.base import arguments_problem, not_run
+ if TYPE_CHECKING:
+     from trellis.harness.journal import ResultRef
+ 
++#: File locks, where the system has them (:func:`_owned`): Windows has none of these.
++fcntl: Any = importlib.import_module("fcntl") if sys.platform != "win32" else None
++
+ #: The tool, and what it is told and given.
+ QUERY_RESULT: Final = "query_result"
+ TABLE: Final = "result"
+@@ -1963,22 +1966,94 @@ def _part_keys(text: Source) -> list[str | None]:
+     return [None, *(t.name for t in _held(text)[1:])]
+ 
+ 
++#: What each process's folder of typed tables starts with, in the temp folder (:class:`Typed`).
++TYPED_PREFIX: Final = "trellis-typed-"
++#: The file of such a folder its process holds a lock on while it lives: what proves, once the
++#: lock is free, that it died. A folder with none is another's (one the code before it made), or
++#: is still being made.
++OWNER: Final = ".owner"
++
++
++def _owned(folder: str) -> int | None:
++    """``folder`` marked as this process's (:data:`OWNER`), the marker locked before it is in
++    place, so none is ever seen unlocked while its process lives: the open marker. ``None``
++    where nothing takes a lock (the file system, Windows): the folder has no marker, and is never
++    swept."""
++    if fcntl is None:
++        return None
++    made = os.path.join(folder, f"{OWNER}.new")
++    held = os.open(made, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
++    try:
++        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
++        os.replace(made, os.path.join(folder, OWNER))
++    except OSError:
++        os.close(held)
++        os.unlink(made)
++        return None
++    return held
++
++
++def _dead(folder: Path) -> bool:
++    """Whether the process that made ``folder`` is known to be gone: nothing holds its marker's
++    lock. Not known of one with no marker: a process of the code before this one, which may
++    live, made it."""
++    try:
++        held = os.open(folder / OWNER, os.O_RDWR | os.O_NOFOLLOW)
++    except OSError:  # no marker, or another user's
++        return False
++    try:
++        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
++    except OSError:
++        return False
++    finally:
++        os.close(held)
++    return True
++
++
++def _unheld(folder: str, held: int | None) -> None:
++    shutil.rmtree(folder, ignore_errors=True)
++    if held is not None:
++        os.close(held)
++
++
++def sweep_typed() -> None:
++    """The folders of typed tables that processes which died left in the temp folder removed
++    (:class:`Typed`: a killed one runs no finalizer) — never one a live process may use
++    (:func:`_dead`): in a rolling deploy, workers of the code before this one keep theirs
++    beside these."""
++    if fcntl is None:
++        return
++    for folder in Path(tempfile.gettempdir()).glob(f"{TYPED_PREFIX}*"):
++        if _dead(folder):
++            shutil.rmtree(folder, ignore_errors=True)
++
++
+ class Typed:
+     """The typed tables of the texts this process loaded, as Parquet (zstd) files in a folder of
+     its own, by each text's content: a later query, turn or past-result load of the same text
+     reads its tables from there instead of parsing and typing it again — the same tables, as
+     typed then. The least recently used text's are forgotten (their files removed) past
+     :data:`TYPED_BYTES`, the newest kept whatever its size. Queries load in worker threads:
+-    one lock."""
++    one lock. The folder is made at the first table kept, never at import, and locked while the
++    process lives (:func:`_owned`): one a killed process left is swept (:func:`sweep_typed`)."""
+ 
+     def __init__(self, most: int = TYPED_BYTES) -> None:
+         self.most = most
+         self.size = 0
+         self._kept: OrderedDict[bytes, list[tuple[str | None, Kept]]] = OrderedDict()
+         self._lock = threading.Lock()
+-        self._folder = tempfile.mkdtemp(prefix="trellis-typed-")
++        self._folder: str | None = None
+         self._made = itertools.count()
+-        weakref.finalize(self, shutil.rmtree, self._folder, ignore_errors=True)
++
++    def _home(self) -> str:
++        """The folder the tables are in: made at the first one, what killed processes left
++        swept then; made again where a temp cleaner removed it."""
++        if self._folder is None or not os.path.isdir(self._folder):
++            sweep_typed()
++            folder = tempfile.mkdtemp(prefix=TYPED_PREFIX)
++            weakref.finalize(self, _unheld, folder, _owned(folder))
++            self._folder = folder
++        return self._folder
+ 
+     @staticmethod
+     def key(text: str) -> bytes:
+@@ -2067,9 +2142,8 @@ class Typed:
+         return adopted[id(data)]
+ 
+     def _linked(self, file: Path) -> Path:
+-        os.makedirs(self._folder, exist_ok=True)  # made again where a temp cleaner removed it
+         name = f"{next(self._made)}{file.suffix}"
+-        return _link(file, os.path.join(self._folder, name))
++        return _link(file, os.path.join(self._home(), name))
+ 
+     def _vanished(self) -> None:
+         """Every entry a file of which is gone, forgotten (its other files removed), and the
+diff --git a/src/trellis/harness/worker/__init__.py b/src/trellis/harness/worker/__init__.py
+index e758f35e..f0a33463 100644
+--- a/src/trellis/harness/worker/__init__.py
++++ b/src/trellis/harness/worker/__init__.py
+@@ -21,10 +21,12 @@ from __future__ import annotations
+ 
+ import asyncio
+ import contextlib
++import functools
+ from collections.abc import Awaitable, Sequence
+ from typing import TYPE_CHECKING
+ 
+ from trellis.contracts import ConfigurationError
++from trellis.harness.tools.query import sweep_typed
+ from trellis.harness.writes import DRAIN_SECONDS
+ from trellis.runs import Job
+ from trellis.runs import Worker as ClaimLoop
+@@ -87,6 +89,9 @@ class Worker:
+ 
+     async def _writing(self, loop: Awaitable[None]) -> None:
+         self.harness.writes.start()  # replays what an earlier process could not deliver
++        # the typed tables a killed process left hold its users' rows: removed beside the loop
++        sweep = functools.partial(asyncio.to_thread, sweep_typed)
++        await self.harness.writes.submit("typed_tables.sweep", sweep)
+         # the tools published before the first claim, so the first run's hints find them
+         await self.harness._published(list(self.agents.values()))
+         try:
+diff --git a/tests/unit/test_query_cache.py b/tests/unit/test_query_cache.py
+index 5eec68ba..b02e6f28 100644
+--- a/tests/unit/test_query_cache.py
++++ b/tests/unit/test_query_cache.py
+@@ -4,12 +4,22 @@ the one its text gives parsed afresh: the same values, types, order and parts.""
+ 
+ from __future__ import annotations
+ 
++import asyncio
++import gc
+ import json
++import os
++import shutil
++import subprocess
++import sys
++import tempfile
++from pathlib import Path
++from typing import Any
+ 
+ import pytest
+ 
+ from tests.unit.test_query import ask, journal  # noqa: F401 - the fixture
+ from tests.unit.test_query_shapes import ORDERS
++from trellis import Harness
+ from trellis.harness.tools import query
+ 
+ pytestmark = pytest.mark.usefixtures("journal")
+@@ -70,12 +80,183 @@ def test_a_typed_folder_that_vanished_is_made_again(
+     """The process's typed folder is a temporary one: a temp cleaner (or a test rig) may remove
+     it while the process lives. A later query of a text typed before, or of a new one, answers
+     as it does parsed afresh — never a cached file that is no longer there."""
+-    import shutil
+-
+     monkeypatch.setattr(query, "TYPED", query.Typed())
+     text = TEXTS[kind]
+     first = ask(text, "SELECT * FROM result")
++    assert query.TYPED._folder is not None
+     shutil.rmtree(query.TYPED._folder)
+     assert ask(text, "SELECT * FROM result") == first  # typed before
+     other = TEXTS["json"]
+     assert ask(other, "SELECT count(*) n FROM result") == "n\n2"  # a new one
++
++
++#: a process that types one text, says its folder, and waits
++HOLDS = """
++import sys, time
++from trellis.harness.tools import query
++print(query.TYPED._folder, flush=True)
++query.TYPED.put(b"k", [(None, b"[]")])
++query.TYPED._home()
++print(query.TYPED._folder, flush=True)
++time.sleep(60)
++"""
++
++
++#: a process that keeps its typed tables as the code before the marker did: a plain temp folder
++OLDER = """
++import os, tempfile, time
++folder = tempfile.mkdtemp(prefix="trellis-typed-")
++open(os.path.join(folder, "1.parquet"), "wb").close()
++print(folder, flush=True)
++time.sleep(60)
++"""
++
++
++def test_a_folder_nothing_proves_dead_is_never_swept(
++    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
++) -> None:
++    """A rolling deploy: a worker of the older code keeps typed tables in a folder with no
++    marker while a new one starts and sweeps. Its folder stays; so does one a process is still
++    making (its marker not in place yet), however long ago it was written: that process may
++    live. Of a process of this code, the folder goes once its lock is free: it is dead."""
++    env = {**os.environ, "TMPDIR": str(tmp_path)}
++    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
++    older, newer = (
++        subprocess.Popen([sys.executable, "-c", code], env=env, stdout=subprocess.PIPE, text=True)
++        for code in (OLDER, HOLDS)
++    )
++    try:
++        assert older.stdout is not None and newer.stdout is not None
++        plain = Path(older.stdout.readline().strip())
++        assert newer.stdout.readline() == "None\n"
++        marked = Path(newer.stdout.readline().strip())
++        making = tmp_path / f"{query.TYPED_PREFIX}making"
++        making.mkdir()
++        (making / f"{query.OWNER}.new").touch()
++        strange = tmp_path / f"{query.TYPED_PREFIX}strange"  # its marker is no file of ours
++        strange.mkdir()
++        (strange / query.OWNER).symlink_to(tmp_path)
++        query.sweep_typed()
++        assert strange.is_dir()
++        assert (plain / "1.parquet").is_file() and marked.is_dir() and making.is_dir()
++        for process in (older, newer):
++            process.kill()
++            process.wait()
++        query.sweep_typed()
++        assert plain.is_dir() and making.is_dir()  # nothing says whose, or that it died
++        assert not marked.exists()
++        os.utime(plain, (0, 0))
++        query.sweep_typed()
++        assert plain.is_dir()
++    finally:
++        for process in (older, newer):
++            process.kill()
++            process.wait()
++
++
++@pytest.mark.parametrize("without", ["the file system", "the system"])
++def test_a_temp_folder_that_takes_no_lock_still_keeps_typed_tables(
++    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, without: str
++) -> None:
++    """No locks (a file system's; Windows, with no ``fcntl``): the folder has no marker, so no
++    sweep takes it for dead."""
++
++    def refused(*_: Any) -> None:
++        raise OSError("no locks here")
++
++    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
++    if without == "the system":
++        monkeypatch.setattr(query, "fcntl", None)
++    else:
++        monkeypatch.setattr(query.fcntl, "flock", refused)
++    typed = query.Typed()
++    folder = Path(typed._home())
++    assert folder.is_dir() and list(folder.iterdir()) == []
++    query.sweep_typed()
++    assert folder.is_dir()
++    del typed
++    gc.collect()
++    assert not folder.exists()  # its own end removes it
++
++
++async def test_a_harness_sweeps_a_killed_processs_typed_tables_as_it_closes(
++    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
++) -> None:
++    """A server that outlives a killed one, and types no table itself, leaves nothing of it."""
++    env = {**os.environ, "TMPDIR": str(tmp_path)}
++    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
++    async with Harness(memory=False):
++        killed = subprocess.Popen(  # noqa: ASYNC220 - the test's own, killed at once
++            [sys.executable, "-c", HOLDS], env=env, stdout=subprocess.PIPE, text=True
++        )
++        assert killed.stdout is not None
++        assert killed.stdout.readline() == "None\n"
++        folder = Path(killed.stdout.readline().strip())
++        killed.kill()
++        killed.wait()
++        assert folder.is_dir()  # noqa: ASYNC240
++    assert not folder.exists()  # noqa: ASYNC240
++
++
++def test_a_killed_processs_typed_tables_are_swept_and_a_live_ones_stay(
++    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
++) -> None:
++    """The folder is made at the first table a process keeps, never at import; a killed
++    process runs no finalizer, so the next to make its own, or a worker as it starts, removes
++    what it left — by the lock a live process holds on its folder's marker, which its end lets go."""
++    env = {**os.environ, "TMPDIR": str(tmp_path)}
++    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
++    started = [
++        subprocess.Popen([sys.executable, "-c", HOLDS], env=env, stdout=subprocess.PIPE, text=True)
++        for _ in range(2)
++    ]
++    try:
++        folders = []
++        for process in started:
++            assert process.stdout is not None
++            assert process.stdout.readline() == "None\n"  # imported: no folder yet
++            folders.append(Path(process.stdout.readline().strip()))
++        assert all(f.is_dir() for f in folders)
++        started[0].kill()
++        started[0].wait()
++        assert folders[0].is_dir()  # left behind
++        query.sweep_typed()
++        assert [f.is_dir() for f in folders] == [False, True]
++        started[1].kill()
++        started[1].wait()
++        own = query.Typed()
++        assert folders[1].is_dir()  # nothing kept yet: nothing made, nothing swept
++        assert Path(own._home()).is_dir()
++        assert not folders[1].exists()
++    finally:
++        for process in started:
++            process.kill()
++            process.wait()
++
++
++async def test_a_worker_sweeps_a_killed_processs_typed_tables_as_it_starts(
++    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
++) -> None:
++    """A worker started again after a kill removes what the killed one left while it runs."""
++    env = {**os.environ, "TMPDIR": str(tmp_path)}
++    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
++    killed = subprocess.Popen(  # noqa: ASYNC220 - the test's own, killed at once
++        [sys.executable, "-c", HOLDS], env=env, stdout=subprocess.PIPE, text=True
++    )
++    assert killed.stdout is not None
++    assert killed.stdout.readline() == "None\n"
++    folder = Path(killed.stdout.readline().strip())
++    killed.kill()
++    killed.wait()
++
++    async def echo(input: str) -> str:
++        return input
++
++    async with Harness(memory=False) as harness:
++        worker = harness.worker([harness.wrap(echo, id="echo")])
++        running = asyncio.create_task(worker.run())
++        async with asyncio.timeout(30):
++            while folder.exists():  # noqa: ASYNC110, ASYNC240 - another task removes it
++                await asyncio.sleep(0.01)
++        worker.stop()
++        await running
+-- 
+2.43.0
+

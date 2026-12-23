@@ -1,4 +1,2 @@
-suite: all
-code: consolidated
-shards: 6
-cap: 2
+suite: scenarios
+code: standalone-fixes
