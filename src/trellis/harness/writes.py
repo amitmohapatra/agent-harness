@@ -49,6 +49,7 @@ does the same explicitly.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import importlib
 import json
@@ -181,7 +182,8 @@ class _Claimed:
         """With no line left: the lock let go, the file removed unless a line stays."""
         if self._left:
             return
-        self._file.close()
+        with contextlib.suppress(OSError):  # a blank the disk refused, tried once more: said
+            self._file.close()
         if not self._stays:
             self.path.unlink(missing_ok=True)
 

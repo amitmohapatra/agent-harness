@@ -493,6 +493,28 @@ def test_records_failing_lists_the_memory_writes_waiting_in_the_spool(tmp_path: 
     assert "(record_messages: 1, record_tool: 2, unreadable: 1)" in failing.said
 
 
+def test_records_replayed_to_their_end_as_they_are_counted_wait_no_more(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A harness replaying the spool removes a file between the check's finding and reading it."""
+    from trellis.harness.writes import SPOOL_FILE
+
+    line = json.dumps({"op": "record_tool"}) + "\n"
+    (tmp_path / SPOOL_FILE).write_text(line)
+    ended = tmp_path / f"{SPOOL_FILE}.7.replaying"
+    ended.write_text(line)
+    read = Path.read_text
+
+    def late(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self == ended:
+            ended.unlink()
+        return read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", late)
+    found = doctor._records(str(tmp_path))
+    assert not found.ok and found.said.startswith("1 memory write(s) failed")
+
+
 def test_records_that_cannot_be_read_fail_the_check(tmp_path: Path) -> None:
     from trellis.harness.writes import SPOOL_FILE
 
