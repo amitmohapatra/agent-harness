@@ -244,10 +244,13 @@ GONE: Final = "the command was not started: its workspace is gone"
 #: with no capability and an environment of its own (``env -i``).
 #: An alias's path the machine has no folder at is made in the namespace alone (``mirror``):
 #: the deepest folder over it that is there is covered with a tmpfs of its entries, each bound
-#: (or linked) as it was — at the root, the tmpfs is made the namespace's root. A mount namespace
-#: keeps mounts apart, not folders: made in the machine's own, one would stay there. Everything
-#: is read-only by then, so none can be. ``stage`` is where that tmpfs is put together; empty in a
-#: container of the tenant's own, whose folders those then are.
+#: (or linked) as it was. A mount namespace keeps mounts apart, not folders: made in the
+#: machine's own, one would stay there. Everything is read-only by then, so none can be. The
+#: root's comes last, with every mount made before it: moved over ``/``, and the command started
+#: in it by ``chroot``, as ``switch_root`` does — not by ``pivot_root``, which Docker's default
+#: seccomp profile denies, whatever the capabilities. What it covers is as read-only and hidden
+#: as it is. ``stage`` is where that tmpfs is put together; empty in a container of the tenant's
+#: own, whose folders those then are.
 STAGE: Final = r"""w=$1 u=$2 hide=$3 alias=$4 cpu=$5 cpuhard=$6 mem=$7 nproc=$8 fsize=$9; shift 9
 nofile=$1 cwd=$2 stage=$3; shift 3
 fail() { echo "the command was not started: $1" >&2; exit 126; }
@@ -274,38 +277,49 @@ for m in $mounts; do
   case "$m" in /proc|/proc/*|/sys|/sys/*|/dev|/dev/*) continue ;; esac
   mount -o remount,bind,ro "$m" 2>/dev/null || [ "$m" != / ] || fail "the filesystem stays writable"
 done
-mirrored=
 mirror() {
-  p=$1; while [ -n "$p" ] && [ ! -d "$p" ]; do p=${p%/*}; done
-  mount -t tmpfs -o "size=64k,mode=$(stat -c %a "${p:-/}")" trellis-root "$stage" \
+  mount -t tmpfs -o "size=64k,mode=$(stat -c %a "${1:-/}")" trellis-root "$stage" \
     && mount --make-unbindable "$stage" || return 1
-  for e in "$p"/* "$p"/.[!.]* "$p"/..?*; do
+  for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
     to=$stage/${e##*/}
     if [ -L "$e" ]; then ln -s "$(readlink "$e")" "$to"
     elif [ -d "$e" ]; then mkdir "$to" && mount --rbind "$e" "$to"
     elif [ -e "$e" ]; then : > "$to" && mount --bind "$e" "$to"
     fi || return 1
   done
-  if [ -n "$p" ]; then mount -n --move "$stage" "$p"
-  else
-    mkdir "$stage/.was" && pivot_root "$stage" "$stage/.was" && umount -n -l /.was && rmdir /.was
-  fi && mount --make-private "${p:-/}" && mirrored="$mirrored ${p:-/}"
+  mount --make-private "$stage"
 }
+mirrored= rooted=
 for a in $alias; do
   case $a in "?"*) a=${a#?}; [ -d "${a%%=*}" ] || continue ;; esac
-  src=${a%%=*} dst=${a#*=}
+  src=${a%%=*} dst=${a#*=} top=${a#*=/}
   [ -d "$src" ] || { mkdir -p "$src" && chown "$u:$u" "$src" && chmod 700 "$src"; } \
     || fail "$dst has no folder"
-  [ -d "$dst" ] || mkdir -p "$dst" 2>/dev/null || { mirror "${dst%/*}" && mkdir -p "$dst"; } \
-    || fail "$dst cannot be made for it alone"
+  [ -d "/${top%%/*}" ] || { rooted="$rooted $a"; continue; }
+  if [ ! -d "$dst" ] && ! mkdir -p "$dst" 2>/dev/null; then
+    p=${dst%/*}; while [ ! -d "$p" ]; do p=${p%/*}; done
+    mirror "$p" && mount -n --move "$stage" "$p" && mkdir -p "$dst" \
+      || fail "$dst cannot be made for it alone"
+    mirrored="$mirrored $p"
+  fi
   mount --bind "$src" "$dst" || fail "$dst cannot be its own"
 done
 for m in $mirrored; do
   mount -o remount,bind,ro "$m" || fail "$m stays writable"
 done
+if [ -n "$rooted" ]; then
+  mirror "" || fail "${rooted##*=} cannot be made for it alone"
+  for a in $rooted; do
+    mkdir -p "$stage/${a#*=/}" && mount --bind "${a%%=*}" "$stage/${a#*=/}" \
+      || fail "${a#*=} cannot be its own"
+  done
+  mount -o remount,bind,ro "$stage" || fail "/ stays writable"
+  cd "$stage" && mount -n --move . / && chroot . true || fail "/ cannot be its own"
+fi
 echo 1000 > /proc/self/oom_score_adj 2>/dev/null
-cd "$cwd" || fail "no folder $cwd"
-prlimit --cpu="$cpu:$cpuhard" --as="$mem" --nproc="$nproc" --fsize="$fsize" --nofile="$nofile" \
+${rooted:+chroot .} sh -c 'cd "$0" || {
+  echo "the command was not started: no folder $0" >&2; exit 126; }; exec "$@"' "$cwd" \
+  prlimit --cpu="$cpu:$cpuhard" --as="$mem" --nproc="$nproc" --fsize="$fsize" --nofile="$nofile" \
   --core=0 -- setpriv --reuid="$u" --regid="$u" --clear-groups --inh-caps=-all \
   --bounding-set=-all --no-new-privs -- env -i "$@"
 """

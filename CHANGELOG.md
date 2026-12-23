@@ -11,9 +11,9 @@ A command in a `HostSandbox` workspace finds the run's own folders at `/outputs`
 `/files`, `/large_tool_results` and, for Kimi Code, the folder it works in. The layer made each path
 the host had no folder at on the host's own filesystem, and it stayed there, empty. Such a path is
 now made in the command's mount namespace alone, after every filesystem of the host's is read-only
-to it. It needs `pivot_root`: a service that isolates commands inside a container of its own must
-be allowed it, else each command fails, saying so. The empty folders earlier versions left are
-yours to delete.
+to it. A service that isolates commands inside a container of its own needs `SYS_CHROOT` for it,
+which Docker gives by default, else each command fails, saying so; Docker's default seccomp profile
+is enough. The empty folders earlier versions left are yours to delete.
 
 ### Fixed: a chat's turns replayed from the spool are stored in order
 

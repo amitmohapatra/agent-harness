@@ -317,8 +317,9 @@ root: the service itself, or a helper that runs a command as root (`HostSandbox(
 `isolated_run` raises `ConfigurationError`), never running a command as the service's own user.
 A run's folders bound at a path of the root's (`/large_tool_results`, `/outputs`, `/skills`,
 `/files`, the folder Kimi Code works in) are there for its commands alone: a path the machine has
-no folder at is made in the command's own mount namespace, never on the machine (this needs
-`pivot_root`, which a service in a container of its own must be allowed). Earlier versions made
+no folder at is made in the command's own mount namespace, never on the machine. A service in a
+container of its own needs `SYS_ADMIN`, an AppArmor profile that allows mounts, and `SYS_CHROOT`
+(Docker gives it by default); Docker's default seccomp profile is enough. Earlier versions made
 such folders, empty, on the machine itself and left them: delete those you did not make.
 
 ### Where the harness cannot enforce it

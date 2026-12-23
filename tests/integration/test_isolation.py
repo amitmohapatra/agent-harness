@@ -23,7 +23,13 @@ from typing import Any, Final
 
 import pytest
 
-from tests.support.isolation import as_root, fresh_root, processes_of, root_helper
+from tests.support.isolation import (
+    as_root,
+    fresh_root,
+    processes_of,
+    root_helper,
+    without_pivot_root,
+)
 from tests.support.kimi import needs_kimi
 from trellis import Harness, Runtime, Settings
 from trellis.contracts import ConfigurationError, RunEventType, RunStatus, ToolError
@@ -318,13 +324,19 @@ async def test_the_outputs_folder_named_from_the_root_is_the_runs_own(
     assert made.stdout.split() == ["drwx", "d.txt"]  # the run's own folder, written as it
 
 
+@pytest.mark.parametrize("contained", [False, True], ids=["machine", "docker's seccomp"])
 async def test_a_path_a_run_finds_its_folder_at_is_never_made_on_the_host(
-    layer: HostSandbox, helper: tuple[str, ...]
+    root: str, helper: tuple[str, ...], contained: bool
 ) -> None:
     """A path the host has no folder at (``/outputs``, a skill's, the folder an agent works in
     elsewhere), at its root or deeper, is the run's own in its namespace alone: the host gains
     no folder there, and its links, files and read-only
-    filesystems are as they are without it."""
+    filesystems are as they are without it. The same where the service is itself in a container
+    with Docker's default seccomp profile, which denies ``pivot_root``."""
+    if contained:
+        helper = without_pivot_root(helper)
+        assert "not permitted" in as_root(helper, "pivot_root", "/", "/").stderr
+    layer = HostSandbox(root, helper=helper)
     name = f"trellis-{uuid.uuid4().hex}"
     deep = f"/usr/local/{name}"
     tops = ("/", "/usr/local")

@@ -34,6 +34,26 @@ def as_root(helper: tuple[str, ...], *argv: str) -> subprocess.CompletedProcess[
     return subprocess.run([*helper, *argv], check=False, capture_output=True, text=True)
 
 
+#: Runs ``argv[1:]`` with ``pivot_root`` denied (EPERM) to it and all it starts, as Docker's
+#: default seccomp profile does whatever the capabilities: a filter of four instructions (load
+#: the call's number; is it ``pivot_root``; refuse it; allow any other).
+_NO_PIVOT_ROOT = """
+import ctypes, os, platform, struct, sys
+nr = {"x86_64": 155, "aarch64": 41}[platform.machine()]
+code = [(0x20, 0, 0, 0), (0x15, 0, 1, nr), (0x06, 0, 0, 0x00050001), (0x06, 0, 0, 0x7FFF0000)]
+filled = ctypes.create_string_buffer(b"".join(struct.pack("HBBI", *line) for line in code))
+program = ctypes.create_string_buffer(struct.pack("HP", len(code), ctypes.addressof(filled)))
+if ctypes.CDLL(None, use_errno=True).prctl(22, 2, program, 0, 0):
+    sys.exit(f"no seccomp filter: {os.strerror(ctypes.get_errno())}")
+os.execvp(sys.argv[1], sys.argv[1:])
+"""
+
+
+def without_pivot_root(helper: tuple[str, ...]) -> tuple[str, ...]:
+    """``helper``, its commands denied ``pivot_root`` as in a container of Docker's."""
+    return (*helper, sys.executable, "-c", _NO_PIVOT_ROOT)
+
+
 def fresh_root(helper: tuple[str, ...]) -> Iterator[str]:
     """A workspace root of the test's own (under ``/var/lib``, out of the paths a run's command
     gets of its own), removed with everything in it afterwards."""
