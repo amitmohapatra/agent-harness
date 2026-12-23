@@ -717,7 +717,16 @@ async def test_code_in_the_sandbox_computes_a_statistic_and_delivers_a_file(
             "outputs/revenue.csv, and tell me the highest region's revenue.",
             user=user,
         )
-        assert done.status is RunStatus.SUCCESS and says(done.answer, top), (done, revenue)
+        ran = [
+            f"{call.tool}, {len(args)} characters of arguments: {args[:300]} ... {args[-300:]}\n"
+            f"  -> {str(outcome.output)[:500]}"
+            for call, outcome in analyst.seen.ended
+            for args in [str(dict(call.args))]
+        ]
+        # one string: pytest cuts any other message to 240 characters
+        assert done.status is RunStatus.SUCCESS and says(done.answer, top), "\n".join(
+            [f"answer: {done.answer}", *ran, f"revenue: {revenue}", f"{done}"]
+        )
         kept = await h.files.files(f"{part(await h._tenant())}/{part(user)}")
         [(folder, name, _)] = [found for found in kept if found[1] == "revenue.csv"]
         delivered = (await h.files.read(folder, name) or b"").decode()

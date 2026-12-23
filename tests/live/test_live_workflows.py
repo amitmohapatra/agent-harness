@@ -31,6 +31,7 @@ from trellis import Runtime, skills, tool
 from trellis.contracts import RunStatus
 from trellis.harness.schedules import TASK
 from trellis.harness.skills import SkillSet
+from trellis.memory.errors import NotFoundError
 
 pytestmark = [pytest.mark.live, pytest.mark.usefixtures("writes_unasked")]
 
@@ -158,10 +159,23 @@ async def test_what_a_user_said_in_one_run_decides_anothers_result_and_no_other_
             said = " ".join(item.text for item in await scope.search(f"{customer} tier currency"))
             return tier in said and currency in said
 
+        async def written() -> list[str]:
+            """The told conversation as the memory service holds it."""
+            thread = await memory_scope(
+                h, user=user, agent_id=sales.agent.id, thread=f"told-{suffix}"
+            )
+            try:
+                return [f"{m.role}: {m.content}" for m in await thread.history()]
+            except NotFoundError as exc:  # nothing of it was written
+                return [str(exc)]
+
+        # one string: pytest cuts any other message to 240 characters
         assert await eventually(remembered), (
-            "the user's memory lacks the tier or the currency",
-            [item.text for item in await scope.search(f"{customer} tier currency")],
-            [call.tool for call in sales.seen.asked],
+            "the user's memory lacks the tier or the currency\n"
+            f"found: {[item.text for item in await scope.search(f'{customer} tier currency')]}\n"
+            f"calls: {[call.tool for call in sales.seen.asked]}\n"
+            f"history: {await written()}\n"
+            f"writes failed: {h.writes.failed}, spooled: {h.writes.spooled}"
         )
         ask = f"Get a quote for the customer {customer} in my reporting currency."
         done = await sales.run(ask, user=user, thread=f"asked-{suffix}")
