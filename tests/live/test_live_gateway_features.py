@@ -226,9 +226,12 @@ async def test_every_code_mode_call_of_a_react_run_goes_through_the_bridge(
             for m in (sent.requests[-1]["messages"] if sent.requests else [])
             if m.get("role") == "tool"
         ]
+        # the tools memory's context named to the model, by names it may have called
+        hinted = json.dumps(sent.requests[0]["messages"] if sent.requests else [])
         assert finished.outcome is not None and finished.outcome.value == "success", (
             read,
             finished,
+            hinted.partition("## Tools\\n")[2][:1000],
         )
         # every call the model made is a harness tool, run by the bridge (a small model may
         # make a forced call twice in one step)
