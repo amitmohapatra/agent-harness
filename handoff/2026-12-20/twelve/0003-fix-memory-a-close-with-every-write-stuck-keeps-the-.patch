@@ -1,0 +1,213 @@
+From 88514eba0ec58ea984d265e741730c6c2d952347 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 15:03:12 +0000
+Subject: [PATCH 03/12] fix(memory): a close with every write stuck keeps the
+ writes queued behind them
+
+Only a worker that stops empties the queue. With every worker in a call that ignored its
+cancellation (a memory service that hangs), the close kept the writes in their hands and dropped
+those still queued: not delivered, not in the spool, not counted. The close now gives up what no
+worker took, as a stopping worker does: kept in the spool, or counted lost and logged.
+
+The spool test of a write that lands after the close waited for its worker to start the write
+queued behind it, on a closed harness; that write is now kept by the close, and the test says so.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                  |  7 +++++
+ docs/memory.md                |  3 +-
+ src/trellis/harness/writes.py | 13 +++++++--
+ tests/unit/test_spool.py      | 22 +++++++--------
+ tests/unit/test_writes.py     | 52 +++++++++++++++++++++++++++++++++++
+ 5 files changed, 82 insertions(+), 15 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index f0587896..6185a225 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -38,6 +38,13 @@ and the next one replayed them with several workers at once: one chat's turns co
+ of order, and stay so (seen with 100 chats on a busy memory service: 1, 3, 4, 5, 2). Each spooled
+ turn now carries when it was queued, and is replayed after its chat's earlier ones.
+ 
++### Fixed: a close with every write stuck keeps the writes queued behind them
++
++With every writer in a call that did not stop when cancelled (a memory service that hangs), a
++closing harness kept the writes in the writers' hands and dropped those still queued: not delivered,
++not in the spool, not counted. Those are now given up as any other write a stopping process could
++not deliver: kept in the spool, or counted lost and logged where they cannot be.
++
+ ### Fixed: a process killed while it replays the spool loses none of it
+ 
+ The spool file was removed before its writes were delivered, so a process killed during a replay
+diff --git a/docs/memory.md b/docs/memory.md
+index 9d37bbc1..91807dc0 100644
+--- a/docs/memory.md
++++ b/docs/memory.md
+@@ -194,7 +194,8 @@ Every write above is queued and the run moves on (`writes.py`); four writers dra
+ * A full queue (10 000 writes) holds the run that writes, for up to 5 s, rather than dropping
+   the write after the run was told it would happen.
+ * A write still undelivered — its attempts spent, a queue that stayed full, the process
+-  stopping with it queued (shutdown drains for at most 10 s) — is logged and counted
++  stopping with it queued (shutdown drains for at most 10 s) or in a call that never returns
++  (waited for at most 20 s more) — is logged and counted
+   (`trellis.writes.undelivered`). With `TRELLIS_SPOOL_DIR` set, a write that is data (a
+   transcript, a tool record, the run's outcome, a decision, catalog entries) is appended to
+   `<dir>/<deployment>/trellis-writes.jsonl` and replayed the next time a harness of the same
+diff --git a/src/trellis/harness/writes.py b/src/trellis/harness/writes.py
+index 4fd2102b..c83c56c0 100644
+--- a/src/trellis/harness/writes.py
++++ b/src/trellis/harness/writes.py
+@@ -289,6 +289,8 @@ class Writes:
+         )
+         for worker in deaf:
+             self._left_behind(worker)
++        if self._queue is not None:  # no worker emptied it: every one is left behind, or failed
++            self._give_up_queued(self._queue)
+         self._workers.clear()
+         self._queue = None
+         self._hurry = self._closing = False
+@@ -375,11 +377,14 @@ class Writes:
+         for item in undone:
+             queue.task_done()
+             left.append(item)
++        for undelivered in left:
++            self._give_up(undelivered, UNDELIVERED)
++        self._give_up_queued(queue)
++
++    def _give_up_queued(self, queue: asyncio.Queue[_Item]) -> None:
+         while not queue.empty():
+-            left.append(queue.get_nowait())
++            self._give_up(queue.get_nowait(), UNDELIVERED)
+             queue.task_done()
+-        for undelivered in left:
+-            self._give_up(undelivered, "still undelivered when the process stopped")
+ 
+     async def _attempt(self, item: _Item) -> None:
+         def wait(state: RetryCallState) -> float:  # full jitter, not a secret
+@@ -606,6 +611,8 @@ def _in_order(found: list[tuple[dict[str, Any], Work]]) -> list[tuple[dict[str,
+ #: What became of a write given up (``trellis.writes.undelivered``'s ``outcome``).
+ SPOOLED: Final = "spooled"
+ LOST: Final = "lost"
++#: Why a write left when the process stops is given up.
++UNDELIVERED: Final = "still undelivered when the process stopped"
+ #: The kinds of writes whose first failure in this process was logged as an error.
+ _ERRORS_SAID: set[str] = set()
+ 
+diff --git a/tests/unit/test_spool.py b/tests/unit/test_spool.py
+index e62c230f..d5eaca92 100644
+--- a/tests/unit/test_spool.py
++++ b/tests/unit/test_spool.py
+@@ -210,18 +210,18 @@ async def test_a_replayed_write_given_up_again_is_kept_and_a_refused_one_is_not(
+ async def test_a_replayed_write_left_behind_that_lands_later_takes_no_other_with_it(
+     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+ ) -> None:
+-    """A write that ignores its cancellation is given up at the close (kept again), and may
+-    land after: it is done with once, and the one still under way stays on disk."""
++    """A write that ignores its cancellation is given up at the close (kept again), as is the
++    one queued behind it, and may land after: it is done with once, its worker takes no other,
++    and both stay on disk."""
+     monkeypatch.setattr(module, "DRAIN_SECONDS", 0.05)
+     monkeypatch.setattr(module, "WRITERS", 1)
+     spool(tmp_path, 1, 2)
+-    held, free, second = asyncio.Event(), asyncio.Event(), asyncio.Event()
++    held, free = asyncio.Event(), asyncio.Event()
++    began: list[int] = []
+ 
+     def replay(found: dict[str, Any]) -> Any:
+         async def work() -> None:
+-            if found["args"]["n"] == 2:
+-                second.set()
+-                await asyncio.Event().wait()
++            began.append(found["args"]["n"])
+             held.set()
+             while not free.is_set():
+                 with contextlib.suppress(asyncio.CancelledError):
+@@ -233,9 +233,9 @@ async def test_a_replayed_write_left_behind_that_lands_later_takes_no_other_with
+     writes.start()
+     [worker] = writes._workers
+     await held.wait()
+-    await writes.aclose()  # gives the first up
+-    free.set()  # it lands after all, and its worker goes on to the second
+-    await second.wait()
+-    assert sorted(n for kept in left(tmp_path).values() for n in kept) == [1, 2]
+-    worker.cancel()
++    await writes.aclose()  # gives both up
++    free.set()  # the first lands after all
+     await asyncio.wait([worker])
++    assert worker.exception() is None
++    assert began == [1]
++    assert left(tmp_path) == {SPOOL_FILE: [1, 2]}
+diff --git a/tests/unit/test_writes.py b/tests/unit/test_writes.py
+index 3b892a07..cacde201 100644
+--- a/tests/unit/test_writes.py
++++ b/tests/unit/test_writes.py
+@@ -5,6 +5,7 @@ process cannot deliver them."""
+ from __future__ import annotations
+ 
+ import asyncio
++import contextlib
+ import json
+ import logging
+ import threading
+@@ -844,6 +845,57 @@ async def test_a_write_that_swallows_its_cancellation_does_not_hold_the_close(
+     )
+ 
+ 
++async def test_a_close_with_every_worker_stuck_keeps_or_counts_the_writes_still_queued(
++    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
++) -> None:
++    """The memory service hangs, and no worker's write stops when cancelled: the writes behind
++    them, taken by no worker, went with the queue, neither kept nor counted. The close keeps
++    those in the workers' hands and those still queued (one that is not data is counted lost),
++    within its bound; the next start delivers them, and a worker that ends later none."""
++    monkeypatch.setattr(module, "DRAIN_SECONDS", 0.05)
++    writes, over = Writes(spool=tmp_path), asyncio.Event()
++    began: list[int] = []
++
++    def write(n: int) -> Any:
++        async def deaf() -> None:
++            began.append(n)
++            while not over.is_set():
++                with contextlib.suppress(asyncio.CancelledError):
++                    await over.wait()
++
++        return deaf
++
++    in_hand, sent = list(range(module.WRITERS)), list(range(module.WRITERS + 3))
++    for n in sent:
++        await writes.submit("w", write(n), record={"op": "x", "scope": {}, "args": {"n": n}})
++    await writes.submit("not data", write(-1))
++    await asyncio.sleep(0)
++    workers = list(writes._workers)
++    try:
++        async with asyncio.timeout(2):
++            await writes.aclose()
++        assert began == in_hand
++        assert (writes.spooled, writes.failed) == (len(sent), 1)
++    finally:
++        over.set()  # the test's own: the writes in hand end, and their workers
++        await asyncio.wait(workers)
++    assert began == in_hand
++
++    delivered: list[int] = []
++
++    def replay(found: dict[str, Any]) -> Any:
++        async def work() -> None:
++            delivered.append(found["args"]["n"])
++
++        return work
++
++    later = Writes(spool=tmp_path, replay=replay)
++    later.start()
++    await later.drain()
++    await later.aclose()
++    assert sorted(delivered) == sent
++
++
+ async def test_a_worker_that_failed_fails_the_close(monkeypatch: pytest.MonkeyPatch) -> None:
+     """A worker ended by an error of the queue's own code (never a write's: those are given
+     up) is not passed over in silence: the close raises it."""
+-- 
+2.43.0
+

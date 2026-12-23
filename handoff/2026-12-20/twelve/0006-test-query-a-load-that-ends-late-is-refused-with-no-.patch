@@ -1,0 +1,36 @@
+From 9fc60dd3d8a2780bf615118828dcccad59424e55 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 16:45:38 +0000
+Subject: [PATCH 06/12] test(query): a load that ends late is refused with no
+ interrupt to end it
+
+The check after a load (its time is over: the query is not run) was reached only when the
+load finished before the watcher's first look, 0.05 s in: the load takes about as long, so on
+some runs the watcher interrupted it instead, with the same words, and the line went
+unmeasured. The watcher now does not look during that part of the test.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/integration/test_query_safety.py | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/tests/integration/test_query_safety.py b/tests/integration/test_query_safety.py
+index a9e0b463..cb806914 100644
+--- a/tests/integration/test_query_safety.py
++++ b/tests/integration/test_query_safety.py
+@@ -259,7 +259,10 @@ async def test_loading_past_its_time_or_waiting_past_a_turn_says_so(
+         loads(self, db, texts, own)  # a load that does not look at its time: done, but late
+ 
+     monkeypatch.setattr(query.DuckDB, "load", whole)
+-    assert "took too long" in await ask(harness, table(10), "SELECT 1")  # said all the same
++    with monkeypatch.context() as unwatched:
++        # no interrupt ends it either (one would, of a load longer than this)
++        unwatched.setattr(query, "INTERRUPT_SECONDS", 60.0)
++        assert "took too long" in await ask(harness, table(10), "SELECT 1")  # said all the same
+     monkeypatch.setattr(query.DuckDB, "load", loads)
+     monkeypatch.setattr(query, "WAIT_SECONDS", 0.01)
+     held = [query._RUNNING.acquire() for _ in range(4)]  # 4 at once in a process
+-- 
+2.43.0
+

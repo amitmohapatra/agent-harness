@@ -1,0 +1,291 @@
+From 5e209a3ccddd6babc7775afe9b68e9e9ab68765d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 15:27:34 +0000
+Subject: [PATCH 04/12] fix(memory): a disk that takes no change to a replayed
+ file ends no writer
+
+A line done with is blanked in the file being replayed. When the disk refused that, closing the
+file tried the same change again and raised: a delivered write was kept and counted as failed, and
+a refused one ended its worker, so a drain waited without end. The error, said already, is now
+passed over at the close, and the lines stay for the next start.
+
+The spool's other rare paths are tested in this process, where coverage sees them: a file claimed,
+replaced or removed meanwhile, one that cannot be opened, a line being added as the spool is
+claimed, a file system without locks, and Windows.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ src/trellis/harness/writes.py |   4 +-
+ tests/unit/test_doctor.py     |  22 ++++
+ tests/unit/test_spool.py      | 194 ++++++++++++++++++++++++++++++++++
+ 3 files changed, 219 insertions(+), 1 deletion(-)
+
+diff --git a/src/trellis/harness/writes.py b/src/trellis/harness/writes.py
+index c83c56c0..36dda834 100644
+--- a/src/trellis/harness/writes.py
++++ b/src/trellis/harness/writes.py
+@@ -49,6 +49,7 @@ does the same explicitly.
+ from __future__ import annotations
+ 
+ import asyncio
++import contextlib
+ import functools
+ import importlib
+ import json
+@@ -181,7 +182,8 @@ class _Claimed:
+         """With no line left: the lock let go, the file removed unless a line stays."""
+         if self._left:
+             return
+-        self._file.close()
++        with contextlib.suppress(OSError):  # a blank the disk refused, tried once more: said
++            self._file.close()
+         if not self._stays:
+             self.path.unlink(missing_ok=True)
+ 
+diff --git a/tests/unit/test_doctor.py b/tests/unit/test_doctor.py
+index 76359fe8..a7a2e593 100644
+--- a/tests/unit/test_doctor.py
++++ b/tests/unit/test_doctor.py
+@@ -493,6 +493,28 @@ def test_records_failing_lists_the_memory_writes_waiting_in_the_spool(tmp_path:
+     assert "(record_messages: 1, record_tool: 2, unreadable: 1)" in failing.said
+ 
+ 
++def test_records_replayed_to_their_end_as_they_are_counted_wait_no_more(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """A harness replaying the spool removes a file between the check's finding and reading it."""
++    from trellis.harness.writes import SPOOL_FILE
++
++    line = json.dumps({"op": "record_tool"}) + "\n"
++    (tmp_path / SPOOL_FILE).write_text(line)
++    ended = tmp_path / f"{SPOOL_FILE}.7.replaying"
++    ended.write_text(line)
++    read = Path.read_text
++
++    def late(self: Path, *args: Any, **kwargs: Any) -> str:
++        if self == ended:
++            ended.unlink()
++        return read(self, *args, **kwargs)
++
++    monkeypatch.setattr(Path, "read_text", late)
++    found = doctor._records(str(tmp_path))
++    assert not found.ok and found.said.startswith("1 memory write(s) failed")
++
++
+ def test_records_that_cannot_be_read_fail_the_check(tmp_path: Path) -> None:
+     from trellis.harness.writes import SPOOL_FILE
+ 
+diff --git a/tests/unit/test_spool.py b/tests/unit/test_spool.py
+index d5eaca92..31862fc8 100644
+--- a/tests/unit/test_spool.py
++++ b/tests/unit/test_spool.py
+@@ -6,7 +6,10 @@ from __future__ import annotations
+ 
+ import asyncio
+ import contextlib
++import errno
++import io
+ import json
++import logging
+ import subprocess
+ import sys
+ from pathlib import Path
+@@ -239,3 +242,194 @@ async def test_a_replayed_write_left_behind_that_lands_later_takes_no_other_with
+     assert worker.exception() is None
+     assert began == [1]
+     assert left(tmp_path) == {SPOOL_FILE: [1, 2]}
++
++
++@pytest.mark.parametrize("refused", [1, 2])
++async def test_a_write_done_with_that_a_failing_disk_keeps_is_sent_again_at_the_next_start(
++    tmp_path: Path,
++    monkeypatch: pytest.MonkeyPatch,
++    caplog: pytest.LogCaptureFixture,
++    refused: int,
++) -> None:
++    """The disk takes no change to the file being replayed: each write counts as what it was
++    (delivered or refused, whichever is last), the worker goes on, and the lines stay on disk.
++    Closing the file tried the change once more, and that error ended the worker."""
++    monkeypatch.setattr(module, "WRITERS", 1)
++    spool(tmp_path, 1, 2)
++    delivered: list[int] = []
++    opened = Path.open
++
++    class Failing(io.FileIO):
++        def write(self, data: Any) -> int:
++            raise OSError(errno.EIO, "the disk fails")
++
++    def failing(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
++        if mode == "r+b":
++            return io.BufferedRandom(Failing(self, mode))
++        return opened(self, mode, *args, **kwargs)
++
++    def replay(found: dict[str, Any]) -> Any:
++        async def refuse() -> None:
++            raise ValidationError("bad request", retryable=False)
++
++        return refuse if found["args"]["n"] == refused else into(delivered)(found)
++
++    writes = Writes(spool=tmp_path, replay=replay)
++    with monkeypatch.context() as disk, caplog.at_level(logging.ERROR, logger="trellis.writes"):
++        disk.setattr(Path, "open", failing)
++        writes.start()
++        async with asyncio.timeout(2):
++            await writes.drain()
++        await writes.aclose()
++    assert delivered == [3 - refused]
++    assert (writes.failed, writes.spooled) == (1, 0)
++    assert caplog.text.count("a write done with stays, and is sent again") == 2
++    assert list(left(tmp_path).values()) == [[1, 2]]
++    delivered.clear()
++    await replayed(tmp_path, delivered)
++    assert delivered == [1, 2]
++    assert left(tmp_path) == {}
++
++
++async def test_a_claim_waits_for_the_line_another_process_is_adding(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    spool(tmp_path, 1)
++    adding = module._locked(tmp_path / SPOOL_FILE, "ab")
++    assert adding is not None
++
++    def added(_: float) -> None:
++        with adding:  # its lock goes as it closes
++            adding.write(json.dumps(record(2)).encode() + b"\n")
++
++    monkeypatch.setattr(module.time, "sleep", added)
++    delivered: list[int] = []
++    await replayed(tmp_path, delivered)
++    assert delivered == [1, 2]
++    assert left(tmp_path) == {}
++
++
++async def test_a_claimed_file_replayed_to_its_end_meanwhile_holds_back_no_other(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """The process replaying it ends, its file removed, between this one's finding the file and
++    opening it."""
++    spool(tmp_path, 1)
++    ended = tmp_path / f"{SPOOL_FILE}.7.replaying"
++    ended.write_text(json.dumps(record(9)) + "\n")
++    opened = Path.open
++
++    def late(self: Path, *args: Any, **kwargs: Any) -> Any:
++        if self == ended:
++            ended.unlink()
++        return opened(self, *args, **kwargs)
++
++    monkeypatch.setattr(Path, "open", late)
++    delivered: list[int] = []
++    await replayed(tmp_path, delivered)
++    assert delivered == [1]
++    assert left(tmp_path) == {}
++
++
++@pytest.mark.parametrize(
++    ("unreadable", "readable", "said"),
++    [
++        (f"{SPOOL_FILE}.7.replaying", SPOOL_FILE, "cannot be read"),
++        (SPOOL_FILE, f"{SPOOL_FILE}.7.replaying", "cannot be replayed"),
++    ],
++)
++async def test_a_spool_file_that_cannot_be_opened_is_said_and_holds_back_no_other(
++    tmp_path: Path, caplog: pytest.LogCaptureFixture, unreadable: str, readable: str, said: str
++) -> None:
++    (tmp_path / unreadable).mkdir()  # not a file
++    (tmp_path / readable).write_text(json.dumps(record(1)) + "\n")
++    delivered: list[int] = []
++    with caplog.at_level(logging.ERROR, logger="trellis.writes"):
++        await replayed(tmp_path, delivered)
++    assert delivered == [1]
++    [error] = caplog.messages
++    assert str(tmp_path / unreadable) in error and said in error
++    assert not (tmp_path / readable).exists()
++
++
++async def test_a_write_spooled_as_the_file_it_opened_is_replaced_goes_into_the_new_one(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """Between this process's opening the spool and locking it, another claims the file and a
++    third starts a new one: the write is added to the new file, not to the one being replayed."""
++    monkeypatch.setattr(module, "WRITE_ATTEMPTS", 1)
++    spool(tmp_path, 1)
++    claimed = tmp_path / f"{SPOOL_FILE}.7.replaying"
++    opened = Path.open
++
++    def raced(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
++        file = opened(self, mode, *args, **kwargs)
++        if mode == "ab" and not claimed.exists():
++            self.rename(claimed)
++            spool(tmp_path, 2)
++        return file
++
++    writes = Writes(spool=tmp_path)
++    monkeypatch.setattr(Path, "open", raced)
++    await writes.submit("w", down, record=record(3))
++    await writes.drain()
++    await writes.aclose()
++    assert writes.spooled == 1
++    assert left(tmp_path) == {claimed.name: [1], SPOOL_FILE: [2, 3]}
++
++
++async def test_a_spool_on_a_file_system_without_locks_keeps_and_replays_its_writes(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    def flock(*_: object) -> None:
++        raise OSError(errno.ENOLCK, "no locks available")
++
++    monkeypatch.setattr(module.fcntl, "flock", flock)
++    monkeypatch.setattr(module, "WRITE_ATTEMPTS", 1)
++    await kept_then_replayed(tmp_path)
++
++
++async def test_a_spool_on_windows_is_renamed_only_once_closed(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """Windows has no ``fcntl``, and neither renames nor removes a file that is open."""
++    files: list[tuple[Path, Any]] = []
++    opened, replace, unlink = Path.open, Path.replace, Path.unlink
++
++    def tracked(self: Path, *args: Any, **kwargs: Any) -> Any:
++        file = opened(self, *args, **kwargs)
++        files.append((self, file))
++        return file
++
++    def closed(path: Path) -> None:
++        if any(at == path and not file.closed for at, file in files):
++            raise PermissionError(errno.EACCES, "the file is open", str(path))
++
++    def renamed(self: Path, target: Path) -> Path:
++        closed(self)
++        return replace(self, target)
++
++    def removed(self: Path, missing_ok: bool = False) -> None:
++        closed(self)
++        unlink(self, missing_ok)
++
++    monkeypatch.setattr(module, "fcntl", None)
++    monkeypatch.setattr(module, "WRITE_ATTEMPTS", 1)
++    monkeypatch.setattr(Path, "open", tracked)
++    monkeypatch.setattr(Path, "replace", renamed)
++    monkeypatch.setattr(Path, "unlink", removed)
++    await kept_then_replayed(tmp_path)
++
++
++async def kept_then_replayed(folder: Path) -> None:
++    """Two writes given up are in the spool file, and the next start delivers both."""
++    writes = Writes(spool=folder)
++    for n in (1, 2):
++        await writes.submit("w", down, record=record(n))
++        await writes.drain()
++    await writes.aclose()
++    assert left(folder) == {SPOOL_FILE: [1, 2]}
++    delivered: list[int] = []
++    await replayed(folder, delivered)
++    assert delivered == [1, 2]
++    assert left(folder) == {}
+-- 
+2.43.0
+

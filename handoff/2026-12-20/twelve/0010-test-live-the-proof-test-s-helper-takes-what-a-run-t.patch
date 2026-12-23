@@ -1,0 +1,41 @@
+From f4f334271fbff3a6e0952c4f0a17a050eb955b21 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 18:32:18 +0000
+Subject: [PATCH 10/12] test(live): the proof test's helper takes what a run
+ takes
+
+The helper passed its keyword through as a mapping of lists, which the type
+check refuses for a run's other arguments.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/integration/test_live_proof.py | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/tests/integration/test_live_proof.py b/tests/integration/test_live_proof.py
+index 94bbd6a8..88caba39 100644
+--- a/tests/integration/test_live_proof.py
++++ b/tests/integration/test_live_proof.py
+@@ -45,15 +45,15 @@ async def test_the_proof_says_what_memory_answered_for_the_context() -> None:
+     settings = Settings(memory_url="http://memory", api_key="k")
+     async with Harness(config=settings, memory=service.client()) as h:
+ 
+-        async def answered(ident: str, **without: list[str]) -> str:
++        async def answered(ident: str, without: tuple[str, ...] = ()) -> str:
+             proof = Proof()
+             model = ScriptedChatModel(turns=[AIMessage(content="42")])
+             agent = h.wrap(ReAct("s", model), id=ident, hooks=[proof])
+-            await agent.run("stock?", user="u1", **without)
++            await agent.run("stock?", user="u1", without=without)
+             return proof.answered
+ 
+         service.evidence_status, service.shown = "INSUFFICIENT", []
+         assert await answered("a") == "memory answered INSUFFICIENT, with 0 memories"
+         service.evidence_status, service.shown = "COMPLETE", ["mem_1", "mem_2"]
+         assert await answered("b") == "memory answered COMPLETE, with 2 memories"
+-        assert await answered("c", without=["memory"]) == "memory gave the run no context"
++        assert await answered("c", without=("memory",)) == "memory gave the run no context"
+-- 
+2.43.0
+
