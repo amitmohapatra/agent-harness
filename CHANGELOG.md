@@ -17,8 +17,10 @@ script, `server-tool` as `server.tool(param=value)`.
 A run whose hold lapsed while agent-runs could not be reached is ended there (`holder_lost`). An
 attempt that then came to its own end before a refused heartbeat stopped it had that end refused,
 and raised the refusal: a chat read "cannot move from ERROR to SUCCESS", and what the agent said
-was missing from its conversation. The run now ends with the status and the error agent-runs
-recorded, and what was said is kept in its conversation.
+was missing from its conversation. One a refused heartbeat or event stopped first told its chat
+`cancelled`, with no error (its result too, but for a `TIMEOUT`). Either way the run now ends with
+the status and the error agent-runs recorded, in its `RUN_FINISHED` and its result, and what was
+said is kept in its conversation.
 
 ### Fixed: the host isolation layer makes no folder on the host
 

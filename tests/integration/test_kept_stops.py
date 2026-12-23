@@ -70,6 +70,11 @@ STOPS: dict[str, Stop] = {
 }
 
 
+def ending(how: str) -> RunStatus:
+    """How a turn stopped by ``how`` ends here: as its store ended it, when that was first."""
+    return RunStatus.ERROR if how == "ended elsewhere" else RunStatus.CANCELLED
+
+
 @pytest.fixture
 def server() -> Iterator[remote.StandIn]:
     found = remote.StandIn()
@@ -104,7 +109,7 @@ async def test_a_turn_stopped_without_agent_cancel_stops_its_live_background_sub
     session — which is kept, and answers the conversation's next turn."""
     agent, turn, started, child = await background_subagent(harness, tmp_path, "kept-stops")
     await STOPS[how](harness, agent, started)
-    assert (await turn).status is RunStatus.CANCELLED
+    assert (await turn).status is ending(how)
     await claude.when(harness, child, RunStatus.CANCELLED)
     await claude.until((tmp_path / "tasks" / "t1.stopped").exists)
     after = await agent.run("and now?", user="u1", thread="t1")
@@ -123,7 +128,7 @@ async def test_a_turn_stopped_without_agent_cancel_stops_the_async_task_it_start
     await remote.stops_answering(model)  # the start returned; the model's next call hangs
     [run_id] = agent.running
     await STOPS[how](harness, agent, run_id)
-    assert (await turn).status is RunStatus.CANCELLED
+    assert (await turn).status is ending(how)
     await claude.until(lambda: server.status(server.task_id) == "cancelled")
     [task] = await remote.task_runs(harness)
     assert task.parent_run_id == run_id and task.status is RunStatus.CANCELLED

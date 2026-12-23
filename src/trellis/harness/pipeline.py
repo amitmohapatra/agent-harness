@@ -1624,8 +1624,6 @@ async def _concluded(
         said = _transcript(runtime, extracted, RunStatus.CANCELLED)
         await agent.recorded_run(runtime, said)  # what it said so far
         result = Result(run_id=runtime.run_id, status=RunStatus.CANCELLED)
-        if not ended:
-            result = await _timed_out_elsewhere(agent, runtime) or result
     elif timed_out is not None:
         log.warning("run %s timed out: %s", runtime.run_id, timed_out.message)
         await agent.hooks.failed("run", TimeoutError(timed_out.message))
@@ -1658,10 +1656,11 @@ async def _ended_first(
     extracted: Extracted | None,
     found: RunRecord,
 ) -> Result:
-    """The attempt came to its end after the run store had ended the run (``found``: its hold
-    lapsed while the store was away, a cancel on another process), before a refused heartbeat
-    stopped it here: the run ends as the store says. What it said is kept in its conversation,
-    and what it leaves at work or behind goes, as for one stopped here (:func:`_concluded`)."""
+    """The attempt came to its end, or was stopped here (a refused heartbeat), after the run
+    store had ended the run (``found``: its hold lapsed while the store was away, its time
+    limit, a cancel on another process): the run ends as the store says. What it said is kept
+    in its conversation, and what it leaves at work or behind goes, as for one cancelled here
+    (:func:`_concluded`)."""
     log.warning("run %s ended %s in its run store first", runtime.run_id, found.status.value)
     runtime.cancelled = stopping.ended_elsewhere(found)
     result = await _as_the_store_ended(agent, runtime.events, found)
@@ -1688,19 +1687,6 @@ async def _answered(
         log.warning("run %s: its files were not kept: %s", runtime.run_id, exc)
         return await _failed(agent, runtime, AgentError.of(exc), extracted)
     return await _succeeded(agent, runtime, extracted, pushed)
-
-
-async def _timed_out_elsewhere(agent: Agent, runtime: Runtime) -> Result | None:
-    """The run stopped here that the store had ended first, as the store ended it when that
-    was its time limit (``TIMEOUT``: the store's clock first, it ends as when the attempt's own
-    clock ends it); ``None`` for any other ending, or when the store cannot be read now (its
-    stop here stands: ``CANCELLED``)."""
-    try:
-        found = await agent.harness.runs.get(runtime.run_id, tenant=runtime.tenant)
-    except RunsError as exc:
-        log.warning("run %s not read back after it was stopped: %s", runtime.run_id, exc)
-        return None
-    return Result.of(found) if found is not None and found.status is RunStatus.TIMEOUT else None
 
 
 def _failure(error: Exception, source: str) -> AgentError:
@@ -2539,7 +2525,9 @@ async def _settle_cancelled(
     (:func:`_ended_with_children`, its caller's to call). A run ``agent.cancel`` stopped here
     (``Agent.cancelling``) is cancelled in the store once its log has its last events — the
     store keeps why, and who asked — and ended by its holder, this process, when the store
-    only asked it to stop (a store that holds runs answers so for a held run)."""
+    only asked it to stop (a store that holds runs answers so for a held run). An attempt
+    stopped here whose run the store had ended with another status ends as the store says
+    (:func:`_ended_otherwise`), before anyone is told it was cancelled."""
     runs = agent.harness.runs
     journal, parent = (None, None) if runtime is None else (runtime.replay.journal, runtime.parent)
 
@@ -2578,6 +2566,8 @@ async def _settle_cancelled(
         written = await stopping.unless_ended(end())
         if not written:
             log.info("run %s was ended or taken over elsewhere; nothing written", identity.run_id)
+            if runtime is not None and reason is not None:  # stopped, its caller still there
+                await _ended_otherwise(agent, runtime)
         return written
 
     if reason is not None:
@@ -2588,6 +2578,20 @@ async def _settle_cancelled(
     ended = await events.settle(lambda: events.finished(RunOutcome.CANCELLED, **said), write)
     metrics.run_finished(identity.agent_id, RunOutcome.CANCELLED.value)
     return ended
+
+
+async def _ended_otherwise(agent: Agent, runtime: Runtime) -> None:
+    """The run store refused the ``CANCELLED`` of an attempt stopped here: when it had ended the
+    run with another status (``holder_lost``, its time limit) the run ends so here too
+    (``stopping.EndedFirst``). The stop stands when the run is cancelled there as well, another
+    holder has it, or the store cannot be read now."""
+    try:
+        found = await agent.harness.runs.get(runtime.run_id, tenant=runtime.tenant)
+    except RunsError as exc:
+        log.warning("run %s not read back after it was stopped: %s", runtime.run_id, exc)
+        return
+    if found is not None and found.status.final and found.status is not RunStatus.CANCELLED:
+        raise stopping.EndedFirst(found)
 
 
 def jsonable(value: Any) -> Any:

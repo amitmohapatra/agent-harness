@@ -23,6 +23,7 @@ from trellis.contracts import (
     ErrorCategory,
     InterruptDecision,
     InterruptResolution,
+    RunEvent,
     RunEventType,
     RunOutcome,
     RunRecord,
@@ -509,10 +510,10 @@ async def test_a_lost_lease_on_the_write_is_never_read_as_a_conflict(
 
 async def stopped_by_its_store(
     harness: Harness, status: RunStatus, *, unread: bool = False
-) -> Result:
+) -> tuple[Result, RunEvent]:
     """A run at work here that the run store ended ``status`` first (its time limit, its
-    sweep), stopped here as its hold is refused (``Harness._lost``); ``unread``: the store
-    cannot be read back then."""
+    sweep), stopped here as its hold is refused (``Harness._lost``): its result, and the
+    ``RUN_FINISHED`` its watcher got; ``unread``: the store cannot be read back then."""
     started = asyncio.Event()
 
     async def forever(input: str, agent: Runtime) -> str:
@@ -521,10 +522,23 @@ async def stopped_by_its_store(
         return "never"
 
     agent = harness.wrap(forever, id="forever")
-    turn = asyncio.create_task(agent.run("q", user="u"))
+    results: list[Result] = []
+
+    async def ended(runtime: Runtime, result: Result) -> None:
+        results.append(result)
+
+    agent.hooks.ended = ended  # type: ignore[method-assign]
+
+    async def watched() -> list[RunEvent]:
+        return [e async for e in agent.stream("q", user="u", thread="t")]
+
+    turn = asyncio.create_task(watched())
     await started.wait()
     [run_id] = agent.running
-    error = AgentError(code="RUN_TIMEOUT", category=ErrorCategory.TIMEOUT, message="past it")
+    error = None
+    if status is not RunStatus.CANCELLED:
+        category = ErrorCategory.TIMEOUT
+        error = AgentError(code="holder_lost", category=category, message="its holder stopped")
     await harness.runs.finish(run_id, status, error=error)
     await harness._lost(run_id, "default")
     if unread:
@@ -533,27 +547,40 @@ async def stopped_by_its_store(
             raise RunsError("agent-runs is away", code="DEPENDENCY_UNAVAILABLE", status=503)
 
         harness.runs.get = unreachable  # type: ignore[method-assign]
-    return await turn
+    [finished] = [e for e in await turn if e.type is RunEventType.RUN_FINISHED]
+    [result] = results
+    return result, finished
 
 
-async def test_a_run_its_store_timed_out_first_ends_timeout(harness: Harness) -> None:
-    """Its time limit, the store's clock first: the run ends ``TIMEOUT``, as when the
-    attempt's own clock ends it."""
-    done = await stopped_by_its_store(harness, RunStatus.TIMEOUT)
-    assert done.status is RunStatus.TIMEOUT
-    assert done.error is not None and done.error.code == "RUN_TIMEOUT"
-
-
-async def test_a_run_its_store_ended_otherwise_first_is_cancelled_here(harness: Harness) -> None:
-    assert (await stopped_by_its_store(harness, RunStatus.ERROR)).status is RunStatus.CANCELLED
+@pytest.mark.parametrize("ending", [RunStatus.ERROR, RunStatus.TIMEOUT, RunStatus.CANCELLED])
+async def test_a_run_stopped_here_as_its_store_ended_it_first_ends_as_the_store_says(
+    memory_harness: Harness, ending: RunStatus
+) -> None:
+    """The store ended the run (its sweep, its time limit, a cancel elsewhere) and the refused
+    hold stopped it here: its result and its ``RUN_FINISHED`` say how the store ended it and
+    why, as when it came to its own end first, and its question is in its conversation."""
+    h = memory_harness
+    result, finished = await stopped_by_its_store(h, ending)
+    record = await h.runs.get(result.run_id)
+    assert record is not None and record.status is ending  # one ending, the store's
+    assert (finished.outcome, finished.error) == (RunOutcome.from_status(ending), record.error)
+    assert (result.status, result.error) == (ending, record.error)
+    if ending is not RunStatus.CANCELLED:
+        assert finished.error is not None and finished.error.code == "holder_lost"
+    assert h.memory is not None
+    chat = await h.conversation(user="u", thread="t")
+    kept = await h.memory.client.bind(
+        tenant_id=await h._tenant(), user_id="u", agent_id="forever", thread_id=chat
+    ).history()
+    assert "q" in [m.content for m in kept]
 
 
 async def test_a_run_stopped_here_whose_store_cannot_be_read_is_cancelled_here(
     harness: Harness, caplog: pytest.LogCaptureFixture
 ) -> None:
     with caplog.at_level(logging.WARNING, logger="trellis.run"):
-        done = await stopped_by_its_store(harness, RunStatus.TIMEOUT, unread=True)
-    assert done.status is RunStatus.CANCELLED
+        done, finished = await stopped_by_its_store(harness, RunStatus.TIMEOUT, unread=True)
+    assert done.status is RunStatus.CANCELLED and finished.outcome is RunOutcome.CANCELLED
     assert "not read back after it was stopped" in caplog.text
 
 
