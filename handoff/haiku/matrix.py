@@ -19,7 +19,7 @@ import json
 import re
 import sys
 
-STAGES = ("1", "1b", "2", "2b", "3", "4", "5", "6", "7", "7b", "8", "9", "10")
+STAGES = ("1", "1b", "2", "2b", "3", "4", "5", "6", "7", "7b", "8", "9", "10", "11")
 ARGS = re.compile(r"^[A-Za-z0-9_,=. -]+$")
 MOST_JOBS = 60
 

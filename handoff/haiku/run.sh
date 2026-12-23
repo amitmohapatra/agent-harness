@@ -1,5 +1,5 @@
 #!/bin/bash
-# usage: run.sh <stage: 1, 1b, 2, 2b, 3 to 10, 7b> <main checkout> <agent-tools checkout> <out>
+# usage: run.sh <stage: 1, 1b, 2, 2b, 3 to 11, 7b> <main checkout> <agent-tools checkout> <out>
 # Runs one stage (trigger.txt's "stage: N" line, read by the workflow), each from the checkout
 # its code is (main 479646ce, or main with a branch's patches applied), with the shared venv's
 # python. Writes <out>/ (records stageN.jsonl, tables stageN.md).
@@ -159,5 +159,7 @@ case "$stage" in
   10) # long conversations: who manages the context; M6 the window overflowed where nothing
       # does, and M1 at each managed arm's real window
       inside "$ROOT" "$H/stage10.py" --out "$out" --runs 3 --big-runs 1 --cap "$(cap 36)" ;;
-  *) echo "no stage '$stage': trigger.txt holds a line 'stage: 1' (1b, 2, 2b, 3 to 10, 7b)"; exit 2 ;;
+  11) # four of the harness's own behaviours once each on the real model (one job a case)
+      inside "$ROOT" "$H/stage11.py" --out "$out" --runs 1 --cap "$(cap 0.3)" ;;
+  *) echo "no stage '$stage': trigger.txt holds a line 'stage: 1' (1b, 2, 2b, 3 to 11, 7b)"; exit 2 ;;
 esac

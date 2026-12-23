@@ -288,6 +288,22 @@ args: --cases M1R --arms deepagents,claude_agent_sdk,kimi --cap 40 --code consol
 others are estimates, and every minute figure is one. 1,530 job-minutes in all, plus about 6
 minutes of setup a job. `max-parallel` holds within one push; another push's jobs run beside it.
 
+## Stage 11: four behaviours only scripted models had shown (4 jobs, about 15 minutes; about $0.10)
+
+On main itself, no `--code`. A job a case: Kimi Code has its machine to itself.
+
+```
+parallel: 4
+stage: 11
+args: --cases X1 --cap 0.05
+stage: 11
+args: --cases X2 --cap 0.06
+stage: 11
+args: --cases X3 --cap 0.10
+stage: 11
+args: --cases X4 --cap 0.06
+```
+
 ## The whole plan (waves 1 to 3)
 
 About **$73** and about **6.5 hours** as three waves pushed one after another (each wave's jobs run

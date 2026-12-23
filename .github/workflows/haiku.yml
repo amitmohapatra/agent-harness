@@ -16,7 +16,7 @@ permissions:
   actions: read
 
 env:
-  MAIN_SHA: f6d2ec5ceb090a3e6e4935f1222b130b90a08cb6
+  MAIN_SHA: 06cb23ca5ca85ba4f8100ca98a3fe1bfd2fbf05a
   KIMI_DISABLE_TELEMETRY: "1"
   KIMI_CODE_NO_AUTO_UPDATE: "1"
 
@@ -86,10 +86,11 @@ jobs:
         run: |
           git config --global user.name "haiku-check"
           git config --global user.email "haiku-check@users.noreply.github.com"
-          # claude-agent-tools (stages 3 and 8's S3) is a patch on main
+          # claude-agent-tools (stages 3 and 8's S3): a patch on a main that does not hold it yet
           b=claude-agent-tools
           git -C agent-harness worktree add --detach "$PWD/$b" "$MAIN_SHA"
-          git -C "$b" am "$GITHUB_WORKSPACE"/handoff/handoff/2026-12-20/$b/*.patch
+          grep -q "offer Claude Code's SendMessage" <<< "$(git -C "$b" log --format=%s)" \
+            || git -C "$b" am "$GITHUB_WORKSPACE"/handoff/handoff/2026-12-20/$b/*.patch
           git -C "$b" log --oneline -3
       - name: Stage ${{ matrix.stage }} ${{ matrix.args }}
         env:

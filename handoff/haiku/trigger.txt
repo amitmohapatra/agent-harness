@@ -1,3 +1,9 @@
-parallel: 1
-stage: 9
-args: --cases C6 --arms react,middleware,react-deep --code consolidated
+parallel: 4
+stage: 11
+args: --cases X1 --cap 0.05
+stage: 11
+args: --cases X2 --cap 0.06
+stage: 11
+args: --cases X3 --cap 0.10
+stage: 11
+args: --cases X4 --cap 0.06
