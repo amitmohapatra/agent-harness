@@ -16,7 +16,7 @@ import pytest
 from trellis.contracts import AgentExecutionContext, RunEvent
 from trellis.harness import writes as module
 from trellis.harness.events import RunEvents
-from trellis.harness.writes import SPOOL_FILE, Writes
+from trellis.harness.writes import ORDER, SPOOL_FILE, Writes
 from trellis.memory.breaker import CircuitBreaker
 from trellis.memory.errors import CircuitOpenError, DependencyUnavailableError, ValidationError
 from trellis.memory.errors import TimeoutError as MemoryTimeoutError
@@ -666,6 +666,64 @@ async def test_a_process_replays_only_its_own_deployments_spooled_writes(tmp_pat
     [replayed] = service.named("messages")
     assert [m["content"] for m in replayed.body["messages"]] == ["hi", "ok"]
     await stopped.aclose()
+
+
+async def test_a_chats_spooled_turns_are_replayed_in_the_order_they_were_said(
+    tmp_path: Path,
+) -> None:
+    """Memory keeps a chat's messages in the order they arrive. A stopping process spools what
+    its workers hold after what waits behind them, and a replay's workers send several at once:
+    each spooled turn is replayed with the turns before it, so the chat is in order whichever
+    lands first (a real stack's chat came back 1, 3, 4, 5, 2)."""
+    from tests.support.memory import FakeMemoryService
+    from trellis import Harness, Settings
+
+    service = FakeMemoryService()
+    settings = Settings(memory_url="http://memory", api_key="k", spool_dir=str(tmp_path))
+
+    async def answer(input: str, agent: Any) -> str:
+        return f"re {input}"
+
+    service.failures["messages"] = 503
+    async with Harness(config=settings, memory=service.client()) as stopped:
+        agent = stopped.wrap(answer, id="echo")
+        for said in ("one", "two", "three"):
+            await agent.run(said, user="u1", thread="t1")
+    service.failures.clear()
+    spool = Path(str(stopped.writes._spool)) / SPOOL_FILE
+    lines = [r for line in spool.read_text().splitlines() if (r := json.loads(line))]
+    turns = [r for r in lines if r["op"] == "record_messages"]
+    assert len(turns) == 3
+    spool.write_text("".join(json.dumps(r) + "\n" for r in reversed(lines)))
+
+    async with Harness(config=settings, memory=service.client()) as h:
+        h.writes.start()
+        await h.writes.drain()
+    arrived = [c.body["messages"][0]["content"] for c in service.named("messages")]
+    assert list(dict.fromkeys(arrived)) == ["one", "two", "three"]  # stored once each
+
+
+async def test_a_refused_write_of_a_series_holds_back_none_after_it(tmp_path: Path) -> None:
+    """The refused one is said lost, by its own write; those after it land, in order."""
+    lines = [
+        {"op": "x", "scope": {}, "args": {"n": n}, ORDER: ["chat", float(n)]} for n in (3, 1, 2)
+    ]
+    (tmp_path / SPOOL_FILE).write_text("".join(json.dumps(line) + "\n" for line in lines))
+    landed: list[int] = []
+
+    def replay(record: dict[str, Any]) -> Any:
+        async def work() -> None:
+            if record["args"]["n"] == 1:
+                raise ValidationError("no such run", retryable=False)
+            landed.append(record["args"]["n"])
+
+        return work
+
+    writes = Writes(spool=tmp_path, replay=replay)
+    writes.start()
+    await writes.drain()
+    assert landed == [2, 3] and (writes.failed, writes.spooled) == (1, 0)
+    await writes.aclose()
 
 
 async def test_background_writes_belong_to_no_run() -> None:

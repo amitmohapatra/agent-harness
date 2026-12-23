@@ -7,6 +7,7 @@ import contextlib
 import functools
 import json
 import logging
+import time
 from collections.abc import (
     AsyncGenerator,
     AsyncIterator,
@@ -145,6 +146,7 @@ from trellis.harness.tools.base import Source, Tool, arguments_problem
 from trellis.harness.tools.results import Conversations
 from trellis.harness.tools.sources import as_source
 from trellis.harness.tools.toolbox import Toolbox, said_undeclared
+from trellis.harness.writes import ORDER
 from trellis.memory.models import PromptContext
 from trellis.runs import Job, RateLimitedError
 from trellis.runs.answers import answer_problem
@@ -2101,7 +2103,8 @@ class Agent:
                 messages=[recorded(m) for m in messages],
                 run_id=run_id,
                 attempt=attempt,
-            ),
+            )
+            | {ORDER: [conversation_key, time.time()]},
         )
 
     async def recorded_outcome(self, runtime: Runtime, status: RunStatus, note: str | None) -> None:

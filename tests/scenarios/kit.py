@@ -160,7 +160,10 @@ async def user_scope(h: Harness, *, user: str, agent_id: str) -> MemoryContext:
 
 
 async def history(h: Harness, *, user: str, agent_id: str, thread: str) -> list[tuple[str, str]]:
-    """The conversation as the memory service keeps it: (role, content), oldest first."""
+    """The conversation as the memory service keeps it: (role, content), oldest first — with
+    what a server stopped before could not deliver in its time (a busy service), which it left
+    in the deployment's spool for its next process: this one."""
+    h.writes.start()
     await h.writes.drain()
     scope = await thread_scope(h, user=user, agent_id=agent_id, thread=thread)
     return [(str(m.role), m.content) for m in await scope.history(limit=500)]

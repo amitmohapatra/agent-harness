@@ -15,6 +15,13 @@ to it. It needs `pivot_root`: a service that isolates commands inside a containe
 be allowed it, else each command fails, saying so. The empty folders earlier versions left are
 yours to delete.
 
+### Fixed: a chat's turns replayed from the spool are stored in order
+
+A stopping process writes the turns it could not deliver to the spool as its workers give them up,
+and the next one replayed them with several workers at once: one chat's turns could reach memory out
+of order, and stay so (seen with 100 chats on a busy memory service: 1, 3, 4, 5, 2). Each spooled
+turn now carries when it was queued, and is replayed after its chat's earlier ones.
+
 ### Fixed: a new agent's first message is read by its own model
 
 Where the framework calls its model itself (LangGraph, Deep Agents, Claude Code, a function), the

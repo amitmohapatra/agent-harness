@@ -47,6 +47,7 @@ does the same explicitly.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -86,6 +87,9 @@ WRITE_ATTEMPTS: Final = FAILURE_THRESHOLD + 1
 WRITE_BACKOFF_SECONDS: Final = 0.5
 #: The spool file, in the spool directory.
 SPOOL_FILE: Final = "trellis-writes.jsonl"
+#: The key of a record whose place among others matters: its series and when it was queued
+#: (``time.time()``); a replay keeps each series in that order (:func:`_in_order`).
+ORDER: Final = "order"
 #: The most the spool file may hold, in bytes: past it a write given up is lost, not kept (a
 #: long outage must not fill the disk), said once until the spool is replayed.
 MAX_SPOOL_BYTES: Final = 64 * 1024 * 1024
@@ -401,7 +405,7 @@ class Writes:
             return
         lines = claimed.read_text(encoding="utf-8").splitlines()
         claimed.unlink()
-        replayed = 0
+        found: list[tuple[dict[str, Any], Work]] = []
         for line in lines:
             try:
                 record = json.loads(line)
@@ -412,6 +416,9 @@ class Writes:
             if work is None:
                 log.error("nothing here replays the spooled write %.200s", line)
                 continue
+            found.append((record, work))
+        replayed = 0
+        for record, work in _in_order(found):
             item = _Item(str(record.get("label", "replay")), work, None, record)
             try:
                 queue.put_nowait(item)
@@ -420,6 +427,36 @@ class Writes:
                 continue
             replayed += 1
         log.info("replaying %d spooled write(s) from %s", replayed, self._spool)
+
+
+def _in_order(found: list[tuple[dict[str, Any], Work]]) -> list[tuple[dict[str, Any], Work]]:
+    """The spooled writes to replay, those of one series (:data:`ORDER`: a conversation's
+    turns, which memory keeps as they arrive) in the order they were first queued: the spool has
+    them as the stopping workers gave them up, and several workers replay it at once. Each is
+    sent after those before it in its series that are not sent yet, so whichever a worker
+    takes first, the series lands in order; one refused before it holds back no other."""
+    series: dict[Any, list[Work]] = {}
+    sent: set[Work] = set()
+
+    async def upto(*works: Work) -> None:
+        for work in works:
+            if work in sent:
+                continue
+            try:
+                await work()
+            except Exception as exc:
+                if work is works[-1] or _passing(exc):
+                    raise
+            else:
+                sent.add(work)
+
+    ordered: list[tuple[dict[str, Any], Work]] = []
+    by_time = sorted(found, key=lambda kept: kept[0].get(ORDER, ["", 0.0])[1])
+    for n, (record, work) in enumerate(by_time):
+        turns = series.setdefault(record.get(ORDER, [n])[0], [])
+        turns.append(work)
+        ordered.append((record, functools.partial(upto, *turns)))
+    return ordered
 
 
 #: What became of a write given up (``trellis.writes.undelivered``'s ``outcome``).
