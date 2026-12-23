@@ -1,0 +1,153 @@
+From 308d7a060de05d431b668b1065367a15dad64a3a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 08:00:36 +0000
+Subject: [PATCH 2/6] fix(memory): the agent's model is told before the turn
+ memory reads with it
+
+The model a framework calls itself is known at the run's first reply. Its registration was
+queued beside the turn's write, so the memory service could read the message with no model
+named, and put it off a minute: a fact said then was not found. It is now sent before the
+turn is written, for as long as a turn's write may take; past that it is queued, as before.
+The live test says what was remembered and which tools were called when it fails.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                              |  8 ++++++++
+ src/trellis/harness/agent.py              |  4 +++-
+ src/trellis/harness/harness.py            | 19 +++++++++++++++++--
+ tests/integration/test_memory_pipeline.py | 22 ++++++++++++++++++++++
+ tests/live/test_live_workflows.py         |  6 +++++-
+ 5 files changed, 55 insertions(+), 4 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index af955fd8..c983ab05 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -15,6 +15,14 @@ to it. It needs `pivot_root`: a service that isolates commands inside a containe
+ be allowed it, else each command fails, saying so. The empty folders earlier versions left are
+ yours to delete.
+ 
++### Fixed: a new agent's first message is read by its own model
++
++Where the framework calls its model itself (LangGraph, Deep Agents, Claude Code, a function), the
++harness learns the model from the run's first reply and tells the memory service, which reads the
++turn's message with it. It told it in the background, beside writing the turn: memory could read the
++message first, with no model, and put it off a minute. It is now told before the turn is written,
++for at most 5 seconds; past that in the background, as before.
++
+ ### Fixed: a query of a text typed before, after the process's temporary folder was removed
+ 
+ `query_result` keeps each text's typed tables as Parquet in one temporary folder for the
+diff --git a/src/trellis/harness/agent.py b/src/trellis/harness/agent.py
+index 1d77d1c2..92710a05 100644
+--- a/src/trellis/harness/agent.py
++++ b/src/trellis/harness/agent.py
+@@ -2042,7 +2042,9 @@ class Agent:
+         if self.model is None and self.called is not None and self.harness.memory is not None:
+             # the model this run's replies named, told before its turn is written: the
+             # service's work on the turn goes where the agent's does (``Harness._registered``)
+-            await self.harness._registered(self.harness.memory, runtime.identity, self.called)
++            await self.harness._registered(
++                self.harness.memory, runtime.identity, self.called, within=TURN_WRITE_SECONDS
++            )
+         run_id, attempt = runtime.run_id, runtime.attempt
+         conversation_key = runtime.conversation
+         on_its_way = self.unwritten.get(conversation_key) or {}
+diff --git a/src/trellis/harness/harness.py b/src/trellis/harness/harness.py
+index d06d75a2..71b76410 100644
+--- a/src/trellis/harness/harness.py
++++ b/src/trellis/harness/harness.py
+@@ -761,7 +761,14 @@ class Harness:
+             for spec in await run_memory.agent_tools()
+         ]
+ 
+-    async def _registered(self, memory: Memory, identity: Identity, model: str | None) -> None:
++    async def _registered(
++        self,
++        memory: Memory,
++        identity: Identity,
++        model: str | None,
++        *,
++        within: float | None = None,
++    ) -> None:
+         """Tell the memory service the agent's model endpoint — the route's
+         (:meth:`~trellis.harness.gateways.ModelGateway.endpoint`: ``LLM_BASE_URL``, the route,
+         the auth, the bearer key when it is one, the agent's ``model`` and its profile) — so its
+@@ -773,7 +780,9 @@ class Harness:
+         not configured), or refuses this one (it cannot reach it: a ``localhost`` only this
+         machine reaches), is said so once per process, in the log, and not asked again (a
+         refusal with no model named, only for that agent until its model is known): its own
+-        settings serve then."""
++        settings serve then. Queued (``writes``), so no run waits for it — or, ``within``
++        seconds given, sent now: a turn is about to be written, which the service reads with
++        its model as it is stored; what fails then, or takes longer, is queued like the rest."""
+         scope = (identity.tenant, identity.agent_id)
+         told = self._endpoints_told.get(scope, "")
+         if self._endpoints_off or told or (told is None and model is None):
+@@ -798,6 +807,12 @@ class Harness:
+                     f"refused {endpoint.base_url}", exc, logging.WARNING, off=model is not None
+                 )
+ 
++        if within is not None:
++            try:
++                async with asyncio.timeout(within):
++                    return await register()
++            except Exception as exc:
++                log.warning("the agent's model was not told before its turn; queued: %r", exc)
+         await self.writes.submit("memory.model_key", register)
+ 
+     def _endpoints_unused(self, why: str, exc: Exception, level: int, *, off: bool = True) -> None:
+diff --git a/tests/integration/test_memory_pipeline.py b/tests/integration/test_memory_pipeline.py
+index 316f8096..bbbce278 100644
+--- a/tests/integration/test_memory_pipeline.py
++++ b/tests/integration/test_memory_pipeline.py
+@@ -1087,6 +1087,28 @@ async def test_an_agent_whose_runs_name_its_model_tells_the_endpoint_again_with_
+     ]
+ 
+ 
++@pytest.mark.parametrize("down", [False, True])
++async def test_the_service_has_the_agents_model_before_the_turn_it_reads_with_it(
++    memory_service: FakeMemoryService, monkeypatch: pytest.MonkeyPatch, down: bool
++) -> None:
++    """A model known only once it replied is told before the run's turn is written, however long
++    the service takes: it reads a message as it is stored, and one read with no model named is
++    put off a minute. A service that cannot take it now is told by the queue, and the turn is
++    written all the same."""
++    from trellis.harness import agent as agent_module
++
++    monkeypatch.setattr(agent_module, "TURN_WRITE_SECONDS", 0.5)
++    async with harness_with(memory_service, llm_base_url=ENDPOINT, llm_api_key="sk") as h:
++        memory_service.slow["model_key"] = 1.0 if down else 0.2
++        await h.wrap(called, id="own").run("a", user="u")
++        memory_service.slow.clear()
++        written = [c.name for c in memory_service.calls if c.name in ("model_key", "messages")]
++        assert written == (["messages"] if down else ["model_key", "model_key", "messages"])
++        await h.writes.drain()
++    told = [c.body["endpoint"]["model"] for c in memory_service.named("model_key")]
++    assert "claude-test-1" in told
++
++
+ async def test_an_endpoint_refused_before_its_model_is_known_is_told_again_with_it(
+     memory_service: FakeMemoryService, caplog: pytest.LogCaptureFixture
+ ) -> None:
+diff --git a/tests/live/test_live_workflows.py b/tests/live/test_live_workflows.py
+index 37656a71..17ae0fb1 100644
+--- a/tests/live/test_live_workflows.py
++++ b/tests/live/test_live_workflows.py
+@@ -158,7 +158,11 @@ async def test_what_a_user_said_in_one_run_decides_anothers_result_and_no_other_
+             said = " ".join(item.text for item in await scope.search(f"{customer} tier currency"))
+             return tier in said and currency in said
+ 
+-        assert await eventually(remembered), "the run kept neither fact for its user"
++        assert await eventually(remembered), (
++            "the user's memory lacks the tier or the currency",
++            [item.text for item in await scope.search(f"{customer} tier currency")],
++            [call.tool for call in sales.seen.asked],
++        )
+         ask = f"Get a quote for the customer {customer} in my reporting currency."
+         done = await sales.run(ask, user=user, thread=f"asked-{suffix}")
+         assert done.status is RunStatus.SUCCESS, done
+-- 
+2.43.0
+

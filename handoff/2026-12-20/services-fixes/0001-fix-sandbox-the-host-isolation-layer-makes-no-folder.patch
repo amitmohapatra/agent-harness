@@ -1,0 +1,252 @@
+From 59b5589421c3ed00ce4eeb432bfe5c063dc7fb45 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 07:40:02 +0000
+Subject: [PATCH 1/6] fix(sandbox): the host isolation layer makes no folder on
+ the host
+
+A path a run finds its folder at (/outputs, /skills, /files, /large_tool_results, the
+folder Kimi Code works in) that the host had none at was made on the host's own filesystem
+and stayed there: a mount namespace keeps mounts apart, not folders. It is now made in the
+command's namespace alone, once every filesystem of the host's is read-only to it.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                             | 10 +++++
+ docs/sandbox.md                          |  6 ++-
+ src/trellis/harness/sandbox/isolation.py | 56 +++++++++++++++++++-----
+ src/trellis/harness/sandbox/shared.py    |  1 +
+ tests/integration/test_isolation.py      | 43 ++++++++++++++++++
+ 5 files changed, 105 insertions(+), 11 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 0559f765..af955fd8 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,16 @@ tested with are in [docs/versioning.md](docs/versioning.md).
+ 
+ ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
+ 
++### Fixed: the host isolation layer makes no folder on the host
++
++A command in a `HostSandbox` workspace finds the run's own folders at `/outputs`, `/skills`,
++`/files`, `/large_tool_results` and, for Kimi Code, the folder it works in. The layer made each path
++the host had no folder at on the host's own filesystem, and it stayed there, empty. Such a path is
++now made in the command's mount namespace alone, after every filesystem of the host's is read-only
++to it. It needs `pivot_root`: a service that isolates commands inside a container of its own must
++be allowed it, else each command fails, saying so. The empty folders earlier versions left are
++yours to delete.
++
+ ### Fixed: a query of a text typed before, after the process's temporary folder was removed
+ 
+ `query_result` keeps each text's typed tables as Parquet in one temporary folder for the
+diff --git a/docs/sandbox.md b/docs/sandbox.md
+index bec8ea97..d0c3b12a 100644
+--- a/docs/sandbox.md
++++ b/docs/sandbox.md
+@@ -315,7 +315,11 @@ environment of its own, the network off (a network namespace of its own; `HostSa
+ root: the service itself, or a helper that runs a command as root (`HostSandbox(helper=("sudo",
+ "-n"))`). **Without it, host execution refuses to start** (`cannot_isolate()` says why;
+ `isolated_run` raises `ConfigurationError`), never running a command as the service's own user.
+-Kept results are bound at `/large_tool_results` (an empty mount point the layer makes once).
++A run's folders bound at a path of the root's (`/large_tool_results`, `/outputs`, `/skills`,
++`/files`, the folder Kimi Code works in) are there for its commands alone: a path the machine has
++no folder at is made in the command's own mount namespace, never on the machine (this needs
++`pivot_root`, which a service in a container of its own must be allowed). Earlier versions made
++such folders, empty, on the machine itself and left them: delete those you did not make.
+ 
+ ### Where the harness cannot enforce it
+ 
+diff --git a/src/trellis/harness/sandbox/isolation.py b/src/trellis/harness/sandbox/isolation.py
+index bc87b72c..32067fb4 100644
+--- a/src/trellis/harness/sandbox/isolation.py
++++ b/src/trellis/harness/sandbox/isolation.py
+@@ -234,16 +234,22 @@ KILL_PID: Final = (
+     'for i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$0" ] && break; sleep 0.1; done; '
+     '[ -s "$0" ] && kill -KILL "$(cat "$0")" 2>/dev/null; rm -f "$0"; true'
+ )
++#: What :data:`STAGE` says, alone, of a workspace released while a handle of it is held.
++GONE: Final = "the command was not started: its workspace is gone"
+ #: Inside the command's own namespaces, as root: the service's paths hidden, the workspace (and
+ #: its temporary folder, as /tmp, /var/tmp and /dev/shm) the only writable places — each other
+ #: filesystem read-only — the run's aliases bound (each a folder of its workspace, made the
+ #: run's when it has none: a workspace made before the alias was; one marked ``?`` only while
+ #: its folder is there, never made), the limits set, then the command run as the run's uid
+ #: with no capability and an environment of its own (``env -i``).
+-#: What :data:`STAGE` says, alone, of a workspace released while a handle of it is held.
+-GONE: Final = "the command was not started: its workspace is gone"
++#: An alias's path the machine has no folder at is made in the namespace alone (``mirror``):
++#: the deepest folder over it that is there is covered with a tmpfs of its entries, each bound
++#: (or linked) as it was — at the root, the tmpfs is made the namespace's root. A mount namespace
++#: keeps mounts apart, not folders: made in the machine's own, one would stay there. Everything
++#: is read-only by then, so none can be. ``stage`` is where that tmpfs is put together; empty in a
++#: container of the tenant's own, whose folders those then are.
+ STAGE: Final = r"""w=$1 u=$2 hide=$3 alias=$4 cpu=$5 cpuhard=$6 mem=$7 nproc=$8 fsize=$9; shift 9
+-nofile=$1 cwd=$2; shift 2
++nofile=$1 cwd=$2 stage=$3; shift 3
+ fail() { echo "the command was not started: $1" >&2; exit 126; }
+ for p in $hide; do
+   [ -e "$p" ] || continue
+@@ -258,13 +264,9 @@ for d in /tmp /var/tmp /dev/shm; do
+   mount --bind "$w/.tmp" "$d" || fail "$d cannot be its own"
+   keep="$keep$d "
+ done
+-for a in $alias; do
++[ -n "$stage" ] || for a in $alias; do
+   case $a in "?"*) a=${a#?}; [ -d "${a%%=*}" ] || continue ;; esac
+-  src=${a%%=*} dst=${a#*=}
+-  [ -d "$src" ] || { mkdir -p "$src" && chown "$u:$u" "$src" && chmod 700 "$src"; } \
+-    || fail "$dst has no folder"
+-  { mkdir -p "$dst" && mount --bind "$src" "$dst"; } || fail "$dst cannot be its own"
+-  keep="$keep$dst "
++  mkdir -p "${a#*=}"
+ done
+ mounts=$(while read -r _ m _; do printf '%s\n' "$m"; done < /proc/self/mounts)
+ for m in $mounts; do
+@@ -272,6 +274,35 @@ for m in $mounts; do
+   case "$m" in /proc|/proc/*|/sys|/sys/*|/dev|/dev/*) continue ;; esac
+   mount -o remount,bind,ro "$m" 2>/dev/null || [ "$m" != / ] || fail "the filesystem stays writable"
+ done
++mirrored=
++mirror() {
++  p=$1; while [ -n "$p" ] && [ ! -d "$p" ]; do p=${p%/*}; done
++  mount -t tmpfs -o "size=64k,mode=$(stat -c %a "${p:-/}")" trellis-root "$stage" \
++    && mount --make-unbindable "$stage" || return 1
++  for e in "$p"/* "$p"/.[!.]* "$p"/..?*; do
++    to=$stage/${e##*/}
++    if [ -L "$e" ]; then ln -s "$(readlink "$e")" "$to"
++    elif [ -d "$e" ]; then mkdir "$to" && mount --rbind "$e" "$to"
++    elif [ -e "$e" ]; then : > "$to" && mount --bind "$e" "$to"
++    fi || return 1
++  done
++  if [ -n "$p" ]; then mount -n --move "$stage" "$p"
++  else
++    mkdir "$stage/.was" && pivot_root "$stage" "$stage/.was" && umount -n -l /.was && rmdir /.was
++  fi && mount --make-private "${p:-/}" && mirrored="$mirrored ${p:-/}"
++}
++for a in $alias; do
++  case $a in "?"*) a=${a#?}; [ -d "${a%%=*}" ] || continue ;; esac
++  src=${a%%=*} dst=${a#*=}
++  [ -d "$src" ] || { mkdir -p "$src" && chown "$u:$u" "$src" && chmod 700 "$src"; } \
++    || fail "$dst has no folder"
++  [ -d "$dst" ] || mkdir -p "$dst" 2>/dev/null || { mirror "${dst%/*}" && mkdir -p "$dst"; } \
++    || fail "$dst cannot be made for it alone"
++  mount --bind "$src" "$dst" || fail "$dst cannot be its own"
++done
++for m in $mirrored; do
++  mount -o remount,bind,ro "$m" || fail "$m stays writable"
++done
+ echo 1000 > /proc/self/oom_score_adj 2>/dev/null
+ cd "$cwd" || fail "no folder $cwd"
+ prlimit --cpu="$cpu:$cpuhard" --as="$mem" --nproc="$nproc" --fsize="$fsize" --nofile="$nofile" \
+@@ -392,7 +423,9 @@ class Isolation:
+     """The layer: workspaces under ``root`` made, found, listed and removed, and commands run
+     in them (:meth:`launch`), every one as root through ``runner`` (this machine's, a
+     container's). ``network``: ``"none"`` (each command in a network namespace of its own) or
+-    ``"open"`` (the machine's or the container's own); ``hidden``: paths a command finds empty."""
++    ``"open"`` (the machine's or the container's own); ``hidden``: paths a command finds empty;
++    ``contained``: the workspaces are in a container of the tenant's own, where the paths a run
++    finds its folders at (:attr:`Workspace.aliases`) may be made — on any other machine, never."""
+ 
+     def __init__(
+         self,
+@@ -404,6 +437,7 @@ class Isolation:
+         uid_base: int = UID_BASE,
+         tenant_uids: int = TENANT_UIDS,
+         tenants: int = TENANTS,
++        contained: bool = False,
+     ) -> None:
+         self.runner = runner
+         self.root = _safe(root, "the workspaces' root")
+@@ -415,6 +449,7 @@ class Isolation:
+         self.hidden = tuple(hidden)
+         self.network: Literal["none", "open"] = network
+         self.uid_base, self.tenant_uids, self.tenants = uid_base, tenant_uids, tenants
++        self.contained = contained
+ 
+     @property
+     def registry(self) -> str:
+@@ -526,6 +561,7 @@ class Isolation:
+             str(limits.file_mib * 1024 * 1024),
+             str(limits.open_files),
+             box.cwd,
++            "" if self.contained else f"{self.registry}/stage",
+             *(f"{k}={v}" for k, v in variables.items()),
+             *argv,
+         ]
+diff --git a/src/trellis/harness/sandbox/shared.py b/src/trellis/harness/sandbox/shared.py
+index 6e0937d0..2e323c7a 100644
+--- a/src/trellis/harness/sandbox/shared.py
++++ b/src/trellis/harness/sandbox/shared.py
+@@ -185,6 +185,7 @@ class SharedDockerSandbox:
+             self.root,
+             network="open",  # the container's own: none unless the spec opens it
+             uid_base=UID_BASE + block * TENANT_UIDS,
++            contained=True,
+         )
+ 
+     async def create(self, ref: SandboxRef, spec: SandboxSpec) -> Any:
+diff --git a/tests/integration/test_isolation.py b/tests/integration/test_isolation.py
+index 9f9263e6..2adff9ae 100644
+--- a/tests/integration/test_isolation.py
++++ b/tests/integration/test_isolation.py
+@@ -15,6 +15,7 @@ import json
+ import logging
+ import os
+ import re
++import uuid
+ from collections.abc import AsyncIterator, Iterator, Sequence
+ from pathlib import Path
+ from types import SimpleNamespace
+@@ -317,6 +318,48 @@ async def test_the_outputs_folder_named_from_the_root_is_the_runs_own(
+     assert made.stdout.split() == ["drwx", "d.txt"]  # the run's own folder, written as it
+ 
+ 
++async def test_a_path_a_run_finds_its_folder_at_is_never_made_on_the_host(
++    layer: HostSandbox, helper: tuple[str, ...]
++) -> None:
++    """A path the host has no folder at (``/outputs``, a skill's, the folder an agent works in
++    elsewhere), at its root or deeper, is the run's own in its namespace alone: the host gains
++    no folder there, and its links, files and read-only
++    filesystems are as they are without it."""
++    name = f"trellis-{uuid.uuid4().hex}"
++    deep = f"/usr/local/{name}"
++    tops = ("/", "/usr/local")
++    before = {top: set(os.listdir(top)) for top in tops}
++    ws = await layer.workspace("acme", "ada", "r1")
++    ws.aliases |= {f"{deep}/a/b": ws.home, f"/{name}": f"{ws.home}/outputs"}
++    ran = await ws.exec(
++        f"echo one > /{name}/a.txt && cat {deep}/a/b/outputs/a.txt /outputs/a.txt; pwd; "
++        f"ls -A / /usr/local >&2; readlink /bin; for d in / /usr /usr/local {deep} /etc; do "
++        "touch $d/planted 2>/dev/null && echo wrote $d; done; "
++        "echo x > /tmp/x"
++    )
++    assert ran.exit_code == 0, ran.stderr
++    link = as_root(helper, "readlink", "/bin").stdout.split()
++    assert ran.stdout.split() == ["one", "one", ws.home, *link]  # nothing written elsewhere
++    assert before["/"] | before["/usr/local"] | {name} <= set(ran.stderr.splitlines())
++    ours = {name, "outputs", "skills", "files", "large_tool_results"}
++    assert {top: ours & set(os.listdir(top)) for top in tops} == {
++        top: ours & before[top] for top in tops
++    }
++
++
++async def test_in_a_container_of_the_tenants_own_the_path_is_a_folder_of_the_containers(
++    layer: HostSandbox, helper: tuple[str, ...], root: str
++) -> None:
++    """Where the machine is the tenant's own container (``contained``: its default security
++    profile lets no command change its root), the path is made there, once, and bound."""
++    layer.isolation.contained = True
++    ws = await layer.workspace("acme", "ada", "r1")
++    ws.aliases = {f"{root}/named/here": f"{ws.home}/outputs"}
++    ran = await ws.exec("cat /proc/self/mounts")
++    assert ran.exit_code == 0 and f" {root}/named/here " in ran.stdout, ran
++    assert as_root(helper, "test", "-d", f"{root}/named/here").returncode == 0
++
++
+ async def test_the_skills_a_run_was_given_are_found_at_their_path_and_no_other_runs(
+     layer: HostSandbox, helper: tuple[str, ...]
+ ) -> None:
+-- 
+2.43.0
+

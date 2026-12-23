@@ -1,0 +1,98 @@
+From 51749307c168c15eeecee6510d3443a3d1898c15 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 08:00:37 +0000
+Subject: [PATCH 4/6] test(live): a call refused for its arguments is a step of
+ the run no hook saw
+
+The proof compared the trajectory with the calls the hooks saw; a refused call is on the
+trajectory since it is recorded there, marked refused.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/integration/test_live_proof.py | 38 ++++++++++++++++++++++++++++
+ tests/live/proof.py                  |  9 +++++--
+ 2 files changed, 45 insertions(+), 2 deletions(-)
+ create mode 100644 tests/integration/test_live_proof.py
+
+diff --git a/tests/integration/test_live_proof.py b/tests/integration/test_live_proof.py
+new file mode 100644
+index 00000000..4daa8958
+--- /dev/null
++++ b/tests/integration/test_live_proof.py
+@@ -0,0 +1,38 @@
++"""What the live suite reads a run by (``tests/live/proof.py``), on scripted models."""
++
++from __future__ import annotations
++
++from langchain_core.messages import AIMessage
++
++from tests.live.proof import Proof, governed, recorded, streamed
++from tests.support.arm import arm
++from tests.support.chat_model import ScriptedChatModel
++from tests.support.memory import FakeMemoryService
++from trellis import Harness, ReAct, Settings, tool
++
++
++@tool(side_effects="read")
++def stock(sku: str) -> int:
++    """Units in stock of a SKU."""
++    return 42
++
++
++def called(ident: str, **args: str) -> AIMessage:
++    call = {"name": "stock", "args": args, "id": ident, "type": "tool_call"}
++    return AIMessage(content="", tool_calls=[call])
++
++
++async def test_a_call_refused_for_its_arguments_is_a_step_of_the_run_that_no_hook_saw() -> None:
++    """A model that gets a tool's arguments wrong and calls it again: the refused call is on
++    the stream and the trajectory, and the proof of the calls that ran holds."""
++    model = ScriptedChatModel(
++        turns=[called("a", item="A-1"), called("b", sku="A-1"), AIMessage(content="42")]
++    )
++    proof, service = Proof(), FakeMemoryService()
++    settings = Settings(memory_url="http://memory", api_key="k")
++    async with Harness(config=settings, memory=service.client()) as h:
++        agent = arm(h.wrap(ReAct("s", model), id="proof", hooks=[proof]), [stock])
++        decisions = governed(h, await h._tenant())
++        run = await streamed("react", agent.stream("stock?", user="u1"))
++    assert (len(run.results()), len(proof.trajectory), len(proof.calls)) == (2, 2, 1)
++    recorded(run, proof, decisions)
+diff --git a/tests/live/proof.py b/tests/live/proof.py
+index a55c82a0..0a33ebba 100644
+--- a/tests/live/proof.py
++++ b/tests/live/proof.py
+@@ -26,6 +26,7 @@ import httpx
+ 
+ from trellis import Harness, Hooks, Result, Runtime
+ from trellis.contracts import RunEvent, RunEventType, RunOutcome, ToolCall, ToolOutcome
++from trellis.harness.evals import made
+ from trellis.harness.governance import Decision
+ from trellis.harness.journal import content_key
+ from trellis.harness.tools.base import FIX_ARGUMENTS
+@@ -266,7 +267,8 @@ def recorded(run: Run, proof: Proof, decisions: list[tuple[str, Decision]]) -> N
+     outcome its hooks saw, it is on the run's journal (its trajectory, and its output kept
+     for a re-run when it succeeded), and governance decided it first. A call whose arguments
+     did not fit its tool's schema was refused before any of that (the model reads why and
+-    calls again), so it is on the stream only."""
++    calls again): on the stream, and a step of the trajectory said to be refused (``made``
++    leaves it out), with no hook and nothing decided."""
+     ran = [(call.tool, outcome.status.value) for call, outcome in proof.calls]
+     on_stream = [
+         (r["tool"], r["status"])
+@@ -274,7 +276,10 @@ def recorded(run: Run, proof: Proof, decisions: list[tuple[str, Decision]]) -> N
+         if not str(r.get("output", "")).endswith(FIX_ARGUMENTS)
+     ]
+     assert sorted(on_stream) == sorted(ran), (on_stream, ran)
+-    assert [c.tool for c, _ in proof.trajectory] == [c.tool for c, _ in proof.calls]
++    steps = [call.tool for call, _ in proof.trajectory]
++    ran_steps = [call.tool for call, _ in made(proof.trajectory)]
++    assert ran_steps == [call.tool for call, _ in proof.calls], (steps, ran)
++    assert len(steps) == len(run.results()), (steps, run.summary())  # a refused one is on both
+     for call, outcome in proof.calls:
+         if outcome.ok:  # a re-run of the run gets this output, and runs nothing: journaled
+             # (still held as the run ends, or dropped once a checkpoint holds its step)
+-- 
+2.43.0
+

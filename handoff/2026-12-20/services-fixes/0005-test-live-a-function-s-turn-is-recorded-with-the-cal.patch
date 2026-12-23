@@ -1,0 +1,44 @@
+From 31325a738d00881b0e9f4dc00191dc4c4d6732a5 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 08:00:37 +0000
+Subject: [PATCH 5/6] test(live): a function's turn is recorded with the call
+ it made
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/live/test_live_composition.py | 18 ++++++++++++++----
+ 1 file changed, 14 insertions(+), 4 deletions(-)
+
+diff --git a/tests/live/test_live_composition.py b/tests/live/test_live_composition.py
+index 11552f85..8cd15cc9 100644
+--- a/tests/live/test_live_composition.py
++++ b/tests/live/test_live_composition.py
+@@ -125,10 +125,20 @@ async def test_a_run_without_memory_leaves_no_record_in_memory(harness: LiveHarn
+         await scope.history()  # nothing recorded for the run without memory: not even its thread
+     remembered = await memory_scope(harness, user=user, agent_id=agent.id, thread=f"on-{suffix}")
+ 
+-    async def recorded() -> bool:
+-        return [m.role for m in await remembered.history()] == ["USER", "ASSISTANT"]
+-
+-    assert await eventually(recorded)
++    said: list[Any] = []
++
++    async def recorded() -> bool:  # the turn as it went: asked, the call it made, answered
++        said[:] = [
++            (m.role, m.content, [c["name"] for c in m.model_dump()["tool_calls"] or ()])
++            for m in await remembered.history()
++        ]
++        return said == [
++            ("USER", "stock?", []),
++            ("ASSISTANT", "", [stock.spec.name]),
++            ("ASSISTANT", "42 units", []),
++        ]
++
++    assert await eventually(recorded), said
+ 
+     async def counted() -> bool:  # the one call with memory on, not two
+         [entry] = await remembered.advanced.tools.catalog(names=[stock.spec.name])
+-- 
+2.43.0
+
