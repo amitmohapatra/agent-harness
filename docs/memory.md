@@ -197,8 +197,8 @@ Every write above is queued and the run moves on (`writes.py`); four writers dra
   stopping with it queued (shutdown drains for at most 10 s) — is logged and counted
   (`trellis.writes.undelivered`). With `TRELLIS_SPOOL_DIR` set, a write that is data (a
   transcript, a tool record, the run's outcome, a decision, catalog entries) is appended to
-  `<dir>/<deployment>/trellis-writes.jsonl` and replayed — the file claimed by renaming it,
-  then removed — the next time a harness of the same deployment starts writing (a worker at
+  `<dir>/<deployment>/trellis-writes.jsonl` and replayed — the file claimed by renaming it
+  under its lock (no write is added to it meanwhile), then removed — the next time a harness of the same deployment starts writing (a worker at
   its start, any other process at its first write). `<deployment>` names the memory service
   and the key the writes are made with (`MEMORY_URL`, `TRELLIS_API_KEY`; a digest, never the
   key), so processes of other deployments sharing the directory leave each other's writes,

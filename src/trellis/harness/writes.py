@@ -48,15 +48,19 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import importlib
 import json
 import logging
 import os
 import random
+import sys
+import time
+import uuid
 from collections.abc import Awaitable, Callable
 from contextvars import Context
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import IO, Any, Final
 
 from tenacity import AsyncRetrying, RetryCallState, retry_if_exception, stop_after_attempt
 
@@ -67,6 +71,9 @@ from trellis.memory.breaker import FAILURE_THRESHOLD
 from trellis.memory.errors import CircuitOpenError
 from trellis.memory.errors import MemoryError as MemoryServiceError
 from trellis.memory.errors import TimeoutError as MemoryTimeout
+
+#: File locks, where the system has them: Windows has none of these.
+fcntl: Any = importlib.import_module("fcntl") if sys.platform != "win32" else None
 
 log = logging.getLogger("trellis.writes")
 
@@ -87,6 +94,9 @@ WRITE_ATTEMPTS: Final = FAILURE_THRESHOLD + 1
 WRITE_BACKOFF_SECONDS: Final = 0.5
 #: The spool file, in the spool directory.
 SPOOL_FILE: Final = "trellis-writes.jsonl"
+#: How long a process waits before it tries the spool file's lock again: another holds it for
+#: one line, or one rename.
+LOCK_POLL_SECONDS: Final = 0.001
 #: The key of a record whose place among others matters: its series and when it was queued
 #: (``time.time()``); a replay keeps each series in that order (:func:`_in_order`).
 ORDER: Final = "order"
@@ -375,7 +385,7 @@ class Writes:
         path = self._spool / SPOOL_FILE
         try:
             self._spool.mkdir(parents=True, exist_ok=True)
-            held = path.stat().st_size if path.exists() else 0
+            held = _size(path)
             if held + len(line) + 1 > MAX_SPOOL_BYTES:
                 if not self._full:
                     log.error(
@@ -386,21 +396,31 @@ class Writes:
                     )
                     self._full = True
                 return False
-            with path.open("a", encoding="utf-8") as spool:
-                spool.write(line + "\n")
+            # locked by another process: it adds a line, or claims the file (a new one then)
+            while (spool := _locked(path, "ab")) is None:
+                time.sleep(LOCK_POLL_SECONDS)
+            with spool:
+                spool.write(f"{line}\n".encode())
         except OSError as exc:
             log.error("the write spool %s cannot be written: %s", self._spool, exc)
             return False
         return True
 
     def _replayed(self, queue: asyncio.Queue[_Item]) -> None:
-        """Queue what an earlier process kept. The file is claimed first (renamed), so two
-        processes sharing the directory replay it once."""
+        """Queue what an earlier process kept. The file is claimed first (renamed, under its
+        lock: no process is adding a line to it, and none adds one after), so two processes
+        sharing the directory replay it once."""
         if self._spool is None or self._replay is None:
             return
-        claimed = self._spool / f"{SPOOL_FILE}.{os.getpid()}.replaying"
+        spool = self._spool / SPOOL_FILE
+        claimed = self._spool / f"{SPOOL_FILE}.{uuid.uuid4().hex}.replaying"
         try:
-            (self._spool / SPOOL_FILE).replace(claimed)
+            while (held := _locked(spool)) is None:  # a line is being added
+                time.sleep(LOCK_POLL_SECONDS)
+            with held:
+                if fcntl is None:  # Windows renames no open file
+                    held.close()
+                spool.replace(claimed)
         except OSError:  # nothing kept (or another process took it)
             return
         lines = claimed.read_text(encoding="utf-8").splitlines()
@@ -427,6 +447,32 @@ class Writes:
                 continue
             replayed += 1
         log.info("replaying %d spooled write(s) from %s", replayed, self._spool)
+
+
+def _locked(path: Path, mode: str = "r+b") -> IO[bytes] | None:
+    """``path`` open and locked until it is closed; ``None`` while another process holds it, or
+    when it is no longer the file at ``path`` (claimed since it was opened). Open without a
+    lock where nothing takes one (the file system, Windows)."""
+    file: IO[bytes] = path.open(mode)
+    if fcntl is None:
+        return file
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.path.samestat(os.fstat(file.fileno()), path.stat()):
+            return file
+    except (BlockingIOError, FileNotFoundError):
+        pass
+    except OSError:
+        return file
+    file.close()
+    return None
+
+
+def _size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except FileNotFoundError:  # nothing kept, or claimed meanwhile
+        return 0
 
 
 def _in_order(found: list[tuple[dict[str, Any], Work]]) -> list[tuple[dict[str, Any], Work]]:

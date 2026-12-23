@@ -38,6 +38,12 @@ and the next one replayed them with several workers at once: one chat's turns co
 of order, and stay so (seen with 100 chats on a busy memory service: 1, 3, 4, 5, 2). Each spooled
 turn now carries when it was queued, and is replayed after its chat's earlier ones.
 
+### Fixed: a write spooled as another process claims the spool is kept
+
+A process could add a write to the spool file just after the next one (a rolling deploy) had claimed
+and read it: the write went with the removed file, and nothing said so. A process now adds a line, or
+claims the file, under the file's lock (`flock`, where the system and the file system have it).
+
 ### Fixed: a new agent's first message is read by its own model
 
 Where the framework calls its model itself (LangGraph, Deep Agents, Claude Code, a function), the
