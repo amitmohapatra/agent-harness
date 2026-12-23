@@ -1,4 +1,5 @@
-suite: live
+suite: all
+code: nine
 shards: 6
 cap: 2
-# run 1637 main only
+# run 1745
