@@ -1,5 +1,4 @@
-suite: all
-code: spool-five
+suite: live
 shards: 6
 cap: 2
-# run 1535
+# run 1637 main only
