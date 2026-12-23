@@ -210,18 +210,18 @@ async def test_a_replayed_write_given_up_again_is_kept_and_a_refused_one_is_not(
 async def test_a_replayed_write_left_behind_that_lands_later_takes_no_other_with_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A write that ignores its cancellation is given up at the close (kept again), and may
-    land after: it is done with once, and the one still under way stays on disk."""
+    """A write that ignores its cancellation is given up at the close (kept again), as is the
+    one queued behind it, and may land after: it is done with once, its worker takes no other,
+    and both stay on disk."""
     monkeypatch.setattr(module, "DRAIN_SECONDS", 0.05)
     monkeypatch.setattr(module, "WRITERS", 1)
     spool(tmp_path, 1, 2)
-    held, free, second = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    held, free = asyncio.Event(), asyncio.Event()
+    began: list[int] = []
 
     def replay(found: dict[str, Any]) -> Any:
         async def work() -> None:
-            if found["args"]["n"] == 2:
-                second.set()
-                await asyncio.Event().wait()
+            began.append(found["args"]["n"])
             held.set()
             while not free.is_set():
                 with contextlib.suppress(asyncio.CancelledError):
@@ -233,9 +233,9 @@ async def test_a_replayed_write_left_behind_that_lands_later_takes_no_other_with
     writes.start()
     [worker] = writes._workers
     await held.wait()
-    await writes.aclose()  # gives the first up
-    free.set()  # it lands after all, and its worker goes on to the second
-    await second.wait()
-    assert sorted(n for kept in left(tmp_path).values() for n in kept) == [1, 2]
-    worker.cancel()
+    await writes.aclose()  # gives both up
+    free.set()  # the first lands after all
     await asyncio.wait([worker])
+    assert worker.exception() is None
+    assert began == [1]
+    assert left(tmp_path) == {SPOOL_FILE: [1, 2]}

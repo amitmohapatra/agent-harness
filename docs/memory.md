@@ -194,7 +194,8 @@ Every write above is queued and the run moves on (`writes.py`); four writers dra
 * A full queue (10 000 writes) holds the run that writes, for up to 5 s, rather than dropping
   the write after the run was told it would happen.
 * A write still undelivered — its attempts spent, a queue that stayed full, the process
-  stopping with it queued (shutdown drains for at most 10 s) — is logged and counted
+  stopping with it queued (shutdown drains for at most 10 s) or in a call that never returns
+  (waited for at most 20 s more) — is logged and counted
   (`trellis.writes.undelivered`). With `TRELLIS_SPOOL_DIR` set, a write that is data (a
   transcript, a tool record, the run's outcome, a decision, catalog entries) is appended to
   `<dir>/<deployment>/trellis-writes.jsonl` and replayed the next time a harness of the same

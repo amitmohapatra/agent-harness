@@ -38,6 +38,13 @@ and the next one replayed them with several workers at once: one chat's turns co
 of order, and stay so (seen with 100 chats on a busy memory service: 1, 3, 4, 5, 2). Each spooled
 turn now carries when it was queued, and is replayed after its chat's earlier ones.
 
+### Fixed: a close with every write stuck keeps the writes queued behind them
+
+With every writer in a call that did not stop when cancelled (a memory service that hangs), a
+closing harness kept the writes in the writers' hands and dropped those still queued: not delivered,
+not in the spool, not counted. Those are now given up as any other write a stopping process could
+not deliver: kept in the spool, or counted lost and logged where they cannot be.
+
 ### Fixed: a process killed while it replays the spool loses none of it
 
 The spool file was removed before its writes were delivered, so a process killed during a replay

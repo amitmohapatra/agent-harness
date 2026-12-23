@@ -289,6 +289,8 @@ class Writes:
         )
         for worker in deaf:
             self._left_behind(worker)
+        if self._queue is not None:  # no worker emptied it: every one is left behind, or failed
+            self._give_up_queued(self._queue)
         self._workers.clear()
         self._queue = None
         self._hurry = self._closing = False
@@ -375,11 +377,14 @@ class Writes:
         for item in undone:
             queue.task_done()
             left.append(item)
-        while not queue.empty():
-            left.append(queue.get_nowait())
-            queue.task_done()
         for undelivered in left:
-            self._give_up(undelivered, "still undelivered when the process stopped")
+            self._give_up(undelivered, UNDELIVERED)
+        self._give_up_queued(queue)
+
+    def _give_up_queued(self, queue: asyncio.Queue[_Item]) -> None:
+        while not queue.empty():
+            self._give_up(queue.get_nowait(), UNDELIVERED)
+            queue.task_done()
 
     async def _attempt(self, item: _Item) -> None:
         def wait(state: RetryCallState) -> float:  # full jitter, not a secret
@@ -606,6 +611,8 @@ def _in_order(found: list[tuple[dict[str, Any], Work]]) -> list[tuple[dict[str, 
 #: What became of a write given up (``trellis.writes.undelivered``'s ``outcome``).
 SPOOLED: Final = "spooled"
 LOST: Final = "lost"
+#: Why a write left when the process stops is given up.
+UNDELIVERED: Final = "still undelivered when the process stopped"
 #: The kinds of writes whose first failure in this process was logged as an error.
 _ERRORS_SAID: set[str] = set()
 

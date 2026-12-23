@@ -5,6 +5,7 @@ process cannot deliver them."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import threading
@@ -842,6 +843,57 @@ async def test_a_write_that_swallows_its_cancellation_does_not_hold_the_close(
     assert any(
         "memory.deaf" in r.getMessage() and "did not stop" in r.getMessage() for r in caplog.records
     )
+
+
+async def test_a_close_with_every_worker_stuck_keeps_or_counts_the_writes_still_queued(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The memory service hangs, and no worker's write stops when cancelled: the writes behind
+    them, taken by no worker, went with the queue, neither kept nor counted. The close keeps
+    those in the workers' hands and those still queued (one that is not data is counted lost),
+    within its bound; the next start delivers them, and a worker that ends later none."""
+    monkeypatch.setattr(module, "DRAIN_SECONDS", 0.05)
+    writes, over = Writes(spool=tmp_path), asyncio.Event()
+    began: list[int] = []
+
+    def write(n: int) -> Any:
+        async def deaf() -> None:
+            began.append(n)
+            while not over.is_set():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await over.wait()
+
+        return deaf
+
+    in_hand, sent = list(range(module.WRITERS)), list(range(module.WRITERS + 3))
+    for n in sent:
+        await writes.submit("w", write(n), record={"op": "x", "scope": {}, "args": {"n": n}})
+    await writes.submit("not data", write(-1))
+    await asyncio.sleep(0)
+    workers = list(writes._workers)
+    try:
+        async with asyncio.timeout(2):
+            await writes.aclose()
+        assert began == in_hand
+        assert (writes.spooled, writes.failed) == (len(sent), 1)
+    finally:
+        over.set()  # the test's own: the writes in hand end, and their workers
+        await asyncio.wait(workers)
+    assert began == in_hand
+
+    delivered: list[int] = []
+
+    def replay(found: dict[str, Any]) -> Any:
+        async def work() -> None:
+            delivered.append(found["args"]["n"])
+
+        return work
+
+    later = Writes(spool=tmp_path, replay=replay)
+    later.start()
+    await later.drain()
+    await later.aclose()
+    assert sorted(delivered) == sent
 
 
 async def test_a_worker_that_failed_fails_the_close(monkeypatch: pytest.MonkeyPatch) -> None:
