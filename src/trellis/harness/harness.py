@@ -71,6 +71,7 @@ from trellis.harness.skills import SKILLS_GIVEN
 from trellis.harness.tools import ask
 from trellis.harness.tools.base import Source, Tool
 from trellis.harness.tools.mcp import MCPSource
+from trellis.harness.tools.query import sweep_typed
 from trellis.harness.tools.toolbox import Toolbox
 from trellis.harness.worker import Worker
 from trellis.harness.writes import Writes
@@ -522,6 +523,7 @@ class Harness:
         await close(telemetry.flush())
         await close(*(s.aclose() for s in self._mcp_sources()))
         await close(*(c.aclose() for c in clients if c is not None))
+        await close(asyncio.to_thread(sweep_typed))  # what a process killed meanwhile left
         for later in failed[1:]:
             log.warning("closing the harness: %s", later, exc_info=later)
         if failed:

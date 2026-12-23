@@ -29,11 +29,9 @@ from trellis.harness.skills import SkillSet
 
 #: The ``status`` of a skill ``load_skill`` could not load (``"loaded"`` is the SDK's own).
 UNAVAILABLE: Final = "unavailable"
-#: What ``load_skill`` says where the run's commands run in the SDK's own sandbox: the folder a
-#: skill's text names its files by (the harness's, ``SKILLS_PATH``) is the SDK's there.
-#: Where a skill loaded in the SDK's own sandbox is (its ``Skills`` folder, never the harness's
-#: ``/skills``): the true path, in one sentence; and where the skill's text names the harness's
-#: folder, that it is this one (:data:`NAMED_HERE`).
+#: What ``load_skill`` says where the run's commands run in the SDK's own sandbox: the folder the
+#: skill is in there (its ``Skills`` folder, never the harness's ``/skills``); and, where the
+#: skill's text names its files by the harness's (``SKILLS_PATH``), that it is that one.
 PATHS_HERE: Final = (
     "The files of this skill are at {here}/ in your workspace: run its scripts there."
 )

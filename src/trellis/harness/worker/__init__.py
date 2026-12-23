@@ -21,10 +21,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 from collections.abc import Awaitable, Sequence
 from typing import TYPE_CHECKING
 
 from trellis.contracts import ConfigurationError
+from trellis.harness.tools.query import sweep_typed
 from trellis.harness.writes import DRAIN_SECONDS
 from trellis.runs import Job
 from trellis.runs import Worker as ClaimLoop
@@ -87,6 +89,9 @@ class Worker:
 
     async def _writing(self, loop: Awaitable[None]) -> None:
         self.harness.writes.start()  # replays what an earlier process could not deliver
+        # the typed tables a killed process left hold its users' rows: removed beside the loop
+        sweep = functools.partial(asyncio.to_thread, sweep_typed)
+        await self.harness.writes.submit("typed_tables.sweep", sweep)
         # the tools published before the first claim, so the first run's hints find them
         await self.harness._published(list(self.agents.values()))
         try:

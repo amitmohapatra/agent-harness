@@ -18,6 +18,15 @@ In the SDK's own sandbox its note named the harness's `/skills/<name>/` first, a
 there, and a model ran a script by it. It now says the skill's true folder, and names
 `/skills/<name>/` only where the skill's own text does, as what it means there.
 
+### Fixed: a killed process left the rows its queries typed in the temporary folder
+
+Every process made a `trellis-typed-…` folder as it imported the harness, removed only by an
+orderly exit: a killed one left it, with the rows of its users' results. The folder is now made at
+the first table kept, and its process holds a lock on a marker in it while it lives. A worker as it
+starts, the next process to type a table, and any harness as it closes remove the folders whose
+lock is free. One with no marker is never removed, however old: a process of an earlier version may
+still use it. Those that earlier versions left behind are yours to delete once no such process runs.
+
 ### Fixed: a chat's turn keeps its folder when the reaper is still deleting the old one
 
 A chat idle past its days (`IDLE_DAYS`) whose next turn began while the reaper was removing its working folder

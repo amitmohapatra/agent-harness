@@ -95,6 +95,9 @@ from trellis.harness.tools.base import arguments_problem, not_run
 if TYPE_CHECKING:
     from trellis.harness.journal import ResultRef
 
+#: File locks, where the system has them (:func:`_owned`): Windows has none of these.
+fcntl: Any = importlib.import_module("fcntl") if sys.platform != "win32" else None
+
 #: The tool, and what it is told and given.
 QUERY_RESULT: Final = "query_result"
 TABLE: Final = "result"
@@ -1963,22 +1966,94 @@ def _part_keys(text: Source) -> list[str | None]:
     return [None, *(t.name for t in _held(text)[1:])]
 
 
+#: What each process's folder of typed tables starts with, in the temp folder (:class:`Typed`).
+TYPED_PREFIX: Final = "trellis-typed-"
+#: The file of such a folder its process holds a lock on while it lives: what proves, once the
+#: lock is free, that it died. A folder with none is another's (one the code before it made), or
+#: is still being made.
+OWNER: Final = ".owner"
+
+
+def _owned(folder: str) -> int | None:
+    """``folder`` marked as this process's (:data:`OWNER`), the marker locked before it is in
+    place, so none is ever seen unlocked while its process lives: the open marker. ``None``
+    where nothing takes a lock (the file system, Windows): the folder has no marker, and is never
+    swept."""
+    if fcntl is None:
+        return None
+    made = os.path.join(folder, f"{OWNER}.new")
+    held = os.open(made, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.replace(made, os.path.join(folder, OWNER))
+    except OSError:
+        os.close(held)
+        os.unlink(made)
+        return None
+    return held
+
+
+def _dead(folder: Path) -> bool:
+    """Whether the process that made ``folder`` is known to be gone: nothing holds its marker's
+    lock. Not known of one with no marker: a process of the code before this one, which may
+    live, made it."""
+    try:
+        held = os.open(folder / OWNER, os.O_RDWR | os.O_NOFOLLOW)
+    except OSError:  # no marker, or another user's
+        return False
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    finally:
+        os.close(held)
+    return True
+
+
+def _unheld(folder: str, held: int | None) -> None:
+    shutil.rmtree(folder, ignore_errors=True)
+    if held is not None:
+        os.close(held)
+
+
+def sweep_typed() -> None:
+    """The folders of typed tables that processes which died left in the temp folder removed
+    (:class:`Typed`: a killed one runs no finalizer) — never one a live process may use
+    (:func:`_dead`): in a rolling deploy, workers of the code before this one keep theirs
+    beside these."""
+    if fcntl is None:
+        return
+    for folder in Path(tempfile.gettempdir()).glob(f"{TYPED_PREFIX}*"):
+        if _dead(folder):
+            shutil.rmtree(folder, ignore_errors=True)
+
+
 class Typed:
     """The typed tables of the texts this process loaded, as Parquet (zstd) files in a folder of
     its own, by each text's content: a later query, turn or past-result load of the same text
     reads its tables from there instead of parsing and typing it again — the same tables, as
     typed then. The least recently used text's are forgotten (their files removed) past
     :data:`TYPED_BYTES`, the newest kept whatever its size. Queries load in worker threads:
-    one lock."""
+    one lock. The folder is made at the first table kept, never at import, and locked while the
+    process lives (:func:`_owned`): one a killed process left is swept (:func:`sweep_typed`)."""
 
     def __init__(self, most: int = TYPED_BYTES) -> None:
         self.most = most
         self.size = 0
         self._kept: OrderedDict[bytes, list[tuple[str | None, Kept]]] = OrderedDict()
         self._lock = threading.Lock()
-        self._folder = tempfile.mkdtemp(prefix="trellis-typed-")
+        self._folder: str | None = None
         self._made = itertools.count()
-        weakref.finalize(self, shutil.rmtree, self._folder, ignore_errors=True)
+
+    def _home(self) -> str:
+        """The folder the tables are in: made at the first one, what killed processes left
+        swept then; made again where a temp cleaner removed it."""
+        if self._folder is None or not os.path.isdir(self._folder):
+            sweep_typed()
+            folder = tempfile.mkdtemp(prefix=TYPED_PREFIX)
+            weakref.finalize(self, _unheld, folder, _owned(folder))
+            self._folder = folder
+        return self._folder
 
     @staticmethod
     def key(text: str) -> bytes:
@@ -2067,9 +2142,8 @@ class Typed:
         return adopted[id(data)]
 
     def _linked(self, file: Path) -> Path:
-        os.makedirs(self._folder, exist_ok=True)  # made again where a temp cleaner removed it
         name = f"{next(self._made)}{file.suffix}"
-        return _link(file, os.path.join(self._folder, name))
+        return _link(file, os.path.join(self._home(), name))
 
     def _vanished(self) -> None:
         """Every entry a file of which is gone, forgotten (its other files removed), and the
