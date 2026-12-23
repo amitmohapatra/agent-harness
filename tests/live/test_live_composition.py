@@ -125,10 +125,20 @@ async def test_a_run_without_memory_leaves_no_record_in_memory(harness: LiveHarn
         await scope.history()  # nothing recorded for the run without memory: not even its thread
     remembered = await memory_scope(harness, user=user, agent_id=agent.id, thread=f"on-{suffix}")
 
-    async def recorded() -> bool:
-        return [m.role for m in await remembered.history()] == ["USER", "ASSISTANT"]
+    said: list[Any] = []
 
-    assert await eventually(recorded)
+    async def recorded() -> bool:  # the turn as it went: asked, the call it made, answered
+        said[:] = [
+            (m.role, m.content, [c["name"] for c in m.model_dump()["tool_calls"] or ()])
+            for m in await remembered.history()
+        ]
+        return said == [
+            ("USER", "stock?", []),
+            ("ASSISTANT", "", [stock.spec.name]),
+            ("ASSISTANT", "42 units", []),
+        ]
+
+    assert await eventually(recorded), said
 
     async def counted() -> bool:  # the one call with memory on, not two
         [entry] = await remembered.advanced.tools.catalog(names=[stock.spec.name])
