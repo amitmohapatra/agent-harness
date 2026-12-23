@@ -1,6 +1,6 @@
-suite: live
-k: test_what_a_user_said_in_one_run_decides_anothers_result or test_code_in_the_sandbox_computes_a_statistic
+suite: scenarios
+k: test_a_worker_killed_mid_workflow
 code: fifteen
 shards: 1
 cap: 1
-# run 2112
+# run 2140
