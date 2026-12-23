@@ -211,7 +211,7 @@ async def checked(h: Harness, name: str, built: Built, wiki: str, tenant: str) -
     proof = Proof()
     agent = arm(h.wrap(built.target, id=f"live-{name}-{suffix}", hooks=[proof]), built.tools)
     scope = await memory_scope(h, user=user, agent_id=agent.id, thread=thread)
-    await seed(scope, f"The warehouse of {user} is in Berlin.", visibility="USER")
+    await seed(scope, f"SKU A-1 of {user} is kept in the Berlin warehouse.", visibility="USER")
     decisions = governed(h, tenant)
     stream = agent.stream(
         QUESTION, user=user, thread=thread, run_timeout=RUN_SECONDS, framework_options=built.options
