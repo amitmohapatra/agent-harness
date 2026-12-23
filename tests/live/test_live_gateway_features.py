@@ -219,7 +219,17 @@ async def test_every_code_mode_call_of_a_react_run_goes_through_the_bridge(
             )
         ]
         finished = next(e for e in events if e.type is RunEventType.RUN_FINISHED)
-        assert finished.outcome is not None and finished.outcome.value == "success", finished
+        # what each call was answered with, as the last model call read it: a call never run
+        # (its arguments malformed, or cut at the output limit) has no event of its own
+        read = [
+            str(m.get("content"))[:500]
+            for m in (sent.requests[-1]["messages"] if sent.requests else [])
+            if m.get("role") == "tool"
+        ]
+        assert finished.outcome is not None and finished.outcome.value == "success", (
+            read,
+            finished,
+        )
         # every call the model made is a harness tool, run by the bridge (a small model may
         # make a forced call twice in one step)
         calls = started(events)
