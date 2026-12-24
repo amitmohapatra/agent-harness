@@ -1,6 +1,5 @@
 suite: scenarios
 k: test_a_worker_killed_mid_workflow
-code: fourteen
 shards: 1
 cap: 1
-# run 0402
+# run m1
