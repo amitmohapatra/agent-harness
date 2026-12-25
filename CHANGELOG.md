@@ -36,6 +36,16 @@ declined. It is now off the model's list, as Claude Code's is. It stays listed, 
 your Kimi configuration has a `[tools]` of its own, and while another run of the same user's on the
 same server asks with it: they share one configuration.
 This replaces "Kimi Code's own question stays listed" below.
+### Changed: a kept result is told one reader, the framework's own where it has one
+
+Which tool a model is told to read a large kept result with now follows from the tool it has
+(`Adapter.opens_files`), not from the folder its framework works in. Claude Code with its `Read`
+and Kimi Code open the file themselves, as before; a sandboxed Kimi's `read_file` is no longer
+described as the reader too. A Claude agent whose options leave `Read` out, and an ACP agent the
+harness has no profile of, were told to use file tools they lack: they are told `read_file`. A
+result with a line over 5,000 characters (JSON on one line) is told `read_file` everywhere,
+since a file tool that pages by lines cannot page within one. `read_file` still answers any kept
+result's path.
 
 ### Fixed: a long command typed by a Kimi Code model took the machine's memory
 

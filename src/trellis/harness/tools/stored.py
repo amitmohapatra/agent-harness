@@ -245,8 +245,10 @@ def readers(runtime: Runtime) -> set[str]:
 
 def _opened(runtime: Runtime, where: str | None) -> set[str]:
     """The readers a files note does not name for the files placed ``where``: ``read_file``
-    where the framework opens them itself, in the folder it works in (``query.workdir``)."""
-    own = where is not None and query.workdir(runtime) is not None
+    where the framework opens them itself (``query.opens_files``), in the folder it works in on
+    this machine (``query.workdir``)."""
+    placed = where is not None and query.workdir(runtime) is not None
+    own = placed and query.opens_files(runtime)
     return {results.READ_FILE} if own else set()
 
 

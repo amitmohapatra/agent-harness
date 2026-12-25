@@ -998,13 +998,15 @@ KIMI: Final = Profile(
 )
 
 
-def _works_in(runtime: Runtime, target: ACPAgent, boxed: Sandboxed | None) -> str:
+def _works_in(runtime: Runtime, target: ACPAgent, boxed: Sandboxed | None, *, opens: bool) -> str:
     """The folder the agent works in (its sandbox's, else its ``cwd``, else this process's);
-    the run's kept results are files in its ``tools.query.KEPT_FOLDER``
-    (``Runtime.results_folder``), where the agent's ``Bash``, ``Read`` and ``Grep`` open them:
-    on this machine, and at that path in its sandbox too (``Sandboxed.box``)."""
+    where it ``opens`` files itself, the run's kept results are files in its
+    ``tools.query.KEPT_FOLDER`` (``Runtime.results_folder``), where the agent's ``Bash``,
+    ``Read`` and ``Grep`` open them: on this machine, and at that path in its sandbox too
+    (``Sandboxed.box``)."""
     cwd = boxed.work if boxed is not None else target.cwd or os.getcwd()
-    runtime.results_folder = os.path.join(os.path.abspath(cwd), KEPT_FOLDER)
+    if opens:
+        runtime.results_folder = os.path.join(os.path.abspath(cwd), KEPT_FOLDER)
     return cwd
 
 
@@ -1332,6 +1334,11 @@ class ACPAdapter(Keeps):
         ran = given(target, options)
         return None if ran.sandbox is not None else Path(ran.cwd or os.getcwd())
 
+    def opens_files(self, target: Any, options: Mapping[str, Any]) -> bool:
+        """An agent whose profile lists its ``Read`` (Kimi's), sandboxed or not; nothing is
+        known of the tools of an agent with no profile."""
+        return target.profile is not None and "Read" in target.profile.builtins
+
     async def native(self, target: Any) -> list[ToolSpec]:
         """The agent's built-in tools (its profile's) and the MCP tools it was seen calling
         (its own servers', listed by the agent only)."""
@@ -1413,7 +1420,9 @@ class ACPAdapter(Keeps):
                 env.setdefault(profile.swarm_limit, str(admission.ADMISSION.limit))
             _overridden(profile, target.env, runtime)
             env.update(profile.env)
-        cwd = _works_in(runtime, target, boxed)
+        cwd = _works_in(
+            runtime, target, boxed, opens=self.opens_files(target, runtime.framework_options)
+        )
         attempt = Attempt(self, runtime, target, boxed)
         # where its shell works, the folders the target names, the run's own skills, where a
         # kept result is read (the name the model is told): what a command may read unasked

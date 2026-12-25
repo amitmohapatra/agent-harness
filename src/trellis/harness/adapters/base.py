@@ -241,6 +241,9 @@ class Keeps:
     def boxed(self, target: Any) -> bool:
         return False  # a shell of the framework's own runs where the framework runs it
 
+    def opens_files(self, target: Any, options: Mapping[str, Any]) -> bool:
+        return False  # no file tool of its own known: ``read_file`` pages a kept result
+
     def give_shell(self, target: Any, shell: Callable[[], Any]) -> bool | None:
         return None  # no shell of the framework's own for the harness to turn on
 
@@ -411,6 +414,13 @@ class Adapter(Protocol):
         """The folder on this machine the framework works and writes in (``options``: the run's
         framework options), whose ``outputs/`` is the user's (``sandbox.delivered``); ``None``
         for a framework with no such folder."""
+        ...
+
+    def opens_files(self, target: Any, options: Mapping[str, Any]) -> bool:
+        """Whether ``target``, run with ``options``, gives its model a file tool of its
+        framework's own that opens a file of the folder it works in by its path: a kept result
+        is a file there, told to that tool; else ``read_file`` pages it
+        (``tools.results.opens_own``)."""
         ...
 
     async def outputs(self, runtime: Runtime) -> list[Left]:

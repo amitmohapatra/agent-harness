@@ -266,7 +266,9 @@ A page holds at most 20,000 characters and says where the next one starts; a lin
 5,000 characters reads as several, so a one-line JSON result pages too.
 
 Claude and Kimi have file tools of their own (their `Bash`, `Read`, Kimi's `Grep`), which open
-files on the CLI's disk, not the harness's names: for them a kept result is also a file in
+files on the CLI's disk, not the harness's names. Each adapter says whether its framework does
+(`Adapter.opens_files`: Claude with its `Read` offered, an ACP agent whose profile lists one);
+where it does, a kept result is also a file in
 `.results/` of the folder the CLI works in (its `cwd`; a sandboxed Kimi's working folder, in its
 sandbox too), and that file's path is the one the model is told
 (`tests/integration/test_cli_told_paths.py`). A result that cannot be written there is told by
@@ -277,7 +279,12 @@ run store keeps, so the run removes those it made there as it ends, however it e
 you gave too; another run's file there, your own files and the folder itself are left), and a
 later turn's read by the same path writes it again from the store. Where that file is there
 (their stub, a kept table's note: `results.OWN_STUB`, `query.read_by`) they are told to open it
-with their own file tools, a part at a time, never `read_file` (rule B): Kimi's `Read` takes a
+with their own file tools, a part at a time, never `read_file` (rule B) — but for a result with
+a line over 5,000 characters (`query.MAX_LINE`), such as JSON on one line: a file tool that
+pages by lines (Claude's `Read`) cannot page within one, so `read_file` is told instead, by the
+file's path, which their shell still opens. A Claude agent whose options leave its `Read` out,
+and an ACP agent with no profile, are told `read_file` and the result's own name, as every
+other framework is. Kimi's `Read` takes a
 line and a limit, and with none returns 100,000 characters at once — a whole 96,899-character
 result, about 25,000 tokens
 (`test_kimi.py::test_a_kept_result_is_a_file_in_the_workspace_and_pages_smaller_than_kimis_read`),
@@ -286,8 +293,8 @@ where a `read_file` page is 100 lines and `query_result` computes without readin
 (`results.READ_FILE_OWN_DESCRIPTION`): an earlier run's addresses (`/runs/...`), the `/files`
 listing and other chats' files, a result or file not placed in their folder (its message names
 `read_file`), a kept workbook as rows; it still answers a kept path given to it
-(`tests/integration/test_cli_own_read.py`). A sandboxed Kimi's `read_file` is described as on
-every other framework.
+(`tests/integration/test_cli_own_read.py`). A sandboxed Kimi's `read_file` is described the
+same way.
 
 A result under 80,000 characters that still does not fit a small window is cut to its head
 and tail by `FitWindow`; the cut is kept the same way and says where the rest is

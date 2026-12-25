@@ -1,15 +1,18 @@
 """A CLI that opens the run's kept results and its chat's kept files with its own file tools, in
 the folder it works in on this machine (Claude Code, Kimi Code with no sandbox:
 ``Adapter.workdir``), is told to open them there, never to call the harness's ``read_file`` for
-them (rule B, ``native-features.md`` D1): a large result's stub, a kept table's note and the
+them (rule B, ``native-features.md`` D1; ``Adapter.opens_files``): a large result's stub, a kept table's note and the
 files note name the file in the CLI's folder and no ``read_file``. ``read_file`` stays offered,
 described for what those tools cannot open (an earlier run, other chats' files, a result or a
-file not placed there, a workbook as rows), and still answers a kept path all the same. A
-sandboxed Kimi (no folder of this machine) and every other framework are told as before.
+file not placed there, a workbook as rows), and still answers a kept path all the same. A CLI
+with no file tool of its own (Claude without ``Read``, an ACP agent the harness knows nothing
+of) and every other framework are told ``read_file``, and so is any run of a result with a line
+too long for a file tool that reads by lines: each result is told one reader.
 Scripted CLIs only; no model, no real CLI."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -101,13 +104,12 @@ async def test_a_clis_kept_table_note_names_its_own_file_and_no_read_file(
     assert private in result.answer, result.answer[-800:]
 
 
-async def test_a_sandboxed_kimi_opens_its_results_itself_and_keeps_read_file_as_before(
+async def test_a_sandboxed_kimi_opens_its_results_itself_and_is_told_one_reader(
     harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A sandboxed Kimi works in no folder of this machine (``workdir`` is ``None``): its
-    ``read_file`` is described as before. Its kept result is a file at the path it is told in
-    its sandbox, which its own ``Read`` opens (``test_cli_told_paths``): the stub names its own
-    tools for it, as for any file in its own folder."""
+    """A sandboxed Kimi's kept result is a file at the path it is told in its sandbox, which its
+    own ``Read`` opens (``test_cli_told_paths``): the stub names its own tools for it, and
+    ``read_file`` is described for the rest, as on this machine — still answering that path."""
     read = {"tool": "read_file", "args": {"file_path": "{told}", "offset": 1, "limit": 1}}
     steps = [{"tool": "dump", "args": {}}, {**read, "told": TOLD["stub"]}, {"text": "{last}"}]
     offered: list[tuple[results.Reader, ...]] = []
@@ -122,7 +124,7 @@ async def test_a_sandboxed_kimi_opens_its_results_itself_and_keeps_read_file_as_
     result = await agent.run("dump", user="u1")
     assert result.status is RunStatus.SUCCESS, result.error
     assert result.answer.startswith("2  row 2\n"), result.answer[:300]
-    assert offered and all(o[0][1] == results.READ_FILE_DESCRIPTION for o in offered)
+    assert offered and all(o[0] == results.OWN_READER for o in offered)
 
 
 @pytest.mark.parametrize("cli", ["claude", "kimi"])
@@ -195,29 +197,32 @@ async def test_a_clis_files_note_names_its_folder_and_its_own_read_opens_the_cop
 
 
 # --------------------------------------------------------------- read_file's description
-def _run(folder: Path | None) -> SimpleNamespace:
-    adapter = SimpleNamespace(workdir=lambda target, options: folder)
+def _run(opens: bool | None) -> SimpleNamespace:
+    """A run whose adapter says whether its framework opens files (``None``: says nothing)."""
+    adapter = SimpleNamespace()
+    if opens is not None:
+        adapter.opens_files = lambda target, options: opens
     agent = SimpleNamespace(adapter=adapter, target=None)
     return SimpleNamespace(agent=agent, framework_options={}, toolbox={}, native={})
 
 
 @pytest.mark.parametrize("saving", [True, False])
-@pytest.mark.parametrize("folder", [Path("/work"), None])
+@pytest.mark.parametrize("opens", [True, False, None])
 def test_read_file_is_described_for_what_the_frameworks_own_tools_cannot_open(
-    monkeypatch: pytest.MonkeyPatch, folder: Path | None, saving: bool
+    monkeypatch: pytest.MonkeyPatch, opens: bool | None, saving: bool
 ) -> None:
-    """A run whose framework works in a folder of this machine is offered ``read_file`` for
+    """A run whose framework opens files itself (``Adapter.opens_files``) is offered ``read_file`` for
     what its own tools cannot open; any other exactly as before. ``query_result`` is the same
     either way."""
     monkeypatch.setattr(query, "saving", lambda runtime: saving)
-    token = runtime_module._current.set(_run(folder))  # type: ignore[arg-type]
+    token = runtime_module._current.set(_run(opens))  # type: ignore[arg-type]
     try:
         offered = results.readers()
     finally:
         runtime_module._current.reset(token)
     before = results.SAVING if saving else results.READERS
     assert offered[1:] == before[1:]
-    if folder is None:
+    if not opens:
         assert offered == before
         assert offered[0][1] == results.READ_FILE_DESCRIPTION
     else:
@@ -254,3 +259,115 @@ async def test_a_clis_kept_document_is_read_with_its_own_tools(
     assert result.status is RunStatus.SUCCESS, result.error
     assert f"Read it with {query.OWN_TOOLS}; " in result.answer, result.answer[:1200]
     assert "read_file" not in result.answer, result.answer[:1200]
+
+
+@tool(side_effects="read")
+def one_line() -> str:
+    """A long report, all of it on one line."""
+    return "word " * 40_000
+
+
+def _without_read(cli: str, tmp_path: Path, steps: list[dict[str, Any]]) -> Any:
+    """A CLI whose model has no file tool the harness knows of."""
+    target = _target(cli.split("-", maxsplit=1)[0], tmp_path, steps)
+    changes: dict[str, dict[str, Any]] = {
+        "claude-listed": {"tools": ["Bash"]},
+        "claude-denied": {"disallowed_tools": ["Read"]},
+        "kimi-unknown": {"profile": None},
+    }
+    return dataclasses.replace(target, **changes[cli])
+
+
+@pytest.mark.parametrize("cli", ["claude-listed", "claude-denied", "kimi-unknown"])
+async def test_a_cli_with_no_file_tool_of_its_own_is_told_read_file(
+    harness: Harness, tmp_path: Path, cli: str
+) -> None:
+    """Which reader is told follows from the tool the model has, not from the folder the CLI
+    works in: Claude without its ``Read`` and an agent of no profile page with ``read_file``,
+    by the result's own name."""
+    read = {"tool": "read_file", "args": {"file_path": "{told}", "offset": 1, "limit": 1}}
+    steps = [{"tool": "dump", "args": {}}, {"text": "{last}"}]
+    agent = arm(harness.wrap(_without_read(cli, tmp_path / "1", steps), id="noread"), [dump])
+    result = await agent.run("dump", user="u1")
+    assert result.status is RunStatus.SUCCESS, result.error
+    assert f"at this path: /large_tool_results/{content_key('result', LONG)}" in result.answer
+    assert results.STUB_READ in result.answer, result.answer[:800]
+    assert query.OWN_TOOLS not in result.answer, result.answer[:800]
+    steps = [steps[0], {**read, "told": TOLD["stub"]}, steps[1]]
+    agent = arm(harness.wrap(_without_read(cli, tmp_path / "2", steps), id="noread2"), [dump])
+    result = await agent.run("dump", user="u1")
+    assert result.answer is not None and result.answer.startswith("2  row 2\n"), result.answer
+
+
+async def test_a_run_that_takes_claudes_read_away_is_told_read_file(
+    harness: Harness, tmp_path: Path
+) -> None:
+    """The run's own options are read over the agent's (``framework_options``)."""
+    steps = [{"tool": "dump", "args": {}}, {"text": "{last}"}]
+    agent = arm(harness.wrap(_target("claude", tmp_path, steps), id="runs"), [dump])
+    result = await agent.run("dump", user="u1", framework_options={"disallowed_tools": ["Read"]})
+    assert result.status is RunStatus.SUCCESS, result.error
+    assert results.STUB_READ in result.answer, result.answer[:800]
+
+
+async def test_claude_without_read_is_told_read_file_for_its_chats_files(tmp_path: Path) -> None:
+    """The files note follows the same word: a CLI with no file tool is told ``read_file``."""
+    runs = LocalRuns()
+    settings = Settings(files_url=f"file://{tmp_path / 'files'}", host_execution="allow")
+    keep = [{"tool": "keep_stock", "args": {}}, {"text": "kept"}]
+    async with Harness(config=settings, runs=runs) as h:
+        target = _without_read("claude-denied", tmp_path, keep)
+        agent = arm(h.wrap(target, id="files"), [keep_stock])
+        await agent.run("keep it", user="ada", thread="t1")
+        agent.target = _without_read("claude-denied", tmp_path, [{"text": "ok"}])
+        with pytest.MonkeyPatch.context() as patch:
+            notes: list[str | None] = []
+            told = stored.told
+            patch.setattr(stored, "told", lambda r, said: (notes.append(said), told(r, said)))
+            await agent.run("what is in it?", user="ada", thread="t1")
+    await runs.aclose()
+    assert stored.READ_ONE in str(notes[-1]), notes
+
+
+@pytest.mark.parametrize("cli", ["claude", "kimi", "kimi-boxed"])
+async def test_a_result_of_one_long_line_is_told_read_file_alone(
+    harness: Harness, tmp_path: Path, cli: str
+) -> None:
+    """A file tool that reads by lines cannot page within one: a result with a line over
+    ``query.MAX_LINE`` is told ``read_file``, which reads such a line in parts, and nothing of
+    it names the framework's own tools; the file stays where its shell finds it."""
+    read = {"tool": "read_file", "args": {"file_path": "{told}", "offset": 1, "limit": 1}}
+    steps = [{"tool": "one_line", "args": {}}, {"text": "{last}"}]
+    agent = arm(harness.wrap(_target(cli, tmp_path / "1", steps), id="line"), [one_line])
+    result = await agent.run("report", user="u1")
+    assert result.status is RunStatus.SUCCESS, result.error
+    assert results.STUB_READ in result.answer, result.answer[:800]
+    assert results.PRIVATE in result.answer, result.answer[:1500]
+    assert query.OWN_TOOLS not in result.answer, result.answer[:1500]
+    assert f"/{KEPT_FOLDER}/{content_key('result', 'word ' * 40_000)}" in result.answer
+    steps = [steps[0], {**read, "told": TOLD["stub"]}, steps[1]]
+    agent = arm(harness.wrap(_target(cli, tmp_path / "2", steps), id="line2"), [one_line])
+    result = await agent.run("report", user="u1")
+    assert result.answer is not None and result.answer.startswith("2  "), result.answer
+
+
+@pytest.mark.parametrize(("length", "own"), [(5_000, True), (5_001, False)])
+def test_the_longest_line_a_frameworks_own_file_tool_is_told_to_read(
+    monkeypatch: pytest.MonkeyPatch, length: int, own: bool
+) -> None:
+    told = f"/work/{KEPT_FOLDER}/r1"
+    monkeypatch.setattr(query, "saved", lambda _run: {"/large_tool_results/r1": "x" * length})
+    monkeypatch.setattr(query, "current", object)
+    assert (query.read_by("read_file", told) == query.OWN_TOOLS) is own
+
+
+async def test_a_query_of_a_kept_document_names_the_reader_its_stub_named(
+    harness: Harness, tmp_path: Path
+) -> None:
+    ask = {"tool": "query_result", "args": {"file_path": "{told}", "sql": "SELECT 1 FROM result"}}
+    steps = [{"tool": "report", "args": {}}, {**ask, "told": TOLD["stub"]}, {"text": "{last}"}]
+    agent = arm(harness.wrap(claude(tmp_path, steps), id="docquery"), [report])
+    result = await agent.run("report", user="u1")
+    assert result.status is RunStatus.SUCCESS, result.error
+    assert result.answer.startswith("Error: "), result.answer[:600]
+    assert f"Read it with {query.OWN_TOOLS}; " in result.answer, result.answer[:600]

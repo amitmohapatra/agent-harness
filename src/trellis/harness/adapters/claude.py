@@ -683,6 +683,12 @@ class ClaudeAdapter(Keeps):
         this process's working directory."""
         return Path(options.get("cwd") or target.cwd or os.getcwd())
 
+    def opens_files(self, target: Any, options: Mapping[str, Any]) -> bool:
+        """Its ``Read``, unless the options (the run's own over the agent's) leave it out."""
+        tools = options.get("tools", target.tools)
+        denied = options.get("disallowed_tools", target.disallowed_tools) or ()
+        return "Read" not in denied and (not isinstance(tools, list) or "Read" in tools)
+
     async def native(self, target: Any) -> list[ToolSpec]:
         """Claude Code's built-in tools the options leave it (``tools``, else the ones
         :data:`BUILTIN_SIDE_EFFECTS` knows, less ``disallowed_tools``) and the MCP tools of its
@@ -706,7 +712,9 @@ class ClaudeAdapter(Keeps):
         run (``bridges.helpers``) from its ``Agent`` call to that call's result."""
         # the run's kept results are files where the CLI's Bash, Read and Grep open them: in
         # the folder it works in (a query's, a background subagent's session's alike)
-        run.runtime.results_folder = _kept_in(self.workdir(target, run.runtime.framework_options))
+        if self.opens_files(target, run.runtime.framework_options):
+            cwd = self.workdir(target, run.runtime.framework_options)
+            run.runtime.results_folder = _kept_in(cwd)
         async with helping(run.runtime, self.name) as helpers:
             # a background subagent's run has no query of its own: its task works in a session
             found = cast("Background | None", self.live.attended.get(run.runtime.run_id))

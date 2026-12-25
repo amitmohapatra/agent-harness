@@ -61,7 +61,7 @@ PREFIX: Final = query.KEPT_PREFIX.rstrip("/")
 #: in this process for their later turns (:class:`Conversations`: what one query may load).
 KEPT_CHARS: Final = query.LOAD_CHARS
 #: The longest line read as one, and the most of a line a preview shows.
-MAX_LINE: Final = 5_000
+MAX_LINE: Final = query.MAX_LINE
 PREVIEW_LINE: Final = 1_000
 #: The lines a preview shows from the head and from the tail.
 HEAD: Final = 5
@@ -146,8 +146,8 @@ STUB: Final = f"""Tool result too large, the result of this tool call {{tool_cal
 
 {{content_sample}}
 """  # noqa: E501 - Deep Agents' text, as it is
-#: The stub of a result that is a file in the agent's own folder (``query.told_path``): opened
-#: with its own file tools, in place of ``read_file``.
+#: The stub of a result its agent's own file tools open (``query.read_by``), in place of
+#: ``read_file``.
 OWN_STUB: Final = STUB.replace(
     STUB_READ,
     "Open that file with your own file tools, a part at a time: a range of its lines, or a "
@@ -864,8 +864,7 @@ OWN_READER: Final[Reader] = (READ_FILE, READ_FILE_OWN_DESCRIPTION, *READERS[0][2
 
 
 def opens_own() -> bool:
-    """Whether the current run's framework opens the run's kept results and its chat's kept
-    files with its own file tools: they are files in the folder it works in on this machine
-    (``query.workdir``: a CLI's), where its model is told they are."""
-    runtime = current()
-    return runtime is not None and query.workdir(runtime) is not None
+    """Whether the current run's framework opens the run's kept results with its own file tools
+    (``Adapter.opens_files``): they are files in the folder it works in, where its model is told
+    they are."""
+    return query.opens_files(current())

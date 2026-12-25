@@ -450,13 +450,30 @@ def told_path(path: str, runtime: Any = None) -> str:
 #: Who reads a kept result its model is told is a file in its agent's own folder
 #: (:func:`told_path`), said in place of the harness's ``read_file``.
 OWN_TOOLS: Final = "your own file tools"
+#: The longest line read as one: ``read_file`` reads a longer one in parts, and a framework's
+#: own file tool, which pages by lines (Claude Code's ``Read``), cannot page within it.
+MAX_LINE: Final = 5_000
+_LONG_LINE: Final = re.compile(rf"[^\r\n]{{{MAX_LINE + 1}}}")
 
 
 def read_by(text: str, path: str) -> str:
-    """``text``, naming the reader of the kept result told at ``path``: ``read_file``, as
-    written — or, where it is a file in the agent's own folder (:func:`told_path`), its own
-    file tools (:data:`OWN_TOOLS`)."""
-    return text.replace("read_file", OWN_TOOLS) if f"/{KEPT_FOLDER}/" in path else text
+    """``text``, naming the one reader of the kept result told at ``path``: ``read_file``, as
+    written — or, where it is a file in the agent's own folder (:func:`told_path`) with no
+    line over :data:`MAX_LINE`, its own file tools (:data:`OWN_TOOLS`)."""
+    if f"/{KEPT_FOLDER}/" not in path:
+        return text
+    runtime = current()
+    kept = None if runtime is None else saved(runtime).get(kept_path(path))
+    long = kept is not None and _LONG_LINE.search(kept) is not None
+    return text if long else text.replace("read_file", OWN_TOOLS)
+
+
+def opens_files(runtime: Any) -> bool:
+    """Whether ``runtime``'s framework has a file tool of its own that opens a file of the
+    folder it works in (``Adapter.opens_files``; an adapter without one: no)."""
+    agent: Any = getattr(runtime, "agent", None)
+    opens = getattr(getattr(agent, "adapter", None), "opens_files", None)
+    return opens is not None and opens(agent.target, runtime.framework_options)
 
 
 def workdir(runtime: Any) -> Path | None:
@@ -1246,7 +1263,7 @@ def loadable(
             return not_found(path, runtime)
         what = document(text) if isinstance(text, str) else None
         if what is not None and what != MARKUP:
-            return f"Error: {not_rows(path, what)}"
+            return f"Error: {not_rows(told_path(path, runtime), what)}"
         if path not in named:
             texts[f"{TABLE}_file"] = text  # a file Deep Agents saved, a kept one: ``result``
         own = named.get(path, f"{TABLE}_file")
