@@ -1,7 +1,7 @@
 From de50fecd5bb887811fe660b7a33754b78b3b960e Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 00:48:34 +0000
-Subject: [PATCH 24/26] fix(kimi): a chat's later turn is offered its own
+Subject: [PATCH 24/27] fix(kimi): a chat's later turn is offered its own
  tools, in the same session
 
 Kimi Code gives its model, for a session's life, the tools the session began with. A turn with

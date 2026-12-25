@@ -1,7 +1,7 @@
 From 25f2699ea642e6c2ea4cced2b8aafa1acc769e23 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 24 Dec 2026 13:37:10 +0000
-Subject: [PATCH 19/26] fix(figures): a long answer's figures are searched for,
+Subject: [PATCH 19/27] fix(figures): a long answer's figures are searched for,
  not held against every one given
 
 The check of an answer's figures compared each with every number its model was sent, on the

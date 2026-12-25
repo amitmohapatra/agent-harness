@@ -1,7 +1,7 @@
 From 9fc60dd3d8a2780bf615118828dcccad59424e55 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 23 Dec 2026 16:45:38 +0000
-Subject: [PATCH 06/26] test(query): a load that ends late is refused with no
+Subject: [PATCH 06/27] test(query): a load that ends late is refused with no
  interrupt to end it
 
 The check after a load (its time is over: the query is not run) was reached only when the

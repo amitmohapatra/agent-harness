@@ -1,0 +1,387 @@
+From 39de067818debf150176307697610290d4c82128 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 11:10:58 +0000
+Subject: [PATCH 27/27] test(live): a failed native-history case says each
+ model reply, its stop reason and tokens
+
+A Claude case ended at its reply cap and its report held neither the replies nor what
+they spent, and cut a command's output at 500 characters without saying so: the line
+read as a file cut short. Each reply is told now as its framework exposes it, Claude
+Code's from its stream (it sends no message of a reply it drops at the limit), and
+every cut the report makes is marked "[cut at N of M characters]".
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/live/replies.py                  | 213 +++++++++++++++++++++++++
+ tests/live/test_live_native_history.py |  16 +-
+ tests/unit/test_live_replies.py        |  68 ++++++++
+ 3 files changed, 294 insertions(+), 3 deletions(-)
+ create mode 100644 tests/live/replies.py
+ create mode 100644 tests/unit/test_live_replies.py
+
+diff --git a/tests/live/replies.py b/tests/live/replies.py
+new file mode 100644
+index 00000000..6dea89fd
+--- /dev/null
++++ b/tests/live/replies.py
+@@ -0,0 +1,213 @@
++"""Each model reply of a live run, as its framework tells it: what a failed test says of its
++turns, so its log alone shows what the model wrote, why it stopped and at how many tokens.
++
++:func:`watched` hands every reply to ``add``, from what each framework exposes: LangChain's
++callbacks (``ReAct``, LangGraph, Deep Agents), the OpenAI Agents SDK's ``AgentHooks`` (which are
++told no stop reason), Claude Code's stream (a reply the CLI drops at its output limit and asks for
++again is on it alone) and Kimi Code's own log. :func:`cut` marks every cut a report makes: a line
++that just ends reads as a result that was cut."""
++
++from __future__ import annotations
++
++import json
++from collections.abc import AsyncGenerator, Callable, Iterable, Mapping
++from dataclasses import dataclass, field
++from typing import Any, Final
++
++import pytest
++from agents import Agent as OpenAIAgent
++from agents import AgentHooks
++from langchain_core.callbacks import AsyncCallbackHandler
++
++from tests.live.engines import Built
++from trellis.harness.adapters.acp import UsageLog
++from trellis.harness.adapters.claude import ClaudeAdapter
++
++#: The most characters a report says of one part of a reply: more than a reply of 512 tokens has.
++PART_CHARS: Final = 4_000
++#: The engines whose model is LangChain's, by the callbacks of the run's config.
++LANGCHAIN: Final = frozenset({"react", "langgraph", "middleware", "deepagents"})
++
++
++def cut(value: Any, at: int) -> str:
++    """``value`` as text: whole, or its first ``at`` characters and a mark saying so."""
++    text = str(value)
++    return text if len(text) <= at else f"{text[:at]}[cut at {at} of {len(text)} characters]"
++
++
++@dataclass
++class Reply:
++    """One model reply: its parts in order (``text``, ``thinking``, ``call``), each with its text."""
++
++    parts: list[tuple[str, str]] = field(default_factory=list)
++    stop: str | None = None
++    tokens: int | None = None
++
++    def said(self) -> str:
++        told = [f"    {kind}: {cut(text, PART_CHARS)}" for kind, text in self.parts if text]
++        stop, tokens = self.stop or "not told", "not told" if self.tokens is None else self.tokens
++        head = f"  reply; stop reason: {stop}; output tokens: {tokens}"
++        return "\n".join([head, *(told or ["    nothing"])])
++
++
++def watched(
++    engine: str, made: Built, patch: pytest.MonkeyPatch, add: Callable[[Reply], None]
++) -> None:
++    """``add`` is given each reply of ``made``'s model."""
++    if engine in LANGCHAIN:
++        made.options["callbacks"] = [_LangChain(add)]
++    elif isinstance(made.target, OpenAIAgent):
++        made.target.hooks = _OpenAI(add)
++    elif engine == "claude_agent_sdk":
++        made.target.include_partial_messages = True  # the stream: what a dropped reply is on
++        messages = ClaudeAdapter._messages
++
++        async def told(self: Any, *args: Any) -> AsyncGenerator[Any, None]:
++            replies = ClaudeReplies(add)
++            async for message in messages(self, *args):
++                replies.take(message)
++                yield message
++
++        patch.setattr(ClaudeAdapter, "_messages", told)
++    elif engine == "kimi":
++        entries, steps = UsageLog.entries, KimiReplies(add)
++
++        def read(self: Any) -> list[tuple[str, dict[str, Any]]]:
++            found = entries(self)
++            steps.take(entry for _, entry in found)
++            return found
++
++        patch.setattr(UsageLog, "entries", read)
++
++
++class _LangChain(AsyncCallbackHandler):
++    def __init__(self, add: Callable[[Reply], None]) -> None:
++        self.add = add
++
++    async def on_llm_end(self, response: Any, **_: Any) -> None:
++        message = response.generations[0][0].message
++        about = message.response_metadata
++        parts = [
++            ("text", block["text"])
++            if block["type"] == "text"
++            else ("thinking", block.get("reasoning") or "")
++            if block["type"] == "reasoning"
++            else ("call", f"{block.get('name')} {block.get('args')}")
++            for block in message.content_blocks
++        ]
++        stop = about.get("finish_reason") or about.get("stop_reason")
++        self.add(Reply(parts, stop, (message.usage_metadata or {}).get("output_tokens")))
++
++
++class _OpenAI(AgentHooks[Any]):
++    def __init__(self, add: Callable[[Reply], None]) -> None:
++        self.add = add
++
++    async def on_llm_end(self, context: Any, agent: Any, response: Any) -> None:
++        parts = []
++        for item in response.output:
++            if item.type == "message":
++                parts += [("text", getattr(c, "text", None) or str(c)) for c in item.content]
++            elif item.type == "function_call":
++                parts.append(("call", f"{item.name} {item.arguments}"))
++            else:
++                parts.append((item.type, str(item)))
++        self.add(Reply(parts, tokens=response.usage.output_tokens))
++
++
++class ClaudeReplies:
++    """Claude Code's replies: of its stream's events, or of a message it streamed nothing of."""
++
++    #: a stream's block delta: the key its text is under, and what that is of the reply
++    DELTAS: Final[Mapping[str, tuple[str, str]]] = {
++        "text_delta": ("text", "text"),
++        "thinking_delta": ("thinking", "thinking"),
++        "input_json_delta": ("partial_json", "call"),
++    }
++
++    def __init__(self, add: Callable[[Reply], None]) -> None:
++        self.add = add
++        self.replies: dict[str | None, Reply] = {}
++        self.streaming: Reply | None = None
++        self.streamed: set[str | None] = set()
++
++    def _reply(self, ref: str | None) -> Reply:
++        if ref is None or ref not in self.replies:
++            self.replies[ref] = Reply()
++            self.add(self.replies[ref])
++        return self.replies[ref]
++
++    def take(self, message: Any) -> None:
++        from claude_agent_sdk import AssistantMessage, StreamEvent
++
++        if isinstance(message, StreamEvent):
++            self._event(message.event)
++        elif isinstance(message, AssistantMessage) and message.message_id not in self.streamed:
++            reply = self._reply(message.message_id)
++            reply.parts += map(self._block, message.content)
++            reply.stop = message.stop_reason or message.error or reply.stop
++            reply.tokens = (message.usage or {}).get("output_tokens", reply.tokens)
++
++    @staticmethod
++    def _block(block: Any) -> tuple[str, str]:
++        from claude_agent_sdk import TextBlock, ThinkingBlock, ToolUseBlock
++
++        if isinstance(block, TextBlock):
++            return "text", block.text
++        if isinstance(block, ThinkingBlock):
++            return "thinking", block.thinking
++        if isinstance(block, ToolUseBlock):
++            return "call", f"{block.name} {json.dumps(block.input)}"
++        return type(block).__name__, str(block)
++
++    def _event(self, event: Mapping[str, Any]) -> None:
++        if event["type"] == "message_start":
++            ref = (event.get("message") or {}).get("id")
++            self.streaming = self._reply(ref)
++            self.streamed.add(ref)
++        elif (reply := self.streaming) is None:
++            return
++        elif event["type"] == "content_block_start":
++            block = event["content_block"]
++            kind = "call" if block["type"] == "tool_use" else block["type"]
++            reply.parts.append((kind, f"{block['name']} " if kind == "call" else ""))
++        elif event["type"] == "content_block_delta":
++            key, kind = self.DELTAS.get(event["delta"]["type"], ("", ""))
++            if kind:
++                before = reply.parts.pop()[1] if reply.parts and reply.parts[-1][0] == kind else ""
++                reply.parts.append((kind, before + event["delta"][key]))
++        elif event["type"] == "message_delta":
++            reply.stop = event["delta"].get("stop_reason") or reply.stop
++            reply.tokens = (event.get("usage") or {}).get("output_tokens", reply.tokens)
++
++
++class KimiReplies:
++    """Kimi Code's steps, one a model reply, of the lines of its log: each line once, whoever
++    reads it (the run's usage and its session each do)."""
++
++    def __init__(self, add: Callable[[Reply], None]) -> None:
++        self.add = add
++        self.steps: dict[str, Reply] = {}
++        self.read: set[tuple[str, str]] = set()
++
++    def take(self, entries: Iterable[Mapping[str, Any]]) -> None:
++        for entry in entries:
++            event = entry.get("event") or {}
++            line = (event.get("type", ""), event.get("uuid", ""))
++            if line in self.read:
++                continue
++            self.read.add(line)
++            if line[0] == "step.begin":
++                self.steps[line[1]] = Reply()
++                self.add(self.steps[line[1]])
++            elif (step := self.steps.get(event.get("stepUuid") or line[1])) is None:
++                continue
++            elif line[0] == "step.end":
++                step.stop = event.get("finishReason")
++                step.tokens = (event.get("usage") or {}).get("output")
++            elif line[0] == "content.part":
++                part = event["part"]
++                kind = "text" if part["type"] == "text" else "thinking"
++                step.parts.append((kind, str(part.get("text") or part.get("think") or part)))
++            elif line[0] == "tool.call":
++                step.parts.append(("call", f"{event['name']} {event.get('argsRaw')}"))
+diff --git a/tests/live/test_live_native_history.py b/tests/live/test_live_native_history.py
+index 6fdea0ca..f0b3199d 100644
+--- a/tests/live/test_live_native_history.py
++++ b/tests/live/test_live_native_history.py
+@@ -12,7 +12,8 @@ neither offered nor called. Three chats an engine, two turns each:
+ What is asserted first is the harness's: the readers offered, the calls that ran, the file there
+ with every row while the shell ran, the tool that fetches called once. The model's figure comes
+ after: a total over rows seeded per test, of a column the turn before was not asked about. A
+-failure says the whole chat in one string (pytest cuts any other message to 240 characters).
++failure says the whole chat in one string (pytest cuts any other message to 240 characters): each
++call, and each model reply with its stop reason and output tokens (``tests.live.replies``).
+ 
+ A function has no model loop of the harness's to read a file; it is given each result whole."""
+ 
+@@ -30,6 +31,7 @@ import pytest
+ from tests.live.conftest import live_harness, needs_model
+ from tests.live.engines import BUILDS, SYSTEM, Built, Kit, engines, says
+ from tests.live.proof import RUN_SECONDS, TEST_SECONDS
++from tests.live.replies import Reply, cut, watched
+ from tests.support.arm import arm
+ from trellis import Harness, Hooks, Runtime, sandbox, tool
+ from trellis.contracts import RunStatus, ToolCall, ToolOutcome
+@@ -96,6 +98,8 @@ class Turn:
+ 
+     off: bool
+     calls: list[tuple[str, dict[str, Any], ToolOutcome]] = field(default_factory=list)
++    #: each reply of its model
++    replies: list[Reply] = field(default_factory=list)
+     #: each set of the harness's readers the run was offered, by name
+     readers: list[set[str]] = field(default_factory=list)
+     #: the paths it was told its files are at (``Runtime.data``; none with results on)
+@@ -112,8 +116,8 @@ class Turn:
+ 
+     def said(self) -> str:
+         calls = [
+-            f"  {name} {str(args)[:700]}\n    -> {outcome.status.value} "
+-            f"{outcome.error_class or ''}: {str(outcome.output)[:500]}"
++            f"  {name} {cut(args, 700)}\n    -> {outcome.status.value} "
++            f"{outcome.error_class or ''}: {cut(outcome.output, 500)}"
+             for name, args, outcome in self.calls
+         ]
+         kind = "off" if self.off else "on"
+@@ -121,6 +125,7 @@ class Turn:
+             [
+                 f"results {kind}; answer: {self.answer}",
+                 *(calls or ["  no call"]),
++                *(reply.said() for reply in self.replies),
+                 f"  told: {self.told}; the file whole: {self.held}; readers: {self.readers}",
+             ]
+         )
+@@ -137,6 +142,10 @@ class Watch(Hooks):
+         turn = self.turns.setdefault(run.run_id, Turn(off=not run.uses("results")))
+         turn.native = frozenset(run.native)
+ 
++    def replied(self, reply: Reply) -> None:
++        """``reply`` is the turn's under way: a chat's turns are one after another."""
++        list(self.turns.values())[-1].replies.append(reply)
++
+     async def after_tool(self, call: ToolCall, outcome: ToolOutcome) -> ToolOutcome:
+         runtime = current()
+         assert runtime is not None
+@@ -236,6 +245,7 @@ async def chat(
+ 
+     patch.setattr(results, "readers", offered)
+     made = await built(engine, h, Kit([parcels.tool], system=SYSTEM), tmp)
++    watched(engine, made, patch, watch.replied)
+     wrapped = h.wrap(
+         made.target,
+         id=f"live-native-{parcels.suffix}",
+diff --git a/tests/unit/test_live_replies.py b/tests/unit/test_live_replies.py
+new file mode 100644
+index 00000000..4e43f968
+--- /dev/null
++++ b/tests/unit/test_live_replies.py
+@@ -0,0 +1,68 @@
++"""What a failed live test says of its model's replies (``tests.live.replies``)."""
++
++from __future__ import annotations
++
++from typing import Any
++
++from claude_agent_sdk import AssistantMessage, StreamEvent, TextBlock
++
++from tests.live.replies import ClaudeReplies, KimiReplies, Reply, cut
++
++
++def test_a_cut_says_it_is_one() -> None:
++    assert cut("P1297,lost", 10) == "P1297,lost"
++    assert cut("P1297,lost,Oriel", 10) == "P1297,lost[cut at 10 of 16 characters]"
++    long = Reply([("text", "x" * 5_000)]).said()
++    assert long.endswith("x[cut at 4000 of 5000 characters]")
++
++
++def test_a_reply_claude_code_drops_at_its_output_limit_is_told_with_its_stop_and_tokens() -> None:
++    """The CLI sends no message of it, only its stream; a whole reply's message adds nothing."""
++    told: list[Reply] = []
++    replies = ClaudeReplies(told.append)
++
++    def event(type: str, **fields: Any) -> None:
++        replies.take(StreamEvent(uuid="u", session_id="s", event={"type": type, **fields}))
++
++    def ended(stop: str, tokens: int) -> None:
++        event("message_delta", delta={"stop_reason": stop}, usage={"output_tokens": tokens})
++
++    event("message_start", message={"id": "m1"})
++    event("content_block_start", content_block={"type": "thinking", "thinking": ""})
++    event("content_block_delta", delta={"type": "thinking_delta", "thinking": "two "})
++    event("content_block_delta", delta={"type": "thinking_delta", "thinking": "files"})
++    event("content_block_start", content_block={"type": "tool_use", "name": "Bash"})
++    event("content_block_delta", delta={"type": "input_json_delta", "partial_json": '{"comm'})
++    ended("max_tokens", 512)
++    event("message_start", message={"id": "m2"})
++    event("content_block_start", content_block={"type": "text", "text": ""})
++    event("content_block_delta", delta={"type": "text_delta", "text": "42"})
++    replies.take(AssistantMessage([TextBlock("42")], "a model", message_id="m2"))
++    ended("end_turn", 3)
++    replies.take(AssistantMessage([TextBlock("said whole")], "a model", message_id="m3"))
++    assert told == [
++        Reply([("thinking", "two files"), ("call", 'Bash {"comm')], "max_tokens", 512),
++        Reply([("text", "42")], "end_turn", 3),
++        Reply([("text", "said whole")]),
++    ]
++
++
++def test_a_line_of_kimis_log_read_twice_is_one_part() -> None:
++    told: list[Reply] = []
++    replies = KimiReplies(told.append)
++    lines: list[dict[str, Any]] = [
++        {"event": {"type": "step.begin", "uuid": "s"}},
++        {
++            "event": {
++                "type": "content.part",
++                "uuid": "p",
++                "stepUuid": "s",
++                "part": {"type": "text", "text": "42"},
++            }
++        },
++        {"event": {"type": "tool.call", "uuid": "c", "stepUuid": "s", "name": "Bash"}},
++        {"event": {"type": "step.end", "uuid": "s", "finishReason": "x", "usage": {"output": 5}}},
++    ]
++    replies.take(lines[:2])
++    replies.take(lines)
++    assert told == [Reply([("text", "42"), ("call", "Bash None")], "x", 5)]
+-- 
+2.43.0
+

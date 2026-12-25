@@ -1,7 +1,7 @@
 From 192cb161e1133b4ee85e7d0afb539a348a2c22e2 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 24 Dec 2026 10:40:08 +0000
-Subject: [PATCH 18/26] fix(data-folder): an attempt's files go as its work
+Subject: [PATCH 18/27] fix(data-folder): an attempt's files go as its work
  ends, never once it lost its run
 
 A run without={"results"} that paused, or whose ending was refused, left the files placed for

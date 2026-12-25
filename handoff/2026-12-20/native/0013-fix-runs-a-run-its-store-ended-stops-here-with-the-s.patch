@@ -1,7 +1,7 @@
 From 382f3d79018096507dd226008bf1a7edce89589b Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 23 Dec 2026 19:33:46 +0000
-Subject: [PATCH 13/26] fix(runs): a run its store ended stops here with the
+Subject: [PATCH 13/27] fix(runs): a run its store ended stops here with the
  store's reason
 
 An attempt a refused heartbeat or event stopped, because the run store had ended its run (holder_lost, its time limit), told its watchers CANCELLED with no error, though its CANCELLED write was refused; only a TIMEOUT was corrected, and only in the result. The refused write now reads the record back before its event is released, and the run ends with the store's status and error, as an attempt that came to its own end does. The stop stands as CANCELLED when the store says so too, has not ended the run or cannot be read. The test that pinned CANCELLED for an ERROR kept what the code did when TIMEOUT was corrected; it now asks for the store's ending.

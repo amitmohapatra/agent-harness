@@ -1,7 +1,7 @@
 From 5e209a3ccddd6babc7775afe9b68e9e9ab68765d Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 23 Dec 2026 15:27:34 +0000
-Subject: [PATCH 04/26] fix(memory): a disk that takes no change to a replayed
+Subject: [PATCH 04/27] fix(memory): a disk that takes no change to a replayed
  file ends no writer
 
 A line done with is blanked in the file being replayed. When the disk refused that, closing the

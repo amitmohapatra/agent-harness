@@ -1,7 +1,7 @@
 From 88514eba0ec58ea984d265e741730c6c2d952347 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 23 Dec 2026 15:03:12 +0000
-Subject: [PATCH 03/26] fix(memory): a close with every write stuck keeps the
+Subject: [PATCH 03/27] fix(memory): a close with every write stuck keeps the
  writes queued behind them
 
 Only a worker that stops empties the queue. With every worker in a call that ignored its

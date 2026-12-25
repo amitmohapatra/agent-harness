@@ -1,7 +1,7 @@
 From 647b3a0df87c6a063d009acedee5d8d52ce2f98a Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 23 Dec 2026 17:25:40 +0000
-Subject: [PATCH 07/26] fix(runs): a run its store ended first ends with the
+Subject: [PATCH 07/27] fix(runs): a run its store ended first ends with the
  store's reason
 
 An attempt that came to its own end after the run store had ended the run (its hold lapsed while the store was away, a cancel elsewhere) raised the refused write: a chat read a state conflict, and what the agent said was missing from its conversation. The run now ends with the store's status and error, and what was said is kept.

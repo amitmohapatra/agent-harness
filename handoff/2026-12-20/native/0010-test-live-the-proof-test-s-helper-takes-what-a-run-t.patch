@@ -1,7 +1,7 @@
 From f4f334271fbff3a6e0952c4f0a17a050eb955b21 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 23 Dec 2026 18:32:18 +0000
-Subject: [PATCH 10/26] test(live): the proof test's helper takes what a run
+Subject: [PATCH 10/27] test(live): the proof test's helper takes what a run
  takes
 
 The helper passed its keyword through as a mapping of lists, which the type

@@ -1,7 +1,7 @@
 From cfcd624d27f8fcfd35c8c8b117e7ebd4643c6bb5 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 23 Dec 2026 13:01:33 +0000
-Subject: [PATCH 02/26] fix(memory): a process killed while it replays the
+Subject: [PATCH 02/27] fix(memory): a process killed while it replays the
  spool loses none of it
 
 A replay removed the spool file before its writes were delivered: a process killed meanwhile
