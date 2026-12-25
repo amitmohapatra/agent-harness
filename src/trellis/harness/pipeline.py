@@ -112,7 +112,7 @@ from trellis.harness.conversation import (
     steering_elsewhere,
 )
 from trellis.harness.events import DECISION, RunEvents
-from trellis.harness.features import run_without
+from trellis.harness.features import gone, run_without
 from trellis.harness.files import part
 from trellis.harness.frontend import Frontend
 from trellis.harness.history import SCHEDULE, Called, Said, Speaker, notification_in
@@ -472,7 +472,7 @@ async def _attempt(
     budget = _budget(agent, record, remaining)
     journal = journal or Journal()
     continued = await _continued_session(agent, record, journal, parent)
-    unresumable = await _unheld(agent, identity, journal, resolution)
+    unresumable = gone(record) or await _unheld(agent, identity, journal, resolution)
     pending = journal.pending
     events = _emitter(agent, identity, record.attempt, listener, job)
     runtime = Runtime(

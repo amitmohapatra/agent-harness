@@ -5,9 +5,9 @@ agent's, kept with the run across a pause, a worker and its sub-agents' runs).""
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
-from typing import Any, Final, cast
+from typing import Any, Final, Literal, cast, get_args
 
 import pytest
 from langchain_core.utils.function_calling import convert_to_openai_tool
@@ -21,6 +21,7 @@ from tests.unit.test_toolbox import Def
 from tests.unit.test_toolbox import Gateway as StubGateway
 from trellis import Harness, Runtime, Settings, tool
 from trellis.contracts import ConfigurationError, RunStatus
+from trellis.harness import features as switches
 from trellis.harness import middleware
 from trellis.harness.clients.bifrost import Gateway
 from trellis.harness.evals import EvalCase, EvalScore
@@ -63,13 +64,26 @@ def test_runs_names_the_agents_run_store_tools_and_schedules_is_no_name() -> Non
     tools, ``list_runs``); ``schedules``, its name before, is refused like any word that
     names no feature."""
     assert features(["runs"]) == {"runs"}
-    every = (
-        "memory, recall, tool_search, mcp, code_mode, grounding, judges, runs, ask, code, results"
-    )
+    every = "memory, recall, tool_search, mcp, code_mode, grounding, judges, runs, ask, code"
     with pytest.raises(
         ConfigurationError, match=f"names no feature 'schedules': the features are {every}$"
     ):
         features(["schedules"])
+
+
+async def test_the_readers_of_a_large_result_cannot_be_turned_off(harness: Harness) -> None:
+    """``results`` is no name: every run keeps a large result and offers its readers."""
+
+    async def fn(input: str, agent: Runtime) -> str:
+        return input
+
+    every = "memory, recall, tool_search, mcp, code_mode, grounding, judges, runs, ask, code"
+    refused = f"names no feature 'results': the features are {every}$"
+    without: Any = {"results"}
+    with pytest.raises(ConfigurationError, match=refused):
+        harness.wrap(fn, id="a", without=without)
+    with pytest.raises(ConfigurationError, match=refused):
+        await harness.wrap(fn, id="b").run("x", user="u", without=without)
 
 
 async def test_an_unknown_feature_is_refused_on_wrap_and_on_run(harness: Harness) -> None:
@@ -326,3 +340,65 @@ async def test_a_queued_run_and_its_sub_agents_keep_its_without(
             "agent_group": handle.id,  # the delegation tree, named by its top run
         }
     assert reached(memory_service) == set()
+
+
+# ------------------------------------------------- a stored run without what is no part any more
+async def _asks_then_done(input: str, agent: Runtime) -> str:
+    worked.append(await agent.ask("Which size?"))
+    return "done"
+
+
+#: what :func:`_asks_then_done` went on with once it was answered
+worked: list[Any] = []
+
+
+@pytest.fixture
+def an_older_version(monkeypatch: pytest.MonkeyPatch) -> Iterator[pytest.MonkeyPatch]:
+    """``without=`` as a version with a part this one does not have takes it, until undone."""
+    worked.clear()
+    monkeypatch.setitem(switches.COVERS, "results", cast("Any", ("results",)))
+    parts = Literal[(*get_args(switches.Feature), "results")]  # type: ignore[valid-type]
+    monkeypatch.setattr(switches, "Feature", parts)
+    yield monkeypatch
+
+
+async def test_a_paused_run_stored_without_a_part_there_is_no_more_ends_saying_so(
+    harness: Harness, an_older_version: pytest.MonkeyPatch
+) -> None:
+    """Answered after the upgrade, it cannot be without that part: it ends with a typed error
+    naming it, its work not gone on with — never run as if it had not asked."""
+    agent = harness.wrap(_asks_then_done, id="stored")
+    without: Any = {"results", "judges"}
+    paused = await agent.run("go", user="u", without=without)
+    assert paused.interrupt is not None, paused.error
+    an_older_version.undo()
+    done = await agent.resume(paused.interrupt.interrupt_id, "answer", answer="M", reviewer="u")
+    assert done.status is RunStatus.ERROR and done.error is not None, done
+    assert done.error.code == ConfigurationError.code and worked == []
+    assert f"run {done.run_id} was started without 'results'" in done.error.message
+    record = await harness.runs.get(done.run_id, tenant="default")
+    assert record is not None and record.status is RunStatus.ERROR  # over: nobody waits on it
+
+
+async def test_a_paused_run_stored_without_a_part_there_is_no_more_is_cancelled_as_any(
+    harness: Harness, an_older_version: pytest.MonkeyPatch
+) -> None:
+    agent = harness.wrap(_asks_then_done, id="stored")
+    paused = await agent.run("go", user="u", without=cast("Any", {"results"}))
+    assert paused.interrupt is not None, paused.error
+    an_older_version.undo()
+    done = await agent.resume(paused.interrupt.interrupt_id, "cancel", reviewer="u")
+    assert done.status is RunStatus.CANCELLED
+
+
+async def test_a_queued_run_stored_without_a_part_there_is_no_more_ends_saying_so(
+    harness: Harness, an_older_version: pytest.MonkeyPatch
+) -> None:
+    agent = harness.wrap(_asks_then_done, id="stored")
+    handle = await agent.start("go", user="u", without=cast("Any", {"results"}))
+    an_older_version.undo()
+    assert await harness.worker([agent]).run_once() is True
+    done = await handle.result(wait=5)
+    assert done.status is RunStatus.ERROR and done.error is not None, done
+    assert done.error.code == ConfigurationError.code
+    assert "without 'results'" in done.error.message

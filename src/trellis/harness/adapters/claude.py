@@ -1880,12 +1880,11 @@ def _env(
 ) -> dict[str, str]:
     """The environment the CLI starts with: the options' ``env`` (routed through the gateway:
     :func:`routed_env`) with what the harness sets where the team said nothing — room for a large
-    tool result (:data:`MCP_OUTPUT_ENV`; Claude Code's own in a run without ``results``, which
-    keeps none: ``results.used``), the run's tenant and user's own Claude Code folder with
+    tool result (:data:`MCP_OUTPUT_ENV`), the run's tenant and user's own Claude Code folder with
     no auto memory, and, for an agent the harness gives skills, the listing budget that lists
     each with its description (:data:`SKILLS_BUDGET_ENV`)."""
     env = dict(routed_env(options.env, runtime, headers) or options.env)
-    if MCP_OUTPUT_ENV not in env and MCP_OUTPUT_ENV not in os.environ and results.used(runtime):
+    if MCP_OUTPUT_ENV not in env and MCP_OUTPUT_ENV not in os.environ:
         env[MCP_OUTPUT_ENV] = str(MCP_OUTPUT_TOKENS)
     if runtime.agent.skills is not None and not _own_budget(env, settings):
         env[SKILLS_BUDGET_ENV] = str(SKILLS_BUDGET)
@@ -2499,11 +2498,9 @@ def _stub(name: str, response: Any) -> Any | None:
     ``read_file`` read it) and the model reads the stub naming it, a text block as an MCP
     tool's result is (Claude Code takes it for an MCP tool's: the contract test); a shorter
     result is the model's as it was (``None``) — past Claude Code's own limit
-    (:data:`CLAUDE_RESULT_CHARS`, where it saves the result itself), kept in the run too. In a
-    run without ``results`` (``results.used``) every result is the model's as it was: Claude
-    Code's own handling."""
+    (:data:`CLAUDE_RESULT_CHARS`, where it saves the result itself), kept in the run too."""
     text = _result_text(response)
-    if not results.used() or results.fits(text, CLAUDE_RESULT_CHARS):
+    if results.fits(text, CLAUDE_RESULT_CHARS):
         return None
     if results.fits(text, results.MAX_CHARS):
         results.keep(text, tool=name)

@@ -23,6 +23,18 @@ model went on still ends as a success. On LangGraph and the OpenAI Agents SDK th
 made three times in a row is stopped as a loop, as a harness tool's is. The harness wraps your
 `RunConfig.tool_error_formatter` for it; what yours says is what the model reads.
 
+### Breaking: `results` is no name of `without=` any more
+
+Every run keeps a tool result too large to read and offers its model `read_file` and
+`query_result` over it: the harness's readers cannot be turned off. `without={"results"}`, which
+this version had for a while, is refused like any word that names no part (`ConfigurationError`,
+naming the ten there are).
+
+A run stored without a part the version that takes it up does not have ends with a
+`ConfigurationError` naming it, once a person answers it or a worker claims it, before its agent
+does anything more; it can still be cancelled. The name was left out and the run went on with the
+part on, nothing said.
+
 ### Fixed: a tool behind Code Mode that the memory context names is said to be reached by a script
 
 The memory context may name a tool behind Code Mode, as the next step or a learned skill's step.
@@ -256,19 +268,6 @@ Two runs sharing a `cwd` (a parent and its sub-agent, two sub-agents at once) bo
 one whose calls name it, else the first to end; a run moves a file out before it keeps it, and
 one not kept goes back. Any error in keeping a run's files now ends the run `ERROR`
 (an unreachable sandbox service's own error left it unfinished too).
-
-### Added: `without={"results"}`, the framework's own handling of a large result
-
-An eleventh `without=` name, per agent or per run, on every adapter: the harness keeps no tool
-result for the model. A result reaches the framework whole, as the tool returned it, and its own
-handling applies — Claude Code and Kimi Code save one past their own limit to a file their own
-tools read (Claude Code's MCP limit is left at its default, not raised), Deep Agents and
-`ReAct` save it to their files and read it with Deep Agents' `read_file`, and any other
-framework's model reads it whole. Neither `read_file` nor `query_result` is offered, nothing
-the model is told names them (the kept-result notes, the files and earlier runs' notes, a
-cleared result's placeholder), and a call of one is refused as a tool the run does not offer
-(`ToolNotFoundError`). The chat surface's results routes serve a cut result by its call as
-before. Without the name nothing changes.
 
 ### Changed: Claude Code's messages to other agents and agent teams are offered
 

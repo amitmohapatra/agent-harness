@@ -1,7 +1,7 @@
 """What a wrapped agent does around every run, and the one switch that turns parts of it off:
 ``without=`` — on ``h.wrap`` for every run of the agent, on ``agent.run``/``stream``/``start``
 for one run (added to the agent's). Everything configured is on unless named here; nothing
-else is a setting. Eleven names, each one part (:data:`NAMES`):
+else is a setting. Ten names, each one part (:data:`NAMES`):
 
 * ``memory`` — the memory context pushed, the memory tools, the records, the tool hints;
 * ``recall`` — what memory ranks for the request (memories, document passages, graph facts,
@@ -27,13 +27,7 @@ else is a setting. Eleven names, each one part (:data:`NAMES`):
 * ``code`` — the shell the harness gives an agent by itself, in a working folder of the run's
   own (``sandbox.code_for``: ``ReAct``'s ``execute``, else ``sandbox_exec``) — its per-agent
   switch, as Claude Code's ``disallowed_tools`` is its own shell's; a shell or sandbox the
-  agent brings stays;
-* ``results`` — the harness's layer over a large tool result: kept in the run and read back
-  with ``read_file`` and ``query_result`` (``tools/results.py``). Without it a tool's result
-  reaches the framework whole, as the tool returned it, and the framework's own handling
-  applies (Claude Code and Kimi Code save one past their cut to a file their own tools read,
-  Deep Agents to its files); neither reader is offered, a call of one is refused as an
-  unoffered tool's, and nothing the model is told names them.
+  agent brings stays.
 
 A run's own ``without=`` is kept with its record (``RunStart.metadata``, as the parts it covers),
 so every attempt — a resume, a worker's after a crash — and every child run it starts works
@@ -59,7 +53,6 @@ Name = Literal[
     "runs",
     "ask",
     "code",
-    "results",
 ]
 #: The parts of the harness's work a run asks about (``Runtime.uses``): what the names cover.
 Feature = Literal[
@@ -77,7 +70,6 @@ Feature = Literal[
     "runs",
     "ask",
     "code",
-    "results",
 ]
 #: The names, in the order they are said.
 NAMES: Final[tuple[str, ...]] = get_args(Name)
@@ -93,7 +85,6 @@ COVERS: Final[dict[str, tuple[Feature, ...]]] = {
     "runs": ("runs",),
     "ask": ("ask",),
     "code": ("code",),
-    "results": ("results",),
 }
 #: The parts of the memory service's agent tools (``Harness.pull_tools``): its pull tools and
 #: ``tool_search``.
@@ -116,7 +107,20 @@ def features(names: Iterable[str]) -> frozenset[Feature]:
 
 
 def run_without(record: RunRecord) -> frozenset[Feature]:
-    """The parts a run turned off itself (its ``without=``, kept with its record)."""
+    """The parts a run turned off itself (its ``without=``, kept with its record): those there
+    are (:func:`gone` for the rest)."""
     known: tuple[str, ...] = get_args(Feature)
     kept = [f for f in record.metadata.get(WITHOUT, ()) if f in known]
     return frozenset(cast("list[Feature]", kept))
+
+
+def gone(record: RunRecord) -> ConfigurationError | None:
+    """The error a run ends with that was stored without a part there is no more (an earlier
+    version's): it cannot be run as it was asked to be, and is not run otherwise unsaid."""
+    unknown = [f for f in record.metadata.get(WITHOUT, ()) if f not in get_args(Feature)]
+    if not unknown:
+        return None
+    return ConfigurationError(
+        f"run {record.run_id} was started without {', '.join(map(repr, unknown))}, which this "
+        "version cannot turn off: start it again without that name"
+    )
