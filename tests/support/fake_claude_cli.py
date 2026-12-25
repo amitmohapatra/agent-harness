@@ -159,7 +159,7 @@ INITIALIZED: dict[str, Any] = {
 #: What a call whose hook failed in a matcher set to block is refused with.
 BLOCKED = {"permissionDecision": "deny", "permissionDecisionReason": "PreToolUse hook failed"}
 #: What the real CLI answers a call of a tool it does not offer (``--disallowedTools``).
-NO_SUCH_TOOL = "<tool_use_error>No such tool available: {tool}</tool_use_error>"
+NO_SUCH_TOOL = "<tool_use_error>Error: No such tool available: {tool}</tool_use_error>"
 #: What the harness's tools answer when the run paused (``tools.convert.WAITING``).
 WAITING = "Waiting for a person's approval."
 SESSIONS = Path(os.environ.get("FAKE_CLAUDE_SESSIONS") or tempfile.gettempdir()) / "fake-claude"
@@ -1438,17 +1438,21 @@ class Cli:
 
     @staticmethod
     def result(
-        session: str, tool_id: str, content: list[dict[str, Any]], parent: str | None = None
+        session: str,
+        tool_id: str,
+        content: list[dict[str, Any]],
+        parent: str | None = None,
+        *,
+        error: bool = False,
     ) -> None:
-        """A tool call's result, as the user message the CLI sends."""
+        """A tool call's result, as the user message the CLI sends (``error``: it failed)."""
+        result = {"type": "tool_result", "tool_use_id": tool_id, "content": content}
         send(
             {
                 "type": "user",
                 "message": {
                     "role": "user",
-                    "content": [
-                        {"type": "tool_result", "tool_use_id": tool_id, "content": content}
-                    ],
+                    "content": [{**result, "is_error": True} if error else result],
                 },
                 "parent_tool_use_id": parent,
                 "session_id": session,
@@ -1483,7 +1487,7 @@ class Cli:
             # the real CLI offers its model no disallowed tool: a call of one is an error
             content = [{"type": "text", "text": NO_SUCH_TOOL.format(tool=builtin)}]
             if not quiet:
-                self.result(session, tool_id, content, parent)
+                self.result(session, tool_id, content, parent, error=True)
             self.denied = True
             return content[0]["text"], False, False
         # what the CLI shows its own user of the call when it asks (``title``, ``description``)
@@ -1525,7 +1529,7 @@ class Cli:
             stop = permission.get("stop")
             appended(reads, {"id": tool_id, "tool": name, "read": read, "stop": stop})
         if not quiet:
-            self.result(session, tool_id, content, parent)
+            self.result(session, tool_id, content, parent, error=error)
         stops = waits or bool(permission.get("interrupt"))
         # a call that did not run, or failed, is done all the same: the "model" read why, as
         # the real CLI's transcript keeps it, and a resumed session goes on after it

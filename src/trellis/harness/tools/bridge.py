@@ -244,12 +244,17 @@ async def call(
                 runtime, tool, made, key=key, step=step, call_id=call_id, decision=decision
             )
     runtime.replay.ended(made)
+    _failing(runtime, key, outcome)
+    return outcome
+
+
+def _failing(runtime: Runtime, key: str, outcome: ToolOutcome) -> None:
+    """How often in a row the call ``key`` failed, this ``outcome`` of it counted."""
     if outcome.error_class != REPEATED:  # a refusal as a loop is no result of the call's
         failed = outcome.status is ToolStatus.ERROR
         runtime.failing = (key, runtime.failing[1] + 1 if runtime.failing[0] == key else 1)
         if not failed:
             runtime.failing = (key, 0)
-    return outcome
 
 
 def as_listed(runtime: Runtime, tool: Tool) -> Tool:
@@ -321,6 +326,48 @@ def same(
         runtime, call_id, tool, status=outcome.status.value, output=outcome.output, same_as=first
     )
     return outcome
+
+
+def unoffered(
+    runtime: Runtime,
+    name: str,
+    args: dict[str, Any],
+    *,
+    call_id: str,
+    said: str,
+    answered: bool = False,
+) -> ToolOutcome:
+    """A model's call (its framework's ``call_id``) of a tool the run does not offer — one it
+    made up, one an earlier turn had —, which its framework refuses in its own words
+    (``said``: they name what it may call, where the framework does): refused here as every call
+    of the decision point's is (:func:`_refused`) — no hook sees it, it is not counted — typed
+    ``ToolNotFoundError``, on the run's stream and its record. The outcome is what the model is
+    to read: ``said``, unless the run's budget is spent or it is a loop. ``answered``: the
+    framework told its model already (a CLI, inside itself), so what it said is what is kept."""
+    call = ToolCall(
+        tool=name, args=args, task=runtime.task, step=next_number(runtime), idempotency_key=call_id
+    )
+    spec, key = ToolSpec(name=name), call_key(name, args)
+    with runtime.replay.calling(key, ident=call_id):
+        runtime.replay.began(call)
+        refused = None
+        if not answered:
+            deciding = _deciding(runtime, call_id, None)
+            refused = _over_budget(runtime, spec) or _repeated(runtime, spec, key, deciding)
+        outcome = refused or not_offered(name, said)
+        _failing(runtime, key, outcome)
+        _events(runtime, call_id, call, outcome)
+        return _on_record(runtime, spec, call, outcome, key=key)
+
+
+def not_offered(name: str, said: str) -> ToolOutcome:
+    """The refusal of a call of a tool the run does not offer, as its model reads it (``said``)."""
+    return ToolOutcome(
+        tool=name,
+        status=ToolStatus.ERROR,
+        output=said,
+        error_class=ToolNotFoundError.__name__,
+    )
 
 
 def _framework_call(spec: ToolSpec, args: dict[str, Any]) -> tuple[Runtime, str, ToolCall]:
@@ -936,7 +983,7 @@ def _deciding(runtime: Runtime, call_id: str | None, given: Hashable | None) -> 
 
 
 def _repeated(
-    runtime: Runtime, tool: Tool, key: str, decision: Hashable | None
+    runtime: Runtime, tool: Tool | ToolSpec, key: str, decision: Hashable | None
 ) -> ToolOutcome | None:
     """The call, refused when it is the same call (the same tool, the same arguments) the run
     made the :data:`MAX_REPEATS` - 1 calls before it: a model looping on one call is told to
@@ -980,7 +1027,7 @@ def _repeated(
     return _stall(tool, STALLED, times)
 
 
-def _stall(tool: Tool, told: str, times: int) -> ToolOutcome:
+def _stall(tool: Tool | ToolSpec, told: str, times: int) -> ToolOutcome:
     return ToolOutcome(
         tool=tool.name,
         status=ToolStatus.ERROR,
@@ -1015,12 +1062,7 @@ def _refused(
         )
     gone = _gone(runtime, tool)
     if gone is not None:
-        return ToolOutcome(
-            tool=tool.name,
-            status=ToolStatus.ERROR,
-            output=gone,
-            error_class=ToolNotFoundError.__name__,
-        )
+        return not_offered(tool.name, gone)
     problem = arguments_problem(tool.spec.input_schema or {}, args)
     return None if problem is None else _not_fit(tool.name, problem, INVALID_ARGUMENTS)
 

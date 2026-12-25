@@ -385,6 +385,9 @@ ANTHROPIC_ROUTE: Final = "anthropic"
 TOOL_EVENT: Final = "PreToolUse"
 RAN_EVENT: Final = "PostToolUse"
 FAILED_EVENT: Final = "PostToolUseFailure"
+#: How Claude Code's result of a call begins whose tool it does not offer the model that made it
+#: (the bundled CLI, 2.1.325, reads it back so itself).
+NO_SUCH_TOOL: Final = "<tool_use_error>Error: No such tool available: "
 #: How a message steered into the run reads to Claude, after a tool call's result.
 STEERED_SAYS: Final = "The user adds, while you work: "
 #: The key a query's model steps are watched for a stall under (``Runtime.model_started``).
@@ -729,11 +732,14 @@ class ClaudeAdapter(Keeps):
         target = dataclasses.replace(target, **found.given) if found.given else target
         steps = Steps(runtime, self)
         options = await _options(target, None, run, None, steps, kept=True)
+        # a tool of its run's that its server does not list is made too (``claude_live._handler``)
+        steps.offered |= set(runtime.toolbox)
         steps.waiting()
         try:
             async with contextlib.aclosing(found.served(_turn(run, options))) as messages:
                 async for message in messages:
                     steps.waiting()
+                    _refused_unoffered(steps, message)
                     yield message
         finally:
             steps.closed = True
@@ -921,6 +927,7 @@ class ClaudeAdapter(Keeps):
                     elif isinstance(message, AssistantMessage):
                         spending.replied(message)
                     await _provided(steps, message)
+                    _refused_unoffered(steps, message)
                     yield message
                     if runtime.pending is not None:
                         # the run paused: stop here; a process of its own goes with it, once
@@ -1350,6 +1357,37 @@ async def _served(steps: Steps, ref: str, content: Mapping[str, Any] | None) -> 
         await bridge.observed(steps.runtime, spec, args, outcome, ref=ref, started=started)
 
 
+def _refused_unoffered(steps: Steps, message: Any) -> None:
+    """The calls whose failed results ``message`` carries, of a tool the run does not offer:
+    refused with what the model read (``bridge.unoffered``), as the run's or its subagent's
+    (:func:`_provided`). Claude Code says so of one it does not offer its model
+    (:data:`NO_SUCH_TOOL`: no hook of its is asked), and the harness (``convert.NO_TOOL``) of a
+    tool of its own that is not among the turn's (``Steps.offered``), which Claude Code's process
+    lists still."""
+    from claude_agent_sdk import AssistantMessage, ToolResultBlock, ToolUseBlock, UserMessage
+
+    from trellis.harness.tools.convert.claude import bare
+
+    if not isinstance(message, AssistantMessage | UserMessage) or isinstance(message.content, str):
+        return
+    runtime = steps.runtime
+    for block in message.content:
+        if isinstance(block, ToolUseBlock):
+            steps.made[block.id] = (block.name, dict(block.input))
+        if not isinstance(block, ToolResultBlock) or block.tool_use_id not in steps.made:
+            continue
+        name, args = steps.made.pop(block.tool_use_id)
+        own, said = bare(name), _result_text(block.content)
+        gone = own is not None and own not in steps.offered
+        if not block.is_error or not (gone or said.startswith(NO_SUCH_TOOL)):
+            continue
+        helpers, parent = runtime.helpers, message.parent_tool_use_id
+        assert helpers is not None  # the query runs with the attempt's helpers (``_helped``)
+        with helpers.working(None if parent is None else helpers.of_key(parent)):
+            ref = block.tool_use_id
+            bridge.unoffered(runtime, own or name, args, call_id=ref, said=said, answered=True)
+
+
 def _noticed(runtime: Runtime, message: Any) -> None:
     """What ``message`` says beside the model's replies, as a warning of the run: Claude's
     rate limit near or reached (one that is fine says nothing), a frame of
@@ -1637,6 +1675,8 @@ class Steps:
         "calls",
         "closed",
         "helped",
+        "made",
+        "offered",
         "plans",
         "runtime",
         "served",
@@ -1664,6 +1704,11 @@ class Steps:
         self.adapter = adapter
         #: the tool calls under way: their name, arguments and start (``time.time()``)
         self.calls: dict[str, tuple[str, dict[str, Any], float]] = {}
+        #: the calls the model made whose result has not come, by Claude's id: their name and
+        #: arguments (:func:`_refused_unoffered`)
+        self.made: dict[str, tuple[str, dict[str, Any]]] = {}
+        #: the harness's tools a call of the query's can reach, by name
+        self.offered: set[str] = set()
         #: the calls a subagent makes, by Claude's id: the helper whose work each is — the
         #: CLI names the subagent in the ``PreToolUse`` hook by its task's id (``agent_id``),
         #: and its permission request (``can_use_tool``) for the same call is the same helper's
@@ -1790,6 +1835,7 @@ async def _options(
             **servers,
             convert.SERVER: convert.loading(run.native_tools, teams),
         }
+        steps.offered = {name for name, _ in convert.listing(run.native_tools)}
     # the network the tool catalog refuses every call of: not offered
     offline = await bridge.offline(runtime, sorted(CLAUDE_NETWORK))
     changes["disallowed_tools"] = _disallowed(runtime, options.disallowed_tools, offline)

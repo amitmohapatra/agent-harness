@@ -11,8 +11,10 @@ from __future__ import annotations
 import contextlib
 import copy
 import dataclasses
+import functools
 import inspect
 import json
+import re
 import types
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -45,7 +47,7 @@ from trellis.harness.adapters.openai_agents import (
 from trellis.harness.hooks.openai_agents import ChildModelHooks
 from trellis.harness.runtime import current
 from trellis.harness.tools import bridge, results
-from trellis.harness.tools.base import Tool, data_of
+from trellis.harness.tools.base import Tool, arguments_of, data_of
 from trellis.harness.tools.convert.openai_agents import (
     AGENT_OF_TOOL,
     AGENT_TOOL,
@@ -259,6 +261,9 @@ class Learning(Model):  # type: ignore[misc]
 
 #: What the SDK takes a call of its patch tool by, whatever tools it gave (``is_apply_patch_name``).
 PATCH_NAME: Final = "apply_patch"
+#: What a call the SDK would read as its patch tool's has before its name (:func:`_plain_item`).
+MARKED: Final = "_"
+_MARK: Final = re.compile(f"^{MARKED}(?={PATCH_NAME})", re.IGNORECASE)
 
 
 def answering(model: Model) -> Model:
@@ -328,7 +333,8 @@ def _plain_item(item: Any, tools: Sequence[Any]) -> Any:
     """An item of a reply, a call the SDK would raise for — a custom tool's, or one named as its
     patch tool, no tool of the name among ``tools`` — as a function call the SDK looks up and
     does not find: its name kept, but one the SDK reads as its patch tool's, which is marked
-    with a ``_`` before it."""
+    with :data:`MARKED` before it. What it was called with is the run's to name
+    (:func:`recording`)."""
     if not isinstance(item, ResponseCustomToolCall | ResponseFunctionToolCall):
         return item
     if item.name in {t.name for t in tools}:
@@ -337,16 +343,57 @@ def _plain_item(item: Any, tools: Sequence[Any]) -> Any:
     if name.strip().lower().startswith(PATCH_NAME):
         if any(isinstance(t, ApplyPatchTool) for t in tools):
             return item  # the SDK's to match to the patch tool it was given
-        name = f"_{name.strip()}"
+        name = f"{MARKED}{name.strip()}"
     if isinstance(item, ResponseFunctionToolCall):
-        return item.model_copy(update={"name": name})
-    return ResponseFunctionToolCall(
-        type="function_call",
-        id=item.id,
-        call_id=item.call_id,
-        name=name,
-        arguments=json.dumps({"input": item.input}),
-    )
+        plain = item.model_copy(update={"name": name})
+    else:
+        plain = ResponseFunctionToolCall(
+            type="function_call",
+            id=item.id,
+            call_id=item.call_id,
+            name=name,
+            arguments=json.dumps({"input": item.input}),
+        )
+    runtime = current()
+    if runtime is not None:  # the SDK says of a call it does not find its id, not its arguments
+        args = arguments_of(plain.arguments)
+        given = args if isinstance(args, dict) else {"arguments": plain.arguments}
+        runtime.replay.begun(plain.call_id, given)
+    return plain
+
+
+def recording(theirs: Any) -> Any:
+    """The run's ``RunConfig.tool_error_formatter`` (``theirs``, if it has one: what its model
+    reads of each kind of failed call), with every call the SDK does not find a tool for
+    refused at the decision point too (:func:`_not_found`): the one place the SDK says it
+    answers such a call."""
+    return functools.partial(_told_of, theirs or _unworded)
+
+
+def _unworded(args: Any) -> None:
+    """The words of a run with no formatter: the SDK's own."""
+
+
+def _told_of(theirs: Callable[[Any], Any], args: Any) -> Any:
+    """What the model reads of a failed call: ``theirs``, one with no tool recorded besides."""
+    return _not_found(theirs, args) if args.kind == "tool_not_found" else theirs(args)
+
+
+async def _not_found(theirs: Callable[[Any], Any], args: Any) -> str:
+    """A call the SDK found no tool for, refused in the words of ``theirs``, else the SDK's
+    (``bridge.unoffered``): what its model reads."""
+    said = args.default_message
+    try:
+        found = theirs(args)
+        found = await found if inspect.isawaitable(found) else found
+        said = found if isinstance(found, str) else said
+    finally:  # theirs raised: the SDK logs it, and its model reads the SDK's own words
+        runtime = current()
+        assert runtime is not None  # the config is the run's
+        name = _MARK.sub("", args.tool_name)
+        given = dict(runtime.replay.journal.seen.begun.get(args.call_id, {}))
+        outcome = bridge.unoffered(runtime, name, given, call_id=args.call_id, said=said)
+    return str(outcome.output)
 
 
 #: The name of the agent an agent tool's (``Agent.as_tool``) invoke runs, in its code.

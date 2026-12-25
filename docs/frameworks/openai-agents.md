@@ -134,6 +134,8 @@ refused, and so is a name `Runner.run` does not take ([configuration.md](../conf
 A call to a tool the model made up is an error the model reads (`Tool '<name>' not found.`) and
 the run goes on, as on every other adapter: the harness sets the SDK's own
 `RunConfig.tool_not_found_behavior="return_error_to_model"` when your `run_config` does not say.
+The call is on the run's record as a refused one, in the words the model read: your
+`RunConfig.tool_error_formatter`'s, where it words that kind of failure.
 The SDK raises for two such calls whatever that field says: a custom tool's, and one named
 `apply_patch` (a `SandboxAgent`'s own prompt tells its model to use it, though only the
 `Filesystem` capability gives it). The harness hands the SDK each as the plain call of an unknown
@@ -152,9 +154,10 @@ await agent.run(question, user="ada", framework_options={"max_turns": 25})
 A `run_config` is a `RunConfig` or a dict of its fields, as `Runner.run` takes it. A queued
 run's own (`start`, `schedule`) are JSON (`max_turns`, a `run_config` given as a dict); a
 `RunConfig` object goes on `h.wrap`, which every process builds again from code. Your fields
-are passed as they are. The harness sets three of its own, each after yours:
-`tool_not_found_behavior` when you do not say (above), `call_model_input_filter` (yours runs
-first; then the day, the memory context and steered messages are added) and, on Bifrost,
+are passed as they are. The harness sets four of its own, each after yours:
+`tool_not_found_behavior` when you do not say (above), `tool_error_formatter` (yours words every
+failure it is called for; a call to a tool the model made up is recorded besides),
+`call_model_input_filter` (yours runs first; then the day, the memory context and steered messages are added) and, on Bifrost,
 `model_provider` for the names you leave to the default provider (above). Its hooks are
 `Runner.run`'s `hooks=`, which call yours.
 

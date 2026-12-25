@@ -25,6 +25,7 @@ import dataclasses
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Final
 
 import pytest
@@ -177,7 +178,8 @@ async def test_claude_run_options_the_harness_owns_are_refused(harness: Any) -> 
 #: harness's after them), its MCP servers (governed), its handoffs (to copies of their agents).
 OPENAI_CHANGED_AGENT: Final = {"tools", "mcp_servers", "handoffs"}
 #: RunConfig fields the harness sets: its input filter after the team's; a made-up tool's call
-#: answered as an error the model reads where the team says nothing; its model settings, a
+#: answered as an error the model reads where the team says nothing (and recorded, in the words
+#: of the team's error formatter, which is called for every call); its model settings, a
 #: streamed reply asked for its usage where the team says nothing of it (H16).
 OPENAI_CHANGED_CONFIG: Final = {"call_model_input_filter", "model_settings"}
 #: ``Runner.run`` arguments the harness gives itself (refused as options): the agent, its input.
@@ -308,6 +310,9 @@ async def test_every_openai_option_reaches_the_runner_as_the_team_set_it(
     for field in dataclasses.fields(agents.RunConfig):
         if field.name == "model_provider":
             is_theirs_but(config.model_provider, team.model_provider, GIVEN)
+        elif field.name == "tool_error_formatter":  # called for every kind of failed call
+            for kind in ("approval_rejected", "tool_exception"):
+                assert config.tool_error_formatter(SimpleNamespace(kind=kind)) == "team error"
         elif field.name not in OPENAI_CHANGED_CONFIG:
             assert getattr(config, field.name) == getattr(team, field.name), field.name
     # the team's model settings, a streamed reply asked for its usage besides (H16)

@@ -40,6 +40,7 @@ from benchmark.locomo import direct as d
 from trellis import Harness, Hooks
 from trellis.contracts import ConfigurationError, RunStatus
 from trellis.harness.clients.memory import context_budget
+from trellis.harness.evals import made
 
 #: The arms: memory as the harness has it by default, and memory off.
 #: push: memory as the harness has it; off: no memory at all (the floor); full: no memory, the
@@ -358,7 +359,7 @@ def said_to(question: Asked, setup: Setup) -> str:
 
 
 class Seen(Hooks):
-    """What each run did, by run id, read as it ends: its tool calls in order, with their
+    """What each run did, by run id, read as it ends: the tool calls it made in order, with their
     arguments, and the memory context it was pushed."""
 
     def __init__(self) -> None:
@@ -374,7 +375,7 @@ class Seen(Hooks):
                     "ms": outcome.latency_ms,
                     "result_chars": len(json.dumps(outcome.output, default=str)),
                 }
-                for call, outcome in run.replay.journal.trajectory
+                for call, outcome in made(run.replay.journal.trajectory)
             ],
             "context_chars": len(run.pushed_context or ""),
             "evidence_status": run.evidence,

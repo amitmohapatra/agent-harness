@@ -127,8 +127,7 @@ async def test_a_kept_result_read_by_the_harness_says_whether_it_succeeded(
     succeeded (an ``Error`` it answered is a failure). A result no record matches carried
     nothing, and the memory service's evidence read "1 of 2 calls succeeded" under every turn
     that queried a kept table (advscen-02/03: "I haven't verified the figures against the
-    saved file"); a call nothing recorded (a tool the model was not offered) still carries
-    nothing."""
+    saved file"). So does a call of a tool the model was not offered: refused, on the record."""
     from tests.integration.test_large_data import KEPT, inventory
 
     model = ScriptedChat(
@@ -136,7 +135,7 @@ async def test_a_kept_result_read_by_the_harness_says_whether_it_succeeded(
             ("inventory", {}),
             ("query_result", {"file_path": KEPT, "sql": "SELECT 1 AS x"}),
             ("query_result", {"file_path": KEPT, "sql": "SELECT nope FROM result"}),
-            ("stock_quote", {}),  # offered none: its framework answers, nothing records it
+            ("stock_quote", {}),  # offered none: its framework answers, the run records it
             "1",
         ]
     )
@@ -146,4 +145,4 @@ async def test_a_kept_result_read_by_the_harness_says_whether_it_succeeded(
     written = [m for c in memory_service.named("messages") for m in c.body["messages"]]
     tools = [m for m in written if m["role"] == "TOOL"]
     facts = [m.get("custom_metadata", {}).get(RUN_RECORD) for m in tools[1:]]
-    assert [f and f["status"] for f in facts] == ["ok", "error", None], tools
+    assert [f and f["status"] for f in facts] == ["ok", "error", "error"], tools

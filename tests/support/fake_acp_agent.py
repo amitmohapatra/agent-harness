@@ -940,7 +940,7 @@ class FakeAgent:
         if "asks" in task:
             await self.asked(session_id, info, task)
         if "calls" in task:  # a harness tool's call it asks no permission for
-            said = await self.called(session_id, task["calls"]["tool"], task["calls"]["args"])
+            said, _ = await self.called(session_id, task["calls"]["tool"], task["calls"]["args"])
             record("background", {"task": info["taskId"], "result": said})
         status = task.get("status", "failed" if "fails" in task else "completed")
         if status == "completed" and agent:
@@ -1024,11 +1024,11 @@ class FakeAgent:
         if decision != "approved":
             call_ended(session_id, agent, call_id, REFUSED[decision].format(tool=name), failed=True)
             return None
-        output = asked.get("output", f"{name} ran")
+        output, failed = asked.get("output", f"{name} ran"), False
         if "tool" in asked:  # its harness tool's call
             await asyncio.sleep(step.get("call_after", 0))
-            output = await self.called(session_id, asked["tool"], asked["args"])
-        call_ended(session_id, agent, call_id, output)
+            output, failed = await self.called(session_id, asked["tool"], asked["args"])
+        call_ended(session_id, agent, call_id, output, failed=failed)
         return output
 
     async def parallel(self, session_id: str, names: list[str]) -> str:
@@ -1143,10 +1143,9 @@ class FakeAgent:
 
     async def called(
         self, session_id: str, tool: str, args: dict[str, Any], *, listed: bool = False
-    ) -> Any:
+    ) -> tuple[str, bool]:
         """A call of the harness's MCP server (``trellis``), as the session was handed it: its
-        text and whether it failed (``listed``: the tools it lists recorded first); a
-        background sub-agent's: its text."""
+        text and whether it failed (``listed``: the tools it lists recorded first)."""
         from mcp import Client
         from mcp.client.streamable_http import streamable_http_client
         from mcp.shared._httpx_utils import create_mcp_http_client
@@ -1159,7 +1158,7 @@ class FakeAgent:
                 record("listed", [t.name for t in found.tools])
             result = await client.call_tool(tool, args)
         text = "".join(getattr(c, "text", "") for c in result.content)
-        return (text, result.is_error) if listed else text
+        return text, bool(result.is_error)
 
     async def subagent(self, session_id: str, step: dict[str, Any]) -> str:
         args = step["agent"]

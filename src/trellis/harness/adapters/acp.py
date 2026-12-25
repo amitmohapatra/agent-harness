@@ -1321,8 +1321,8 @@ class ACPAdapter(Keeps):
         decided in it (:class:`Deciding`), its harness tools its own, each call it ran itself
         recorded in it (``acp_live.Ran``: its log's), until its task ends."""
         runtime = run.runtime
-        deciding = Deciding(self, runtime, found.session.profile, found.session.shell)
         tools = _cut(run.native_tools, found.session.profile)
+        deciding = Deciding(self, runtime, found.session.profile, found.session.shell, tools)
         turn = Turn(runtime, deciding, tools, contextvars.copy_context())
         async with contextlib.aclosing(found.served(turn)) as items:
             async for item in items:
@@ -1764,13 +1764,15 @@ async def _replied(said: str) -> AsyncGenerator[Any, None]:
 class _Records:
     """What records a call the agent ran itself as its run's — an attempt's ACP client
     (:class:`Attempt`), a background sub-agent's run's (:class:`Deciding`) — with its adapter,
-    its run, the agent's profile and shell, and the run's sandbox (none: this machine)."""
+    its run, the agent's profile and shell, the run's sandbox (none: this machine), and the
+    harness's tools as the run has them (``tools.convert.mcp.Tools``; ``None``: it has none)."""
 
     adapter: ACPAdapter
     runtime: Runtime
     profile: Profile | None
     shell: Shell
     boxed: Sandboxed | None
+    served: Any
 
     async def _observed(
         self,
@@ -1810,7 +1812,21 @@ class _Records:
         """A call a sub-agent ran itself, as its own log tells it (``acp_live.Ran``): recorded
         as an attempt records a call ACP showed it end (:meth:`_observed`)."""
         made = _Call(name=call.name, args=call.args, started=call.started)
+        if call.name.startswith(HARNESS_PREFIX):
+            self._harness_call(made, call.ref, text_of(call.output), failed=call.failed)
+            return
         await self._observed(made, call.ref, call.output, failed=call.failed, decided=call.asked)
+
+    def _harness_call(self, call: _Call, ref: str, text: str, *, failed: bool) -> None:
+        """A harness tool's ``call`` (``ref``: its id), ended as the agent tells it: the
+        bridge's, which recorded it as it was made through the harness's MCP server — but one
+        of a tool the turn does not offer (the agent's session, or its process, may offer its
+        model an earlier turn's), which no tool of the turn's was there to make: refused with
+        what the agent told its model (``bridge.unoffered``)."""
+        name = call.name.removeprefix(HARNESS_PREFIX)
+        offered = {listed for listed, _ in self.served.listed} if self.served is not None else ()
+        if failed and name not in offered:
+            bridge.unoffered(self.runtime, name, call.args, call_id=ref, said=text, answered=True)
 
     async def _wrote(self, call: _Call, failed: bool) -> None:
         """A call the agent ran that wrote a file directly in the folder it works in
@@ -1867,8 +1883,7 @@ class Attempt(_Records):
         self.resumed = False
         #: the agent's requests being answered now (each in a task of the connection's)
         self.handling: set[asyncio.Task[Any]] = set()
-        #: the harness's tools as the run has them (``tools.convert.mcp.Tools``)
-        self.served: Any = None
+        self.served = None
         #: what the turn's first prompt gives of the run's note, the session's once it is sent
         self.telling: note.Note | None = None
         #: the turn of Kimi's own the attempt answers for (``live.Own``: a run of the chat's
@@ -2260,8 +2275,11 @@ class Attempt(_Records):
             # run in the client's terminal: the agent's last update names it and says nothing
             text = self.boxed.said(call.terminal)
         await self._helpers_ended(update.tool_call_id, call, text, failed=failed)
-        if call.refused or call.name.startswith(HARNESS_PREFIX):
-            return  # not run; or a harness tool, which the bridge records
+        if call.refused:
+            return  # not run
+        if call.name.startswith(HARNESS_PREFIX):
+            self._harness_call(call, update.tool_call_id, text, failed=failed)
+            return
         await self._observed(call, update.tool_call_id, text, failed=failed)
 
     async def _helpers_started(self, call_id: str, call: _Call) -> None:
@@ -3142,12 +3160,18 @@ class Deciding(_Records):
     itself is recorded as the run's (:meth:`ran`)."""
 
     def __init__(
-        self, adapter: ACPAdapter, runtime: Runtime, profile: Profile | None, shell: Shell
+        self,
+        adapter: ACPAdapter,
+        runtime: Runtime,
+        profile: Profile | None,
+        shell: Shell,
+        served: Any,
     ) -> None:
         self.adapter = adapter
         self.runtime = runtime
         self.profile = profile
         self.shell = shell
+        self.served = served
         #: a kept session's process works on this machine (a sandboxed run's is never kept)
         self.boxed = None
 

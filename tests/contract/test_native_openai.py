@@ -91,9 +91,15 @@ ADDED_OPTIONS = {"hooks", "run_config", "error_handlers"}
 CHANGED_OPTIONS = {*ADDED_OPTIONS, "session"}
 #: ``RunConfig`` fields the harness sets: its input filter after the team's (the day, the run's
 #: context), a made-up tool's call answered as an error the model reads where the team says
-#: nothing of it (**decide**: the SDK's own default ends the run), and its model settings
+#: nothing of it (**decide**: the SDK's own default ends the run), its error formatter around
+#: the team's (such a call on the run's record, in the team's words), and its model settings
 #: asking a streamed reply for its usage where neither the run nor an agent says (H16).
-CHANGED_CONFIG = {"call_model_input_filter", "tool_not_found_behavior", "model_settings"}
+CHANGED_CONFIG = {
+    "call_model_input_filter",
+    "tool_not_found_behavior",
+    "tool_error_formatter",
+    "model_settings",
+}
 #: The model setting the harness adds to every model call where the team says nothing of it.
 USAGE = "include_usage"
 TOLD_UNKNOWN_TOOLS = "return_error_to_model"

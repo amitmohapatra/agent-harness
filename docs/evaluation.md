@@ -129,13 +129,16 @@ evaluators = [
 It is the run's journal (`Journal.trajectory`): the calls that ran, each once — a resumed run's
 calls before its pause included, whether its framework went on where it stopped or ran again
 from its input (a call replayed from the journal is not made again, and not listed again).
-A call the decision point refused — arguments that do not fit, a tool its server lists no
-more or of a feature the run is `without=`, the budget spent, a loop, a hook's denial, an
+A call the decision point refused — arguments that do not fit, a tool the run does not offer (one
+the model made up or an earlier turn had, one its server lists no more) or of a feature the run
+is `without=`, the budget spent, a loop, a hook's denial, an
 approver's or a schedule's rejection — is on it too, once (a resumed run making it again does
 not add it again), with its tool, arguments and an outcome saying it was not run and why:
 `outcome.metadata["refused"]`, the reason code (`InvalidArguments`, `ToolNotFoundError`,
 `Denied`, `ApprovalRejected`, `BUDGET_EXCEEDED`...), on every adapter — a framework's own call
-refused at the decision point (Claude Code's built-in a hook denied) included. `called` and
+refused at the decision point (Claude Code's built-in a hook denied) included. A call of a tool
+the run does not offer that Claude Code or Kimi Code refused inside itself is on it with what its
+model was told. `called` and
 `tool_sequence` read the calls made, not those refused; `tool_coverage` counts a refused call
 as called and failed. A call still waiting for its approval is not on it, and neither are the
 calls a framework makes itself and runs (Claude Code's built-ins, Deep Agents' file tools), nor

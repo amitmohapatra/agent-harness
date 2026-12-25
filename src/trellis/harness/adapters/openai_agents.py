@@ -1709,17 +1709,23 @@ def _answering(options: dict[str, Any]) -> dict[str, Any]:
     """The options (their ``run_config`` set: :func:`_told_unknown_tools`) with the calls the SDK
     raises for whatever its ``tool_not_found_behavior`` says answered too, in the models the
     run's config gives (``openai_sdk.answering``; an agent's own model object on its copy,
-    :func:`governed_agents`) — unless the run says such a call ends it."""
+    :func:`governed_agents`) and each such call on the run's record (``openai_sdk.recording``) —
+    unless the run says such a call ends it."""
     from agents.models.interface import Model
 
-    from trellis.harness.adapters.openai_sdk import answering, answering_provider
+    from trellis.harness.adapters.openai_sdk import answering, answering_provider, recording
 
     config = options["run_config"]
     if getattr(config, UNKNOWN_TOOLS) != "return_error_to_model":
         return options
     model = answering(config.model) if isinstance(config.model, Model) else config.model
     provider = answering_provider(config.model_provider)
-    told = dataclasses.replace(config, model=model, model_provider=provider)
+    told = dataclasses.replace(
+        config,
+        model=model,
+        model_provider=provider,
+        tool_error_formatter=recording(config.tool_error_formatter),
+    )
     return {**options, "run_config": told}
 
 

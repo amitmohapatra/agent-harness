@@ -604,7 +604,7 @@ def gate_edited(request: ToolCallRequest) -> ToolCallRequest:
 
 
 #: The call a governed run of a framework's own tool is executing (:func:`governed_call`): the
-#: layers under it (a tool node inside a ``GovernTools``) let it through, governed once.
+#: layers under it (a tool node its tool hands it on to) let it through, governed once.
 #: By the tool's name and the call's id: a call id is unique in one conversation only, and a
 #: sub-agent's calls are another's.
 _GOVERNING: ContextVar[tuple[str, str] | None] = ContextVar("trellis_governing", default=None)
@@ -682,11 +682,13 @@ async def _remote_tasks(runtime: Runtime, call: Any, own: Any, args: Mapping[str
 
 
 async def governed_call(
+    runtime: Runtime,
+    own: BaseTool,
     request: ToolCallRequest,
     handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
 ) -> ToolMessage | Command[Any]:
-    """A framework's own tool call, inside a harness run, run as the harness's are: governance
-    decides it (the catalog's risk, else the tool's declared one in its
+    """A framework's own tool call (of ``own``), in ``runtime``'s run, run as the harness's are:
+    governance decides it (the catalog's risk, else the tool's declared one in its
     ``metadata["side_effects"]``, else its MCP-style annotations, else none: it asks), a
     person approves when it asks, and it is journaled (a resume does not run it again), timed,
     traced and recorded (``tools.bridge``). What the tool returned is returned as it is — a
@@ -705,19 +707,17 @@ async def governed_call(
     ``after_tool`` hooks changed what the call says: then the model reads theirs (a result, or
     their words in place of the graph's).
     The harness's tools, the graph's state tools (:data:`STATE_TOOLS`, the framework's:
-    :func:`framework_made`), a call already governed and any call outside a run are let
-    through as they are — a file tool of a backend outside the graph's state
+    :func:`framework_made`) and a call already governed (its tool hands it to a tool node of its
+    own) are let through as they are — a file tool of a backend outside the graph's state
     (:data:`OUTSIDE_STATE`) is governed. A call of the graph's own tools runs however often
     its model step makes it, as the library runs it (a write is still made once: its
     idempotency key); a harness tool's call repeating an earlier one of its step (the same
     tool, the same arguments) does not run, and points the model to the earlier one's result
     (``bridge.same``). The message the call ends with is its tool's, as the library made it
     (:func:`_answered`)."""
-    runtime = current()
     request = gate_edited(request)  # the call as a gate inside this one will run it
     call = request.tool_call
-    own = request.tool
-    if runtime is None or own is None or _GOVERNING.get() == (call["name"], str(call["id"])):
+    if _GOVERNING.get() == (call["name"], str(call["id"])):  # a tool node inside its tool
         return await handler(request)
     if call["name"] in STATE_TOOLS and framework_made(own) and scratch(own, call):
         return await _scratch_call(runtime, own, request, handler)
@@ -1802,11 +1802,23 @@ async def _node_call(
     with _for_commands(runtime, request):
         if request.tool is None and handed is not None and name in runtime.toolbox:
             return await handed.answer(runtime, runtime.toolbox[name], request)
+        own = request.tool
+        if own is None:  # one its graph does not have: refused in the graph's words
+            told = await handler(request)
+            call = request.tool_call
+            refused = bridge.unoffered(
+                runtime,
+                name,
+                dict(call["args"]),
+                call_id=str(call["id"]),
+                said=text_of(told.content),
+            )
+            return told.model_copy(update={"content": refused.output})
         calling = _under_way()
         calling.entries += 1  # the graph running the call: again, its own retry
         if calling.entries > 1:
             await calling.ended_try()  # its earlier try a call of its own, ended first
-        return await governed_call(request, handler)
+        return await governed_call(runtime, own, request, handler)
 
 
 async def _until_ended(

@@ -279,8 +279,7 @@ class Calls:
     """The calls a sub-agent ran itself, as its own log tells them (ACP shows none), each paired
     from its start (:data:`TOOL_CALL`) to its end (:data:`TOOL_RESULT`) — not one whose approval
     was refused (:data:`APPROVAL_RESULT`: Kimi did not run it, as the main agent's run records
-    no call it refused), nor a harness tool's, made through the harness's MCP server, whose
-    record it is (:meth:`ACPSession.call`)."""
+    no call it refused)."""
 
     def __init__(self, shown: LRU[str, tuple[str, dict[str, Any] | None]]) -> None:
         #: what Kimi showed its own user of each call asked about, by its id in its log
@@ -301,8 +300,7 @@ class Calls:
         if kind == APPROVAL_RESULT:
             self._decided[raw] = str((entry.get("result") or {}).get("decision"))
         elif event.get("type") == TOOL_CALL:
-            ran = self._decided.pop(raw, APPROVED) == APPROVED
-            if ran and not name.startswith(HARNESS_PREFIX):
+            if self._decided.pop(raw, APPROVED) == APPROVED:
                 ref, args = f"{event.get('turnId')}:{raw}", dict(event.get("args") or {})
                 self._calls[raw] = (ref, name, args, time.time())
         elif event.get("type") == TOOL_RESULT and raw in self._calls:

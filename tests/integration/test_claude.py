@@ -772,7 +772,7 @@ async def test_an_unattended_claude_run_is_offered_no_question_tool(
     assert done.status is RunStatus.SUCCESS and done.interrupt is None
     assert (
         done.answer
-        == "went on: <tool_use_error>No such tool available: AskUserQuestion</tool_use_error>"
+        == "went on: <tool_use_error>Error: No such tool available: AskUserQuestion</tool_use_error>"
     )
     assert "AskUserQuestion" in started_with(tmp_path)["disallowed_tools"].split(",")
     assert built_ins(tmp_path) == []

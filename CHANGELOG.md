@@ -12,6 +12,17 @@ run kept every one of them to its turn's end, so its memory grew with the square
 arguments' length: a command of 200,000 characters, a table typed out, took 6.5 GB. They are let go
 now as they are read, for every ACP agent; the same run holds a few megabytes.
 
+### Fixed: a call of a tool the run does not offer left no trace
+
+A model that called a tool its run does not offer (one it made up, or one an earlier turn had) was
+told so by its framework, and the run kept nothing of it: no entry on the stream, no step. On every
+adapter it is now a refused call like any other: its four entries on the stream, and one step of the
+run's record saying `ToolNotFoundError` with the words the model read. As for every call refused
+before it is decided, no hook sees it and it is not counted against the budget, and a run whose
+model went on still ends as a success. On LangGraph and the OpenAI Agents SDK the same such call
+made three times in a row is stopped as a loop, as a harness tool's is. The harness wraps your
+`RunConfig.tool_error_formatter` for it; what yours says is what the model reads.
+
 ### Fixed: a tool behind Code Mode that the memory context names is said to be reached by a script
 
 The memory context may name a tool behind Code Mode, as the next step or a learned skill's step.

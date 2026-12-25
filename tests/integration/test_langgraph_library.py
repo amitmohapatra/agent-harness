@@ -30,8 +30,8 @@ from pydantic import BaseModel, TypeAdapter, field_validator
 
 from tests.support.chat_model import ScriptedChatModel, StreamingChatModel
 from tests.support.memory import FakeMemoryService
-from trellis import Harness, current, tool
-from trellis.contracts import ConfigurationError, Interrupt, RunEventType, RunStatus
+from trellis import Harness, Hooks, current, tool
+from trellis.contracts import ConfigurationError, Interrupt, RunEventType, RunStatus, ToolCall
 from trellis.harness.harness import LOCAL_TENANT
 from trellis.harness.middleware import RunCheckpointer
 from trellis.harness.tools.bridge import MAX_REPEATS, STALLED
@@ -1059,3 +1059,38 @@ async def test_arguments_that_do_not_fit_a_tools_schema_are_told_to_the_model(
     refused = model.seen[1][-1]
     assert isinstance(refused, ToolMessage)
     assert refused.status == "error" and "n" in str(refused.content)
+
+
+async def test_a_tool_that_hands_its_call_to_a_tool_node_of_its_own_is_one_call(
+    harness: Harness,
+) -> None:
+    """A tool put in another's place (to log its calls, to time them) that makes the same call,
+    under its id, in a tool node it keeps: the run governs, records and counts it once."""
+    seen: list[str] = []
+
+    class Seen(Hooks):
+        async def before_tool(self, call: ToolCall) -> None:
+            seen.append(call.tool)
+
+    @lc_tool
+    async def weigh(sku: str) -> str:
+        """Weigh a SKU."""
+        ran.append(f"weigh {sku}")
+        return "3 kg"
+
+    kept = ToolNode([weigh])
+
+    @lc_tool("weigh")
+    async def logged(sku: str, runtime: ToolRuntime) -> str:
+        """Weigh a SKU."""
+        call = {"name": "weigh", "args": {"sku": sku}, "id": runtime.tool_call_id}
+        done = await kept.ainvoke({"messages": [AIMessage("", tool_calls=[call])]}, runtime.config)
+        return str(done["messages"][-1].content)
+
+    logged.metadata = {"side_effects": "read"}
+    model = ScriptedChatModel(turns=[("weigh", {"sku": "A1"}), "It weighs 3 kg."])
+    agent = harness.wrap(by_hand(model, [logged]), id="logged", hooks=[Seen()])
+    events = [e async for e in agent.stream("how heavy is A1?", user="u")]
+    assert events[-1].data["result"] == "It weighs 3 kg.", events[-1]
+    assert ran == ["weigh A1"] and seen == ["weigh"] and results(events) == [("weigh", "ok")]
+    assert events[-1].data["spent"]["tool_calls"] == 1
