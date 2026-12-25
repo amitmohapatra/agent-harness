@@ -1,0 +1,443 @@
+From 192cb161e1133b4ee85e7d0afb539a348a2c22e2 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 10:40:08 +0000
+Subject: [PATCH 18/26] fix(data-folder): an attempt's files go as its work
+ ends, never once it lost its run
+
+A run without={"results"} that paused, or whose ending was refused, left the files placed for
+it on this machine; one that lost its lease removed them, where the worker that took the run
+may be reading the same paths. They are now removed in one place (pipeline._placing), as the
+attempt's work ends and before its pause or end is written, and left to the sweep where the
+lease is lost. What a sub-agent cut off with its parent placed is its parent's to remove.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ docs/sandbox.md                               |   9 +-
+ src/trellis/harness/pipeline.py               |  48 +++-
+ src/trellis/harness/subagents.py              |   3 +
+ src/trellis/harness/tools/data_folder.py      |  11 +-
+ tests/integration/test_placed_files_leave.py  | 225 ++++++++++++++++++
+ .../integration/test_told_paths_everywhere.py |   2 +
+ 6 files changed, 277 insertions(+), 21 deletions(-)
+ create mode 100644 tests/integration/test_placed_files_leave.py
+
+diff --git a/docs/sandbox.md b/docs/sandbox.md
+index 00f8dc1e..d7d15cea 100644
+--- a/docs/sandbox.md
++++ b/docs/sandbox.md
+@@ -863,10 +863,13 @@ path, so a command, a script the model writes and a skill's script all open it.
+   in one folder with no sandbox are one system user there**: nothing keeps one's shell from the
+   other's files while both run. Only a sandbox does; give each tenant its own folder, or a
+   `sandbox()`.
+-* **How long it lasts.** An attempt removes its own files as it ends, however it ends; a later
++* **How long it lasts.** An attempt removes its own files as its work ends, however it ends (an
++  answer, a failure, a wait for a person, a stop), before its pause or end is recorded; a later
+   attempt, turn or worker writes them again, and a turn whose folder is elsewhere is told where.
+-  What a killed process left is removed by a worker as it starts and by runs in the same folder,
+-  once no run named in it is under way. A folder nothing says ended is left 7 days.
++  **The one exception is an attempt that lost its run's lease**: another worker may be running the
++  run in the same folder, at the same paths, so it removes nothing. What it left, and what a
++  killed process did, is removed by a worker as it starts and by runs in the same folder, once no
++  run named in it is under way. A folder nothing says ended is left 7 days.
+ 
+ ## Run it
+ 
+diff --git a/src/trellis/harness/pipeline.py b/src/trellis/harness/pipeline.py
+index 2ee6e19b..3634d733 100644
+--- a/src/trellis/harness/pipeline.py
++++ b/src/trellis/harness/pipeline.py
+@@ -29,7 +29,7 @@ import json
+ import logging
+ import time
+ import uuid
+-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Sequence
++from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Coroutine, Sequence
+ from dataclasses import dataclass
+ from datetime import UTC, datetime
+ from typing import TYPE_CHECKING, Any, Final, cast
+@@ -532,7 +532,7 @@ async def _attempt(
+         try:
+             if decision is not None:
+                 decided(span, decision)
+-            async with clock:
++            async with _placing(runtime, journal, job), clock:
+                 extracted, pushed = await _in_a_session(
+                     agent,
+                     runtime,
+@@ -1459,7 +1459,6 @@ async def _cancelled(
+         await _ended_with_children(
+             agent, runtime, journal, RunStatus.CANCELLED, ended=ended, cut_off=True
+         )
+-        await _unplaced(journal, identity.run_id)
+         if ended:
+             await _let_go(journal, identity.run_id)
+             await sandbox.ended(agent, journal.sandbox, identity.run_id, runtime.added)
+@@ -1679,7 +1678,6 @@ async def _concluded(
+     else:
+         assert extracted is not None
+         result = await _answered(agent, runtime, extracted, pushed)
+-    await _unplaced(journal, runtime.run_id)
+     if not _again(runtime, result):
+         # the run's end is final: its open children end with it, as it ended
+         await _ended_with_children(
+@@ -1707,7 +1705,6 @@ async def _ended_first(
+     result = await _as_the_store_ended(agent, runtime.events, found)
+     said = _transcript(runtime, extracted, found.status, error=found.error)
+     await agent.recorded_run(runtime, said)
+-    await _unplaced(journal, runtime.run_id)
+     await _ended_with_children(agent, runtime, journal, result.status, ended=False)
+     await _let_go(journal, runtime.run_id)
+     await sandbox.ended(agent, journal.sandbox, runtime.run_id, runtime.added)
+@@ -2301,9 +2298,8 @@ async def _history_kept(
+     elif not refused and _resumable(agent, identity, journal):
+         kept = _session_only(journal)
+         kept.result_refs = journal.result_refs
+-    elif (
+-        journal.result_refs or journal.cut_refs or journal.told
+-    ):  # what a screen reads its results by
++    elif journal.result_refs or journal.cut_refs or journal.told:
++        # what a screen reads its results by, and an earlier message's files
+         kept = Journal(result_refs=journal.result_refs)
+     elif record is not None:  # what it did, alone: named in the ending's checkpoint, nothing saved
+         return {"keep_checkpoint": True, "checkpoint": {TRAIL: record.model_dump(mode="json")}}
+@@ -2547,11 +2543,37 @@ def _with_facts(
+     return out
+ 
+ 
+-async def _unplaced(journal: Journal, run_id: str) -> None:
+-    """The files the attempt placed on this machine removed as it ends (``data_folder.let_go``),
+-    off the loop — no thread at all for one that placed none (most)."""
+-    if journal.data_made:
+-        await asyncio.to_thread(data_folder.let_go, journal, run_id)
++@contextlib.asynccontextmanager
++async def _placing(runtime: Runtime, journal: Journal, job: Job | None) -> AsyncGenerator[None]:
++    """The files the attempt's work places on this machine (``tools.data_folder``) removed as
++    that work ends, however it ends, off the loop — before its pause or end is written: once it
++    is, another worker may read the same paths, the run's next attempt's or its conversation's
++    next turn's. For the same reason they are left where the attempt no longer holds its run
++    (:func:`_holds`), to the sweep."""
++    cut: asyncio.CancelledError | None = None
++    try:
++        yield
++    except asyncio.CancelledError as exc:
++        cut = exc
++        raise
++    finally:
++        if journal.data_made and _holds(runtime, job, cut):
++            await asyncio.to_thread(data_folder.let_go, journal, runtime.run_id)
++
++
++def _holds(runtime: Runtime, job: Job | None, cut: asyncio.CancelledError | None) -> bool:
++    """Whether the attempt still holds its run as its work ends, ``cut`` off or not. A worker
++    whose lease is lost cuts it off saying nothing: any stop of a worker's that is none of those
++    it tells is taken for one. A sub-agent's is not told either: what it placed is its parent's
++    to remove, which knows (``subagents``)."""
++    if runtime.root().lease_lost:
++        return False
++    if cut is None or runtime.cancelled is not None:
++        return True
++    if runtime.parent is not None:
++        return False
++    told = job is None or job.cancel_requested or RELEASED in cut.args or STALLED in cut.args
++    return told or _out_of_time(job, cut)
+ 
+ 
+ async def _let_go(journal: Journal | None, run_id: str) -> None:
+diff --git a/src/trellis/harness/subagents.py b/src/trellis/harness/subagents.py
+index 56512673..279688da 100644
+--- a/src/trellis/harness/subagents.py
++++ b/src/trellis/harness/subagents.py
+@@ -349,6 +349,9 @@ def _kept_up(parent: Journal, child: Journal) -> None:
+         parent.stored.setdefault(path, ref)
+     if child.told:  # what it was told are files (``tools.data_folder``)
+         parent.cuts_of(child)
++    # the files it left where it was cut off: removed as the parent's attempt ends, or left too
++    # (``pipeline._placing``)
++    parent.data_made.extend(child.data_made)
+     for path, name in child.named.items():  # the names the child was told them by
+         parent.named.setdefault(path, name)
+ 
+diff --git a/src/trellis/harness/tools/data_folder.py b/src/trellis/harness/tools/data_folder.py
+index 91e14912..43110f86 100644
+--- a/src/trellis/harness/tools/data_folder.py
++++ b/src/trellis/harness/tools/data_folder.py
+@@ -18,9 +18,10 @@ this machine, :func:`placeable` in a sandbox); each file is a copy of what a sto
+ * ``files/results/<name>`` — a result a turn with ``results`` on kept.
+ 
+ The folder is one conversation's (its name random, handed from turn to turn), its owner's alone
+-(0700, files 0600), removed as each attempt ends (:func:`let_go`) and, where a process died,
+-swept (:func:`sweep`). Two tenants whose agents work in one folder of this machine run as one
+-user of it: only a sandbox keeps one's shell from the other's files."""
++(0700, files 0600), removed as each attempt's work ends (:func:`let_go`, by
++``pipeline._placing``) and, where a process died or lost its run, swept (:func:`sweep`). Two
++tenants whose agents work in one folder of this machine run as one user of it: only a sandbox
++keeps one's shell from the other's files."""
+ 
+ from __future__ import annotations
+ 
+@@ -369,8 +370,8 @@ def _made_folder(folder: Path) -> None:
+ 
+ # --------------------------------------------------------------------------- letting go
+ def let_go(journal: Journal, run_id: str) -> None:
+-    """The files the run placed on this machine removed as its attempt ends, however it ends (a
+-    later attempt or turn places them again), and each folder they leave empty, up to
++    """The files the run placed on this machine removed as its attempt's work ends (a later
++    attempt or turn places them again), and each folder they leave empty, up to
+     :data:`DATA_FOLDER`. One not removed is said in the log, never raised."""
+     for name in journal.data_made:
+         made = Path(name)
+diff --git a/tests/integration/test_placed_files_leave.py b/tests/integration/test_placed_files_leave.py
+new file mode 100644
+index 00000000..baf6c579
+--- /dev/null
++++ b/tests/integration/test_placed_files_leave.py
+@@ -0,0 +1,225 @@
++"""The files placed for an attempt on this machine (``tools.data_folder``) are removed as it
++ends, however it ends — answered, failed, paused, stopped, its ending refused — before its end
++is written, while it holds the run; left alone once it lost its run's lease, where another
++worker's attempt may read the same paths."""
++
++from __future__ import annotations
++
++import asyncio
++from collections.abc import Awaitable, Callable
++from datetime import UTC, datetime, timedelta
++from pathlib import Path
++from typing import Any
++
++import pytest
++
++from tests.integration.test_told_paths_everywhere import OFF, stock_a, told
++from tests.support.adapters import ARMS
++from tests.support.arm import arm
++from tests.support.planned import Told
++from trellis import Harness, Settings, tool
++from trellis.contracts import RunStatus
++from trellis.harness.runs import LocalRuns
++from trellis.harness.runtime import Runtime, current
++from trellis.harness.subagents import SubAgent
++from trellis.harness.tools.data_folder import DATA_FOLDER
++from trellis.runs import ConflictError
++from trellis.runs import worker as claim_loop
++
++pytestmark = [pytest.mark.host_execution]
++
++Meanwhile = Callable[[Runtime], Awaitable[None]]
++
++
++def files(folder: Path) -> list[Path]:
++    return [p for p in (folder / DATA_FOLDER).rglob("*") if p.is_file()]
++
++
++async def claude(h: Harness, folder: Path, then: Meanwhile, *, id: str = "cli", **of: Any) -> Any:
++    """Claude Code in ``folder``: a result that is a file there, then ``then`` in a call."""
++
++    @tool(side_effects="read")
++    async def goes_on() -> str:
++        """What happens to the run while its attempt works."""
++        runtime = current()
++        assert runtime is not None
++        assert files(folder)  # placed for the attempt
++        await then(runtime)
++        return "went on"
++
++    plan = [("stock_a", {}), ("goes_on", {})]
++    target, tools = await ARMS["claude_agent_sdk"](h, [stock_a, goes_on], folder, plan)
++    return arm(h.wrap(target, id=id, **of), tools)
++
++
++async def nothing(runtime: Runtime) -> None:
++    """The run goes on."""
++
++
++async def for_ever(runtime: Runtime) -> None:
++    await asyncio.Event().wait()
++
++
++def soon(monkeypatch: pytest.MonkeyPatch) -> None:
++    """The worker's heartbeats, one after another."""
++
++    async def short(seconds: float) -> None:
++        await asyncio.sleep(0.01)
++
++    monkeypatch.setattr(claim_loop, "_sleep", short)
++
++
++async def taken(runtime: Runtime) -> None:
++    """The lease lapses and another worker claims the run while this one still works it."""
++    runs, root = runtime.agent.harness.runs, runtime.root()
++    assert isinstance(runs, LocalRuns)
++    runs._leases[root.run_id] = ("other", datetime.now(UTC) + timedelta(minutes=1))
++    await for_ever(runtime)
++
++
++async def test_an_attempt_that_waits_for_an_approval_leaves_none_and_places_them_again(
++    tmp_path: Path,
++) -> None:
++    @tool(side_effects="irreversible")
++    def pays() -> str:
++        """Pays the bill, which cannot be undone."""
++        return "paid"
++
++    store = LocalRuns()
++    opens = Told({"command": "cat {a}"}, a=told("A"))
++    plan = [("stock_a", {}), ("pays", {}), ("Bash", opens)]
++    async with Harness(config=Settings(host_execution="allow"), runs=store) as one:
++        target, tools = await ARMS["claude_agent_sdk"](one, [stock_a, pays], tmp_path, plan)
++        first = arm(one.wrap(target, id="cli"), tools)
++        paused = await first.run("go", user="ada", thread="t1", without=OFF)
++    assert paused.status is RunStatus.PAUSED and paused.interrupt is not None, paused
++    assert not (tmp_path / DATA_FOLDER).exists()
++    async with Harness(config=Settings(host_execution="allow"), runs=store) as two:
++        again = arm(two.wrap(target, id="cli"), tools)
++        done = await again.resume(paused.interrupt.interrupt_id, "approve", reviewer="ada")
++    assert done.status is RunStatus.SUCCESS, done.error
++    assert "A08999,8999" in str(done.answer), str(done.answer)[-400:]
++    assert not (tmp_path / DATA_FOLDER).exists()
++
++
++@pytest.mark.parametrize("status", ["pause", "finish"])
++async def test_the_files_are_gone_before_the_run_is_let_go_of(
++    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: str
++) -> None:
++    """Once its pause or end is written, another worker may run the run's next attempt, or its
++    conversation's next turn, in the same folder: none of theirs is removed."""
++    left: list[list[Path]] = []
++    write = getattr(harness.runs, status)
++
++    async def written(*args: Any, **kwargs: Any) -> Any:
++        left.append(files(tmp_path))
++        return await write(*args, **kwargs)
++
++    async def asks(runtime: Runtime) -> None:
++        if status == "pause":
++            await runtime.ask("Go on?")
++
++    monkeypatch.setattr(harness.runs, status, written)
++    agent = await claude(harness, tmp_path, asks)
++    done = await agent.run("go", user="ada", without=OFF)
++    assert done.status is (RunStatus.PAUSED if status == "pause" else RunStatus.SUCCESS), done
++    assert left == [[]]
++
++
++async def test_an_attempt_whose_ending_is_refused_leaves_none(
++    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    async def refused(*args: Any, **kwargs: Any) -> None:
++        raise ConflictError("not now")
++
++    monkeypatch.setattr(harness.runs, "finish", refused)
++    agent = await claude(harness, tmp_path, nothing)
++    with pytest.raises(ConflictError):
++        await agent.run("go", user="ada", without=OFF)
++    assert not (tmp_path / DATA_FOLDER).exists()
++
++
++@pytest.mark.parametrize("how", ["caller", "cancel", "timeout"])
++async def test_an_attempt_stopped_here_leaves_none(
++    harness: Harness, tmp_path: Path, how: str
++) -> None:
++    working = asyncio.Event()
++
++    async def stays(runtime: Runtime) -> None:
++        working.set()
++        await for_ever(runtime)
++
++    limit = 3.0 if how == "timeout" else None
++    agent = await claude(harness, tmp_path, stays, run_timeout=limit)
++    turn = asyncio.create_task(agent.run("go", user="ada", without=OFF))
++    await working.wait()
++    if how == "caller":
++        turn.cancel()
++    elif how == "cancel":
++        [run_id] = harness.agents["cli"].running
++        await harness.agents["cli"].cancel(run_id)
++    [ended] = await asyncio.gather(turn, return_exceptions=True)
++    expected = {"cancel": RunStatus.CANCELLED, "timeout": RunStatus.TIMEOUT}
++    if isinstance(ended, BaseException):
++        assert how == "caller" and isinstance(ended, asyncio.CancelledError), ended
++    else:
++        assert ended.status is expected[how], ended
++    assert not (tmp_path / DATA_FOLDER).exists()
++
++
++async def test_a_released_run_leaves_none(harness: Harness, tmp_path: Path) -> None:
++    """Its worker hands the run back only once its attempt stopped: the lease is held till then."""
++    working = asyncio.Event()
++
++    async def stays(runtime: Runtime) -> None:
++        working.set()
++        await for_ever(runtime)
++
++    await (await claude(harness, tmp_path, stays)).start("go", user="ada", without=OFF)
++    worker = harness.worker([harness.agents["cli"]])
++    serving = asyncio.create_task(worker.run())
++    await working.wait()
++    worker.stop()
++    await asyncio.sleep(0.01)
++    worker.stop()
++    await serving
++    assert not (tmp_path / DATA_FOLDER).exists()
++
++
++async def test_an_attempt_that_lost_its_lease_leaves_what_the_next_one_reads(
++    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """The worker that took the run works in the same folder, at the same paths."""
++    soon(monkeypatch)
++    handle = await (await claude(harness, tmp_path, taken)).start("go", user="ada", without=OFF)
++    assert await harness.worker([harness.agents["cli"]]).run_once() is True
++    assert (await handle.status()).status is RunStatus.RUNNING  # the other worker's
++    assert files(tmp_path)
++
++
++@pytest.mark.parametrize("lost", [True, False])
++async def test_a_sub_agent_cut_off_with_its_parent_leaves_none_but_where_the_lease_is_lost(
++    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lost: bool
++) -> None:
++    """A sub-agent's attempt is not told why its parent's was cut off: its files are its
++    parent's to remove."""
++    soon(monkeypatch)
++    working = asyncio.Event()
++
++    async def cut_off(runtime: Runtime) -> None:
++        working.set()
++        await (taken if lost else for_ever)(runtime)
++
++    (tmp_path / "child").mkdir()
++    child = await claude(harness, tmp_path / "child", cut_off, id="helper")
++    helper = SubAgent(child, name="helper", description="Helps with it.", side_effects="read")
++    plan = [("helper", {"message": "help"})]
++    target, tools = await ARMS["langgraph"](harness, [helper], tmp_path, plan)
++    parent = arm(harness.wrap(target, id="parent"), tools)
++    handle = await parent.start("go", user="ada", without=OFF)
++    serving = asyncio.create_task(harness.worker([harness.agents["parent"]]).run_once())
++    await working.wait()
++    if not lost:
++        await harness.runs.cancel(handle.id)
++    await serving
++    assert bool(files(tmp_path / "child")) is lost
+diff --git a/tests/integration/test_told_paths_everywhere.py b/tests/integration/test_told_paths_everywhere.py
+index 1e041224..06e270ea 100644
+--- a/tests/integration/test_told_paths_everywhere.py
++++ b/tests/integration/test_told_paths_everywhere.py
+@@ -38,6 +38,7 @@ from trellis.harness import sandbox as sandbox_module
+ from trellis.harness.sandbox import sandbox
+ from trellis.harness.sandbox.local import LocalFolders
+ from trellis.harness.subagents import SubAgent
++from trellis.harness.tools.data_folder import DATA_FOLDER
+ 
+ pytestmark = [pytest.mark.host_execution]
+ 
+@@ -273,6 +274,7 @@ async def test_the_same_paths_open_after_a_pause_resumed_by_a_new_harness(
+         wrapped = one.wrap(target, id=f"told-p-{name}", framework_options=options_of(target))
+         paused = await arm(wrapped, tools).run("tokens?", user="ada", thread="t1", without=OFF)
+         assert paused.interrupt is not None, (paused.status, paused.error)
++    assert not (tmp_path / DATA_FOLDER).exists()  # the resume places its own
+     async with Harness(config=Settings(host_execution="allow"), runs=store) as two:
+         wrapped = two.wrap(target, id=f"told-p-{name}", framework_options=options_of(target))
+         done = await arm(wrapped, tools).resume(
+-- 
+2.43.0
+

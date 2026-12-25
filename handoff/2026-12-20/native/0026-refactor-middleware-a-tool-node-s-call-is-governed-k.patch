@@ -1,0 +1,146 @@
+From 6244357c541e5ae8e51ae734fbbc2d437c7382e9 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 08:24:31 +0000
+Subject: [PATCH 26/26] refactor(middleware): a tool node's call is governed
+ knowing its run and its tool
+
+A call of a tool the graph does not have is refused before it is governed since the unoffered
+calls are recorded, so governed_call's own checks for no run and no tool could no longer hold:
+its one caller hands it both. What is left of them, a call already governed, happens where a
+tool hands its call to a tool node of its own, and is now tested: governed twice, it never ended.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ src/trellis/harness/middleware.py           | 21 +++++------
+ tests/integration/test_langgraph_library.py | 39 +++++++++++++++++++--
+ 2 files changed, 48 insertions(+), 12 deletions(-)
+
+diff --git a/src/trellis/harness/middleware.py b/src/trellis/harness/middleware.py
+index 8aa69eb8..7858ea76 100644
+--- a/src/trellis/harness/middleware.py
++++ b/src/trellis/harness/middleware.py
+@@ -604,7 +604,7 @@ def gate_edited(request: ToolCallRequest) -> ToolCallRequest:
+ 
+ 
+ #: The call a governed run of a framework's own tool is executing (:func:`governed_call`): the
+-#: layers under it (a tool node inside a ``GovernTools``) let it through, governed once.
++#: layers under it (a tool node its tool hands it on to) let it through, governed once.
+ #: By the tool's name and the call's id: a call id is unique in one conversation only, and a
+ #: sub-agent's calls are another's.
+ _GOVERNING: ContextVar[tuple[str, str] | None] = ContextVar("trellis_governing", default=None)
+@@ -682,11 +682,13 @@ async def _remote_tasks(runtime: Runtime, call: Any, own: Any, args: Mapping[str
+ 
+ 
+ async def governed_call(
++    runtime: Runtime,
++    own: BaseTool,
+     request: ToolCallRequest,
+     handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
+ ) -> ToolMessage | Command[Any]:
+-    """A framework's own tool call, inside a harness run, run as the harness's are: governance
+-    decides it (the catalog's risk, else the tool's declared one in its
++    """A framework's own tool call (of ``own``), in ``runtime``'s run, run as the harness's are:
++    governance decides it (the catalog's risk, else the tool's declared one in its
+     ``metadata["side_effects"]``, else its MCP-style annotations, else none: it asks), a
+     person approves when it asks, and it is journaled (a resume does not run it again), timed,
+     traced and recorded (``tools.bridge``). What the tool returned is returned as it is — a
+@@ -705,19 +707,17 @@ async def governed_call(
+     ``after_tool`` hooks changed what the call says: then the model reads theirs (a result, or
+     their words in place of the graph's).
+     The harness's tools, the graph's state tools (:data:`STATE_TOOLS`, the framework's:
+-    :func:`framework_made`), a call already governed and any call outside a run are let
+-    through as they are — a file tool of a backend outside the graph's state
++    :func:`framework_made`) and a call already governed (its tool hands it to a tool node of its
++    own) are let through as they are — a file tool of a backend outside the graph's state
+     (:data:`OUTSIDE_STATE`) is governed. A call of the graph's own tools runs however often
+     its model step makes it, as the library runs it (a write is still made once: its
+     idempotency key); a harness tool's call repeating an earlier one of its step (the same
+     tool, the same arguments) does not run, and points the model to the earlier one's result
+     (``bridge.same``). The message the call ends with is its tool's, as the library made it
+     (:func:`_answered`)."""
+-    runtime = current()
+     request = gate_edited(request)  # the call as a gate inside this one will run it
+     call = request.tool_call
+-    own = request.tool
+-    if runtime is None or own is None or _GOVERNING.get() == (call["name"], str(call["id"])):
++    if _GOVERNING.get() == (call["name"], str(call["id"])):  # a tool node inside its tool
+         return await handler(request)
+     if call["name"] in STATE_TOOLS and framework_made(own) and scratch(own, call):
+         return await _scratch_call(runtime, own, request, handler)
+@@ -1802,7 +1802,8 @@ async def _node_call(
+     with _for_commands(runtime, request):
+         if request.tool is None and handed is not None and name in runtime.toolbox:
+             return await handed.answer(runtime, runtime.toolbox[name], request)
+-        if request.tool is None:  # one its graph does not have: refused in the graph's words
++        own = request.tool
++        if own is None:  # one its graph does not have: refused in the graph's words
+             told = await handler(request)
+             call = request.tool_call
+             refused = bridge.unoffered(
+@@ -1817,7 +1818,7 @@ async def _node_call(
+         calling.entries += 1  # the graph running the call: again, its own retry
+         if calling.entries > 1:
+             await calling.ended_try()  # its earlier try a call of its own, ended first
+-        return await governed_call(request, handler)
++        return await governed_call(runtime, own, request, handler)
+ 
+ 
+ async def _until_ended(
+diff --git a/tests/integration/test_langgraph_library.py b/tests/integration/test_langgraph_library.py
+index a097bd99..edb3d94b 100644
+--- a/tests/integration/test_langgraph_library.py
++++ b/tests/integration/test_langgraph_library.py
+@@ -30,8 +30,8 @@ from pydantic import BaseModel, TypeAdapter, field_validator
+ 
+ from tests.support.chat_model import ScriptedChatModel, StreamingChatModel
+ from tests.support.memory import FakeMemoryService
+-from trellis import Harness, current, tool
+-from trellis.contracts import ConfigurationError, Interrupt, RunEventType, RunStatus
++from trellis import Harness, Hooks, current, tool
++from trellis.contracts import ConfigurationError, Interrupt, RunEventType, RunStatus, ToolCall
+ from trellis.harness.harness import LOCAL_TENANT
+ from trellis.harness.middleware import RunCheckpointer
+ from trellis.harness.tools.bridge import MAX_REPEATS, STALLED
+@@ -1059,3 +1059,38 @@ async def test_arguments_that_do_not_fit_a_tools_schema_are_told_to_the_model(
+     refused = model.seen[1][-1]
+     assert isinstance(refused, ToolMessage)
+     assert refused.status == "error" and "n" in str(refused.content)
++
++
++async def test_a_tool_that_hands_its_call_to_a_tool_node_of_its_own_is_one_call(
++    harness: Harness,
++) -> None:
++    """A tool put in another's place (to log its calls, to time them) that makes the same call,
++    under its id, in a tool node it keeps: the run governs, records and counts it once."""
++    seen: list[str] = []
++
++    class Seen(Hooks):
++        async def before_tool(self, call: ToolCall) -> None:
++            seen.append(call.tool)
++
++    @lc_tool
++    async def weigh(sku: str) -> str:
++        """Weigh a SKU."""
++        ran.append(f"weigh {sku}")
++        return "3 kg"
++
++    kept = ToolNode([weigh])
++
++    @lc_tool("weigh")
++    async def logged(sku: str, runtime: ToolRuntime) -> str:
++        """Weigh a SKU."""
++        call = {"name": "weigh", "args": {"sku": sku}, "id": runtime.tool_call_id}
++        done = await kept.ainvoke({"messages": [AIMessage("", tool_calls=[call])]}, runtime.config)
++        return str(done["messages"][-1].content)
++
++    logged.metadata = {"side_effects": "read"}
++    model = ScriptedChatModel(turns=[("weigh", {"sku": "A1"}), "It weighs 3 kg."])
++    agent = harness.wrap(by_hand(model, [logged]), id="logged", hooks=[Seen()])
++    events = [e async for e in agent.stream("how heavy is A1?", user="u")]
++    assert events[-1].data["result"] == "It weighs 3 kg.", events[-1]
++    assert ran == ["weigh A1"] and seen == ["weigh"] and results(events) == [("weigh", "ok")]
++    assert events[-1].data["spent"]["tool_calls"] == 1
+-- 
+2.43.0
+

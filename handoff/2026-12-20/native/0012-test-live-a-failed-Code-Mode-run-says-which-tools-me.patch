@@ -1,0 +1,35 @@
+From a5bfb84cc03390c917e2c34fa579db805ff61106 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 18:44:01 +0000
+Subject: [PATCH 12/26] test(live): a failed Code Mode run says which tools
+ memory's context named
+
+The run fails now and then where the model calls a tool behind Code Mode by its own name. The
+failure now shows the first request's ## Tools section, which says whether memory named it.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/live/test_live_gateway_features.py | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/tests/live/test_live_gateway_features.py b/tests/live/test_live_gateway_features.py
+index dbac51c0..4acd7fd9 100644
+--- a/tests/live/test_live_gateway_features.py
++++ b/tests/live/test_live_gateway_features.py
+@@ -226,9 +226,12 @@ async def test_every_code_mode_call_of_a_react_run_goes_through_the_bridge(
+             for m in (sent.requests[-1]["messages"] if sent.requests else [])
+             if m.get("role") == "tool"
+         ]
++        # the tools memory's context named to the model, by names it may have called
++        hinted = json.dumps(sent.requests[0]["messages"] if sent.requests else [])
+         assert finished.outcome is not None and finished.outcome.value == "success", (
+             read,
+             finished,
++            hinted.partition("## Tools\\n")[2][:1000],
+         )
+         # every call the model made is a harness tool, run by the bridge (a small model may
+         # make a forced call twice in one step)
+-- 
+2.43.0
+

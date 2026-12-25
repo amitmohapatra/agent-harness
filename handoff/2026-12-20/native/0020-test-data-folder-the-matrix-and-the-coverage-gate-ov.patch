@@ -1,0 +1,335 @@
+From 2065b51e3a73782fd98dbc172f02f1499aadcf85 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 16:28:20 +0000
+Subject: [PATCH 20/26] test(data-folder): the matrix and the coverage gate
+ over a run's files
+
+A large result's cell opened the path a SandboxAgent's stub names on this machine, where it is
+a file of the sandbox's own workspace: a command there reads it now, whole. The scripted Claude
+Code kept what a session read in one file for every session of an agent, so of twenty at once
+some read it half written and died: a file a session. The branch's lines no test reached are
+tested: a told file its store lost or its sandbox refuses, a CSV named as a workbook's rows, a
+reference that is no path, a sub-agent's file told before its pause, a shell read as there.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/integration/test_data_everywhere.py     | 55 +++++++++++++++++++
+ tests/integration/test_openai_agents_as_is.py | 31 +++++++++++
+ .../integration/test_told_paths_everywhere.py | 36 ++++++++++++
+ tests/matrix/features.py                      | 19 +++++--
+ tests/support/fake_claude_cli.py              | 13 ++---
+ tests/unit/test_data_folder.py                | 24 +++++++-
+ 6 files changed, 164 insertions(+), 14 deletions(-)
+
+diff --git a/tests/integration/test_data_everywhere.py b/tests/integration/test_data_everywhere.py
+index 005cb481..ee119f58 100644
+--- a/tests/integration/test_data_everywhere.py
++++ b/tests/integration/test_data_everywhere.py
+@@ -272,6 +272,7 @@ async def test_a_table_the_arms_own_shell_wrote_is_bound_to_a_screen_paged_and_d
+ @pytest.mark.parametrize(
+     ("ref", "said"),
+     [
++        ("nothing_kept", "no stored result nothing_kept"),
+         ("outputs/none.csv", "no data file outputs/none.csv"),
+         ("elsewhere/top.csv", "no data file elsewhere/top.csv"),
+         ("outputs/big.csv", "no data file outputs/big.csv of at most 100 bytes"),
+@@ -391,3 +392,57 @@ async def test_a_kept_file_over_the_size_given_is_said_to_have_no_copy(
+     assert f"no copy, over the {len(SALES)} bytes given" in large, large
+     [small] = [line for line in text.splitlines() if "sales.csv" in line]
+     assert "no copy" not in small and "/.trellis/" in small, small
++
++
++async def _cats(h: Harness, tmp: Path, gives: Any) -> tuple[str, list[str]]:
++    """Claude Code's own ``cat`` of the path ``gives`` tells, and what the run warned."""
++    plan = [(gives.spec.name, {}), ("Bash", Told({"command": "cat {p}"}, p=r"is at (\S+)"))]
++    target, tools = await ARMS["claude_agent_sdk"](h, [gives], tmp, plan)
++    agent = arm(h.wrap(target, id="cats"), tools)
++    events = [e async for e in agent.stream("go", user="ada", without=OFF)]
++    record = await h.runs.get(events[-1].run_id)
++    assert record is not None and record.status is RunStatus.SUCCESS, record
++    return str(record.output), [str(e.data.get("message")) for e in events if e.data]
++
++
++async def test_a_kept_file_named_as_a_workbooks_rows_is_the_file_itself(
++    harness: Harness, tmp_path: Path
++) -> None:
++    """``prices.xlsx.csv`` with no ``prices.xlsx``: the user's own CSV, not a workbook's rows."""
++
++    @tool(side_effects="read")
++    async def keeps() -> str:
++        """Keep a CSV for the user."""
++        runtime = current()
++        assert runtime is not None
++        await runtime.save_file("prices.xlsx.csv", SALES, source="the test")
++        return f"is at {data_folder.at(f'/files/{runtime.run_id}/prices.xlsx.csv')}"
++
++    read, _ = await _cats(harness, tmp_path, keeps)
++    assert "north,7" in read, read
++
++
++@pytest.mark.parametrize("lost", ["deleted", "away"])
++async def test_a_told_file_the_store_no_longer_gives_is_said_and_the_run_goes_on(
++    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lost: str
++) -> None:
++    @tool(side_effects="read")
++    async def keeps() -> str:
++        """Keep a CSV for the user, which its store then loses."""
++        runtime = current()
++        assert runtime is not None
++        await runtime.save_file("sales.csv", SALES, source="the test")
++
++        async def size(folder: str, name: str) -> int | None:
++            if lost == "away":
++                raise ConnectionError("the file store is away")
++            return None
++
++        monkeypatch.setattr(harness.files, "size", size)
++        return f"is at {data_folder.at(f'/files/{runtime.run_id}/sales.csv')}"
++
++    read, warned = await _cats(harness, tmp_path, keeps)
++    assert "north,7" not in read and "No such file" in read, read
++    why = "ConnectionError" if lost == "away" else "sales.csv"
++    [said] = {w for w in warned if "not placed for the run's own tools" in w}
++    assert why in said, said
+diff --git a/tests/integration/test_openai_agents_as_is.py b/tests/integration/test_openai_agents_as_is.py
+index bf7ae9c2..a6f6f949 100644
+--- a/tests/integration/test_openai_agents_as_is.py
++++ b/tests/integration/test_openai_agents_as_is.py
+@@ -6,6 +6,7 @@ from __future__ import annotations
+ import asyncio
+ import json
+ import logging
++import re
+ from pathlib import Path
+ from typing import Any, Final, cast
+ 
+@@ -903,6 +904,36 @@ async def test_a_kept_result_the_sandbox_cannot_take_is_said_and_the_run_goes_on
+     assert "on" in str(model.outputs()[-1])
+ 
+ 
++async def test_a_told_file_the_sandbox_cannot_take_is_said_and_the_run_goes_on(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """``without={"results"}``: a result told as a file (``tools.data_folder``) that the SDK's
++    sandbox refuses is said in a warning naming it; the command runs."""
++    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxSession
++
++    async def refused(self: Any, path: Any, data: Any, **_: Any) -> None:
++        raise OSError("the disk is full")
++
++    @harness_tool(side_effects="read")
++    def counts() -> str:
++        """Count each bin."""
++        return "bin,units\n" + "".join(f"b{n},{n}\n" for n in range(400))
++
++    monkeypatch.setattr(UnixLocalSandboxSession, "write", refused)
++    model = ScriptedModel([("counts", {}), ("exec_command", {"cmd": "echo on"}), "done"])
++    target, config = boxed(model)
++    async with storing(tmp_path) as h:
++        agent = arm(h.wrap(target, id="off", framework_options={"run_config": config}), [counts])
++        events = [e async for e in agent.stream("go", user="u", without={"results"})]
++    assert events[-1].outcome is RunOutcome.SUCCESS
++    read, ran = (str(o) for o in model.outputs())
++    told = re.search(r"is also the file (\S+):", read)
++    assert told is not None, read[:300]
++    warned = [e.data["message"] for e in events if e.data.get("code") == "sandbox"]
++    assert f"{told[1]} was not written in the sandbox: the disk is full" in warned
++    assert "on" in ran
++
++
+ async def test_a_sandbox_agents_command_output_under_the_limit_is_read_as_it_is(
+     tmp_path: Path,
+ ) -> None:
+diff --git a/tests/integration/test_told_paths_everywhere.py b/tests/integration/test_told_paths_everywhere.py
+index 06e270ea..9935180f 100644
+--- a/tests/integration/test_told_paths_everywhere.py
++++ b/tests/integration/test_told_paths_everywhere.py
+@@ -318,6 +318,42 @@ async def test_a_path_a_sub_agents_answer_names_opens_in_its_parents_shell(
+     assert f"TOKEN:{TOKEN['A']}" in str(done.answer), done.answer
+ 
+ 
++async def test_a_path_a_sub_agent_was_told_before_a_pause_opens_in_its_parents_shell(
++    harness: Harness, tmp_path: Path
++) -> None:
++    """The sub-agent pauses for an approval after it read its result, so that is stored with its
++    journal; resumed, it answers with the path, which its parent's command opens."""
++
++    @tool(side_effects="irreversible")
++    def pays() -> str:
++        """Pays the bill, which cannot be undone."""
++        return "paid"
++
++    where = Told({"command": "echo it is also the file {a}: there"}, a=told("A"))
++    (tmp_path / "child").mkdir()
++    built, own = await ARMS["claude_agent_sdk"](
++        harness,
++        [stock_a, pays],
++        tmp_path / "child",
++        [("stock_a", {}), ("pays", {}), ("Bash", where)],
++    )
++    helper = SubAgent(
++        arm(harness.wrap(built, id="helper"), own),
++        name="helper",
++        description="Fetches the stock of warehouse A.",
++        side_effects="read",
++    )
++    opened = Told({"command": "cat {a}"}, a=r"is also the file (\S+?):")
++    plan = [("helper", {"message": "stock of A?"}), ("Bash", opened)]
++    target, tools = await ARMS["claude_agent_sdk"](harness, [helper], tmp_path, plan)
++    agent = arm(harness.wrap(target, id="parent"), tools)
++    paused = await agent.run("tokens?", user="ada", thread="t1", without=OFF)
++    assert paused.interrupt is not None, (paused.status, paused.error)
++    done = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="ada")
++    assert done.status is RunStatus.SUCCESS, done.error
++    assert "A08999,8999" in str(done.answer), str(done.answer)[-400:]
++
++
+ async def test_with_results_on_a_sandbox_agents_stub_names_the_file_its_shell_and_readers_open(
+     harness: Harness, tmp_path: Path
+ ) -> None:
+diff --git a/tests/matrix/features.py b/tests/matrix/features.py
+index 8b8af7ec..96ed24ca 100644
+--- a/tests/matrix/features.py
++++ b/tests/matrix/features.py
+@@ -12,6 +12,7 @@ xfail until it lands.
+ from __future__ import annotations
+ 
+ import asyncio
++import hashlib
+ import json
+ import re
+ import sys
+@@ -49,7 +50,7 @@ from tests.support.adapters import BUILDERS
+ from tests.support.arm import arm, native_tools
+ from tests.support.memory import MEMORY_TOOLS
+ from tests.support.own_runs import ANSWERED, APPROVAL, DONE, WAITING, WORKING, three
+-from tests.support.planned import Call, PlannedChat, PlannedChatModel, Reworded
++from tests.support.planned import Call, PlannedChat, PlannedChatModel, Reworded, Told
+ from tests.support.sandbox import PausingSandboxes
+ from trellis import (
+     Harness,
+@@ -796,7 +797,8 @@ async def large_result(w: World) -> None:
+     ``/large_tool_results/`` where the tools that read it are the harness's or the
+     framework's, or, for a CLI (Claude, Kimi) whose own tools open files, a file at that path
+     on the CLI's disk holding all of it while the run works (removed as it ends:
+-    ``query.let_go``)."""
++    ``query.let_go``); for a ``SandboxAgent``, whose shell works in a sandbox of the SDK's, a
++    file in its workspace, which a command there reads whole."""
+     d = Desk()
+     held: dict[str, str] = {}  # each told file as it is once the run wrote it (``on_disk``)
+     writing = query.on_disk
+@@ -804,16 +806,23 @@ async def large_result(w: World) -> None:
+     def written(kept: str, text: str, runtime: Any = None) -> None:
+         writing(kept, text, runtime)
+         told = query.told_path(kept, runtime)
+-        if told != kept:
++        if told != kept and Path(told).is_absolute():  # a file of this machine's
+             held[told] = Path(told).read_text()
+ 
+     w.monkeypatch.setattr(query, "on_disk", written)
+     o = (await w.go([d.report(LARGE_REPORT)], [("report", {"name": "q3"})])).succeeded()
+     text = "".join(f"{n:04d}" for n in range(LARGE_REPORT // 4 + 1))[:LARGE_REPORT]
+-    told = set(re.findall(rf"[^\s\"'`(]*(?:{KEPT_PREFIX}|/{KEPT_FOLDER}/)[^\s\"'`),;]+", o.text))
++    told = set(re.findall(rf"[^\s\"'`(]*(?:{KEPT_PREFIX}|{KEPT_FOLDER}/)[^\s\"'`),;]+", o.text))
+     assert len(told) == 1, f"the model read all {len(o.text)} characters: {told}"
+     (path,) = told
+-    if not path.startswith(KEPT_PREFIX):
++    if w.adapter == "openai_sandbox":
++        assert path == f"{KEPT_FOLDER}/{content_key('result', text)}", path
++        whole = Told({"cmd": "sha256sum {path}"}, path=rf"({KEPT_FOLDER}/\w+)")
++        read = await w.go(
++            [d.report(LARGE_REPORT)], [("report", {"name": "q3"}), ("exec_command", whole)]
++        )
++        assert hashlib.sha256(text.encode()).hexdigest() in read.succeeded().text, read.text
++    elif not path.startswith(KEPT_PREFIX):
+         assert path.endswith(f"/{KEPT_FOLDER}/{content_key('result', text)}"), path
+         assert held.get(path) == text, path
+     assert len(o.text) < 25_000
+diff --git a/tests/support/fake_claude_cli.py b/tests/support/fake_claude_cli.py
+index 802ceaf4..bd92ad18 100755
+--- a/tests/support/fake_claude_cli.py
++++ b/tests/support/fake_claude_cli.py
+@@ -1190,7 +1190,7 @@ class Cli:
+         """One step of the script: a text, a subagent or a tool call. What it said (``None``:
+         no text), the text of its result, whether it is done, whether a check stopped the
+         turn, and how many steps of a subagent's own it took."""
+-        _read(read)  # every result read, for a step told a path any of them gave
++        _read(session, read)  # every result read, for a step told a path any of them gave
+         if "stall" in item or "held" in item:  # the model says nothing for a while
+             self.stalled(item)
+             return None, read, True, False, 0
+@@ -1536,17 +1536,14 @@ class Cli:
+ 
+ 
+ #: Every result the session read, in order (:func:`told_in`'s ``"told_any"``): kept beside
+-#: ``FAKE_CLAUDE_RECORD`` too, so a session resumed by another process has read them.
++#: ``FAKE_CLAUDE_RECORD`` too, so a session resumed by another process has read them — a file a
++#: session, as many of one agent's work at once.
+ READ: list[str] = []
+ 
+ 
+-def _reads() -> Path | None:
++def _read(session: str, text: str) -> None:
+     record = os.environ.get("FAKE_CLAUDE_RECORD")
+-    return Path(f"{record}.reads.json") if record else None
+-
+-
+-def _read(text: str) -> None:
+-    kept = _reads()
++    kept = Path(f"{record}.{session}.reads.json") if record else None
+     if not READ and kept is not None and kept.is_file():
+         READ.extend(json.loads(kept.read_text()))
+     READ.append(text)
+diff --git a/tests/unit/test_data_folder.py b/tests/unit/test_data_folder.py
+index 3a0e0038..9ecdc688 100644
+--- a/tests/unit/test_data_folder.py
++++ b/tests/unit/test_data_folder.py
+@@ -10,6 +10,7 @@ import re
+ import stat
+ import time
+ from collections.abc import Iterator
++from dataclasses import replace
+ from pathlib import Path
+ from types import SimpleNamespace
+ from typing import Any
+@@ -19,7 +20,7 @@ from claude_agent_sdk import ClaudeAgentOptions
+ 
+ from tests.support.adapters import ARMS, shell_off
+ from tests.support.arm import arm
+-from trellis import Harness
++from trellis import Harness, tool
+ from trellis.contracts import RunStatus
+ from trellis.harness import chats
+ from trellis.harness import runtime as runtime_module
+@@ -228,6 +229,27 @@ async def test_a_cli_whose_shell_is_off_is_said_to_read_no_history(
+     assert (data_folder.NO_SHELL in said) is off
+ 
+ 
++async def test_an_agent_whose_configuration_the_harness_cannot_read_is_taken_to_have_its_shell(
++    harness: Harness, tmp_path: Path
++) -> None:
++    """A profile of a team's own says no ``offered``: its built-in shell is one it has."""
++    target, tools = await ARMS["kimi"](harness, [], tmp_path, [])
++    unread = replace(shell_off(target), profile=replace(target.profile, offered=None))
++    assert data_folder.NO_SHELL not in await _told(harness, unread, tools)
++
++
++async def test_a_teams_own_tool_named_as_the_harness_shell_is_no_place_for_files(
++    harness: Harness, tmp_path: Path
++) -> None:
++    @tool(side_effects="read")
++    def sandbox_exec(command: str) -> str:
++        """Runs a command on the team's own server."""
++        return "ran"
++
++    target, tools = await ARMS["openai_agents"](harness, [sandbox_exec], tmp_path, [])
++    assert data_folder.NO_SHELL in await _told(harness, target, tools)
++
++
+ async def test_an_agent_with_no_shell_is_said_to_read_no_history(
+     harness: Harness, tmp_path: Path
+ ) -> None:
+-- 
+2.43.0
+

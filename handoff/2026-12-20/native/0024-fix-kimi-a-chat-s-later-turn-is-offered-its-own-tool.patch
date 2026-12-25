@@ -1,0 +1,1605 @@
+From de50fecd5bb887811fe660b7a33754b78b3b960e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 00:48:34 +0000
+Subject: [PATCH 24/26] fix(kimi): a chat's later turn is offered its own
+ tools, in the same session
+
+Kimi Code gives its model, for a session's life, the tools the session began with. A turn with
+results on after one with them off was told of a reader and never offered it, and a turn without
+them was still offered it; the same held for any tool a turn gained or lost.
+
+Every tool of the harness's another turn of the agent may have is listed from the first turn,
+and Kimi's own [tools] disabled takes off those the turn is not offered. Kimi reads that from its
+home, and again when it changes, so each chat has a home of its own over its user's: two runs of
+one user at once no longer read each other's configuration. A team's own [tools] is kept, and
+added to in that copy alone. A chat that never switches sends its model the same requests.
+
+What Kimi cannot follow is said on the run, naming the tools (acp_tools_kept): a tool new since
+the session began, one described anew, a process kept for work in its background. The wait for
+Kimi to take the harness's tools no longer passes on an earlier process's line.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                                  |  14 +
+ docs/configuration.md                         |   2 +-
+ docs/frameworks/capabilities.md               |   6 +-
+ docs/frameworks/kimi.md                       |   1 +
+ docs/research/native-features.md              |   5 +-
+ src/trellis/harness/adapters/acp.py           | 334 ++++++++++++++---
+ src/trellis/harness/agent.py                  |  21 ++
+ src/trellis/harness/bridges/acp_live.py       |   7 +-
+ src/trellis/harness/tools/convert/mcp.py      |  51 +--
+ src/trellis/harness/tools/results.py          |   9 +-
+ tests/contract/test_native_kimi.py            |   4 +-
+ tests/integration/test_acp.py                 |  17 +-
+ tests/integration/test_acp_background.py      |  23 +-
+ tests/integration/test_builtins_asked.py      |   4 +-
+ tests/integration/test_kimi.py                |  11 +-
+ tests/integration/test_kimi_tools_switched.py | 341 ++++++++++++++++++
+ tests/integration/test_one_ask.py             |   4 +-
+ tests/integration/test_store_life.py          |  11 +-
+ tests/integration/test_who_decides.py         |  15 +-
+ tests/integration/test_without_results.py     |   3 +-
+ tests/live/test_live_native_history.py        |   7 +-
+ tests/support/kimi.py                         |   7 +
+ tests/unit/test_native_offered.py             |   2 +-
+ 23 files changed, 770 insertions(+), 129 deletions(-)
+ create mode 100644 tests/integration/test_kimi_tools_switched.py
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 61025caa..270e1991 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,20 @@ tested with are in [docs/versioning.md](docs/versioning.md).
+ 
+ ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
+ 
++### Fixed: a Kimi Code chat's later turn has its own tools
++
++Kimi Code gives its model, for a session's life, the tools the session began with. A turn with
++results on after one `without={"results"}` was told of `query_result` and never offered it, and the
++other way round the model was still offered it. The same held for any tool a later turn gained or
++lost. Every tool of the harness's another turn may have is now listed from the first, and Kimi's own
++`[tools] disabled` takes off those the turn is not offered; the session, its history and your own
++`[tools]` stay as they are. A chat that never switches sends its model what it did. Where Kimi cannot
++follow (a tool new since the session began, a changed description, a process kept for work in its
++background) the run says so, naming the tools: an `acp_tools_kept` warning.
++
++Each chat has a Kimi configuration of its own now, in its user's home (`chats/`). Two runs of one
++user started at once could read each other's.
++
+ ### Fixed: a call of a tool the run does not offer left no trace
+ 
+ A model that called a tool its run does not offer (one it made up, or one an earlier turn had) was
+diff --git a/docs/configuration.md b/docs/configuration.md
+index 15f0ebf1..0fc20d8b 100644
+--- a/docs/configuration.md
++++ b/docs/configuration.md
+@@ -47,7 +47,7 @@ ends. What answers "what happened on that date, and why" later is what these kee
+ | Without `RUNS_URL`: all of the above | this process (`LocalRuns`) | the last 1,000 ended runs, an hour each; **lost on restart** | for development and tests only: it cannot answer for a run after a restart |
+ | The user's files (`outputs/`, named files, their records, `.carried/`) | the file store (`TRELLIS_FILES_URL`) | forever: the harness never deletes them | a lifecycle rule on the bucket (GCS: `"lifecycle": {"rule": [{"action": {"type": "Delete"}, "condition": {"age": 90}}]}` with `gsutil lifecycle set`); on disk, your own clean-up |
+ | Claude Code's transcripts on a worker | `$XDG_DATA_HOME/trellis/claude/` | 7 days after their last write (the CLI removes older ones as it starts) | the team's `cleanupPeriodDays` setting |
+-| Kimi Code's sessions on a worker | `$XDG_DATA_HOME/trellis/kimi/` | until the process ends; one a restart left, 7 days after its last write (removed as the user's next run starts) | — (`IDLE_DAYS`) |
++| Kimi Code's sessions on a worker, and its configuration for each chat (`chats/`) | `$XDG_DATA_HOME/trellis/kimi/` | until the process ends; one a restart left, 7 days after its last write (removed as the user's next run starts) | — (`IDLE_DAYS`) |
+ | A CLI's conversation folder given no `cwd` | the runs' folders on the worker | 7 days after its last turn (the reaper) | — (`IDLE_DAYS`) |
+ 
+ Keep the artifacts at least as long as you need to explain a run: past
+diff --git a/docs/frameworks/capabilities.md b/docs/frameworks/capabilities.md
+index d984b351..3386891a 100644
+--- a/docs/frameworks/capabilities.md
++++ b/docs/frameworks/capabilities.md
+@@ -218,11 +218,13 @@ it) and Claude Code's compaction (the note whole after it, its numbers kept).
+   tower workers ask about nothing, so nothing could be governed), `KIMI_CODE_NO_AUTO_UPDATE=1`,
+   `KIMI_DISABLE_TELEMETRY=1`. Where yours says nothing: `KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY`,
+   the harness's limit of child runs (Kimi's own default otherwise; not checked).
+-  `KIMI_CODE_HOME`: the run's own home over your team's, linking your team's credentials,
++  `KIMI_CODE_HOME`: the chat's own home over its user's and your team's, linking your team's credentials,
+   skills, agents, plugins, `AGENTS.md` and `mcp.json`; `HOME` too with a sandbox.
+ * `config.toml`: yours as it is, then `[tools] disabled` with its scheduling tools,
+   `[mcp] toolTimeoutMs` (a call waiting for a person is held) — each only where yours says
+-  nothing of it — and `ask` rules for the calls governance decides.
++  nothing of it — and `ask` rules for the calls governance decides. In a chat whose turns are
++  offered other tools, the harness's a turn is not offered are added to `[tools] disabled`,
++  after yours.
+ * A process a turn, the session resumed (Kimi's own `session/resume`): Kimi resumed so — alone
+   too — names `ReadMediaFile` among its sub-agents' tools in its `Agent` tool.
+ * ACP: the harness's MCP server after yours (Kimi's `Agent` tool then names its tools among
+diff --git a/docs/frameworks/kimi.md b/docs/frameworks/kimi.md
+index 17398b43..e472011b 100644
+--- a/docs/frameworks/kimi.md
++++ b/docs/frameworks/kimi.md
+@@ -78,6 +78,7 @@ command="kimi", reads=())`:
+ |---|---|
+ | Memory push | the context goes before the prompt, in the same `session/prompt` (ACP has no system message: Kimi keeps its own system prompt), marked off from the question as `ReAct`'s is (`history.marked`: `<memory_context>` with memory on, `<context>` with it off). With memory off, Kimi keeps each prompt block in its session as the user's words, so a prompt is given only what of the run's note the session does not hold — the conversation's list a line at a time, numbered as the session was given each turn — (a new session all of it; one whose log says Kimi compacted it without keeping the user's messages whole, or cleared or undid them, all of it again; a turn resumed after a pause none — `bridges.note`), and the `outputs/` note with the session's first prompt and again on a prompt with no note: the user's words never start a prompt |
+ | Harness tools | one more MCP server, `trellis` (`mcp__trellis__<tool>`), served for the `kimi` process on `127.0.0.1` with a bearer token of its own, each call made in the run being served, handed to Kimi in `session/new` beside its own servers; Kimi connects to it and lists its tools as the session opens, and a Kimi that has not listed them 10 seconds after (never connected, or connected and its listing failed) would answer without the run's tools, so its process is started again (a warning, `acp_tools`) and a second that does not either fails the run saying so; it lists every tool of the run; a result over 50,000 characters (where Kimi Code would keep it in its home itself) is kept by the harness first and `read_file` pages it |
++| The turn's tools | Kimi gives its model, for a session's life, the tools the session began with. So the harness lists from the first turn every tool of its own another turn of the agent may have (those of a `without=` given for one run among them: `read_file` and `query_result` of `without={"results"}`), and takes off the model's list those the turn is not offered, with Kimi's own `[tools] disabled`: a chat that turns results on or off, or whose source loses a tool and has it again, goes on in its session with each turn's tools. A chat that never does lists nothing more and has none taken off. Your own `[tools]` is kept, and added to in the chat's copy only. What Kimi cannot do is said on the run, naming the tools (`acp_tools_kept` warning): a tool new since the session began is not offered in it, one whose description or parameters changed is given as it first was, and while work goes on in the background the process keeps the tools of the turn that started it |
+ | Kimi's own tools | Kimi asks before the calls its own policy asks about (`Bash`, and `Write`, `Edit` outside a git working tree, in its default mode; its reads it runs). Each is decided as a harness call is — the run's `before_tool` hooks, governance by its risk and the catalog's rules — and then, as Kimi asked, a person is asked (once: a call governance asks about too, such as a tool of Kimi's own MCP servers that declares nothing, is one question), unless it is `Bash` (in the run's sandbox, or on this machine unless the deployment says `deny`: it runs announced, never the user's question), writes a file inside the folder Kimi works in (`Write`, `Edit` there: the run's own work, announced) or only reads (a read tool). `Read`, `Glob`, `Grep` read; `Write`, `Edit` and `Bash` write; `FetchURL` and `WebSearch` are the catalog's alone ([who decides what](#who-decides-what)); the catalog overrides — a team that wants every shell command approved gives `Bash` the risk `irreversible` (or an `approve_when`) there. Two things in Kimi's own policy decide a call without asking, and ACP gives a client no way to be asked first. **A write inside a git working tree**: Kimi approves `Write` and `Edit` there itself (its `git-cwd-write-approve` policy, with no setting to turn it off), so those run on Kimi's approval and are recorded after; outside a git tree it asks. **An `allow` rule in Kimi's configuration** (`[permission]` in its `config.toml`, or a project's `.kimi-code/local.toml`; applied over ACP since Kimi Code 2.6): Kimi runs in a home of its user's own (`$XDG_DATA_HOME/trellis/kimi/<tenant and user>`, never shared with another user: its sessions, logs and caches), an overlay of the team's Kimi home (`KIMI_CODE_HOME`, else `~/.kimi-code`): the team's login, skills, agents, plugins, `AGENTS.md` and `mcp.json` are linked, and its `config.toml` is the team's as it is with an `ask` rule added after it for each `allow` rule (a `[[permission.rules]]` entry, or — the team's `rules` written inline — a `[[permission.ask]]` one, which Kimi reads too). Kimi reads `ask` rules first, so it asks and governance decides. A config whose whole `permission` is one inline table (`permission = { ... }`) takes no rule after it in any form (TOML): such a run is not started, and says which rules (Kimi's `ask` and `deny` rules only make it stricter, and stay). **A skill Kimi loads** (`Skill`, which Kimi's own policy runs unasked): the same config asks about it (an `ask` rule `Skill`), so each call is decided as a harness call is — a read, run at once and recorded, unless the catalog says more (`Skill` given the risk `irreversible` has a person asked first). **A `Bash` command Kimi reads as read-only** (`ls`, `cat`, `git log`: from Kimi Code 2.8 its `bash-read-only-approve` policy runs one unasked): the same config asks about `Bash` (an `ask` rule `Bash`), so every `Bash` call is decided as above. A sandboxed run's Kimi has no config of the team's (nothing is linked into its home): its own config holds the same `ask` rules, so there too each `Skill` and `Bash` call is decided **Which of its own tools are asked about is decided per run** (`acp.asked_for`, as its config is written): those above (`Skill`, `Bash`, `FetchURL`, `WebSearch`, `Glob`, `Grep`, `ReadMediaFile`), every one the tenant's tool catalog has a rule for (read as the run starts), and — when the run has a `before_tool` or `after_tool` hook — every one, so the hook sees each call (a `Read` included) before it runs; never its `AskUserQuestion`, decided once, as it asks. Limits: the config is the user's (one home per tenant and user, written as each run starts), so two runs of one user started at once with different hooks or catalogs may each start Kimi on the other's, and a conversation's kept Kimi process reads its config once, at its start: a catalog rule added later is asked about from its next process |
+ | Schedules: off | Kimi runs for an attempt — kept only while work in its background goes on ([below](#background-work)) — and ends after it, so a scheduled prompt (`CronCreate`) would never fire: Kimi's own switch is set for it, `KIMI_DISABLE_CRON=1` (the agent's own `env` cannot turn it back on), so a call says `Cron scheduling is disabled` and the model can tell the user, where Kimi scheduled it and answered as if it would run. `CronCreate`, `CronList` and `CronDelete` are not of the run's tool set (no hint offers them); nor are they offered to Kimi's model: ACP has no way to take a built-in off and Kimi no environment switch for it, so the harness sets Kimi's own `disabled = ["CronCreate", "CronList", "CronDelete"]` under `[tools]` in the user's copy of the team's `config.toml` (`acp.cron_hidden`; a team's own `[tools]` is kept as it is, its schedule tools then listed and refused) (pinned by `test_kimi.py`). A recurring task is the harness's `agent.schedule(...)` ([runs.md](../runs.md)) |
+ | Tower mode: off | Kimi's experimental tower mode (`KIMI_CODE_EXPERIMENTAL_TOWER`: `TowerInit`, `TowerSpawn`, `TowerMerge`...) starts each worker in Kimi's `auto` permission mode, which asks about none of its calls, so the harness could govern none of them. Kimi's own switch is set for it, `KIMI_CODE_EXPERIMENTAL_TOWER=0`, which Kimi reads over its `config.toml`'s; turned on in the agent's `env` (Kimi then offers `TowerInit`, `TowerStatus` and `TowerTeardown` even over ACP), it stays off and the run says why (`acp_env` warning, as for `KIMI_DISABLE_CRON=0`). A run's sub-agents work through `Agent`, whose calls Kimi asks about |
+diff --git a/docs/research/native-features.md b/docs/research/native-features.md
+index 05690dd0..52fa7fb4 100644
+--- a/docs/research/native-features.md
++++ b/docs/research/native-features.md
+@@ -40,7 +40,7 @@ Human in the loop, every arm: `hitl-approve`, `hitl-reject`, `hitl-edit`, `hitl-
+ | langchain | langgraph, graph | 99 | 16 | 26 | 34 | 6 | 0 | 1 | 14 | 2 |
+ | deepagents | deepagents, react-deep | 47 | 21 | 0 | 16 | 4 | 0 | 3 | 3 | 0 |
+ | react | react, react-deep | 18 | 8 | 1 | 8 | 0 | 0 | 1 | 0 | 0 |
+-| harness | react, react-deep, langgraph, graph, deepagents, openai, claude, kimi | 117 | 34 | 35 | 9 | 26 | 0 | 10 | 3 | 0 |
++| harness | react, react-deep, langgraph, graph, deepagents, openai, claude, kimi | 118 | 34 | 35 | 9 | 27 | 0 | 10 | 3 | 0 |
+ 
+ ## Counts before (bb625948) and now
+ 
+@@ -52,7 +52,7 @@ Human in the loop, every arm: `hitl-approve`, `hitl-reject`, `hitl-edit`, `hitl-
+ | langchain | 16 -> 16 | 26 -> 26 | 11 -> 34 | 0 -> 6 | 0 -> 0 | 1 -> 1 | 12 -> 14 | 33 -> 2 |
+ | deepagents | 21 -> 21 | 0 -> 0 | 6 -> 16 | 2 -> 4 | 0 -> 0 | 3 -> 3 | 3 -> 3 | 12 -> 0 |
+ | react | 8 -> 8 | 1 -> 1 | 1 -> 8 | 0 -> 0 | 0 -> 0 | 1 -> 1 | 0 -> 0 | 7 -> 0 |
+-| harness | 34 -> 34 | 35 -> 35 | 8 -> 9 | 24 -> 26 | 0 -> 0 | 10 -> 10 | 3 -> 3 | 1 -> 0 |
++| harness | 34 -> 34 | 35 -> 35 | 8 -> 9 | 24 -> 27 | 0 -> 0 | 10 -> 10 | 3 -> 3 | 1 -> 0 |
+ 
+ ## Findings: where the harness blocks or alters a native feature
+ 
+@@ -1091,6 +1091,7 @@ NOT COVERED (tools):
+ | `agent:native_tools` | test | tests/unit/test_native_layers.py (every arm; graph: never the harness's readers) |
+ | `agent:offers_a_question` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
+ | `agent:on_its_way` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
++| `agent:other_tools` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
+ | `agent:owner` | design | an attribute the harness's own code reads during a run (not an API a case drives): exercised by every case and cell |
+ | `agent:push` | memory | memory's: off here |
+ | `agent:recalled` | memory | memory's: off here |
+diff --git a/src/trellis/harness/adapters/acp.py b/src/trellis/harness/adapters/acp.py
+index 61875f0e..4afdb03a 100644
+--- a/src/trellis/harness/adapters/acp.py
++++ b/src/trellis/harness/adapters/acp.py
+@@ -91,7 +91,16 @@ import shutil
+ import tempfile
+ import time
+ import tomllib
+-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable, Mapping, Sequence
++from collections.abc import (
++    AsyncGenerator,
++    AsyncIterator,
++    Callable,
++    Collection,
++    Iterable,
++    Iterator,
++    Mapping,
++    Sequence,
++)
+ from dataclasses import dataclass, field
+ from pathlib import Path
+ from types import SimpleNamespace
+@@ -393,6 +402,8 @@ COMPACTED: Final = "context.apply_compaction"
+ #: each set of tools a session is given (a session resumed with the same tools holds the line
+ #: written before).
+ DISCOVERED: Final = "mcp.tools_discovered"
++#: ... and the line of the tools it gives its model, the session's for good.
++GIVEN: Final = "tool_select.initialized"
+ #: ... and the lines it writes when a clear or an undo drops the history's messages.
+ CLEARED: Final = frozenset({"context.clear", "context.undo", "context.undone"})
+ #: What a line of either holds, looked for before the line is read.
+@@ -443,12 +454,9 @@ class Profile:
+     offered: Callable[[Mapping[str, str], str, Iterable[str]], list[str]] | None = None
+     #: the agent's home of a tenant's user (its ``home`` variable's value), for an
+     #: environment, a working folder and whose it is: every run that is not sandboxed gets its
+-    #: user's own, never one shared with another user's (sessions, caches); the last, its own
+-    #: tools the run's configuration takes off its model's list (:func:`hidden_for`)
+-    homed: (
+-        Callable[[Mapping[str, str], str, tuple[str, str], Sequence[str], Sequence[str]], str]
+-        | None
+-    ) = None
++    #: user's own, never one shared with another user's (sessions, caches), with a
++    #: configuration of its chat's (:func:`kimi_home`)
++    homed: Callable[..., str] | None = None
+     label: str = THE_AGENT
+     #: it connects to the MCP servers a session is given while it opens the session (Kimi Code
+     #: waits for them before its first model request): one that did not list the harness's tools
+@@ -545,14 +553,35 @@ class UsageLog:
+             return False
+         return len(inside.parts) >= 2 and inside.parts[1] == self.session_id
+ 
+-    def took(self, server: str) -> bool:
+-        """Whether the main agent's log says Kimi took ``server``'s tools (:data:`DISCOVERED`)."""
++    def _said(self, kind: str) -> Iterator[dict[str, Any]]:
++        """The main agent's lines of ``kind``, in order."""
++        for path in self._files("main"):
++            for line in path.read_bytes().splitlines():
++                if (entry := _json_line(line)).get("type") == kind:
++                    yield entry
++
++    def took(self, server: str, names: Collection[str]) -> bool:
++        """Whether the main agent's log says Kimi took ``server``'s tools ``names``
++        (:data:`DISCOVERED`), not only the others an earlier process of the session listed."""
+         return any(
+-            entry.get("type") == DISCOVERED and entry.get("serverName") == server
+-            for path in self._files("main")
+-            for entry in map(_json_line, path.read_bytes().splitlines())
++            entry.get("serverName") == server and set(entry["enabledNames"]) == set(names)
++            for entry in self._said(DISCOVERED)
+         )
+ 
++    def given(self) -> dict[str, tuple[str, Any]] | None:
++        """The harness's tools the session gives its model, by name — each as it was described,
++        with its parameters —: those Kimi had at the session's first model request
++        (:data:`GIVEN`), which it keeps for the session's life, whatever a later process
++        lists; ``None`` before that request."""
++        entry = next(self._said(GIVEN), None)
++        if entry is None:
++            return None
++        return {
++            t["name"].removeprefix(HARNESS_PREFIX): (t["description"], t["parameters"])
++            for t in entry["tools"]
++            if t["name"].startswith(HARNESS_PREFIX)
++        }
++
+     def removed(self) -> None:
+         """The session's own files removed from Kimi's home: its folder
+         (``sessions/<workspace>/<session>``), its log in it. What Kimi keeps for every session
+@@ -754,6 +783,11 @@ def kimi_allows(env: Mapping[str, str], cwd: str) -> list[str]:
+ #: What of the team's Kimi home a user's own links to: its login, and what it set Kimi up
+ #: with. Its sessions, its logs and what Kimi caches are the user's own.
+ KIMI_SHARED: Final = ("credentials", "skills", "agents", "plugins", "AGENTS.md", "mcp.json")
++#: What Kimi keeps of its own in its user's home: their sessions with the locks on them, what
++#: the sessions hold beside their folders, its caches and its logs.
++KIMI_STATE: Final = ("sessions", "locks", "blobs", "store", "cache", "logs")
++#: Where a user's home keeps the homes of their chats (:func:`kimi_home`).
++CHATS: Final = "chats"
+ #: Kimi's own tools its default policy runs unasked (its ``default-tool-approve``; and, from
+ #: Kimi Code 2.8, a ``Bash`` command it reads as read-only, ``ls`` or ``git log``: its
+ #: ``bash-read-only-approve``) that a run's Kimi asks about all the same, so governance decides
+@@ -792,10 +826,17 @@ def kimi_home(
+     env: Mapping[str, str],
+     cwd: str,
+     owner: tuple[str, str],
++    *,
++    chat: str,
+     hidden: Sequence[str] = (),
+     asked: Sequence[str] = KIMI_ASKED,
++    unoffered: Collection[str] = (),
+ ) -> str:
+-    """The Kimi home of a tenant's user (``owner``) on this worker, made for them alone under
++    """The Kimi home of a chat (``chat``: a run's own, outside one) of a tenant's user
++    (``owner``) on this worker: ``chats/<chat>`` in that user's home, which it links
++    (:data:`KIMI_STATE`, :data:`KIMI_SHARED`), with a ``config.toml`` of its own. Kimi reads
++    that file as it starts and again whenever it changes, so chats never share it: two runs of
++    one user at once each have their own. The user's home is made for them alone under
+     the XDG data folder (``$XDG_DATA_HOME/trellis/kimi``, else ``~/.local/share/trellis/kimi``;
+     as Claude Code's config folder is): its sessions and what Kimi caches are theirs, never
+     another user's. It is an overlay of the team's home (``env``'s ``KIMI_CODE_HOME``, else
+@@ -808,9 +849,8 @@ def kimi_home(
+     inline table) is copied as it is: a run whose config would then let a call run unasked is
+     not started (:data:`UNASKED`).
+     Its own tools ``hidden`` (the run's: :func:`hidden_for`) are off its model's list with its
+-    schedule tools (:func:`cron_hidden`). The home is the user's, its config written for each
+-    run as it starts: two runs of one user started at once with different ones may each start
+-    Kimi on the other's (what is hidden is declined all the same: ``Deciding._unasked``)."""
++    schedule tools (:func:`cron_hidden`), and so are the harness's ``unoffered``
++    (:func:`disabled`)."""
+     team = Path(env.get("KIMI_CODE_HOME") or KIMI_HOME).expanduser()
+     base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+     home = Path(base) / "trellis" / "kimi" / stable_id(*owner, prefix="u_")
+@@ -820,10 +860,17 @@ def kimi_home(
+             (home / name).symlink_to(team / name)
+     config = team / "config.toml"
+     given = config.read_text(encoding="utf-8") if config.exists() else ""
+-    given = mcp_held(cron_hidden(given, hidden))
+-    asked_config(home, given, [*kimi_allows(env, cwd), *asked])
++    given = disabled(mcp_held(cron_hidden(given, hidden)), unoffered)
+     stale_sessions_removed(home)
+-    return str(home)
++    own = home / CHATS / stable_id(chat)
++    own.mkdir(parents=True, exist_ok=True)
++    for name in KIMI_STATE:
++        (home / name).mkdir(exist_ok=True)
++    for name in (*KIMI_STATE, *KIMI_SHARED):
++        if (home / name).exists() and not (own / name).is_symlink():
++            (own / name).symlink_to(home / name)
++    asked_config(own, given, [*kimi_allows(env, cwd), *asked])
++    return str(own)
+ 
+ 
+ def stale_sessions_removed(home: Path) -> None:
+@@ -831,8 +878,13 @@ def stale_sessions_removed(home: Path) -> None:
+     :data:`~trellis.harness.sandbox.base.IDLE_DAYS`, removed as a run of theirs starts — as
+     Claude Code removes its older transcripts as it starts (``cleanupPeriodDays``, the same
+     days): those a restart left behind (a live session's go with its process, ``UsageLog``).
+-    Only this user's home is read; one not removed is left for the next start."""
++    Only this user's home is read; one not removed is left for the next start. So is the home
++    of a chat with no turn in as long (:data:`CHATS`: its configuration, written each turn)."""
+     cutoff = time.time() - IDLE_DAYS * 86_400
++    for config in home.glob(f"{CHATS}/*/config.toml"):
++        with contextlib.suppress(FileNotFoundError):  # another run of theirs removed it
++            if config.stat().st_mtime < cutoff:
++                shutil.rmtree(config.parent, ignore_errors=True)
+     for folder in home.glob("sessions/*/*"):
+         try:
+             newest = max(p.stat().st_mtime for p in (folder, *folder.rglob("*")))
+@@ -879,6 +931,59 @@ def cron_hidden(given: str, also: Sequence[str] = ()) -> str:
+     return f"{given}\n[tools]\ndisabled = {json.dumps(hidden)}\n"
+ 
+ 
++#: Where the array of a TOML ``disabled`` key begins, a ``[tools]`` header ends and an inline
++#: ``tools`` table begins: where :func:`disabled` may write names.
++_DISABLED: Final = re.compile(r"\bdisabled[\"']?\s*=\s*\[")
++_TOOLS: Final = re.compile(r"^[ \t]*\[[ \t]*tools[ \t]*\][^\n]*\n?", re.MULTILINE)
++_INLINE_TOOLS: Final = re.compile(r"^[ \t]*tools[ \t]*=[ \t]*\{", re.MULTILINE)
++
++
++def disabled(given: str, unoffered: Collection[str]) -> str:
++    """``given`` (a Kimi configuration) with the harness's tools ``unoffered`` added to its
++    ``[tools] disabled``, everything else in it — a team's own ``[tools]`` too — as it was. The
++    text is changed where the parsed result is that and nothing more; a config that does not
++    parse is left."""
++    if not unoffered:
++        return given
++    try:
++        wanted = tomllib.loads(given)
++    except tomllib.TOMLDecodeError:
++        return given
++    names = [f"{HARNESS_PREFIX}{name}" for name in sorted(unoffered)]
++    tools = wanted.setdefault("tools", {})
++    if not isinstance(tools, dict):  # no table of Kimi's: it reads none of it
++        return given
++    tools["disabled"] = [*names, *tools.get("disabled", ())]
++    said = json.dumps(names)
++    ways = [(m.end(), f"{said[1:-1]}, ") for m in _DISABLED.finditer(given)]
++    ways += [
++        (m.end(), f"{way}disabled = {said}\n") for m in _TOOLS.finditer(given) for way in ("", "\n")
++    ]
++    ways += [
++        (m.end(), f" disabled = {said}{end}")
++        for m in _INLINE_TOOLS.finditer(given)
++        for end in (",", "")
++    ]
++    ways += [(len(given), f"\n[tools]\ndisabled = {said}\n"), (0, f"tools.disabled = {said}\n")]
++    for at, added in ways:
++        changed = given[:at] + added + given[at:]
++        with contextlib.suppress(tomllib.TOMLDecodeError):
++            if tomllib.loads(changed) == wanted:
++                return changed
++    return given
++
++
++def disabled_in(home: str) -> set[str]:
++    """The harness's tools the Kimi configuration in ``home`` takes off its model's list."""
++    try:
++        found = tomllib.loads((Path(home) / "config.toml").read_text(encoding="utf-8"))
++    except (OSError, tomllib.TOMLDecodeError):
++        return set()
++    tools = found.get("tools")
++    names = tools.get("disabled", ()) if isinstance(tools, dict) else ()
++    return {n.removeprefix(HARNESS_PREFIX) for n in names if n.startswith(HARNESS_PREFIX)}
++
++
+ async def hidden_for(runtime: Runtime, profile: Profile) -> list[str]:
+     """The agent's own tools a run's configuration takes off its model's list: its question
+     tool where the agent declares ``ask_user``, the run's one ask (``Runtime.asks_declared``:
+@@ -1361,18 +1466,11 @@ class ACPAdapter(Keeps):
+         runtime = run.runtime
+         target = given(target, runtime.framework_options)
+         profile = target.profile
+-        if profile is not None and profile.homed and profile.home and target.sandbox is None:
+-            # its user's own home of the agent's, an overlay of the team's (``kimi_home``)
+-            team, owner = {**os.environ, **target.env}, (runtime.tenant, runtime.user)
+-            # its own tools the run does not offer off its model's list (``hidden_for``)
+-            homed = profile.homed(
+-                team,
+-                target.cwd or os.getcwd(),
+-                owner,
+-                await hidden_for(runtime, profile),
+-                await asked_for(runtime, profile),  # its own tools Kimi asks about
+-            )
+-            target = dataclasses.replace(target, env={**target.env, profile.home: homed})
++        # a session another worker's kept process still holds (a background sub-agent of the
++        # run at work there) is forked: the turn goes on here, in a process of its own
++        session = runtime.replay.journal.session
++        held = session is not None and await shared.held_elsewhere(runtime, self.live)
++        target, run, offers = await self._homed(target, run, alone=held)
+         # a home of the run's own (a sandboxed run's, one given skills); a conversation's turn
+         # given skills, not sandboxed, the home of the skills it pinned (``RunHome.of``)
+         home = await RunHome.of(target, runtime)
+@@ -1397,10 +1495,6 @@ class ACPAdapter(Keeps):
+         forms = ElicitationCapabilities(form=ElicitationFormCapabilities())
+         served = boxed.capabilities() if boxed is not None else {}
+         capabilities = ClientCapabilities(elicitation=forms, **served)
+-        # a session another worker's kept process still holds (a background sub-agent of the
+-        # run at work there) is forked: the turn goes on here, in a process of its own
+-        journal = runtime.replay.journal
+-        held = journal.session is not None and await shared.held_elsewhere(runtime, self.live)
+         # a conversation's process is kept past its turn while work in its background goes
+         # on; not a run's whose home is its own (removed with it), nor one that forks — a
+         # home of a set of skills is held by the process that reads it (``Started.holds``)
+@@ -1417,9 +1511,10 @@ class ACPAdapter(Keeps):
+                 if unasked:  # fails closed: nothing the agent would run unasked is run
+                     raise ACPRunError(UNASKED.format(agent=profile.label, rules=unasked))
+             holds = RunHome.holds(home)
+-            started = Started(target, env, cwd, capabilities, attempt.shell, held, holds)
++            started = Started(target, env, cwd, capabilities, attempt.shell, held, holds, offers)
+             key = runtime.conversation if keeps else None
+             session, attempt.resumed = await self._session(key, started, run, attempt)
++            _mismatch(session, attempt, offers.home)
+             try:
+                 if attempt.own is None and (runtime.attempt == 1 or native_input.unsent):
+                     # its prompt is still to send
+@@ -1430,6 +1525,65 @@ class ACPAdapter(Keeps):
+             finally:
+                 await self._kept(session, runtime)
+ 
++    async def _homed(
++        self, target: ACPAgent, run: Invocation, *, alone: bool
++    ) -> tuple[ACPAgent, Invocation, Offers]:
++        """``target`` in the home of its run's chat, over its user's and the team's
++        (``Profile.homed``: :func:`kimi_home`), the tools its session lists beside the run's
++        (:meth:`_offers`), and ``run`` with a server to list them where it has no tool; as they
++        are, for an agent with no such home and one that is sandboxed."""
++        from trellis.harness.tools.convert import mcp
++
++        profile = target.profile
++        if profile is None or not (profile.homed and profile.home) or target.sandbox is not None:
++            return target, run, Offers()
++        offers = await self._offers(target, profile, run, alone=alone)
++        home = offers.written()
++        if offers.live is None and not offers.unoffered <= disabled_in(home):
++            offers.others = ()  # a team's config that does not parse: none can be taken off
++        target = dataclasses.replace(target, env={**target.env, profile.home: home})
++        if run.native_tools is None and offers.others:
++            run = dataclasses.replace(run, native_tools=mcp.convert([]))
++        return target, run, offers
++
++    async def _offers(
++        self, target: ACPAgent, profile: Profile, run: Invocation, *, alone: bool
++    ) -> Offers:
++        """What the run's configuration of the agent, in its chat's home, says of the harness's
++        tools (:class:`Offers`): off are those the run is not offered, of the ones its session
++        has — known here, or in the session's log. ``alone``: another process works in the
++        session, so the run has a home of its own."""
++        from trellis.harness.tools.convert import mcp
++
++        runtime, tools = run.runtime, run.native_tools
++        team, owner = {**os.environ, **target.env}, (runtime.tenant, runtime.user)
++        chat = runtime.conversation if shared.converses(runtime) and not alone else runtime.run_id
++        write = functools.partial(
++            profile.homed,  # type: ignore[arg-type] # the caller's to check
++            team,
++            target.cwd or os.getcwd(),
++            owner,
++            chat=chat,
++            # its own tools the run does not offer off its model's list (``hidden_for``)
++            hidden=await hidden_for(runtime, profile),
++            asked=await asked_for(runtime, profile),  # its own tools Kimi asks about
++        )
++        kept = not results.used() and "results" not in runtime.agent.without
++        others = mcp.listing(
++            await runtime.agent.other_tools(runtime), results.readers_kept() if kept else ()
++        )
++        found = cast("ACPSession | None", self.live.get(chat))
++        offers = Offers(others, frozenset(t.name for t in others), write)
++        if found is not None:
++            offers.live = disabled_in(str(found.log.home))
++        session = runtime.replay.journal.session
++        if session is not None and profile.usage is not None and profile.home is not None:
++            log = profile.usage({profile.home: offers.written()}, session)
++            given = (log.given() if isinstance(log, UsageLog) else None) or {}
++            has = {t.name for t in tools.tools} if tools is not None else set()
++            offers.unoffered |= set(given) - has
++        return offers
++
+     async def _session(
+         self, key: str | None, started: Started, run: Invocation, attempt: Attempt
+     ) -> tuple[ACPSession, bool]:
+@@ -1441,7 +1595,8 @@ class ACPAdapter(Keeps):
+         Kimi's own its run answers for (``live.Own``), if any, which is under way: it is not
+         waited for."""
+         runtime, target = run.runtime, started.target
+-        form = shape(target, started.env, run.native_tools, KIMI_HEADERS)
++        offers = started.offers
++        form = shape(target, started.env, _listed(run.native_tools, offers), KIMI_HEADERS)
+         own = self.live.own.pop(runtime.run_id, None)
+         found = cast("ACPSession | None", self.live.get(key)) if key is not None else None
+         if found is not None:
+@@ -1455,6 +1610,7 @@ class ACPAdapter(Keeps):
+             if why is not None:
+                 await self.live.close(found.key, why)
+                 found = None
++                offers.settled()  # no process reads the configuration any more
+         resumed = found is not None
+         if found is None:
+             found = await self._connected(key, form, started, run)
+@@ -1488,7 +1644,8 @@ class ACPAdapter(Keeps):
+             with contextlib.suppress(TimeoutError):
+                 async with asyncio.timeout(CONNECT_SECONDS):
+                     await session.reached.wait()
+-                    await _took(session)
++                    names = {t["name"] for t in _listed(run.native_tools, started.offers)}
++                    await _took(session, names)
+                 return session
+             await session.close()
+         raise ACPRunError(f"{label} did not connect to the harness's tools ({CONNECT_TRIES} tries)")
+@@ -1528,7 +1685,7 @@ class ACPAdapter(Keeps):
+         def served(relay: ACPSession) -> Any:
+             from trellis.harness.tools.convert import mcp
+ 
+-            return _harness_server(mcp.relayed(tools, relay.call), relay)
++            return _harness_server(mcp.relayed(tools, relay.call, started.offers.others), relay)
+ 
+         if (lacking := missing(profile, env)) is not None:
+             raise ConfigurationError(lacking)
+@@ -1589,15 +1746,23 @@ class ACPAdapter(Keeps):
+             self.seen.add(name)
+ 
+ 
+-async def _took(session: ACPSession) -> None:
+-    """Once the agent's log says it took the harness's tools (:meth:`UsageLog.took`), for an
+-    agent that keeps that log: Kimi may give up on a listing the server answers late (its own
++#: What a run is told of a session whose model is not given the run's tools (:func:`_mismatch`).
++TOOLS_KEPT: Final = (
++    "Kimi Code keeps the tools a conversation's session began with (and, while work goes on in "
++    "its background, those of the turn that started it), so its model's list is not the run's: it "
++    "{said}"
++)
++
++
++async def _took(session: ACPSession, names: Collection[str]) -> None:
++    """Once the agent's log says it took the harness's tools ``names`` (:meth:`UsageLog.took`),
++    for an agent that keeps that log: Kimi may give up on a listing the server answers late (its own
+     deadline, on a loaded machine) and open the session without the tools, its model offered
+     none of them."""
+     log = session.usage
+     if not isinstance(log, UsageLog):
+         return
+-    while not log.took(SERVER):  # noqa: ASYNC110 - a file, polled
++    while not log.took(SERVER, names):  # noqa: ASYNC110 - a file, polled
+         await asyncio.sleep(SETTLE_STEP)
+ 
+ 
+@@ -1638,13 +1803,44 @@ def _buffer_limit() -> int:
+     return DEFAULT_STDIO_BUFFER_LIMIT_BYTES
+ 
+ 
++@dataclass(slots=True)
++class Offers:
++    """The harness's tools of an agent that gives its model, for a session's life, those it
++    listed as the session began (Kimi Code: :data:`GIVEN`): every one the harness knows a turn
++    may have is listed (``others``: those this run is not offered), and the agent's own
++    configuration takes ``unoffered`` off its model's list, turn by turn. Nothing, for any
++    other agent."""
++
++    others: Sequence[Any] = ()
++    unoffered: frozenset[str] = frozenset()
++    #: writes the agent's configuration, some of the harness's tools disabled: its home
++    write: Callable[..., str] | None = None
++    home: str | None = None
++    #: what a live process of the chat's has disabled now (``None``: there is none)
++    live: set[str] | None = None
++
++    def written(self) -> str:
++        """The run's configuration written: its home. A live process keeps the tools it has:
++        it gave its model its list as it opened the session, and refuses from now on a call of
++        one its configuration takes off, which work in its background may still make."""
++        assert self.write is not None
++        self.home = self.write(unoffered=self.unoffered if self.live is None else self.live)
++        return self.home
++
++    def settled(self) -> None:
++        """The live process ended: the configuration is the next one's alone."""
++        self.live = None
++        self.written()
++
++
+ @dataclass(frozen=True, slots=True)
+ class Started:
+     """What an attempt starts the agent's process with: the target (with the run's framework
+     options), its environment, its working directory, the client's capabilities, its shell
+     (``governance.shell``), whether the session it continues is forked (another worker's
+     process holds it: ``live.held_elsewhere``), and the folders its process reads that it holds
+-    while it lives (a home of a set of skills: ``RunHome.of``)."""
++    while it lives (a home of a set of skills: ``RunHome.of``); and the harness's tools its
++    session lists beside the run's (:class:`Offers`)."""
+ 
+     target: ACPAgent
+     env: dict[str, str]
+@@ -1653,6 +1849,41 @@ class Started:
+     shell: Shell
+     fork: bool = False
+     holds: list[Path] = dataclasses.field(default_factory=list)
++    offers: Offers = dataclasses.field(default_factory=Offers)
++
++
++def _listed(tools: Any, offers: Offers) -> list[dict[str, Any]]:
++    """What a process of the run's lists of the harness's (``tools``, the run's server): each
++    tool with its input schema, by name."""
++    if tools is None:
++        return []
++    listed = sorted([*tools.tools, *offers.others], key=lambda t: t.name)
++    return [{"name": t.name, "schema": t.input_schema} for t in listed]
++
++
++def _mismatch(session: ACPSession, attempt: Attempt, home: str | None) -> None:
++    """A warning naming the harness's tools the session's model is not given as the run has
++    them: Kimi keeps those a session began with (:meth:`UsageLog.given`), its configuration (in
++    ``home``) only takes one of them off, and a process kept for its background keeps the list
++    it opened the session with. Nothing at a session's first turn."""
++    log = session.usage.given() if isinstance(session.usage, UsageLog) else None
++    if log is None or home is None:
++        return
++    off = disabled_in(home)
++    given = {name: said for name, said in log.items() if name not in off}
++    offered = {t.name: t for t in attempt.served.tools} if attempt.served is not None else {}
++    was = {
++        name: (t.description, json.loads(json.dumps(t.input_schema, default=str)))
++        for name, t in offered.items()
++    }
++    found = {
++        "does not offer": set(offered) - set(given),
++        "describes as it first did": {n for n in was if n in given and was[n] != given[n]},
++        "still offers, though the run has none of": set(given) - set(offered),
++    }
++    said = "; ".join(f"{how} {', '.join(sorted(names))}" for how, names in found.items() if names)
++    if said:
++        attempt.runtime.events.warning("acp_tools_kept", TOOLS_KEPT.format(said=said))
+ 
+ 
+ def _stale(error: BaseException | None) -> bool:
+@@ -1851,7 +2082,7 @@ class _Records:
+         model an earlier turn's), which no tool of the turn's was there to make: refused with
+         what the agent told its model (``bridge.unoffered``)."""
+         name = call.name.removeprefix(HARNESS_PREFIX)
+-        offered = {listed for listed, _ in self.served.listed} if self.served is not None else ()
++        offered = {t.name for t in self.served.tools} if self.served is not None else ()
+         if failed and name not in offered:
+             bridge.unoffered(self.runtime, name, call.args, call_id=ref, said=text, answered=True)
+ 
+@@ -2739,11 +2970,12 @@ class RunHome:
+     async def of(cls, target: ACPAgent, runtime: Runtime) -> RunHome | None:
+         """The run's home: none for a run that is not sandboxed and given no skills; for a
+         conversation's turn given skills, not sandboxed, the home of the skills the run pinned
+-        and the usual home it links — the same home for the turns, of this conversation or
+-        another, that pin the same skills, so the process an earlier turn started with it
+-        serves the next (its environment is the same) and goes on reading it after its turn
+-        (``ACPSession.hold``); made once, while anything holds it, and skills that changed are
+-        a home, so an environment, that changed. Any other: a home of the run's own."""
++        and the usual home it links (Kimi's, the conversation's own: :func:`kimi_home`) — the
++        same home for its turns that pin the same skills, so the process an earlier turn
++        started with it serves the next (its environment is the same) and goes on reading it
++        after its turn (``ACPSession.hold``); made once, while anything holds it, and skills
++        that changed are a home, so an environment, that changed. Any other: a home of the
++        run's own."""
+         given = skills_of(target, runtime)
+         if target.sandbox is None and given is not None and shared.converses(runtime):
+             files = await harness_skills.plugin_files(given, _described(target.profile))
+diff --git a/src/trellis/harness/agent.py b/src/trellis/harness/agent.py
+index 3ed27ca2..c4687cbd 100644
+--- a/src/trellis/harness/agent.py
++++ b/src/trellis/harness/agent.py
+@@ -1453,6 +1453,27 @@ class Agent:
+             tools.extend(theirs)
+         return tools
+ 
++    async def other_tools(self, runtime: Runtime) -> list[Tool]:
++        """The harness's tools another run of the agent may be offered and this one is not: those
++        of what it is without for this run alone (``without=`` on the run), those a fired run
++        has none of, and Code Mode's servers' tools the other way — for a framework that keeps
++        for a whole conversation the tools it listed as it began (Kimi Code). The memory
++        service's are left out when it cannot list them."""
++        box = self._toolbox(runtime.tenant)
++        tools = [t for mode in (True, False) for t in await box.tools(code_mode=mode)]
++        pulled = runtime.run_memory is not None and runtime.uses("memory_pull")
++        if self.harness.memory is not None and not pulled:
++            with contextlib.suppress(Exception):
++                memory = self.harness.memory.bind(runtime.identity)
++                tools.extend(await self.harness._pull_tools(memory))
++        tools.extend([*schedule_tools(runtime), *runs_tools()])
++        named = {t.name: t for t in reversed(tools)}  # the agent's own tool of a name wins
++        return [
++            t
++            for name, t in named.items()
++            if name not in runtime.toolbox and (t.feature is None or t.feature not in self.without)
++        ]
++
+     async def native_tools(self, runtime: Runtime) -> dict[str, ToolSpec]:
+         """The tools the framework gives the model itself (the adapter's ``native``), less the
+         run's harness tools — with them the run's tool set — published to the tenant's catalog
+diff --git a/src/trellis/harness/bridges/acp_live.py b/src/trellis/harness/bridges/acp_live.py
+index bd55f22d..06bad063 100644
+--- a/src/trellis/harness/bridges/acp_live.py
++++ b/src/trellis/harness/bridges/acp_live.py
+@@ -1078,7 +1078,7 @@ class ACPSession(Keeper[Background]):
+             if answer is not OVER:
+                 return answer
+         turn = self.turn if found is None else None
+-        if turn is not None:  # it lists what the process lists (its shape): it has the tool
++        if turn is not None:  # its tool, or its refusal of one it has not that the process lists
+             with contextlib.suppress(Left):
+                 return await turn.within(turn.tools.called(name, args))
+         self.refused[name] += 1
+@@ -1143,13 +1143,12 @@ class ACPSession(Keeper[Background]):
+             self.log.removed()
+ 
+ 
+-def shape(target: Any, env: Mapping[str, str], tools: Any, headers: str) -> tuple[str, str]:
+-    """What a process started for ``target`` with ``env`` and the harness's ``tools`` has for
++def shape(target: Any, env: Mapping[str, str], listed: Any, headers: str) -> tuple[str, str]:
++    """What a process started for ``target`` with ``env`` and the harness's tools ``listed`` has for
+     good, which a later turn must bring the same to be served by it: its settings (its
+     command, its working directory, its environment less what each turn brings of its own —
+     its run's gateway headers: ``headers`` —, its own MCP servers, its mode, its model), and
+     the harness tools its server lists with their schemas."""
+-    listed = [] if tools is None else tools.listed
+     kept = {k: v for k, v in env.items() if k != headers}
+     fixed = [target.command, target.cwd, kept, target.mcp_servers, target.mode, target.model]
+     return json.dumps(fixed, sort_keys=True, default=str), json.dumps(listed, default=str)
+diff --git a/src/trellis/harness/tools/convert/mcp.py b/src/trellis/harness/tools/convert/mcp.py
+index 176dd932..c65f5809 100644
+--- a/src/trellis/harness/tools/convert/mcp.py
++++ b/src/trellis/harness/tools/convert/mcp.py
+@@ -49,31 +49,28 @@ STOP_SECONDS: Final = 1
+ 
+ class Tools(Server[Any]):
+     """The harness's tools as an MCP server, and the calls it has under way: each runs in a
+-    task of its own, which the attempt's end cancels (:meth:`stopped`). ``listing`` lists them,
+-    ``called`` makes a call (in the context it is awaited in); ``reached`` is set once a client
+-    was given the listing (a connection alone is not a client that has the tools)."""
++    task of its own, which the attempt's end cancels (:meth:`stopped`). ``tools`` are what it
++    lists, ``called`` makes a call (in the context it is awaited in); ``reached`` is set once a
++    client was given the listing (a connection alone is not a client that has the tools)."""
+ 
+     def __init__(
+         self,
+         calls: set[asyncio.Task[Any]],
+-        listing: Callable[[Any, Any], Awaitable[types.ListToolsResult]],
+         called: Callable[[str, dict[str, Any]], Awaitable[types.CallToolResult]],
+     ) -> None:
+         async def call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+             return await called(params.name, dict(params.arguments or {}))
+ 
+         async def list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+-            listed = await listing(ctx, params)
+             self.reached.set()
+-            return listed
++            return types.ListToolsResult(tools=self.tools)
+ 
+         super().__init__(SERVER, on_list_tools=list_tools, on_call_tool=call_tool)
+         self.reached = asyncio.Event()
+         self.calls = calls
+-        self.listing = listing
+         self.called = called
+-        #: each tool it lists, by name with its input schema (not its wording of the moment)
+-        self.listed: list[tuple[str, Any]] = []
++        #: each tool it lists
++        self.tools: list[types.Tool] = []
+         #: the longest result the agent's model reads whole (``results.readable``): the
+         #: harness's cut, or the agent's own where it keeps a shorter result itself (its
+         #: ``Profile.results``, set by the adapter), so the harness keeps it first
+@@ -94,15 +91,7 @@ class Tools(Server[Any]):
+ def convert(tools: Sequence[Tool]) -> Tools:
+     by_name = {t.name: t for t in tools}
+     calls: set[asyncio.Task[Any]] = set()
+-    readers = results.readers()  # the run's: converted in it
+-
+-    async def list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+-        listed = [_listed(t) for t in tools]
+-        listed.extend(
+-            types.Tool(name=name, description=description, input_schema=schema)
+-            for name, description, schema, _ in readers
+-        )
+-        return types.ListToolsResult(tools=listed)
++    readers = results.readers() if tools else ()  # the run's: converted in it
+ 
+     async def called(name: str, args: dict[str, Any]) -> types.CallToolResult:
+         runtime = current()
+@@ -138,19 +127,31 @@ def convert(tools: Sequence[Tool]) -> Tools:
+         text = results.readable(outcome.output, tool.name, server.most)
+         return _result(text, error=not outcome.ok)
+ 
+-    server = Tools(calls, list_tools, called)
+-    server.listed = [(t.name, t.spec.input_schema) for t in tools]
+-    server.listed.extend((name, schema) for name, _, schema, _ in readers)
++    server = Tools(calls, called)
++    server.tools = listing(tools, readers)
+     return server
+ 
+ 
++def listing(tools: Sequence[Tool], readers: Sequence[results.Reader]) -> list[types.Tool]:
++    """``tools`` and the ``readers`` of kept results, as a server lists them."""
++    listed = [_listed(t) for t in tools]
++    listed.extend(
++        types.Tool(name=name, description=description, input_schema=schema)
++        for name, description, schema, _ in readers
++    )
++    return listed
++
++
+ def relayed(
+-    server: Tools, call: Callable[[str, dict[str, Any]], Awaitable[types.CallToolResult]]
++    server: Tools,
++    call: Callable[[str, dict[str, Any]], Awaitable[types.CallToolResult]],
++    others: Sequence[types.Tool] = (),
+ ) -> Tools:
+     """``server``'s tools, listed as it lists them (an agent lists a server's tools once, when
+-    its session starts), each call handed to ``call``: the run being served's own."""
+-    relay = Tools(set(), server.listing, call)
+-    relay.listed = server.listed
++    its session starts), each call handed to ``call``: the run being served's own. ``others``:
++    listed too, the tools of its other turns."""
++    relay = Tools(set(), call)
++    relay.tools = [*server.tools, *others]
+     return relay
+ 
+ 
+diff --git a/src/trellis/harness/tools/results.py b/src/trellis/harness/tools/results.py
+index de8acadb..b3b40d74 100644
+--- a/src/trellis/harness/tools/results.py
++++ b/src/trellis/harness/tools/results.py
+@@ -878,8 +878,13 @@ def readers() -> tuple[Reader, ...]:
+     (:func:`coding_tool`), else :data:`READERS` — ``read_file`` described as reading what the
+     framework's own file tools cannot (:data:`READ_FILE_OWN_DESCRIPTION`) where they open the
+     rest (:func:`opens_own`); none in a run without ``results`` (:func:`used`)."""
+-    if not used():
+-        return NONE
++    return readers_kept() if used() else NONE
++
++
++def readers_kept() -> tuple[Reader, ...]:
++    """The readers a run with ``results`` is offered where the current one runs
++    (:func:`readers`), whether or not this one has them: a framework that lists a
++    conversation's tools once lists them for its other turns."""
+     found = SAVING if query.saving(current()) else CODING if coding_tool() is not None else READERS
+     return (OWN_READER, *found[1:]) if opens_own() else found
+ 
+diff --git a/tests/contract/test_native_kimi.py b/tests/contract/test_native_kimi.py
+index 3c15e83d..c331366e 100644
+--- a/tests/contract/test_native_kimi.py
++++ b/tests/contract/test_native_kimi.py
+@@ -241,7 +241,9 @@ def plain(value: Any, tmp: Path) -> str:
+     the time Kimi says a call took (its ``Wall time``: 2.8 says it at the head of each result of
+     its shell's and of an MCP server's tools) made one."""
+     text = WALL_TIME.sub("Wall time: <seconds>", json.dumps(value, sort_keys=True))
+-    text = re.sub(re.escape(str(tmp)) + r"/data/trellis/kimi/u_[0-9a-f]+", "<home>", text)
++    text = re.sub(
++        re.escape(str(tmp)) + r"/data/trellis/kimi/u_[0-9a-f]+(/chats/[0-9a-f]+)?", "<home>", text
++    )
+     text = text.replace(f"{tmp}/alone-home", "<home>").replace(f"{tmp}/team-home", "<home>")
+     text = text.replace(str(tmp), "<tmp>")
+     return re.sub(r"session_[0-9a-f-]{36}", "<session>", text)
+diff --git a/tests/integration/test_acp.py b/tests/integration/test_acp.py
+index 45f6b4a5..6b42c8e5 100644
+--- a/tests/integration/test_acp.py
++++ b/tests/integration/test_acp.py
+@@ -17,7 +17,7 @@ from typing import Any
+ import pytest
+ 
+ from tests.support.arm import arm
+-from tests.support.kimi import kimi_home_of
++from tests.support.kimi import kimi_config_of, kimi_home_of
+ from tests.support.memory import FakeMemoryService
+ from tests.support.sandbox import FakeSandboxes
+ from tests.support.today import noted
+@@ -1076,7 +1076,8 @@ async def test_each_user_has_a_home_of_the_agents_own_an_overlay_of_the_teams(
+     for user in ("ada", "bob"):
+         assert (await agent.run("x", user=user)).status is RunStatus.SUCCESS
+     homes = [Path(started["env"]["KIMI_CODE_HOME"]) for started in recorded(tmp_path)["started"]]
+-    assert homes == [kimi_home_of("ada"), kimi_home_of("bob")]
++    # each a home of the run's chat, in its user's
++    assert [home.parents[1] for home in homes] == [kimi_home_of("ada"), kimi_home_of("bob")]
+     for home in homes:
+         assert (home / "credentials").resolve() == team / "credentials"
+         # the team's config, Kimi's own [tools] taking its schedule tools and the network no
+@@ -1139,7 +1140,7 @@ async def test_a_config_written_inline_is_asked_over_where_toml_lets_a_rule_foll
+     home.mkdir()
+     (home / "config.toml").write_text(given)
+     done = await harness.wrap(fake(tmp_path, [{"text": "ok"}]), id="allows").run("x", user="u1")
+-    own = (kimi_home_of("u1") / "config.toml").read_text()
++    own = kimi_config_of("u1").read_text()
+     if asked is None:
+         assert done.status is RunStatus.ERROR and done.error is not None
+         assert "Bash(rm *)" in done.error.message and "prompts" not in recorded(tmp_path)
+@@ -2492,15 +2493,19 @@ async def test_a_kimi_that_did_not_take_the_harness_tools_it_listed_is_not_promp
+ 
+ def test_kimis_log_says_which_servers_tools_it_took(tmp_path: Path) -> None:
+     """Kimi Code 2.8.1's own record of a server's tools (its ``mcp.tools_discovered``, as a real
+-    session's log holds it) is what says it took them; another server's is not."""
++    session's log holds it) is what says it took them; another server's is not, nor other tools
++    of the same server."""
+     folder = tmp_path / "sessions" / "wd_work" / "session_1" / "agents" / "main"
+     folder.mkdir(parents=True)
+     line = {"type": "mcp.tools_discovered", "agentId": "main", "serverName": "other"}
++    line |= {"enabledNames": ["x"]}
+     lines = [json.dumps({"type": "metadata", "protocol_version": "1.5"}), json.dumps(line)]
+     (folder / "wire.jsonl").write_text("\n".join(lines) + "\n")
+     log = acp.UsageLog(tmp_path, "session_1")
+-    assert not log.took("trellis") and log.took("other")
++    assert not log.took("trellis", ["whoami"]) and log.took("other", ["x"])
+     trellis = {**line, "serverName": "trellis", "hash": "h", "enabledNames": ["whoami"]}
+     with (folder / "wire.jsonl").open("a") as file:
+         file.write(json.dumps(trellis) + "\n")
+-    assert log.took("trellis")
++    assert log.took("trellis", ["whoami"])
++    # the line of an earlier process of the session, whose server listed others, says nothing
++    assert not log.took("trellis", ["whoami", "lookup"])
+diff --git a/tests/integration/test_acp_background.py b/tests/integration/test_acp_background.py
+index c5ba71ed..bc2e147a 100644
+--- a/tests/integration/test_acp_background.py
++++ b/tests/integration/test_acp_background.py
+@@ -18,7 +18,7 @@ from tests.integration.test_acp import children, fake, recorded
+ from tests.support.arm import with_governance
+ from tests.support.catalog import FakeCatalog
+ from tests.support.invariants import descendants
+-from tests.support.kimi import kimi_home_of
++from tests.support.kimi import kimi_config_of, kimi_home_of
+ from tests.support.memory import FakeMemoryService
+ from trellis import Harness, Hooks, Settings, current
+ from trellis.contracts import RunStatus, ToolCall, ToolOutcome
+@@ -552,7 +552,7 @@ async def test_a_session_that_ended_with_nothing_at_work_keeps_its_files_while_i
+     assert other.status is RunStatus.SUCCESS, other.error
+     assert not _files_of(first)
+     assert _files_of(_kept_for(agent, "other"))
+-    assert (kimi_home_of(USER) / "config.toml").exists()  # only the session's own folder went
++    assert kimi_config_of(USER).exists()  # only the session's own folder went
+ 
+ 
+ async def test_a_session_whose_process_is_kept_keeps_its_files_when_the_agent_lets_go_of_it(
+@@ -584,7 +584,7 @@ async def test_a_session_kept_for_the_next_turn_leaves_its_files_when_the_harnes
+         first = _kept_for(agent)
+         assert _files_of(first)
+     assert not _files_of(first)
+-    assert (kimi_home_of(USER) / "config.toml").exists()
++    assert kimi_config_of(USER).exists()
+ 
+ 
+ @pytest.mark.usefixtures("attended")
+@@ -1134,9 +1134,10 @@ async def test_skills_edited_between_two_turns_start_a_new_process_and_end_the_o
+     assert not on_disk(old)
+ 
+ 
+-async def test_two_chats_with_the_same_skills_share_their_home_while_either_process_lives(
++async def test_two_chats_with_the_same_skills_each_have_their_home_while_their_process_lives(
+     harness: Harness, tmp_path: Path
+ ) -> None:
++    """A chat's home is its own, as the configuration Kimi reads there is (``kimi_home``)."""
+     from trellis.skills import combine
+ 
+     script = [{"agent": LOOK, "background": {"after": 30.0, "result": "never"}}, {"text": "go"}]
+@@ -1144,13 +1145,13 @@ async def test_two_chats_with_the_same_skills_share_their_home_while_either_proc
+     await agent.run("look", user=USER, thread="one")
+     await agent.run("look", user=USER, thread="two")
+     one, two = homes(tmp_path)
+-    assert one == two and started(tmp_path) == 2
++    assert one != two and started(tmp_path) == 2
+     adapter = agent.adapter
+     assert isinstance(adapter, ACPAdapter)
+     await adapter.live.close(conversation_key("default", USER, "one"), "a test closed it")
+-    assert on_disk(one)  # the other chat's process still reads it
++    assert not on_disk(one) and on_disk(two)  # the other chat's process still reads its own
+     await adapter.live.close(conversation_key("default", USER, "two"), "a test closed it")
+-    assert not on_disk(one)
++    assert not on_disk(two)
+ 
+ 
+ async def test_closing_the_harness_removes_the_skills_home_of_a_kept_process(
+@@ -1168,10 +1169,10 @@ async def test_closing_the_harness_removes_the_skills_home_of_a_kept_process(
+     assert not on_disk(home)
+ 
+ 
+-async def test_a_chat_cancelled_while_its_skills_home_is_made_leaves_it_to_a_chat_waiting_for_it(
++async def test_a_turn_cancelled_while_its_skills_home_is_made_leaves_it_to_a_turn_waiting_for_it(
+     harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+ ) -> None:
+-    """Two chats pin the same skills: the first is cancelled while their home is made, the
++    """Two turns of a chat pin the same skills: the first is cancelled while their home is made, the
+     second comes for it before that making ends. The home is made once and is the second's:
+     its turn is served there and its process reads it; it is removed once that process ended,
+     and nothing holds it any more."""
+@@ -1201,7 +1202,7 @@ async def test_a_chat_cancelled_while_its_skills_home_is_made_leaves_it_to_a_cha
+     assert (await first).status is RunStatus.CANCELLED
+     held = harness_skills._HELD  # pyright: ignore[reportPrivateUsage]
+     left = held[root].count  # what the first left of its holding, the making still under way
+-    second = asyncio.create_task(agent.run("look", user=USER, thread="two"))
++    second = asyncio.create_task(agent.run("look", user=USER, thread="one"))
+     await until(lambda: held[root].count == left + 1)  # the second waits for that making
+     let_go.set()
+     done = await second
+@@ -1211,7 +1212,7 @@ async def test_a_chat_cancelled_while_its_skills_home_is_made_leaves_it_to_a_cha
+     assert Path(home).is_relative_to(root) and on_disk(home)  # its process reads it
+     adapter = agent.adapter
+     assert isinstance(adapter, ACPAdapter)
+-    await adapter.live.close(conversation_key("default", USER, "two"), "a test closed it")
++    await adapter.live.close(conversation_key("default", USER, "one"), "a test closed it")
+     assert not root.exists() and root not in held
+ 
+ 
+diff --git a/tests/integration/test_builtins_asked.py b/tests/integration/test_builtins_asked.py
+index dce3aa95..bd52f8e4 100644
+--- a/tests/integration/test_builtins_asked.py
++++ b/tests/integration/test_builtins_asked.py
+@@ -20,7 +20,7 @@ from tests.integration.test_acp import fake
+ from tests.support.adapters import CLI
+ from tests.support.arm import with_governance
+ from tests.support.catalog import FakeCatalog
+-from tests.support.kimi import kimi_home_of
++from tests.support.kimi import kimi_config_of
+ from trellis import Harness, Hooks, Settings
+ from trellis.contracts import RunStatus, ToolCall
+ from trellis.harness.adapters import acp
+@@ -46,7 +46,7 @@ class Seen(Hooks):
+ 
+ def kimis_asks(user: str = "u") -> list[str]:
+     """The ``ask`` rules of the Kimi configuration the harness wrote for ``user``'s run."""
+-    config = tomllib.loads((kimi_home_of(user) / "config.toml").read_text(encoding="utf-8"))
++    config = tomllib.loads(kimi_config_of(user).read_text(encoding="utf-8"))
+     rules = (config.get("permission") or {}).get("rules") or []
+     return [r["pattern"] for r in rules if r.get("decision") == "ask"]
+ 
+diff --git a/tests/integration/test_kimi.py b/tests/integration/test_kimi.py
+index dd81bb4a..65fa4781 100644
+--- a/tests/integration/test_kimi.py
++++ b/tests/integration/test_kimi.py
+@@ -30,6 +30,7 @@ from tests.support.invariants import descendants
+ from tests.support.kimi import (
+     KIMI_BIN,
+     PlannedEndpoint,
++    kimi_config_of,
+     kimi_home_of,
+     kimi_target,
+     needs_kimi,
+@@ -486,7 +487,7 @@ async def test_a_call_kimis_own_config_allows_is_still_asked_about_once(
+     assert (tmp_path / "made.txt").exists()
+     # the team's config is as it was; the user's has it whole, and the rule that asks
+     assert (home / "config.toml").read_text() == "default_thinking = false\n" + rules
+-    own = (kimi_home_of("u1") / "config.toml").read_text()
++    own = kimi_config_of("u1").read_text()
+     assert own.startswith("default_thinking = false\n" + rules) and 'decision = "ask"' in own
+ 
+ 
+@@ -508,7 +509,7 @@ async def test_a_config_whose_rules_are_inline_is_still_asked_about(
+     call = paused.interrupt.tool_call
+     assert call is not None and call.args == beside(tmp_path)[1]
+     assert not (tmp_path / "made.txt").exists()
+-    own = (kimi_home_of("u1") / "config.toml").read_text()
++    own = kimi_config_of("u1").read_text()
+     assert own.startswith(inline) and '[[permission.ask]]\npattern = "Write"' in own
+ 
+ 
+@@ -560,7 +561,7 @@ async def test_a_skill_kimi_loads_is_decided_by_governance(
+             assert finished.error is None, finished.error
+             ended = [e.data for e in events if e.type is RunEventType.TOOL_CALL_RESULT]
+             assert [(r["tool"], r["status"]) for r in ended] == [("Skill", "ok")]
+-    assert 'pattern = "Skill"' in (kimi_home_of("u1") / "config.toml").read_text()
++    assert 'pattern = "Skill"' in kimi_config_of("u1").read_text()
+ 
+ 
+ async def test_two_users_never_share_a_kimi_home(
+@@ -584,7 +585,7 @@ async def test_two_users_never_share_a_kimi_home(
+     ]
+     assert [len(ids) for ids in held] == [1, 1] and held[0] != held[1]
+     assert all((home / "AGENTS.md").resolve() == team / "AGENTS.md" for home in (ada, bob))
+-    assert all(not (home / "config.toml").is_symlink() for home in (ada, bob))
++    assert all(not kimi_config_of(user).is_symlink() for user in ("ada", "bob"))
+     assert ada.stat().st_mode & 0o777 == 0o700
+ 
+ 
+@@ -1717,7 +1718,7 @@ async def test_a_kept_kimi_whose_hold_lapses_ends_with_its_command_and_its_sessi
+         while not session.closed or folder.exists() or set(descendants(os.getpid())) - before:  # noqa: ASYNC110 - processes and files
+             await asyncio.sleep(0.1)
+     assert not [s async for s in harness.runs.iterate() if s.status is RunStatus.RUNNING]
+-    assert (home / "config.toml").is_file() and (home / "sessions").is_dir()
++    assert kimi_config_of("u1").is_file() and (home / "sessions").is_dir()
+     assert not (tmp_path / "kimi-work" / "late.txt").exists()
+ 
+ 
+diff --git a/tests/integration/test_kimi_tools_switched.py b/tests/integration/test_kimi_tools_switched.py
+new file mode 100644
+index 00000000..0ae4406d
+--- /dev/null
++++ b/tests/integration/test_kimi_tools_switched.py
+@@ -0,0 +1,341 @@
++"""A Kimi Code chat whose turns are offered other tools: its session goes on, and its model is
++given each turn's own. Kimi gives its model, for a session's life, the tools the session began
++with, so the harness lists every one a turn may have and takes the others off with Kimi's own
++``[tools] disabled``, in a configuration of the chat's (``adapters.acp.kimi_home``). What that
++cannot do — a tool new to the session, one described anew — the run is warned of. ``kimi acp``
++itself, its model a planned endpoint: no model is called."""
++
++from __future__ import annotations
++
++import asyncio
++import json
++import os
++import re
++import tomllib
++from collections.abc import AsyncIterator, Callable
++from pathlib import Path
++from typing import Any, Final
++
++import pytest
++
++from tests.integration.test_unoffered_calls import Source, later
++from tests.support.arm import arm
++from tests.support.kimi import PlannedEndpoint, kimi_target, needs_kimi, text_of
++from trellis import Harness, tool
++from trellis.contracts import RunOutcome
++from trellis.harness.adapters import acp
++from trellis.harness.bridges import acp_live
++
++pytestmark = [needs_kimi, pytest.mark.host_execution]
++
++__all__ = ["later"]  # a fixture
++OWN: Final = "mcp__trellis__"
++READERS: Final = {"read_file", "query_result"}
++RUNS: Final = {"schedule_task", "list_schedules", "update_schedule", "cancel_schedule", "list_runs"}
++OFF: Final = {"results"}
++
++
++def made(name: str, description: str = "Look a thing up.") -> Any:
++    @tool(name=name, side_effects="read", description=description)
++    def look(q: str = "") -> str:
++        return f"{name} ran"
++
++    return look
++
++
++ALPHA, BETA = made("alpha"), made("beta")
++
++
++class Chat:
++    """One user's chat with Kimi: what each turn's model was offered of the harness's, what it
++    was sent, and what the run was warned of. The model makes the turn's ``calls`` in order."""
++
++    def __init__(self, h: Harness, endpoint: PlannedEndpoint, tmp: Path, *has: Any) -> None:
++        self.source = Source(*has)
++        self.endpoint, self.calls = endpoint, {}  # type: ignore[var-annotated]
++        endpoint.turns = self._next
++        self.target = kimi_target(endpoint, tmp)
++        self.agent = arm(h.wrap(self.target, id="switched"), [self.source])
++        self.turn = 0
++
++    def _next(self, body: dict[str, Any]) -> Any:
++        said = [m for m in body["messages"] if m["role"] in ("user", "tool")]
++        at = max(i for i, m in enumerate(said) if re.search(r"TURN \w+", text_of(m["content"])))
++        name = re.findall(r"TURN (\w+)", text_of(said[at]["content"]))[-1]
++        results = [text_of(m["content"]) for m in said[at + 1 :] if m["role"] == "tool"]
++        wanted = self.calls.get(name, ())
++        if len(results) < len(wanted):
++            return wanted[len(results)]
++        return f"answer {name}: {results[-1] if results else 'nothing called'}"
++
++    async def says(
++        self, *calls: Any, name: str | None = None, thread: str = "t", **options: Any
++    ) -> tuple[set[str], list[str], str]:
++        """A turn: the harness's tools its last model request offered, its warnings of them and
++        its answer."""
++        self.turn += 1
++        name = name or f"n{self.turn}"
++        self.calls[name] = [(n if n[0].isupper() else f"{OWN}{n}", args) for n, args in calls]
++        events = [
++            e async for e in self.agent.stream(f"TURN {name}", user="u1", thread=thread, **options)
++        ]
++        assert events[-1].outcome is RunOutcome.SUCCESS, events[-1]
++        bodies = [b for b in self.endpoint.requests if f"TURN {name}" in _last_user(b)]
++        warned = [e.data["message"] for e in events if e.data.get("code") == "acp_tools_kept"]
++        return offered(bodies[-1]), warned, str(events[-1].data["result"])
++
++
++def _data() -> Path:
++    return Path(os.environ["XDG_DATA_HOME"])
++
++
++def _last_user(body: dict[str, Any]) -> str:
++    found = [text_of(m["content"]) for m in body["messages"] if m["role"] == "user"]
++    return next((t for t in reversed(found) if "TURN " in t), "")
++
++
++def offered(body: dict[str, Any]) -> set[str]:
++    names = [t["function"]["name"] for t in body.get("tools") or ()]
++    return {n.removeprefix(OWN) for n in names if n.startswith(OWN)}
++
++
++@pytest.fixture
++async def endpoint() -> AsyncIterator[PlannedEndpoint]:
++    async with PlannedEndpoint().serving() as served:
++        yield served
++
++
++@pytest.fixture
++def chat(harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path) -> Chat:
++    return Chat(harness, endpoint, tmp_path, ALPHA)
++
++
++ALL: Final = {"alpha", *READERS, *RUNS}
++
++
++@pytest.mark.parametrize("loads", [False, True], ids=["resumed", "loaded"])
++@pytest.mark.parametrize("first", ["on", "off"])
++async def test_results_switched_on_and_off_are_the_turns_own(
++    chat: Chat, monkeypatch: pytest.MonkeyPatch, first: str, loads: bool
++) -> None:
++    if loads:  # as an agent that resumes none is continued
++
++        async def loaded(self: Any, kept: str) -> None:
++            cwd, servers = self._opening
++            await self.answered(
++                self.conn.load_session(session_id=kept, cwd=cwd, mcp_servers=servers)
++            )
++
++        monkeypatch.setattr(acp_live.ACPSession, "_resumed", loaded)
++    modes = ["on", "off", "on"] if first == "on" else ["off", "on", "off"]
++    for mode in modes:
++        got, warned, answer = await chat.says(
++            ("alpha", {"q": mode}), without=OFF if mode == "off" else ()
++        )
++        assert got == (ALL if mode == "on" else ALL - READERS), mode
++        assert not warned and "alpha ran" in answer
++    messages = json.dumps(chat.endpoint.requests[-1]["messages"])
++    assert all(f"TURN n{n}" in messages for n in (1, 2, 3))  # one session, nothing of it lost
++    assert messages.count("alpha ran") >= 3
++
++
++async def test_a_reader_given_back_answers(
++    harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
++) -> None:
++    chat = Chat(harness, endpoint, tmp_path, ALPHA)
++    await chat.says(without=OFF)
++    _, _, answer = await chat.says(("read_file", {"file_path": "/large_tool_results/none"}))
++    assert "it is not a result this conversation keeps" in answer  # the reader's own words
++
++
++async def test_a_tool_its_source_lost_and_has_again_is_offered_while_it_has_it(
++    harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path, later: Callable[[], None]
++) -> None:
++    chat = Chat(harness, endpoint, tmp_path, ALPHA, BETA)
++    seen = []
++    for has in ([ALPHA, BETA], [ALPHA], [ALPHA, BETA]):
++        chat.source.has = has
++        later()
++        got, warned, _ = await chat.says()
++        assert not warned
++        seen.append("beta" in got)
++    assert seen == [True, False, True]
++    _, _, answer = await chat.says(("beta", {}))
++    assert "beta ran" in answer
++
++
++async def test_a_part_a_turn_is_without_is_off_that_turn_alone(
++    harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
++) -> None:
++    chat = Chat(harness, endpoint, tmp_path, ALPHA)
++    got = [(await chat.says(without=w))[:2] for w in ({"runs"}, (), {"runs", "results"}, ())]
++    assert got == [(ALL - RUNS, []), (ALL, []), ({"alpha"}, []), (ALL, [])]
++
++
++async def test_a_run_with_no_tool_of_the_harnesss_is_given_them_later(
++    harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
++) -> None:
++    chat = Chat(harness, endpoint, tmp_path)
++    first, _, _ = await chat.says(without={"runs"})
++    then, warned, _ = await chat.says()
++    assert (first, then - READERS) == (set(), RUNS)
++    assert len(warned) == 1 and "query_result, read_file" in warned[0]
++
++
++async def test_what_kimi_cannot_change_is_said(
++    harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path, later: Callable[[], None]
++) -> None:
++    """A tool new to the session is not offered, and one described anew is as it first was:
++    the run is warned, each time, naming them."""
++    chat = Chat(harness, endpoint, tmp_path, ALPHA)
++    assert (await chat.says())[1] == []
++    chat.source.has = [made("alpha", "Look it up in the new index."), BETA]
++    later()
++    for _ in range(2):
++        got, warned, _ = await chat.says()
++        assert got == ALL
++        assert len(warned) == 1 and "does not offer beta" in warned[0], warned
++        assert "describes as it first did alpha" in warned[0]
++
++
++async def test_two_runs_of_one_user_at_once_each_have_their_own(
++    harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
++) -> None:
++    """Each run's every request offers its own tools, the other's configuration written while
++    it works (Kimi reads its configuration again whenever the file changes)."""
++    endpoint.stall = 0.4
++    chat = Chat(harness, endpoint, tmp_path, ALPHA)
++    calls = [("alpha", {"q": str(n)}) for n in range(3)]
++    for _ in range(2):
++        await asyncio.gather(
++            chat.says(*calls, name=f"on{_}", thread="a"),
++            chat.says(*calls, name=f"off{_}", thread="b", without=OFF),
++            chat.says(*calls, name=f"bare{_}", thread="c", without={"runs"}),
++        )
++    wanted = {"on": ALL, "off": ALL - READERS, "bare": ALL - RUNS}
++    for body in endpoint.requests:
++        [kind] = [k for k in wanted if f"TURN {k}" in _last_user(body)]
++        assert offered(body) == wanted[kind], kind
++
++
++@pytest.mark.parametrize(
++    "tools",
++    [
++        '[tools]\ndisabled = ["Grep", "mcp__trellis__alpha"]\n[loop_control]\nmax_steps_per_turn = 9\n',
++        "[tools]\n[loop_control]\nmax_steps_per_turn = 9\n",
++    ],
++    ids=["its-own-list", "no-list"],
++)
++async def test_a_teams_own_tools_table_is_kept_and_added_to(
++    harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path, tools: str
++) -> None:
++    team = tmp_path / "kimi-home" / "config.toml"
++    team.parent.mkdir(parents=True)
++    team.write_text(tools)
++    chat = Chat(harness, endpoint, tmp_path, ALPHA)
++    theirs = {"alpha"} if "alpha" in tools else set()
++    for without, gone in ((OFF, READERS), ((), set()), (OFF, READERS)):
++        got, _, _ = await chat.says(without=without)
++        assert got == ALL - gone - theirs
++        names = {t["function"]["name"] for t in endpoint.requests[-1]["tools"]}
++        assert ("Grep" in names) is ("Grep" not in tools)
++    assert team.read_text() == tools
++
++
++async def test_a_chat_that_never_switches_is_given_what_it_was(
++    harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
++) -> None:
++    """Nothing more is listed, nothing of the harness's is taken off, and every turn's list is
++    the first's, word for word."""
++    chat = Chat(harness, endpoint, tmp_path, ALPHA)
++    listed = [await chat.says() for _ in range(2)]
++    assert listed[0][:2] == listed[1][:2] == (ALL, [])
++    assert endpoint.requests[0]["tools"] == endpoint.requests[-1]["tools"]
++    [config] = list(_data().glob("trellis/kimi/*/chats/*/config.toml"))
++    assert not [n for n in tomllib.loads(config.read_text())["tools"]["disabled"] if OWN in n]
++
++
++@pytest.mark.parametrize("first", ["on", "off"])
++async def test_a_process_kept_for_its_background_keeps_its_tools_and_says_so(
++    harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path, first: str
++) -> None:
++    """While a command works in its background the chat's process serves its next turn, with
++    the list it opened the session with: the run is warned, whichever way the list differs."""
++    chat = Chat(harness, endpoint, tmp_path, ALPHA)
++    sleeps = {"command": "sleep 30", "run_in_background": True, "description": "wait"}
++    await chat.says(("Bash", sleeps), without=() if first == "on" else OFF)
++    live = chat.agent.adapter.live  # type: ignore[attr-defined]
++    [process] = live._open.values()
++    got, warned, _ = await chat.says(without=OFF if first == "on" else ())
++    assert list(live._open.values()) == [process]
++    assert got == (ALL if first == "on" else ALL - READERS)
++    how = "still offers, though the run has none of" if first == "on" else "does not offer"
++    assert len(warned) == 1 and f"it {how} query_result, read_file" in warned[0]
++
++
++NAMES: Final = {"mcp__trellis__a", "mcp__trellis__b"}
++
++
++@pytest.mark.parametrize(
++    "given",
++    [
++        "",
++        'model = "x"\n',
++        "[tools]\n",
++        "[tools]",
++        '[tools]\nenabled = ["Read"] # disabled = [\n[b]\ndisabled = ["no"]\n',
++        '[b]\ndisabled = ["no"]\n[ tools ] # ours\ndisabled = [\n  "Bash", # not here\n  "Grep"\n]\n',
++        "[tools]\ndisabled = []\n",
++        'tools = { disabled = ["Bash"] }\n',
++        'tools = { enabled = ["Read"] }\n',
++        "tools = {}\n",
++        'tools.enabled = ["Read"]\n[b]\nc = 1\n',
++        "tools.'disabled' = ['Bash']\n",
++    ],
++)  # fmt: skip
++def test_the_harnesss_tools_are_added_to_any_way_a_team_writes_its_list(given: str) -> None:
++    before, after = tomllib.loads(given), tomllib.loads(acp.disabled(given, {"b", "a"}))
++    off = after["tools"].pop("disabled")
++    theirs = before.setdefault("tools", {}).pop("disabled", [])
++    assert set(off) == NAMES | set(theirs) and after == before
++    assert acp.disabled(given, ()) == given
++
++
++@pytest.mark.parametrize("given", ["not = [toml", "[[tools]]\n", '["tools"]\nenabled = ["Read"]\n'])
++def test_a_config_the_list_cannot_be_written_in_is_left(tmp_path: Path, given: str) -> None:
++    assert acp.disabled(given, {"a"}) == given
++    (tmp_path / "config.toml").write_text(given)
++    assert acp.disabled_in(str(tmp_path)) == set() == acp.disabled_in(str(tmp_path / "none"))
++
++
++async def test_a_teams_config_that_does_not_parse_lists_the_turns_tools_alone(chat: Chat) -> None:
++    """Kimi reads none of such a config, so nothing could be taken off its model's list."""
++    team = Path(chat.target.env["KIMI_CODE_HOME"]) / "config.toml"
++    team.parent.mkdir(parents=True, exist_ok=True)
++    team.write_text("not = [toml")
++    assert (await chat.says(without=OFF))[:2] == (ALL - READERS, [])
++
++
++async def test_memorys_tools_are_given_to_a_turn_after_one_without_them(
++    memory_harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
++) -> None:
++    chat = Chat(memory_harness, endpoint, tmp_path, ALPHA)
++    first, _, _ = await chat.says(without={"memory"})
++    then, warned, _ = await chat.says()
++    assert "memory_search" not in first and first < then and "memory_search" in then
++    assert not warned
++    assert (await chat.says(without={"memory"}))[:2] == (first, [])
++
++
++async def test_a_memory_service_that_lists_no_tools_leaves_the_rest(
++    memory_harness: Harness,
++    endpoint: PlannedEndpoint,
++    tmp_path: Path,
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    async def down(*_: Any) -> list[Any]:
++        raise ConnectionError("no service")
++
++    monkeypatch.setattr(memory_harness, "_pull_tools", down)
++    chat = Chat(memory_harness, endpoint, tmp_path, ALPHA)
++    assert (await chat.says(without={"memory"}))[0] == ALL
+diff --git a/tests/integration/test_one_ask.py b/tests/integration/test_one_ask.py
+index ac3305b7..3eb115c3 100644
+--- a/tests/integration/test_one_ask.py
++++ b/tests/integration/test_one_ask.py
+@@ -30,7 +30,7 @@ from tests.support.adapters import ARMS as BENCH_ARMS
+ from tests.support.adapters import CLI, options_of
+ from tests.support.arm import arm
+ from tests.support.journals import journal_of
+-from tests.support.kimi import kimi_home_of
++from tests.support.kimi import kimi_config_of
+ from tests.support.planned import Call
+ from trellis import Harness, Hooks, Runtime, Settings, ask_user
+ from trellis.contracts import RunStatus
+@@ -141,7 +141,7 @@ def the_one_ask(adapter: str, offered: Offered, tmp: Path, natively: bool = Fals
+         disallowed = (started.get("disallowed_tools") or "").split(",")
+         assert ("AskUserQuestion" in disallowed) is not natively, disallowed
+     if adapter == "kimi":
+-        config = tomllib.loads((kimi_home_of("u") / "config.toml").read_text())
++        config = tomllib.loads(kimi_config_of("u").read_text())
+         hidden = config.get("tools", {}).get("disabled", [])
+         assert ("AskUserQuestion" in hidden) is not natively, hidden
+ 
+diff --git a/tests/integration/test_store_life.py b/tests/integration/test_store_life.py
+index 9cb79ec9..06793ceb 100644
+--- a/tests/integration/test_store_life.py
++++ b/tests/integration/test_store_life.py
+@@ -967,17 +967,18 @@ def test_kimi_sessions_idle_past_the_keep_days_are_removed_as_a_run_of_the_user_
+     from trellis.harness.adapters.acp import kimi_home
+ 
+     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+-    home = Path(kimi_home({"KIMI_CODE_HOME": str(tmp_path / "team")}, str(tmp_path), ("t", "u")))
++    team = {"KIMI_CODE_HOME": str(tmp_path / "team")}
++    home = Path(kimi_home(team, str(tmp_path), ("t", "u"), chat="c"))
++    idle = Path(kimi_home(team, str(tmp_path), ("t", "u"), chat="idle"))
+     old, fresh = home / "sessions" / "ws" / "s-old", home / "sessions" / "ws" / "s-new"
+     for folder in (old, fresh):
+         (folder / "agents" / "main").mkdir(parents=True)
+         (folder / "agents" / "main" / "wire.jsonl").write_text("{}\n")
+     long_ago = time.time() - (IDLE_DAYS + 1) * 86_400
+-    for path in (old, *old.rglob("*")):
++    for path in (old, *old.rglob("*"), idle / "config.toml"):
+         os.utime(path, (long_ago, long_ago))
+-    assert kimi_home({"KIMI_CODE_HOME": str(tmp_path / "team")}, str(tmp_path), ("t", "u")) == str(
+-        home
+-    )
++    assert kimi_home(team, str(tmp_path), ("t", "u"), chat="c") == str(home)
++    assert not idle.exists()  # the home of a chat as long idle, its sessions the user's
+     assert not old.exists() and fresh.is_dir() and (home / "config.toml").exists()
+ 
+ 
+diff --git a/tests/integration/test_who_decides.py b/tests/integration/test_who_decides.py
+index 41931ecf..173c89cf 100644
+--- a/tests/integration/test_who_decides.py
++++ b/tests/integration/test_who_decides.py
+@@ -457,6 +457,16 @@ async def test_kimi_shell_on_the_host_is_the_administrators_never_the_users(
+     assert not any(e.type is RunEventType.INTERRUPT for e in events)
+ 
+ 
++def _kimi_configs() -> list[Path]:
++    """The configuration of each chat (``acp.kimi_home``)."""
++    home = Path(os.environ["XDG_DATA_HOME"]) / "trellis" / "kimi"
++    return list(home.glob("*/chats/*/config.toml"))
++
++
++def _written(path: Path) -> int:
++    return path.stat().st_mtime_ns
++
++
+ @pytest.mark.parametrize("name", ["FetchURL", "WebSearch"])
+ async def test_kimi_network_out_is_refused_until_the_catalog_allows_it(
+     tmp_path: Path, name: str
+@@ -469,8 +479,7 @@ async def test_kimi_network_out_is_refused_until_the_catalog_allows_it(
+     service = FakeMemoryService()
+ 
+     def hidden() -> list[str]:
+-        home = Path(os.environ["XDG_DATA_HOME"]) / "trellis" / "kimi"  # ``acp.kimi_home``
+-        (config,) = (tomllib.loads(c.read_text()) for c in home.glob("*/config.toml"))
++        config = tomllib.loads(max(_kimi_configs(), key=_written).read_text())
+         return config["tools"]["disabled"]
+ 
+     async with allowing_host(service) as h:
+@@ -482,7 +491,7 @@ async def test_kimi_network_out_is_refused_until_the_catalog_allows_it(
+         allowed = await h.wrap(kimi_fake(tmp_path, step), id="allowed").run("f", user="ada")
+         assert allowed.status is RunStatus.SUCCESS and allowed.answer == "done: p", allowed
+         assert name not in hidden()
+-    config = next((tmp_path / "home").parent.glob("**/trellis/kimi/*/config.toml"), None)
++    config = next((tmp_path / "home").parent.glob("**/trellis/kimi/*/chats/*/config.toml"), None)
+     assert config is None or f'"{name}"' in config.read_text()
+ 
+ 
+diff --git a/tests/integration/test_without_results.py b/tests/integration/test_without_results.py
+index c77714dd..5e3232c6 100644
+--- a/tests/integration/test_without_results.py
++++ b/tests/integration/test_without_results.py
+@@ -223,7 +223,8 @@ REFUSING: Final = {
+     "openai_agents": "Tool 'query_result' not found",
+     "openai-sandbox": "Tool 'query_result' not found",
+     "claude_agent_sdk": "Tool 'query_result' not found",
+-    "kimi": 'Tool "mcp__trellis__query_result" not found',
++    # listed for a turn with results, off its model's list in this one (``kimi_home``)
++    "kimi": 'Tool "mcp__trellis__query_result" is disabled',
+ }
+ REFUSED: Final = [
+     pytest.param(n, marks=pytest.mark.host_execution) if n == "openai-sandbox" else n
+diff --git a/tests/live/test_live_native_history.py b/tests/live/test_live_native_history.py
+index 49805536..6fdea0ca 100644
+--- a/tests/live/test_live_native_history.py
++++ b/tests/live/test_live_native_history.py
+@@ -7,7 +7,7 @@ neither offered nor called. Three chats an engine, two turns each:
+   it with a command; the second computes another figure of the same rows, fetching nothing;
+ * **off, on** and **on, off**: a turn reads what a turn of the other kind kept, whose file is in
+   another place now. The question names neither the place nor a tool: the turn is told where
+-  (``data_folder.settled``). Kimi Code is not asked the first (:data:`SWITCHED_ON`).
++  (``data_folder.settled``).
+ 
+ What is asserted first is the harness's: the readers offered, the calls that ran, the file there
+ with every row while the shell ran, the tool that fetches called once. The model's figure comes
+@@ -47,9 +47,6 @@ NATIVE: Final = [
+     *engines(without=["function"]),
+     pytest.param(BOXED, marks=[needs_model], id=BOXED),
+ ]
+-#: ... but Kimi Code for a turn with results on after one with them off: its session keeps the
+-#: tools it started with, so its model is not given the readers its later turn is offered.
+-SWITCHED_ON: Final = [p for p in NATIVE if p.id != "kimi"]
+ #: The shells a figure is computed with: each framework's own, and the harness's where it has none.
+ SHELLS: Final = data_folder.COMPUTING
+ READERS: Final = frozenset({results.READ_FILE, QUERY_RESULT})
+@@ -293,7 +290,7 @@ async def test_results_off_a_later_turn_computes_over_the_file_an_earlier_one_wa
+ 
+ 
+ @pytest.mark.timeout(TEST_SECONDS)
+-@pytest.mark.parametrize("engine", SWITCHED_ON, indirect=True)
++@pytest.mark.parametrize("engine", NATIVE, indirect=True)
+ async def test_a_turn_with_results_on_reads_what_one_with_them_off_kept(
+     engine: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+ ) -> None:
+diff --git a/tests/support/kimi.py b/tests/support/kimi.py
+index b059c981..8670ae13 100644
+--- a/tests/support/kimi.py
++++ b/tests/support/kimi.py
+@@ -580,6 +580,13 @@ def kimi_home_of(user: str, tenant: str = "default") -> Path:
+     )
+ 
+ 
++def kimi_config_of(user: str, tenant: str = "default") -> Path:
++    """The ``config.toml`` Kimi was given last for a run of ``tenant``'s ``user``: its chat's
++    (``adapters.acp.kimi_home``)."""
++    found = kimi_home_of(user, tenant).glob("chats/*/config.toml")
++    return max(found, key=lambda path: path.stat().st_mtime_ns)
++
++
+ class Client:
+     """A team's plainest ACP client: every permission allowed once, updates dropped."""
+ 
+diff --git a/tests/unit/test_native_offered.py b/tests/unit/test_native_offered.py
+index 9f379987..b09f5e36 100644
+--- a/tests/unit/test_native_offered.py
++++ b/tests/unit/test_native_offered.py
+@@ -57,7 +57,7 @@ CLI_REPLACED: Final = {"sandbox_exec", "sandbox_read", "sandbox_write", "tool_se
+ 
+ def _off_kimis_list() -> set[str]:
+     """The built-ins the run's config took off Kimi's list (its user's home's ``[tools]``)."""
+-    homes = Path(os.environ["XDG_DATA_HOME"]).glob("trellis/kimi/*/config.toml")
++    homes = Path(os.environ["XDG_DATA_HOME"]).glob("trellis/kimi/*/chats/*/config.toml")
+     return {n for c in homes for n in tomllib.loads(c.read_text())["tools"]["disabled"]}
+ 
+ 
+-- 
+2.43.0
+

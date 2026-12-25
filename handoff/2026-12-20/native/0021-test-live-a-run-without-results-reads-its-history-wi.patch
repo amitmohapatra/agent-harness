@@ -1,0 +1,354 @@
+From 59255f24ace872f47848ff1b8b5fbbe010e76606 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 19:05:17 +0000
+Subject: [PATCH 21/26] test(live): a run without results reads its history
+ with its own shell, on a real model
+
+Every engine with a shell, three chats of two turns: a figure of a result past the harness's
+cut, then another of the same rows with nothing fetched again; and each way of turning results
+on or off between two turns. The harness's own facts come first: no reader offered or called,
+the file there whole as the command ran, the rows fetched once.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/live/test_live_native_history.py | 327 +++++++++++++++++++++++++
+ 1 file changed, 327 insertions(+)
+ create mode 100644 tests/live/test_live_native_history.py
+
+diff --git a/tests/live/test_live_native_history.py b/tests/live/test_live_native_history.py
+new file mode 100644
+index 00000000..5f7de4a9
+--- /dev/null
++++ b/tests/live/test_live_native_history.py
+@@ -0,0 +1,327 @@
++"""A run ``without={"results"}`` on the live model, on every engine with a shell: what its tools
++returned is a file its framework's own shell opens (``tools.data_folder``), in the turn that
++fetched it and in later ones, and the harness's readers (``read_file``, ``query_result``) are
++neither offered nor called. Three chats an engine, two turns each:
++
++* **off, off**: the first turn fetches a result past the harness's own cut and computes a figure of
++  it with a command; the second computes another figure of the same rows, fetching nothing;
++* **off, on** and **on, off**: a turn reads what a turn of the other kind kept. The path the
++  earlier message names is of the other kind and may be gone, so the question names the route
++  every run has: ``list_runs``, which gives the earlier run's results where this run reads them.
++  Kimi Code is not asked the first (:data:`SWITCHED_ON`).
++
++What is asserted first is the harness's: the readers offered, the calls that ran, the file there
++with every row while the shell ran, the tool that fetches called once. The model's figure comes
++after: a total over rows seeded per test, of a column the turn before was not asked about. A
++failure says the whole chat in one string (pytest cuts any other message to 240 characters).
++
++A function has no model loop of the harness's to read a file; it is given each result whole."""
++
++from __future__ import annotations
++
++import random
++import uuid
++from collections.abc import Collection
++from dataclasses import dataclass, field
++from pathlib import Path
++from typing import Any, Final
++
++import pytest
++
++from tests.live.conftest import live_harness, needs_model
++from tests.live.engines import BUILDS, SYSTEM, Built, Kit, engines, says
++from tests.live.proof import RUN_SECONDS, TEST_SECONDS
++from tests.support.arm import arm
++from trellis import Harness, Hooks, Runtime, sandbox, tool
++from trellis.contracts import RunStatus, ToolCall, ToolOutcome
++from trellis.harness import sandbox as sandbox_module
++from trellis.harness.own_runs import LIST_RUNS
++from trellis.harness.runtime import current
++from trellis.harness.sandbox.local import LocalFolders
++from trellis.harness.tools import data_folder, results
++from trellis.harness.tools.query import QUERY_RESULT
++
++pytestmark = [pytest.mark.live, pytest.mark.usefixtures("writes_unasked")]
++
++#: The OpenAI Agents SDK's ``SandboxAgent``, whose ``Shell`` works in a sandbox of the SDK's.
++BOXED: Final = "openai_sandbox"
++NATIVE: Final = [
++    *engines(without=["function"]),
++    pytest.param(BOXED, marks=[needs_model], id=BOXED),
++]
++#: ... but Kimi Code for a turn with results on after one with them off: its session keeps the
++#: tools it started with, so its model is not given the readers its later turn is offered.
++SWITCHED_ON: Final = [p for p in NATIVE if p.id != "kimi"]
++#: The shells a figure is computed with: each framework's own, and the harness's where it has none.
++SHELLS: Final = data_folder.COMPUTING
++READERS: Final = frozenset({results.READ_FILE, QUERY_RESULT})
++OFF: Final = frozenset({"results"})
++ON: Final[frozenset[str]] = frozenset()
++
++STATUSES: Final = ("late", "early", "lost")
++CARRIERS: Final = ("Norvik", "Tamsin", "Oriel")
++#: Words, not digits, make a row long: as many characters for half the tokens.
++NOTE: Final = "leave the parcel with the neighbour when nobody is home"
++
++
++class Parcels:
++    """A test's parcels, seeded by it: past the harness's own cut (``results.MAX_CHARS``), the
++    tool that returns them, and how often it was called."""
++
++    def __init__(self) -> None:
++        self.suffix = uuid.uuid4().hex[:8]
++        seeded = random.Random(self.suffix)
++        self.rows = [
++            (seeded.choice(STATUSES), seeded.choice(CARRIERS), seeded.randrange(1, 90))
++            for _ in range(1_300)
++        ]
++        lines = (f"P{n:04d},{s},{c},{q},{NOTE}" for n, (s, c, q) in enumerate(self.rows))
++        self.text = "parcel,status,carrier,qty,note\n" + "\n".join(lines) + "\n"
++        assert len(self.text) > results.MAX_CHARS
++        self.fetched = 0
++
++        @tool(name=f"parcels_{self.suffix}", side_effects="read")
++        def fetch() -> str:
++            """Every parcel of the quarter, as CSV (parcel, status, carrier, qty, note)."""
++            self.fetched += 1
++            return self.text
++
++        self.tool: Any = fetch
++
++    def late(self) -> int:
++        return sum(qty for status, _, qty in self.rows if status == "late")
++
++    def of(self, carrier: str) -> int:
++        return sum(qty for _, by, qty in self.rows if by == carrier)
++
++
++@dataclass
++class Turn:
++    """One turn as the harness ran it."""
++
++    off: bool
++    calls: list[tuple[str, dict[str, Any], ToolOutcome]] = field(default_factory=list)
++    #: each set of the harness's readers the run was offered, by name
++    readers: list[set[str]] = field(default_factory=list)
++    #: the paths it was told its files are at (``Runtime.data``; none with results on)
++    told: list[str] = field(default_factory=list)
++    #: the framework's own tools (Deep Agents' ``read_file`` is one)
++    native: frozenset[str] = frozenset()
++    #: as its shell ran, whether a file it was told of held every row; ``None``: that file is in
++    #: a sandbox of the SDK's, which this process does not see
++    held: bool | None = None
++    answer: Any = None
++
++    def ran(self, names: Collection[str]) -> list[str]:
++        return [name for name, _, outcome in self.calls if name in names and outcome.ok]
++
++    def said(self) -> str:
++        calls = [
++            f"  {name} {str(args)[:700]}\n    -> {outcome.status.value} "
++            f"{outcome.error_class or ''}: {str(outcome.output)[:500]}"
++            for name, args, outcome in self.calls
++        ]
++        kind = "off" if self.off else "on"
++        return "\n".join(
++            [
++                f"results {kind}; answer: {self.answer}",
++                *(calls or ["  no call"]),
++                f"  told: {self.told}; the file whole: {self.held}; readers: {self.readers}",
++            ]
++        )
++
++
++class Watch(Hooks):
++    """Each turn of a chat, as its hooks see it."""
++
++    def __init__(self, text: str) -> None:
++        self.text = text
++        self.turns: dict[str, Turn] = {}
++
++    async def on_run_start(self, run: Runtime) -> None:
++        turn = self.turns.setdefault(run.run_id, Turn(off=not run.uses("results")))
++        turn.native = frozenset(run.native)
++
++    async def after_tool(self, call: ToolCall, outcome: ToolOutcome) -> ToolOutcome:
++        runtime = current()
++        assert runtime is not None
++        turn = self.turns[runtime.run_id]
++        turn.calls.append((call.tool, dict(call.args), outcome))
++        if runtime.data is not None:
++            root = runtime.data.root
++            told = runtime.replay.journal.told
++            turn.told = [f"{root}{data_folder.placed_name(address)}" for address in told]
++            if call.tool in SHELLS and Path(root).is_absolute():
++                turn.held = turn.held or any(map(self._whole, turn.told))
++        return outcome
++
++    def _whole(self, path: str) -> bool:
++        file = Path(path)
++        return file.is_file() and file.read_text() == self.text
++
++
++async def built(engine: str, h: Harness, kit: Kit, tmp: Path) -> Built:
++    """``engine``'s agent as its team builds it, with its own shell: Claude Code's ``Bash`` beside
++    its ``Read`` (the suite's gives it neither), the SDK's ``Shell`` in a sandbox here."""
++    if engine != BOXED:
++        made = await BUILDS[engine](h, kit, tmp)
++        if engine == "claude_agent_sdk":
++            made.target.tools = ["Bash", "Read"]
++        return made
++    from agents import RunConfig
++    from agents.sandbox import SandboxAgent, SandboxRunConfig
++    from agents.sandbox.capabilities import Shell
++    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
++
++    made = await BUILDS["openai_agents"](h, kit, tmp)
++    agent = SandboxAgent(
++        name="operations",
++        instructions=kit.system,
++        model=made.target.model,
++        capabilities=[Shell()],
++    )
++    config = RunConfig(sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()))
++    return Built(agent, made.sources, {**made.options, "run_config": config})
++
++
++class Chat:
++    """One conversation with an engine's agent, its turns watched."""
++
++    def __init__(self, agent: Any, parcels: Parcels, watch: Watch) -> None:
++        self.agent, self.parcels, self.watch = agent, parcels, watch
++
++    async def turn(self, question: str, *, without: Collection[str]) -> Turn:
++        """One turn to its end, a command its engine asks about allowed as a person would."""
++        user, thread = f"live-{self.parcels.suffix}", f"parcels-{self.parcels.suffix}"
++        done = await self.agent.run(question, user=user, thread=thread, without=without)
++        while done.interrupt is not None and done.interrupt.tool_call is not None:
++            asked = done.interrupt.interrupt_id
++            done = await self.agent.resume(asked, "approve", reviewer=user)
++        turn = self.watch.turns[done.run_id]
++        turn.answer = done.answer
++        self.holds(done.status is RunStatus.SUCCESS, f"the turn ended {done.status}: {done.error}")
++        return turn
++
++    def holds(self, true: bool, what: str) -> None:
++        """``what`` is checked, or the chat is said whole with it, as one string."""
++        if not true:
++            turns = "\n".join(t.said() for t in self.watch.turns.values())
++            pytest.fail(f"{what}\n{turns}\nfetched: {self.parcels.fetched}", pytrace=False)
++
++    def native(self, turn: Turn) -> None:
++        """A turn with results off: no reader of the harness's offered or called, and its
++        framework's shell computed over a file that held every row."""
++        self.holds(not any(turn.readers), "a reader of the harness's was offered")
++        called = [n for n, _, _ in turn.calls if n in READERS - turn.native]
++        self.holds(not called, f"a reader of the harness's was called: {called}")
++        self.holds(bool(turn.told), "the run was told of no file")
++        self.holds(bool(turn.ran(SHELLS)), "no command ran: the figure was not computed")
++        self.holds(turn.held is not False, "no file it was told of held every row")
++
++    def figure(self, turn: Turn, figure: int) -> None:
++        self.holds(self.parcels.fetched == 1, "the parcels were fetched again")
++        self.holds(says(turn.answer, figure), f"the figure is {figure}")
++
++
++async def chat(
++    engine: str, h: Harness, tmp: Path, patch: pytest.MonkeyPatch
++) -> tuple[Chat, Parcels]:
++    parcels = Parcels()
++    watch = Watch(parcels.text)
++    # the shell the harness gives an engine with none: this machine's, in the test's own folder
++    patch.setitem(sandbox_module._DEFAULT, "default", sandbox(LocalFolders(tmp / "runs")))
++    readers = results.readers
++
++    def offered() -> Any:
++        found = readers()
++        runtime = current()
++        if runtime is not None and runtime.run_id in watch.turns:
++            watch.turns[runtime.run_id].readers.append({name for name, *_ in found})
++        return found
++
++    patch.setattr(results, "readers", offered)
++    made = await built(engine, h, Kit([parcels.tool], system=SYSTEM), tmp)
++    wrapped = h.wrap(
++        made.target,
++        id=f"live-native-{parcels.suffix}",
++        hooks=[watch],
++        run_timeout=RUN_SECONDS,
++        framework_options=made.options or None,
++        without=["memory"],  # the chat's own turns are what is read
++    )
++    return Chat(arm(wrapped, made.sources), parcels, watch), parcels
++
++
++def fetch_only(parcels: Parcels) -> str:
++    return (
++        f"Call {parcels.tool.spec.name} once to fetch the quarter's parcels. Compute nothing yet: "
++        "reply with the one word fetched."
++    )
++
++
++def from_earlier(carrier: str) -> str:
++    return (
++        f"What is the total qty of the parcels carried by {carrier}, over every row? Do not fetch "
++        f"the parcels again: {LIST_RUNS} with this_chat true says where your earlier run's results "
++        "are kept, and the run's own address lists them. Read the whole result there and compute "
++        "the total exactly with a tool, never by hand. Answer with the number."
++    )
++
++
++@pytest.mark.timeout(TEST_SECONDS)
++@pytest.mark.parametrize("engine", NATIVE, indirect=True)
++async def test_results_off_a_later_turn_computes_over_the_file_an_earlier_one_was_told(
++    engine: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    async with live_harness() as h:
++        talk, parcels = await chat(engine, h, tmp_path, monkeypatch)
++        first = await talk.turn(
++            f"Call {parcels.tool.spec.name} once to fetch the quarter's parcels. What is the total "
++            "qty of the parcels whose status is late, over every row? Its result says which file "
++            "it is too: compute the total exactly with a command over that file, never by hand. "
++            "Answer with the number only.",
++            without=OFF,
++        )
++        talk.native(first)
++        talk.figure(first, parcels.late())
++        carrier = CARRIERS[1]
++        later = await talk.turn(
++            f"And the total qty of the parcels carried by {carrier}, over every row? Do not fetch "
++            "the parcels again: compute it exactly with a command over the file their whole result "
++            "is kept in. Answer with the number only.",
++            without=OFF,
++        )
++        talk.native(later)
++        talk.figure(later, parcels.of(carrier))
++
++
++@pytest.mark.timeout(TEST_SECONDS)
++@pytest.mark.parametrize("engine", SWITCHED_ON, indirect=True)
++async def test_a_turn_with_results_on_reads_what_one_with_them_off_kept(
++    engine: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    async with live_harness() as h:
++        talk, parcels = await chat(engine, h, tmp_path, monkeypatch)
++        first = await talk.turn(fetch_only(parcels), without=OFF)
++        talk.holds(not any(first.readers), "a reader of the harness's was offered")
++        carrier = CARRIERS[2]
++        later = await talk.turn(from_earlier(carrier), without=ON)
++        talk.holds(any(later.readers), "no reader of the harness's was offered")
++        talk.holds(not later.told, "a run with results on was told of a data folder")
++        talk.holds(bool(later.ran(SHELLS | READERS)), "nothing was read of the earlier run")
++        talk.figure(later, parcels.of(carrier))
++
++
++@pytest.mark.timeout(TEST_SECONDS)
++@pytest.mark.parametrize("engine", NATIVE, indirect=True)
++async def test_a_turn_with_results_off_reads_what_one_with_them_on_kept(
++    engine: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    async with live_harness() as h:
++        talk, parcels = await chat(engine, h, tmp_path, monkeypatch)
++        first = await talk.turn(fetch_only(parcels), without=ON)
++        talk.holds(not first.told, "a run with results on was told of a data folder")
++        carrier = CARRIERS[0]
++        later = await talk.turn(from_earlier(carrier), without=OFF)
++        talk.native(later)
++        talk.figure(later, parcels.of(carrier))
+-- 
+2.43.0
+

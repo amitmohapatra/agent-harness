@@ -1,0 +1,1289 @@
+From bd10173cf811a55ae5c7a22d4283ff839bbf60c0 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 22:39:06 +0000
+Subject: [PATCH 23/26] fix(tools): a call of a tool the run does not offer is
+ on its record, on every arm
+
+A model that called a tool its run does not offer was told so by its framework, and the run
+kept nothing of it: no event, no step. It is now refused at the decision point
+(bridge.unoffered) as every call refused before it is decided is: its entries on the stream,
+one step typed ToolNotFoundError with the words the model read, no hook, nothing counted.
+
+Each adapter feeds it where its framework says so: LangGraph's tool node, the OpenAI Agents
+SDK's tool_error_formatter (around the run's own), the results in Claude Code's messages, and
+Kimi Code's failed tool call updates and its sub-agents' log. The harness's own answers to a
+process that still lists an earlier turn's tool come back the same way, so each is recorded
+once. Where the harness words the answer, a call repeated three times is stopped as a loop.
+
+The scripted CLIs now mark a failed result as the real ones do. The LoCoMo benchmark counts
+the searches made, not one refused.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                                  |  11 +
+ benchmark/locomo/run.py                       |   5 +-
+ docs/evaluation.md                            |   9 +-
+ docs/frameworks/capabilities.md               |   3 +-
+ docs/frameworks/openai-agents.md              |   7 +-
+ src/trellis/harness/adapters/acp.py           |  38 +-
+ src/trellis/harness/adapters/claude.py        |  46 ++
+ src/trellis/harness/adapters/openai_agents.py |  12 +-
+ src/trellis/harness/adapters/openai_sdk.py    |  61 ++-
+ src/trellis/harness/bridges/acp_live.py       |   6 +-
+ src/trellis/harness/middleware.py             |  11 +
+ src/trellis/harness/tools/bridge.py           |  60 ++-
+ src/trellis/harness/tools/results.py          |  10 +-
+ tests/contract/test_native_openai.py          |  10 +-
+ tests/integration/test_claude.py              |   2 +-
+ tests/integration/test_run_record_facts.py    |   7 +-
+ tests/integration/test_unoffered_calls.py     | 409 ++++++++++++++++++
+ tests/support/fake_acp_agent.py               |  15 +-
+ tests/support/fake_claude_cli.py              |  20 +-
+ tests/unit/test_native_options.py             |   7 +-
+ 20 files changed, 676 insertions(+), 73 deletions(-)
+ create mode 100644 tests/integration/test_unoffered_calls.py
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 67aae51c..61025caa 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,17 @@ tested with are in [docs/versioning.md](docs/versioning.md).
+ 
+ ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
+ 
++### Fixed: a call of a tool the run does not offer left no trace
++
++A model that called a tool its run does not offer (one it made up, or one an earlier turn had) was
++told so by its framework, and the run kept nothing of it: no entry on the stream, no step. On every
++adapter it is now a refused call like any other: its four entries on the stream, and one step of the
++run's record saying `ToolNotFoundError` with the words the model read. As for every call refused
++before it is decided, no hook sees it and it is not counted against the budget, and a run whose
++model went on still ends as a success. On LangGraph and the OpenAI Agents SDK the same such call
++made three times in a row is stopped as a loop, as a harness tool's is. The harness wraps your
++`RunConfig.tool_error_formatter` for it; what yours says is what the model reads.
++
+ ### Fixed: checking a long answer's figures held up every run of the process
+ 
+ The check that an answer's figures come from what its model was given compared each figure with every
+diff --git a/benchmark/locomo/run.py b/benchmark/locomo/run.py
+index a7b9346a..22d9838a 100644
+--- a/benchmark/locomo/run.py
++++ b/benchmark/locomo/run.py
+@@ -40,6 +40,7 @@ from benchmark.locomo import direct as d
+ from trellis import Harness, Hooks
+ from trellis.contracts import ConfigurationError, RunStatus
+ from trellis.harness.clients.memory import context_budget
++from trellis.harness.evals import made
+ 
+ #: The arms: memory as the harness has it by default, and memory off.
+ #: push: memory as the harness has it; off: no memory at all (the floor); full: no memory, the
+@@ -358,7 +359,7 @@ def said_to(question: Asked, setup: Setup) -> str:
+ 
+ 
+ class Seen(Hooks):
+-    """What each run did, by run id, read as it ends: its tool calls in order, with their
++    """What each run did, by run id, read as it ends: the tool calls it made in order, with their
+     arguments, and the memory context it was pushed."""
+ 
+     def __init__(self) -> None:
+@@ -374,7 +375,7 @@ class Seen(Hooks):
+                     "ms": outcome.latency_ms,
+                     "result_chars": len(json.dumps(outcome.output, default=str)),
+                 }
+-                for call, outcome in run.replay.journal.trajectory
++                for call, outcome in made(run.replay.journal.trajectory)
+             ],
+             "context_chars": len(run.pushed_context or ""),
+             "evidence_status": run.evidence,
+diff --git a/docs/evaluation.md b/docs/evaluation.md
+index 69287cb7..2a128ff3 100644
+--- a/docs/evaluation.md
++++ b/docs/evaluation.md
+@@ -129,13 +129,16 @@ evaluators = [
+ It is the run's journal (`Journal.trajectory`): the calls that ran, each once — a resumed run's
+ calls before its pause included, whether its framework went on where it stopped or ran again
+ from its input (a call replayed from the journal is not made again, and not listed again).
+-A call the decision point refused — arguments that do not fit, a tool its server lists no
+-more or of a feature the run is `without=`, the budget spent, a loop, a hook's denial, an
++A call the decision point refused — arguments that do not fit, a tool the run does not offer (one
++the model made up or an earlier turn had, one its server lists no more) or of a feature the run
++is `without=`, the budget spent, a loop, a hook's denial, an
+ approver's or a schedule's rejection — is on it too, once (a resumed run making it again does
+ not add it again), with its tool, arguments and an outcome saying it was not run and why:
+ `outcome.metadata["refused"]`, the reason code (`InvalidArguments`, `ToolNotFoundError`,
+ `Denied`, `ApprovalRejected`, `BUDGET_EXCEEDED`...), on every adapter — a framework's own call
+-refused at the decision point (Claude Code's built-in a hook denied) included. `called` and
++refused at the decision point (Claude Code's built-in a hook denied) included. A call of a tool
++the run does not offer that Claude Code or Kimi Code refused inside itself is on it with what its
++model was told. `called` and
+ `tool_sequence` read the calls made, not those refused; `tool_coverage` counts a refused call
+ as called and failed. A call still waiting for its approval is not on it, and neither are the
+ calls a framework makes itself and runs (Claude Code's built-ins, Deep Agents' file tools), nor
+diff --git a/docs/frameworks/capabilities.md b/docs/frameworks/capabilities.md
+index 66a635dd..d984b351 100644
+--- a/docs/frameworks/capabilities.md
++++ b/docs/frameworks/capabilities.md
+@@ -265,7 +265,8 @@ still) and elided (the note whole next turn).
+   `tool_not_found_behavior` set to `return_error_to_model` where yours says nothing of it —
+   **decide**: the SDK's own default ends the run on a made-up tool (your model, or the ones your
+   `model_provider` gives, are then called through a copy of their own class that hands the SDK a
+-  call it would raise for all the same as a plain unknown tool's) — and
++  call it would raise for all the same as a plain unknown tool's) —, `tool_error_formatter`
++  around yours, which puts such a call on the run's record in the words the model reads, and
+   `RunConfig.model_settings` asking a streamed reply for its usage (`include_usage`) where
+   neither it nor an agent says: the SDK asks only OpenAI's own endpoint, and a reply without
+   usage counts no tokens against the run's budget.
+diff --git a/docs/frameworks/openai-agents.md b/docs/frameworks/openai-agents.md
+index 0e460feb..647b1190 100644
+--- a/docs/frameworks/openai-agents.md
++++ b/docs/frameworks/openai-agents.md
+@@ -134,6 +134,8 @@ refused, and so is a name `Runner.run` does not take ([configuration.md](../conf
+ A call to a tool the model made up is an error the model reads (`Tool '<name>' not found.`) and
+ the run goes on, as on every other adapter: the harness sets the SDK's own
+ `RunConfig.tool_not_found_behavior="return_error_to_model"` when your `run_config` does not say.
++The call is on the run's record as a refused one, in the words the model read: your
++`RunConfig.tool_error_formatter`'s, where it words that kind of failure.
+ The SDK raises for two such calls whatever that field says: a custom tool's, and one named
+ `apply_patch` (a `SandboxAgent`'s own prompt tells its model to use it, though only the
+ `Filesystem` capability gives it). The harness hands the SDK each as the plain call of an unknown
+@@ -152,8 +154,9 @@ await agent.run(question, user="ada", framework_options={"max_turns": 25})
+ A `run_config` is a `RunConfig` or a dict of its fields, as `Runner.run` takes it. A queued
+ run's own (`start`, `schedule`) are JSON (`max_turns`, a `run_config` given as a dict); a
+ `RunConfig` object goes on `h.wrap`, which every process builds again from code. Your fields
+-are passed as they are. The harness sets three of its own, each after yours:
+-`tool_not_found_behavior` when you do not say (above), `call_model_input_filter` (yours runs
++are passed as they are. The harness sets four of its own, each after yours:
++`tool_not_found_behavior` when you do not say (above), `tool_error_formatter` (yours words every
++failure it is called for; a call to a tool the model made up is recorded besides), `call_model_input_filter` (yours runs
+ first; then the day, the memory context and steered messages are added) and, on Bifrost,
+ `model_provider` for the names you leave to the default provider (above). Its hooks are
+ `Runner.run`'s `hooks=`, which call yours.
+diff --git a/src/trellis/harness/adapters/acp.py b/src/trellis/harness/adapters/acp.py
+index 61e83a34..61875f0e 100644
+--- a/src/trellis/harness/adapters/acp.py
++++ b/src/trellis/harness/adapters/acp.py
+@@ -1339,8 +1339,8 @@ class ACPAdapter(Keeps):
+         decided in it (:class:`Deciding`), its harness tools its own, each call it ran itself
+         recorded in it (``acp_live.Ran``: its log's), until its task ends."""
+         runtime = run.runtime
+-        deciding = Deciding(self, runtime, found.session.profile, found.session.shell)
+         tools = _cut(run.native_tools, found.session.profile)
++        deciding = Deciding(self, runtime, found.session.profile, found.session.shell, tools)
+         turn = Turn(runtime, deciding, tools, contextvars.copy_context())
+         async with contextlib.aclosing(found.served(turn)) as items:
+             async for item in items:
+@@ -1791,13 +1791,15 @@ async def _replied(said: str) -> AsyncGenerator[Any, None]:
+ class _Records:
+     """What records a call the agent ran itself as its run's — an attempt's ACP client
+     (:class:`Attempt`), a background sub-agent's run's (:class:`Deciding`) — with its adapter,
+-    its run, the agent's profile and shell, and the run's sandbox (none: this machine)."""
++    its run, the agent's profile and shell, the run's sandbox (none: this machine), and the
++    harness's tools as the run has them (``tools.convert.mcp.Tools``; ``None``: it has none)."""
+ 
+     adapter: ACPAdapter
+     runtime: Runtime
+     profile: Profile | None
+     shell: Shell
+     boxed: Sandboxed | None
++    served: Any
+ 
+     async def _observed(
+         self,
+@@ -1837,8 +1839,22 @@ class _Records:
+         """A call a sub-agent ran itself, as its own log tells it (``acp_live.Ran``): recorded
+         as an attempt records a call ACP showed it end (:meth:`_observed`)."""
+         made = _Call(name=call.name, args=call.args, started=call.started)
++        if call.name.startswith(HARNESS_PREFIX):
++            self._harness_call(made, call.ref, text_of(call.output), failed=call.failed)
++            return
+         await self._observed(made, call.ref, call.output, failed=call.failed, decided=call.asked)
+ 
++    def _harness_call(self, call: _Call, ref: str, text: str, *, failed: bool) -> None:
++        """A harness tool's ``call`` (``ref``: its id), ended as the agent tells it: the
++        bridge's, which recorded it as it was made through the harness's MCP server — but one
++        of a tool the turn does not offer (the agent's session, or its process, may offer its
++        model an earlier turn's), which no tool of the turn's was there to make: refused with
++        what the agent told its model (``bridge.unoffered``)."""
++        name = call.name.removeprefix(HARNESS_PREFIX)
++        offered = {listed for listed, _ in self.served.listed} if self.served is not None else ()
++        if failed and name not in offered:
++            bridge.unoffered(self.runtime, name, call.args, call_id=ref, said=text, answered=True)
++
+     async def _wrote(self, call: _Call, failed: bool) -> None:
+         """A call the agent ran that wrote a file directly in the folder it works in
+         (``Shell.made``: a file the user named without a place): the user's too, kept once
+@@ -1894,8 +1910,7 @@ class Attempt(_Records):
+         self.resumed = False
+         #: the agent's requests being answered now (each in a task of the connection's)
+         self.handling: set[asyncio.Task[Any]] = set()
+-        #: the harness's tools as the run has them (``tools.convert.mcp.Tools``)
+-        self.served: Any = None
++        self.served = None
+         #: what the turn's first prompt gives of the run's note, the session's once it is sent
+         self.telling: note.Note | None = None
+         #: the turn of Kimi's own the attempt answers for (``live.Own``: a run of the chat's
+@@ -2287,8 +2302,11 @@ class Attempt(_Records):
+             # run in the client's terminal: the agent's last update names it and says nothing
+             text = self.boxed.said(call.terminal)
+         await self._helpers_ended(update.tool_call_id, call, text, failed=failed)
+-        if call.refused or call.name.startswith(HARNESS_PREFIX):
+-            return  # not run; or a harness tool, which the bridge records
++        if call.refused:
++            return  # not run
++        if call.name.startswith(HARNESS_PREFIX):
++            self._harness_call(call, update.tool_call_id, text, failed=failed)
++            return
+         await self._observed(call, update.tool_call_id, text, failed=failed)
+ 
+     async def _helpers_started(self, call_id: str, call: _Call) -> None:
+@@ -3178,12 +3196,18 @@ class Deciding(_Records):
+     itself is recorded as the run's (:meth:`ran`)."""
+ 
+     def __init__(
+-        self, adapter: ACPAdapter, runtime: Runtime, profile: Profile | None, shell: Shell
++        self,
++        adapter: ACPAdapter,
++        runtime: Runtime,
++        profile: Profile | None,
++        shell: Shell,
++        served: Any,
+     ) -> None:
+         self.adapter = adapter
+         self.runtime = runtime
+         self.profile = profile
+         self.shell = shell
++        self.served = served
+         #: a kept session's process works on this machine (a sandboxed run's is never kept)
+         self.boxed = None
+ 
+diff --git a/src/trellis/harness/adapters/claude.py b/src/trellis/harness/adapters/claude.py
+index 96d8cd0b..d2f9a4f1 100644
+--- a/src/trellis/harness/adapters/claude.py
++++ b/src/trellis/harness/adapters/claude.py
+@@ -386,6 +386,9 @@ ANTHROPIC_ROUTE: Final = "anthropic"
+ TOOL_EVENT: Final = "PreToolUse"
+ RAN_EVENT: Final = "PostToolUse"
+ FAILED_EVENT: Final = "PostToolUseFailure"
++#: How Claude Code's result of a call begins whose tool it does not offer the model that made it
++#: (the bundled CLI, 2.1.325, reads it back so itself).
++NO_SUCH_TOOL: Final = "<tool_use_error>Error: No such tool available: "
+ #: How a message steered into the run reads to Claude, after a tool call's result.
+ STEERED_SAYS: Final = "The user adds, while you work: "
+ #: The key a query's model steps are watched for a stall under (``Runtime.model_started``).
+@@ -733,11 +736,14 @@ class ClaudeAdapter(Keeps):
+         target = dataclasses.replace(target, **found.given) if found.given else target
+         steps = Steps(runtime, self)
+         options = await _options(target, None, run, None, steps, kept=True)
++        # a tool of its run's that its server does not list is made too (``claude_live._handler``)
++        steps.offered |= set(runtime.toolbox)
+         steps.waiting()
+         try:
+             async with contextlib.aclosing(found.served(_turn(run, options))) as messages:
+                 async for message in messages:
+                     steps.waiting()
++                    _refused_unoffered(steps, message)
+                     yield message
+         finally:
+             steps.closed = True
+@@ -925,6 +931,7 @@ class ClaudeAdapter(Keeps):
+                     elif isinstance(message, AssistantMessage):
+                         spending.replied(message)
+                     await _provided(steps, message)
++                    _refused_unoffered(steps, message)
+                     yield message
+                     if runtime.pending is not None:
+                         # the run paused: stop here; a process of its own goes with it, once
+@@ -1354,6 +1361,37 @@ async def _served(steps: Steps, ref: str, content: Mapping[str, Any] | None) ->
+         await bridge.observed(steps.runtime, spec, args, outcome, ref=ref, started=started)
+ 
+ 
++def _refused_unoffered(steps: Steps, message: Any) -> None:
++    """The calls whose failed results ``message`` carries, of a tool the run does not offer:
++    refused with what the model read (``bridge.unoffered``), as the run's or its subagent's
++    (:func:`_provided`). Claude Code says so of one it does not offer its model
++    (:data:`NO_SUCH_TOOL`: no hook of its is asked), and the harness (``convert.NO_TOOL``) of a
++    tool of its own that is not among the turn's (``Steps.offered``) and Claude Code's process lists
++    still."""
++    from claude_agent_sdk import AssistantMessage, ToolResultBlock, ToolUseBlock, UserMessage
++
++    from trellis.harness.tools.convert.claude import bare
++
++    if not isinstance(message, AssistantMessage | UserMessage) or isinstance(message.content, str):
++        return
++    runtime = steps.runtime
++    for block in message.content:
++        if isinstance(block, ToolUseBlock):
++            steps.made[block.id] = (block.name, dict(block.input))
++        if not isinstance(block, ToolResultBlock) or block.tool_use_id not in steps.made:
++            continue
++        name, args = steps.made.pop(block.tool_use_id)
++        own, said = bare(name), _result_text(block.content)
++        gone = own is not None and own not in steps.offered
++        if not block.is_error or not (gone or said.startswith(NO_SUCH_TOOL)):
++            continue
++        helpers, parent = runtime.helpers, message.parent_tool_use_id
++        assert helpers is not None  # the query runs with the attempt's helpers (``_helped``)
++        with helpers.working(None if parent is None else helpers.of_key(parent)):
++            ref = block.tool_use_id
++            bridge.unoffered(runtime, own or name, args, call_id=ref, said=said, answered=True)
++
++
+ def _noticed(runtime: Runtime, message: Any) -> None:
+     """What ``message`` says beside the model's replies, as a warning of the run: Claude's
+     rate limit near or reached (one that is fine says nothing), a frame of
+@@ -1641,6 +1679,8 @@ class Steps:
+         "calls",
+         "closed",
+         "helped",
++        "made",
++        "offered",
+         "plans",
+         "runtime",
+         "served",
+@@ -1668,6 +1708,11 @@ class Steps:
+         self.adapter = adapter
+         #: the tool calls under way: their name, arguments and start (``time.time()``)
+         self.calls: dict[str, tuple[str, dict[str, Any], float]] = {}
++        #: the calls the model made whose result has not come, by Claude's id: their name and
++        #: arguments (:func:`_refused_unoffered`)
++        self.made: dict[str, tuple[str, dict[str, Any]]] = {}
++        #: the harness's tools a call of the query's can reach, by name
++        self.offered: set[str] = set()
+         #: the calls a subagent makes, by Claude's id: the helper whose work each is — the
+         #: CLI names the subagent in the ``PreToolUse`` hook by its task's id (``agent_id``),
+         #: and its permission request (``can_use_tool``) for the same call is the same helper's
+@@ -1794,6 +1839,7 @@ async def _options(
+             **servers,
+             convert.SERVER: convert.loading(run.native_tools, teams),
+         }
++        steps.offered = {name for name, _ in convert.listing(run.native_tools)}
+     # the network the tool catalog refuses every call of: not offered
+     offline = await bridge.offline(runtime, sorted(CLAUDE_NETWORK))
+     changes["disallowed_tools"] = _disallowed(runtime, options.disallowed_tools, offline)
+diff --git a/src/trellis/harness/adapters/openai_agents.py b/src/trellis/harness/adapters/openai_agents.py
+index 22d79656..707cdb41 100644
+--- a/src/trellis/harness/adapters/openai_agents.py
++++ b/src/trellis/harness/adapters/openai_agents.py
+@@ -1737,17 +1737,23 @@ def _answering(options: dict[str, Any]) -> dict[str, Any]:
+     """The options (their ``run_config`` set: :func:`_told_unknown_tools`) with the calls the SDK
+     raises for whatever its ``tool_not_found_behavior`` says answered too, in the models the
+     run's config gives (``openai_sdk.answering``; an agent's own model object on its copy,
+-    :func:`governed_agents`) — unless the run says such a call ends it."""
++    :func:`governed_agents`) and each such call on the run's record (``openai_sdk.recording``) —
++    unless the run says such a call ends it."""
+     from agents.models.interface import Model
+ 
+-    from trellis.harness.adapters.openai_sdk import answering, answering_provider
++    from trellis.harness.adapters.openai_sdk import answering, answering_provider, recording
+ 
+     config = options["run_config"]
+     if getattr(config, UNKNOWN_TOOLS) != "return_error_to_model":
+         return options
+     model = answering(config.model) if isinstance(config.model, Model) else config.model
+     provider = answering_provider(config.model_provider)
+-    told = dataclasses.replace(config, model=model, model_provider=provider)
++    told = dataclasses.replace(
++        config,
++        model=model,
++        model_provider=provider,
++        tool_error_formatter=recording(config.tool_error_formatter),
++    )
+     return {**options, "run_config": told}
+ 
+ 
+diff --git a/src/trellis/harness/adapters/openai_sdk.py b/src/trellis/harness/adapters/openai_sdk.py
+index 1f9aa762..acc7eece 100644
+--- a/src/trellis/harness/adapters/openai_sdk.py
++++ b/src/trellis/harness/adapters/openai_sdk.py
+@@ -45,7 +45,7 @@ from trellis.harness.adapters.openai_agents import (
+ from trellis.harness.hooks.openai_agents import ChildModelHooks
+ from trellis.harness.runtime import current
+ from trellis.harness.tools import bridge, data_folder, results
+-from trellis.harness.tools.base import Tool, data_of
++from trellis.harness.tools.base import Tool, arguments_of, data_of
+ from trellis.harness.tools.convert.openai_agents import (
+     AGENT_OF_TOOL,
+     AGENT_TOOL,
+@@ -271,6 +271,8 @@ class Learning(Model):  # type: ignore[misc]
+ 
+ #: What the SDK takes a call of its patch tool by, whatever tools it gave (``is_apply_patch_name``).
+ PATCH_NAME: Final = "apply_patch"
++#: What a call the SDK would read as its patch tool's has before its name (:func:`_plain_item`).
++MARKED: Final = "_"
+ 
+ 
+ def answering(model: Model) -> Model:
+@@ -340,7 +342,8 @@ def _plain_item(item: Any, tools: Sequence[Any]) -> Any:
+     """An item of a reply, a call the SDK would raise for — a custom tool's, or one named as its
+     patch tool, no tool of the name among ``tools`` — as a function call the SDK looks up and
+     does not find: its name kept, but one the SDK reads as its patch tool's, which is marked
+-    with a ``_`` before it."""
++    with :data:`MARKED` before it. What it was called with is the run's to name
++    (:func:`recording`)."""
+     if not isinstance(item, ResponseCustomToolCall | ResponseFunctionToolCall):
+         return item
+     if item.name in {t.name for t in tools}:
+@@ -349,16 +352,52 @@ def _plain_item(item: Any, tools: Sequence[Any]) -> Any:
+     if name.strip().lower().startswith(PATCH_NAME):
+         if any(isinstance(t, ApplyPatchTool) for t in tools):
+             return item  # the SDK's to match to the patch tool it was given
+-        name = f"_{name.strip()}"
++        name = f"{MARKED}{name.strip()}"
+     if isinstance(item, ResponseFunctionToolCall):
+-        return item.model_copy(update={"name": name})
+-    return ResponseFunctionToolCall(
+-        type="function_call",
+-        id=item.id,
+-        call_id=item.call_id,
+-        name=name,
+-        arguments=json.dumps({"input": item.input}),
+-    )
++        plain = item.model_copy(update={"name": name})
++    else:
++        plain = ResponseFunctionToolCall(
++            type="function_call",
++            id=item.id,
++            call_id=item.call_id,
++            name=name,
++            arguments=json.dumps({"input": item.input}),
++        )
++    runtime = current()
++    if runtime is not None:  # the SDK says of a call it does not find its id, not its arguments
++        args = arguments_of(plain.arguments)
++        given = args if isinstance(args, dict) else {"arguments": plain.arguments}
++        runtime.replay.begun(plain.call_id, given)
++    return plain
++
++
++def recording(theirs: Any) -> Any:
++    """The run's ``RunConfig.tool_error_formatter`` (``theirs``, if it has one: what its model
++    reads of each kind of failed call), with every call the SDK does not find a tool for
++    refused at the decision point too, in those words (``bridge.unoffered``) — else the SDK's —:
++    the one place the SDK says it answers such a call."""
++
++    def worded(args: Any) -> Any:
++        if args.kind == "tool_not_found":
++            return not_found(args)
++        return theirs(args) if theirs is not None else None
++
++    async def not_found(args: Any) -> str:
++        said = args.default_message
++        try:
++            found = theirs(args) if theirs is not None else None
++            found = await found if inspect.isawaitable(found) else found
++            said = found if isinstance(found, str) else said
++        finally:  # theirs raised: the SDK logs it, and its model reads the SDK's own words
++            runtime = current()
++            assert runtime is not None  # the config is the run's
++            name = args.tool_name
++            name = name[len(MARKED) :] if name.lower().startswith(MARKED + PATCH_NAME) else name
++            given = dict(runtime.replay.journal.seen.begun.get(args.call_id, {}))
++            outcome = bridge.unoffered(runtime, name, given, call_id=args.call_id, said=said)
++        return str(outcome.output)
++
++    return worded
+ 
+ 
+ #: The name of the agent an agent tool's (``Agent.as_tool``) invoke runs, in its code.
+diff --git a/src/trellis/harness/bridges/acp_live.py b/src/trellis/harness/bridges/acp_live.py
+index c41215c6..bd55f22d 100644
+--- a/src/trellis/harness/bridges/acp_live.py
++++ b/src/trellis/harness/bridges/acp_live.py
+@@ -279,8 +279,7 @@ class Calls:
+     """The calls a sub-agent ran itself, as its own log tells them (ACP shows none), each paired
+     from its start (:data:`TOOL_CALL`) to its end (:data:`TOOL_RESULT`) — not one whose approval
+     was refused (:data:`APPROVAL_RESULT`: Kimi did not run it, as the main agent's run records
+-    no call it refused), nor a harness tool's, made through the harness's MCP server, whose
+-    record it is (:meth:`ACPSession.call`)."""
++    no call it refused)."""
+ 
+     def __init__(self, shown: LRU[str, tuple[str, dict[str, Any] | None]]) -> None:
+         #: what Kimi showed its own user of each call asked about, by its id in its log
+@@ -301,8 +300,7 @@ class Calls:
+         if kind == APPROVAL_RESULT:
+             self._decided[raw] = str((entry.get("result") or {}).get("decision"))
+         elif event.get("type") == TOOL_CALL:
+-            ran = self._decided.pop(raw, APPROVED) == APPROVED
+-            if ran and not name.startswith(HARNESS_PREFIX):
++            if self._decided.pop(raw, APPROVED) == APPROVED:
+                 ref, args = f"{event.get('turnId')}:{raw}", dict(event.get("args") or {})
+                 self._calls[raw] = (ref, name, args, time.time())
+         elif event.get("type") == TOOL_RESULT and raw in self._calls:
+diff --git a/src/trellis/harness/middleware.py b/src/trellis/harness/middleware.py
+index be0a545e..8aa69eb8 100644
+--- a/src/trellis/harness/middleware.py
++++ b/src/trellis/harness/middleware.py
+@@ -1802,6 +1802,17 @@ async def _node_call(
+     with _for_commands(runtime, request):
+         if request.tool is None and handed is not None and name in runtime.toolbox:
+             return await handed.answer(runtime, runtime.toolbox[name], request)
++        if request.tool is None:  # one its graph does not have: refused in the graph's words
++            told = await handler(request)
++            call = request.tool_call
++            refused = bridge.unoffered(
++                runtime,
++                name,
++                dict(call["args"]),
++                call_id=str(call["id"]),
++                said=text_of(told.content),
++            )
++            return told.model_copy(update={"content": refused.output})
+         calling = _under_way()
+         calling.entries += 1  # the graph running the call: again, its own retry
+         if calling.entries > 1:
+diff --git a/src/trellis/harness/tools/bridge.py b/src/trellis/harness/tools/bridge.py
+index 589a926e..f790f0a1 100644
+--- a/src/trellis/harness/tools/bridge.py
++++ b/src/trellis/harness/tools/bridge.py
+@@ -244,12 +244,17 @@ async def call(
+                 runtime, tool, made, key=key, step=step, call_id=call_id, decision=decision
+             )
+     runtime.replay.ended(made)
++    _failing(runtime, key, outcome)
++    return outcome
++
++
++def _failing(runtime: Runtime, key: str, outcome: ToolOutcome) -> None:
++    """How often in a row the call ``key`` failed, this ``outcome`` of it counted."""
+     if outcome.error_class != REPEATED:  # a refusal as a loop is no result of the call's
+         failed = outcome.status is ToolStatus.ERROR
+         runtime.failing = (key, runtime.failing[1] + 1 if runtime.failing[0] == key else 1)
+         if not failed:
+             runtime.failing = (key, 0)
+-    return outcome
+ 
+ 
+ def as_listed(runtime: Runtime, tool: Tool) -> Tool:
+@@ -323,6 +328,48 @@ def same(
+     return outcome
+ 
+ 
++def unoffered(
++    runtime: Runtime,
++    name: str,
++    args: dict[str, Any],
++    *,
++    call_id: str,
++    said: str,
++    answered: bool = False,
++) -> ToolOutcome:
++    """A model's call (its framework's ``call_id``) of a tool the run does not offer — one it
++    made up, one an earlier turn had —, which its framework refuses in its own words
++    (``said``: they name what it may call, where the framework does): refused here as every call
++    of the decision point's is (:func:`_refused`) — no hook sees it, it is not counted — typed
++    ``ToolNotFoundError``, on the run's stream and its record. The outcome is what the model is
++    to read: ``said``, unless the run's budget is spent or it is a loop. ``answered``: the
++    framework told its model already (a CLI, inside itself), so what it said is what is kept."""
++    call = ToolCall(
++        tool=name, args=args, task=runtime.task, step=next_number(runtime), idempotency_key=call_id
++    )
++    spec, key = ToolSpec(name=name), call_key(name, args)
++    with runtime.replay.calling(key, ident=call_id):
++        runtime.replay.began(call)
++        refused = None
++        if not answered:
++            deciding = _deciding(runtime, call_id, None)
++            refused = _over_budget(runtime, spec) or _repeated(runtime, spec, key, deciding)
++        outcome = refused or not_offered(name, said)
++        _failing(runtime, key, outcome)
++        _events(runtime, call_id, call, outcome)
++        return _on_record(runtime, spec, call, outcome, key=key)
++
++
++def not_offered(name: str, said: str) -> ToolOutcome:
++    """The refusal of a call of a tool the run does not offer, as its model reads it (``said``)."""
++    return ToolOutcome(
++        tool=name,
++        status=ToolStatus.ERROR,
++        output=said,
++        error_class=ToolNotFoundError.__name__,
++    )
++
++
+ def _framework_call(spec: ToolSpec, args: dict[str, Any]) -> tuple[Runtime, str, ToolCall]:
+     """The run a framework's call is made in (it asks inside the run it works for), the
+     call's key, and the call."""
+@@ -936,7 +983,7 @@ def _deciding(runtime: Runtime, call_id: str | None, given: Hashable | None) ->
+ 
+ 
+ def _repeated(
+-    runtime: Runtime, tool: Tool, key: str, decision: Hashable | None
++    runtime: Runtime, tool: Tool | ToolSpec, key: str, decision: Hashable | None
+ ) -> ToolOutcome | None:
+     """The call, refused when it is the same call (the same tool, the same arguments) the run
+     made the :data:`MAX_REPEATS` - 1 calls before it: a model looping on one call is told to
+@@ -980,7 +1027,7 @@ def _repeated(
+     return _stall(tool, STALLED, times)
+ 
+ 
+-def _stall(tool: Tool, told: str, times: int) -> ToolOutcome:
++def _stall(tool: Tool | ToolSpec, told: str, times: int) -> ToolOutcome:
+     return ToolOutcome(
+         tool=tool.name,
+         status=ToolStatus.ERROR,
+@@ -1015,12 +1062,7 @@ def _refused(
+         )
+     gone = _gone(runtime, tool)
+     if gone is not None:
+-        return ToolOutcome(
+-            tool=tool.name,
+-            status=ToolStatus.ERROR,
+-            output=gone,
+-            error_class=ToolNotFoundError.__name__,
+-        )
++        return not_offered(tool.name, gone)
+     problem = arguments_problem(tool.spec.input_schema or {}, args)
+     return None if problem is None else _not_fit(tool.name, problem, INVALID_ARGUMENTS)
+ 
+diff --git a/src/trellis/harness/tools/results.py b/src/trellis/harness/tools/results.py
+index c9e7b4ab..de8acadb 100644
+--- a/src/trellis/harness/tools/results.py
++++ b/src/trellis/harness/tools/results.py
+@@ -34,7 +34,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+ from dataclasses import dataclass, field
+ from typing import TYPE_CHECKING, Any, Final, Protocol
+ 
+-from trellis.contracts import ToolCall, ToolNotFoundError, ToolOutcome, ToolSpec, ToolStatus
++from trellis.contracts import ToolCall, ToolOutcome, ToolSpec, ToolStatus
+ from trellis.harness import snapshots
+ from trellis.harness.bounded import LRU
+ from trellis.harness.history import Said
+@@ -769,13 +769,9 @@ async def decided(
+         return await answer(args)
+     runtime.replay.began(ToolCall(tool=name, args=args))  # when its step began
+     if not used():
+-        gone = ToolOutcome(
+-            tool=name,
+-            status=ToolStatus.ERROR,
+-            output=NO_TOOL.format(name=name),
+-            error_class=ToolNotFoundError.__name__,
++        return await recorded(
++            name, args, bridge.not_offered(name, NO_TOOL.format(name=name)), ref=ref
+         )
+-        return await recorded(name, args, gone, ref=ref)
+     spec = ToolSpec(name=name, side_effects="read")
+     if runtime.agent.hooks:
+         allowed = await bridge.hooked_only(spec, args, call_id=ref)
+diff --git a/tests/contract/test_native_openai.py b/tests/contract/test_native_openai.py
+index 6c0d2e50..be10c520 100644
+--- a/tests/contract/test_native_openai.py
++++ b/tests/contract/test_native_openai.py
+@@ -91,9 +91,15 @@ ADDED_OPTIONS = {"hooks", "run_config", "error_handlers"}
+ CHANGED_OPTIONS = {*ADDED_OPTIONS, "session"}
+ #: ``RunConfig`` fields the harness sets: its input filter after the team's (the day, the run's
+ #: context), a made-up tool's call answered as an error the model reads where the team says
+-#: nothing of it (**decide**: the SDK's own default ends the run), and its model settings
++#: nothing of it (**decide**: the SDK's own default ends the run), its error formatter around
++#: the team's (such a call on the run's record, in the team's words), and its model settings
+ #: asking a streamed reply for its usage where neither the run nor an agent says (H16).
+-CHANGED_CONFIG = {"call_model_input_filter", "tool_not_found_behavior", "model_settings"}
++CHANGED_CONFIG = {
++    "call_model_input_filter",
++    "tool_not_found_behavior",
++    "tool_error_formatter",
++    "model_settings",
++}
+ #: The model setting the harness adds to every model call where the team says nothing of it.
+ USAGE = "include_usage"
+ TOLD_UNKNOWN_TOOLS = "return_error_to_model"
+diff --git a/tests/integration/test_claude.py b/tests/integration/test_claude.py
+index d81dbc76..0a4a3bd6 100644
+--- a/tests/integration/test_claude.py
++++ b/tests/integration/test_claude.py
+@@ -772,7 +772,7 @@ async def test_an_unattended_claude_run_is_offered_no_question_tool(
+     assert done.status is RunStatus.SUCCESS and done.interrupt is None
+     assert (
+         done.answer
+-        == "went on: <tool_use_error>No such tool available: AskUserQuestion</tool_use_error>"
++        == "went on: <tool_use_error>Error: No such tool available: AskUserQuestion</tool_use_error>"
+     )
+     assert "AskUserQuestion" in started_with(tmp_path)["disallowed_tools"].split(",")
+     assert built_ins(tmp_path) == []
+diff --git a/tests/integration/test_run_record_facts.py b/tests/integration/test_run_record_facts.py
+index fd0ce567..11048a65 100644
+--- a/tests/integration/test_run_record_facts.py
++++ b/tests/integration/test_run_record_facts.py
+@@ -127,8 +127,7 @@ async def test_a_kept_result_read_by_the_harness_says_whether_it_succeeded(
+     succeeded (an ``Error`` it answered is a failure). A result no record matches carried
+     nothing, and the memory service's evidence read "1 of 2 calls succeeded" under every turn
+     that queried a kept table (advscen-02/03: "I haven't verified the figures against the
+-    saved file"); a call nothing recorded (a tool the model was not offered) still carries
+-    nothing."""
++    saved file"). So does a call of a tool the model was not offered: refused, on the record."""
+     from tests.integration.test_large_data import KEPT, inventory
+ 
+     model = ScriptedChat(
+@@ -136,7 +135,7 @@ async def test_a_kept_result_read_by_the_harness_says_whether_it_succeeded(
+             ("inventory", {}),
+             ("query_result", {"file_path": KEPT, "sql": "SELECT 1 AS x"}),
+             ("query_result", {"file_path": KEPT, "sql": "SELECT nope FROM result"}),
+-            ("stock_quote", {}),  # offered none: its framework answers, nothing records it
++            ("stock_quote", {}),  # offered none: its framework answers, the run records it
+             "1",
+         ]
+     )
+@@ -146,4 +145,4 @@ async def test_a_kept_result_read_by_the_harness_says_whether_it_succeeded(
+     written = [m for c in memory_service.named("messages") for m in c.body["messages"]]
+     tools = [m for m in written if m["role"] == "TOOL"]
+     facts = [m.get("custom_metadata", {}).get(RUN_RECORD) for m in tools[1:]]
+-    assert [f and f["status"] for f in facts] == ["ok", "error", None], tools
++    assert [f and f["status"] for f in facts] == ["ok", "error", "error"], tools
+diff --git a/tests/integration/test_unoffered_calls.py b/tests/integration/test_unoffered_calls.py
+new file mode 100644
+index 00000000..400f6dfc
+--- /dev/null
++++ b/tests/integration/test_unoffered_calls.py
+@@ -0,0 +1,409 @@
++"""A call of a tool the run does not offer — one the model made up, or one an earlier turn had —
++is on the run's record on every arm, as any refused call is: its entries on the stream and one
++step of the trajectory saying why (``bridge.REFUSED``: ``ToolNotFoundError``), with the words the
++model read. The model goes on, and so does the run. No model is called."""
++
++from __future__ import annotations
++
++import json
++from collections.abc import Callable
++from pathlib import Path
++from typing import Any, Final
++
++import pytest
++from agents import Agent, RunConfig, function_tool
++from claude_agent_sdk import ClaudeAgentOptions
++from openai.types.responses import ResponseCustomToolCall, ResponseFunctionToolCall
++
++from tests.integration.test_acp import fake
++from tests.integration.test_acp_background import END, LOOK
++from tests.integration.test_claude_background_session import BACKGROUND, calls, child_of, when
++from tests.integration.test_claude_background_session import options as background_options
++from tests.integration.test_refusals_on_record import Kept
++from tests.support.adapters import ARMS, CLI, options_of
++from tests.support.arm import arm
++from tests.support.openai_model import Items, ScriptedModel
++from trellis import Harness, Hooks, Runtime, tool
++from trellis.contracts import RunEventType, RunOutcome, RunStatus, ToolCall, ToolOutcome
++from trellis.harness import fresh, trail
++from trellis.harness.tools import bridge, toolbox
++from trellis.harness.tools.sources import as_source
++
++#: each arm whose framework runs a model's calls, and what it tells its model of one it has not
++TOLD: Final = {
++    "react": "beta is not a valid tool, try one of [",
++    "react-deep": "beta is not a valid tool, try one of [",
++    "middleware": "beta is not a valid tool, try one of [",
++    "langgraph": "beta is not a valid tool, try one of [",
++    "deepagents": "beta is not a valid tool, try one of [",
++    "graph": "beta is not a valid tool, try one of [",
++    "openai_agents": "Tool 'beta' not found.",
++    "openai-sandbox": "Tool 'beta' not found.",
++    "claude_agent_sdk": "Tool 'beta' not found",
++    "kimi": 'Tool "mcp__trellis__beta" not found',
++}
++EVERY: Final = [
++    pytest.param(n, marks=pytest.mark.host_execution) if n == "openai-sandbox" else n
++    for n in sorted(TOLD)
++]
++CALLS: Final = (
++    RunEventType.TOOL_CALL_START,
++    RunEventType.TOOL_CALL_ARGS,
++    RunEventType.TOOL_CALL_END,
++    RunEventType.TOOL_CALL_RESULT,
++)
++
++
++@tool(side_effects="read")
++def alpha(q: str = "") -> str:
++    """Alpha."""
++    return "alpha ran"
++
++
++class Seen(Kept):
++    """The trajectory, and every call the run's tool hooks were shown."""
++
++    def __init__(self) -> None:
++        super().__init__()
++        self.hooked: list[str] = []
++
++    async def before_tool(self, call: ToolCall) -> None:
++        self.hooked.append(call.tool)
++
++    async def after_tool(self, call: ToolCall, outcome: ToolOutcome) -> ToolOutcome:
++        self.hooked.append(call.tool)
++        return outcome
++
++
++async def streamed(agent: Any, **options: Any) -> list[Any]:
++    return [e async for e in agent.stream("go", user="u", **options)]
++
++
++def said_of(events: list[Any], name: str) -> list[Any]:
++    """The stream's entries of the calls of ``name``."""
++    refs = {e.tool_call_id for e in events
++            if e.type is RunEventType.TOOL_CALL_START and e.data["tool"] == name}  # fmt: skip
++    return [e for e in events if e.type in CALLS and e.tool_call_id in refs]
++
++
++def said(output: Any) -> str:
++    """A step's output in words (Kimi Code's is its text parts, as JSON)."""
++    return str(output).replace('\\"', '"')
++
++
++def not_offered(kept: Kept, name: str) -> list[tuple[ToolCall, ToolOutcome]]:
++    """The steps of ``name``, each refused as a tool the run does not offer."""
++    steps = [(c, o) for c, o in kept.trajectory if c.tool == name]
++    assert all(o.metadata.get(bridge.REFUSED) == "ToolNotFoundError" for _, o in steps), steps
++    return steps
++
++
++@pytest.mark.parametrize("name", EVERY)
++async def test_a_call_of_a_tool_the_run_does_not_offer_is_on_its_record(
++    harness: Harness, tmp_path: Path, name: str
++) -> None:
++    plan = [("beta", {"q": "1"}), ("alpha", {"q": "2"})]
++    target, tools = await ARMS[name](harness, [alpha], tmp_path, plan)
++    kept = Seen()
++    wrapped = harness.wrap(target, id="un", hooks=[kept], framework_options=options_of(target))
++    events = await streamed(arm(wrapped, tools))
++    assert events[-1].outcome is RunOutcome.SUCCESS, events[-1]
++    assert "alpha ran" in str(events[-1].data["result"])  # the model went on
++    entries = said_of(events, "beta")
++    assert [e.type for e in entries] == list(CALLS), entries
++    assert entries[1].data["args"] == {"q": "1"}
++    assert entries[-1].data["status"] == "error" and TOLD[name] in said(entries[-1].data["output"])
++    [(call, outcome)] = not_offered(kept, "beta")
++    assert call.args == {"q": "1"} and TOLD[name] in said(outcome.output), outcome
++    # as every call refused before it is decided: no hook saw it, and it is no call spent
++    assert set(kept.hooked) == {"alpha"} and events[-1].data["spent"]["tool_calls"] == 1
++    assert await steps_of(harness, events[-1].run_id) == [*GONE, ("alpha", None)]
++
++
++@pytest.mark.parametrize("name", ["graph", "openai_agents"])
++async def test_a_model_calling_it_over_and_over_is_stopped_as_any_loop_is(
++    harness: Harness, tmp_path: Path, name: str
++) -> None:
++    """Where the harness words what the model reads, the third call in a row is refused as a
++    loop, as a harness tool's is."""
++    target, tools = await ARMS[name](harness, [alpha], tmp_path, [("beta", {"q": "1"})] * 3)
++    kept = Kept()
++    events = await streamed(arm(harness.wrap(target, id="loops", hooks=[kept]), tools))
++    assert events[-1].outcome is RunOutcome.SUCCESS, events[-1]
++    whys = [o.metadata[bridge.REFUSED] for _, o in kept.trajectory]
++    assert whys == ["ToolNotFoundError", "ToolNotFoundError", bridge.REPEATED]
++    assert str(kept.trajectory[-1][1].output) in str(events[-1].data["result"])  # as it read
++
++
++# ------------------------------------------------------------------------- OpenAI Agents
++@pytest.mark.parametrize("words", ["Only alpha exists.", None], ids=["worded", "default"])
++@pytest.mark.parametrize("sync", [True, False], ids=["sync", "async"])
++async def test_the_teams_own_words_for_it_are_what_the_model_reads_and_the_record_says(
++    harness: Harness, words: str | None, sync: bool
++) -> None:
++    asked: list[tuple[str, str]] = []
++
++    def formatter(args: Any) -> str | None:
++        asked.append((args.kind, args.tool_name))
++        return words
++
++    async def later(args: Any) -> str | None:
++        return formatter(args)
++
++    model = ScriptedModel([("beta", {"q": "1"}), "done"])
++    config = RunConfig(tool_error_formatter=formatter if sync else later)
++    kept = Kept()
++    agent = harness.wrap(Agent(name="a", model=model), id="worded", hooks=[kept])
++    done = await agent.run("go", user="u", framework_options={"run_config": config})
++    assert done.status is RunStatus.SUCCESS, done.error
++    read = words or "Tool 'beta' not found."
++    [(_, outcome)] = not_offered(kept, "beta")
++    assert outcome.output == read and read in json.dumps(model.inputs[1], default=str)
++    assert asked == [("tool_not_found", "beta")]
++
++
++async def test_the_teams_formatter_that_fails_loses_no_record(harness: Harness) -> None:
++    def broken(args: Any) -> str:
++        raise ValueError("no words")
++
++    model = ScriptedModel([("beta", {"q": "1"}), "done"])
++    kept = Kept()
++    agent = harness.wrap(Agent(name="a", model=model), id="broken", hooks=[kept])
++    options = {"run_config": RunConfig(tool_error_formatter=broken)}
++    done = await agent.run("go", user="u", framework_options=options)
++    assert done.status is RunStatus.SUCCESS, done.error
++    [(_, outcome)] = not_offered(kept, "beta")
++    assert outcome.output == "Tool 'beta' not found."  # the SDK's, as without the harness
++
++
++async def test_a_made_up_patch_call_is_recorded_by_the_name_the_model_called(
++    harness: Harness,
++) -> None:
++    """The SDK is handed such a call under another name (``openai_sdk._plain_item``)."""
++    call = ResponseCustomToolCall(
++        call_id="call_c", input="+hi", name="apply_patch", type="custom_tool_call"
++    )
++    kept = Kept()
++    model = ScriptedModel([Items(call), "done"])
++    agent = harness.wrap(Agent(name="a", model=model), id="patch", hooks=[kept])
++    done = await agent.run("go", user="u")
++    assert done.status is RunStatus.SUCCESS, done.error
++    [(made, _)] = not_offered(kept, "apply_patch")
++    assert made.args == {"input": "+hi"}
++
++
++async def test_an_agent_tools_agent_calling_one_has_it_on_record(harness: Harness) -> None:
++    @function_tool
++    def look() -> str:
++        """Look."""
++        return "seen"
++
++    made = ResponseFunctionToolCall(
++        call_id="in_1", name="beta", arguments="{}", type="function_call"
++    )
++    inner = Agent(name="inner", model=ScriptedModel([Items(made), "inner done"]), tools=[look])
++    helper = inner.as_tool(tool_name="ask_inner", tool_description="Ask.")
++    outer = Agent(
++        name="outer", model=ScriptedModel([("ask_inner", {"input": "go"}), "done"]), tools=[helper]
++    )
++    events = await streamed(harness.wrap(outer, id="nested"))
++    assert events[-1].outcome is RunOutcome.SUCCESS, events[-1]
++    assert [e.type for e in said_of(events, "beta")] == list(CALLS)
++
++
++# ------------------------------------------------------------------------- Claude Code
++def claude(tmp_path: Path, steps: list[Any]) -> ClaudeAgentOptions:
++    env = {
++        "FAKE_CLAUDE_SCRIPT": json.dumps(steps),
++        "FAKE_CLAUDE_RECORD": str(tmp_path / "cli.json"),
++        "FAKE_CLAUDE_SESSIONS": str(tmp_path),
++        "FAKE_CLAUDE_BUILTINS": str(tmp_path / "builtins.jsonl"),
++    }
++    return ClaudeAgentOptions(cli_path=CLI, cwd=str(tmp_path), env=env)
++
++
++async def test_a_built_in_claude_code_does_not_offer_is_on_record(
++    harness: Harness, tmp_path: Path
++) -> None:
++    """Refused inside the CLI: no hook of the harness's sees it, only its result."""
++    made = {"builtin": "WebSearch", "args": {"query": "x"}}
++    target = claude(tmp_path, [made, {"text": "went on"}])
++    target.disallowed_tools = ["WebSearch"]
++    kept = Kept()
++    events = await streamed(harness.wrap(target, id="off", hooks=[kept]))
++    assert events[-1].outcome is RunOutcome.SUCCESS, events[-1]
++    assert [e.type for e in said_of(events, "WebSearch")] == list(CALLS)
++    [(call, outcome)] = not_offered(kept, "WebSearch")
++    assert call.args == {"query": "x"} and "No such tool available" in str(outcome.output)
++
++
++@pytest.mark.parametrize("denies", [True, False], ids=["denied", "fails"])
++async def test_a_call_claude_code_offers_is_recorded_as_it_was(
++    harness: Harness, tmp_path: Path, denies: bool
++) -> None:
++    """One a hook denied, or that failed as it ran, has its own step and no other."""
++    (tmp_path / "a.txt").write_text("a")
++    made = {"builtin": "Read", "args": {"file_path": str(tmp_path / "a.txt")}, "fails": "no"}
++
++    class Denies(Kept):
++        async def before_tool(self, call: ToolCall) -> Any:
++            from trellis import Deny
++
++            return Deny("not here") if denies else None
++
++    kept = Denies()
++    target = claude(tmp_path, [made, {"text": "went on"}])
++    events = await streamed(harness.wrap(target, id="offered", hooks=[kept]))
++    assert events[-1].outcome is RunOutcome.SUCCESS, events[-1]
++    if not denies:  # one that failed: its framework's call, reported once
++        assert [e.type for e in said_of(events, "Read")] == list(CALLS)
++    whys = [o.metadata.get(bridge.REFUSED) for c, o in kept.trajectory if c.tool == "Read"]
++    assert whys == (["Denied"] if denies else [])
++
++
++async def test_a_subagents_call_of_one_is_its_own_runs(harness: Harness, tmp_path: Path) -> None:
++    steps = [
++        {"agent": "general-purpose", "prompt": "look", "steps": [
++            {"tool": "beta", "args": {"q": "1"}}, {"text": "nothing"}]},
++        {"text": "went on"},
++    ]  # fmt: skip
++    events = await streamed(arm(harness.wrap(claude(tmp_path, steps), id="sub"), [alpha]))
++    assert events[-1].outcome is RunOutcome.SUCCESS, events[-1]
++    assert [e.type for e in said_of(events, "beta")] == list(CALLS)
++
++
++# ------------------------------------------------------------------------- a refused call
++@pytest.mark.parametrize("name", EVERY)
++async def test_a_call_a_hook_denies_is_as_it_was(
++    harness: Harness, tmp_path: Path, name: str
++) -> None:
++    """A call the run offers and refuses otherwise: its one step, of its own reason."""
++
++    class Denies(Kept):
++        async def before_tool(self, call: ToolCall) -> Any:
++            from trellis import Deny
++
++            return Deny("not here")
++
++    kept: Hooks = Denies()
++    target, tools = await ARMS[name](harness, [alpha], tmp_path, [("alpha", {"q": "1"})])
++    wrapped = harness.wrap(target, id="den", hooks=[kept], framework_options=options_of(target))
++    events = await streamed(arm(wrapped, tools))
++    assert events[-1].outcome is RunOutcome.SUCCESS, events[-1]
++    assert [e.type for e in said_of(events, "alpha")] == list(CALLS)
++    whys = [o.metadata.get(bridge.REFUSED) for _, o in kept.trajectory]
++    assert whys == ["Denied"]
++
++
++# ------------------------------------------------------------------------- a kept process
++class Source:
++    """A tool source whose tools change between turns."""
++
++    def __init__(self, *has: Any) -> None:
++        self.has = list(has)
++
++    async def resolve(self) -> list[Any]:
++        return [t for f in self.has for t in await as_source(f).resolve()]
++
++
++@tool(side_effects="read")
++def beta(q: str = "") -> str:
++    """Beta."""
++    return "beta ran"
++
++
++@pytest.fixture
++def later(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
++    """The sources' listings are stale from now on."""
++    now = [1000.0]
++    monkeypatch.setattr(fresh, "_now", lambda: now[0])
++
++    def pass_on() -> None:
++        now[0] += toolbox.TOOLS_TTL_SECONDS + 1
++
++    return pass_on
++
++
++CHAT: Final[dict[str, Any]] = {"user": "u1", "thread": "chat"}
++
++
++async def steps_of(harness: Harness, run_id: str) -> list[tuple[str, str | None]]:
++    """The tool and the error class of each step the run's record keeps."""
++    record = await harness.runs.get(run_id, tenant="default")
++    assert record is not None
++    kept = await trail.read(harness.runs.artifacts, record)
++    return [(s["tool"], s.get("error_class")) for s in (kept or {}).get("steps", [])]
++
++
++GONE: Final = [("beta", "ToolNotFoundError")]
++
++
++@pytest.mark.host_execution
++@pytest.mark.parametrize("cli", ["claude", "kimi"])
++async def test_a_tool_a_kept_process_still_lists_is_refused_on_record_once(
++    harness: Harness, tmp_path: Path, later: Callable[[], None], cli: str
++) -> None:
++    """While work goes on in its background the process lists what it did as it started: a call
++    of a tool the turn has no more reaches the harness, which answers it (``NO_TOOL``)."""
++    source, call = Source(alpha, beta), {"tool": "beta", "args": {"q": "1"}}
++    if cli == "claude":
++        turns = [[BACKGROUND, {"text": "started"}], [call, {"text": "read: {last}"}]]
++        target: Any = background_options(tmp_path, turns)
++    else:
++        work = {"agent": LOOK, "background": {"after": 30.0, "result": "never"}}
++        target = fake(tmp_path, [work, {"text": "started"}, END, call, {"text": "read: {last}"}])
++    agent = arm(harness.wrap(target, id=f"lost-{cli}"), [source])
++    assert (await agent.run("look", **CHAT)).status is RunStatus.SUCCESS
++    source.has = [alpha]
++    later()
++    second = await agent.run("and beta?", **CHAT)
++    assert second.answer == "read: no tool named 'beta'", second
++    assert await steps_of(harness, second.run_id) == GONE
++
++
++class Ended(Hooks):
++    """Each run's steps as it ended: the tool and why it was refused."""
++
++    def __init__(self) -> None:
++        self.steps: dict[str, list[tuple[str, str | None]]] = {}
++
++    async def on_run_end(self, run: Runtime, result: Any) -> None:
++        kept = run.replay.journal.trajectory
++        self.steps[run.run_id] = [(c.tool, o.metadata.get(bridge.REFUSED)) for c, o in kept]
++
++
++@pytest.mark.host_execution
++async def test_a_background_subagents_call_of_one_is_on_its_own_runs_record(
++    harness: Harness, tmp_path: Path
++) -> None:
++    """Claude Code's: its attempt is served its own messages."""
++    ended = Ended()
++    target = background_options(tmp_path, [[BACKGROUND, {"text": "started"}]])
++    agent = arm(harness.wrap(target, id="bg-claude", hooks=[ended]), [alpha])
++    first = await agent.run("look", **CHAT)
++    child = await child_of(harness, first.run_id)
++    said = await calls(tmp_path, {"tool": "beta", "args": {"q": "1"}})
++    assert not said["ok"]
++    (tmp_path / "tasks" / "t1.done").write_text("looked")
++    await when(harness, child.run_id, RunStatus.SUCCESS)
++    assert first.run_id in ended.steps  # the turn's own, with no step of its child's
++    assert {run_id: steps for run_id, steps in ended.steps.items() if steps} == {child.run_id: GONE}
++
++
++@pytest.mark.host_execution
++async def test_a_kimi_background_subagents_call_of_one_is_on_its_own_runs_record(
++    harness: Harness, tmp_path: Path
++) -> None:
++    """Kimi Code's: ACP shows none of its calls, its log does."""
++    ended = Ended()
++    asks = {"tool": "beta", "args": {"q": "1"}}
++    work = {"agent": LOOK, "background": {"after": 0.3, "asks": asks, "result": "looked"}}
++    agent = arm(
++        harness.wrap(fake(tmp_path, [work, {"text": "started"}]), id="bg-kimi", hooks=[ended]),
++        [alpha],
++    )
++    first = await agent.run("look", **CHAT)
++    child = await child_of(harness, first.run_id)
++    await when(harness, child.run_id, RunStatus.SUCCESS)
++    assert first.run_id in ended.steps  # the turn's own, with no step of its child's
++    assert {run_id: steps for run_id, steps in ended.steps.items() if steps} == {child.run_id: GONE}
+diff --git a/tests/support/fake_acp_agent.py b/tests/support/fake_acp_agent.py
+index 3d4e068f..b94ebace 100644
+--- a/tests/support/fake_acp_agent.py
++++ b/tests/support/fake_acp_agent.py
+@@ -938,7 +938,7 @@ class FakeAgent:
+         if "asks" in task:
+             await self.asked(session_id, info, task)
+         if "calls" in task:  # a harness tool's call it asks no permission for
+-            said = await self.called(session_id, task["calls"]["tool"], task["calls"]["args"])
++            said, _ = await self.called(session_id, task["calls"]["tool"], task["calls"]["args"])
+             record("background", {"task": info["taskId"], "result": said})
+         status = task.get("status", "failed" if "fails" in task else "completed")
+         if status == "completed" and agent:
+@@ -1022,11 +1022,11 @@ class FakeAgent:
+         if decision != "approved":
+             call_ended(session_id, agent, call_id, REFUSED[decision].format(tool=name), failed=True)
+             return None
+-        output = asked.get("output", f"{name} ran")
++        output, failed = asked.get("output", f"{name} ran"), False
+         if "tool" in asked:  # its harness tool's call
+             await asyncio.sleep(step.get("call_after", 0))
+-            output = await self.called(session_id, asked["tool"], asked["args"])
+-        call_ended(session_id, agent, call_id, output)
++            output, failed = await self.called(session_id, asked["tool"], asked["args"])
++        call_ended(session_id, agent, call_id, output, failed=failed)
+         return output
+ 
+     async def parallel(self, session_id: str, names: list[str]) -> str:
+@@ -1141,10 +1141,9 @@ class FakeAgent:
+ 
+     async def called(
+         self, session_id: str, tool: str, args: dict[str, Any], *, listed: bool = False
+-    ) -> Any:
++    ) -> tuple[str, bool]:
+         """A call of the harness's MCP server (``trellis``), as the session was handed it: its
+-        text and whether it failed (``listed``: the tools it lists recorded first); a
+-        background sub-agent's: its text."""
++        text and whether it failed (``listed``: the tools it lists recorded first)."""
+         from mcp import Client
+         from mcp.client.streamable_http import streamable_http_client
+         from mcp.shared._httpx_utils import create_mcp_http_client
+@@ -1157,7 +1156,7 @@ class FakeAgent:
+                 record("listed", [t.name for t in found.tools])
+             result = await client.call_tool(tool, args)
+         text = "".join(getattr(c, "text", "") for c in result.content)
+-        return (text, result.is_error) if listed else text
++        return text, bool(result.is_error)
+ 
+     async def subagent(self, session_id: str, step: dict[str, Any]) -> str:
+         args = step["agent"]
+diff --git a/tests/support/fake_claude_cli.py b/tests/support/fake_claude_cli.py
+index bd92ad18..e6956857 100755
+--- a/tests/support/fake_claude_cli.py
++++ b/tests/support/fake_claude_cli.py
+@@ -159,7 +159,7 @@ INITIALIZED: dict[str, Any] = {
+ #: What a call whose hook failed in a matcher set to block is refused with.
+ BLOCKED = {"permissionDecision": "deny", "permissionDecisionReason": "PreToolUse hook failed"}
+ #: What the real CLI answers a call of a tool it does not offer (``--disallowedTools``).
+-NO_SUCH_TOOL = "<tool_use_error>No such tool available: {tool}</tool_use_error>"
++NO_SUCH_TOOL = "<tool_use_error>Error: No such tool available: {tool}</tool_use_error>"
+ #: What the harness's tools answer when the run paused (``tools.convert.WAITING``).
+ WAITING = "Waiting for a person's approval."
+ SESSIONS = Path(os.environ.get("FAKE_CLAUDE_SESSIONS") or tempfile.gettempdir()) / "fake-claude"
+@@ -1439,17 +1439,21 @@ class Cli:
+ 
+     @staticmethod
+     def result(
+-        session: str, tool_id: str, content: list[dict[str, Any]], parent: str | None = None
++        session: str,
++        tool_id: str,
++        content: list[dict[str, Any]],
++        parent: str | None = None,
++        *,
++        error: bool = False,
+     ) -> None:
+-        """A tool call's result, as the user message the CLI sends."""
++        """A tool call's result, as the user message the CLI sends (``error``: it failed)."""
++        result = {"type": "tool_result", "tool_use_id": tool_id, "content": content}
+         send(
+             {
+                 "type": "user",
+                 "message": {
+                     "role": "user",
+-                    "content": [
+-                        {"type": "tool_result", "tool_use_id": tool_id, "content": content}
+-                    ],
++                    "content": [{**result, "is_error": True} if error else result],
+                 },
+                 "parent_tool_use_id": parent,
+                 "session_id": session,
+@@ -1484,7 +1488,7 @@ class Cli:
+             # the real CLI offers its model no disallowed tool: a call of one is an error
+             content = [{"type": "text", "text": NO_SUCH_TOOL.format(tool=builtin)}]
+             if not quiet:
+-                self.result(session, tool_id, content, parent)
++                self.result(session, tool_id, content, parent, error=True)
+             self.denied = True
+             return content[0]["text"], False, False
+         # what the CLI shows its own user of the call when it asks (``title``, ``description``)
+@@ -1526,7 +1530,7 @@ class Cli:
+             stop = permission.get("stop")
+             appended(reads, {"id": tool_id, "tool": name, "read": read, "stop": stop})
+         if not quiet:
+-            self.result(session, tool_id, content, parent)
++            self.result(session, tool_id, content, parent, error=error)
+         stops = waits or bool(permission.get("interrupt"))
+         # a call that did not run, or failed, is done all the same: the "model" read why, as
+         # the real CLI's transcript keeps it, and a resumed session goes on after it
+diff --git a/tests/unit/test_native_options.py b/tests/unit/test_native_options.py
+index ea6b5b0e..6fa0de90 100644
+--- a/tests/unit/test_native_options.py
++++ b/tests/unit/test_native_options.py
+@@ -25,6 +25,7 @@ import dataclasses
+ import json
+ import sys
+ from pathlib import Path
++from types import SimpleNamespace
+ from typing import Any, Final
+ 
+ import pytest
+@@ -177,7 +178,8 @@ async def test_claude_run_options_the_harness_owns_are_refused(harness: Any) ->
+ #: harness's after them), its MCP servers (governed), its handoffs (to copies of their agents).
+ OPENAI_CHANGED_AGENT: Final = {"tools", "mcp_servers", "handoffs"}
+ #: RunConfig fields the harness sets: its input filter after the team's; a made-up tool's call
+-#: answered as an error the model reads where the team says nothing; its model settings, a
++#: answered as an error the model reads where the team says nothing (and recorded, in the words
++#: of the team's error formatter, which is called for every call); its model settings, a
+ #: streamed reply asked for its usage where the team says nothing of it (H16).
+ OPENAI_CHANGED_CONFIG: Final = {"call_model_input_filter", "model_settings"}
+ #: ``Runner.run`` arguments the harness gives itself (refused as options): the agent, its input.
+@@ -308,6 +310,9 @@ async def test_every_openai_option_reaches_the_runner_as_the_team_set_it(
+     for field in dataclasses.fields(agents.RunConfig):
+         if field.name == "model_provider":
+             is_theirs_but(config.model_provider, team.model_provider, GIVEN)
++        elif field.name == "tool_error_formatter":  # called for every kind of failed call
++            for kind in ("approval_rejected", "tool_exception"):
++                assert config.tool_error_formatter(SimpleNamespace(kind=kind)) == "team error"
+         elif field.name not in OPENAI_CHANGED_CONFIG:
+             assert getattr(config, field.name) == getattr(team, field.name), field.name
+     # the team's model settings, a streamed reply asked for its usage besides (H16)
+-- 
+2.43.0
+
