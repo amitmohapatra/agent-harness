@@ -445,6 +445,9 @@ class Profile:
         Callable[[Mapping[str, str], str, tuple[str, str], Sequence[str], Sequence[str]], str]
         | None
     ) = None
+    #: whether the team's own configuration, for an environment, leaves one of the agent's own
+    #: tools on its model's list (``None``: it has no say in it)
+    lists: Callable[[Mapping[str, str], str], bool] | None = None
     label: str = THE_AGENT
     #: it connects to the MCP servers a session is given while it opens the session (Kimi Code
     #: waits for them before its first model request): one that did not list the harness's tools
@@ -871,6 +874,20 @@ def cron_hidden(given: str, also: Sequence[str] = ()) -> str:
     return f"{given}\n[tools]\ndisabled = {json.dumps(hidden)}\n"
 
 
+def kimi_lists(env: Mapping[str, str], name: str) -> bool:
+    """Whether the team's Kimi configuration leaves Kimi's own tool ``name`` on its model's
+    list, as Kimi reads its ``[tools]``: among ``enabled`` where that names any, and not among
+    ``disabled``. A file that is not there or not TOML takes none away."""
+    config = Path(env.get("KIMI_CODE_HOME") or KIMI_HOME).expanduser() / "config.toml"
+    try:
+        section = tomllib.loads(config.read_text(encoding="utf-8")).get("tools")
+    except (OSError, tomllib.TOMLDecodeError):
+        return True
+    tools = section if isinstance(section, dict) else {}
+    enabled = tools.get("enabled") or [name]
+    return name in enabled and name not in tools.get("disabled", ())
+
+
 #: The runs under way in this process that ask with the agent's own question tool, by id, each
 #: with whose it is (tenant and user): Kimi's config is its user's, and Kimi refuses a call of a
 #: tool the config disables while it runs, so another run of theirs (a child's, a schedule's)
@@ -971,6 +988,7 @@ KIMI: Final = Profile(
     env_why=KIMI_ENV_WHY,
     allows=kimi_allows,
     homed=kimi_home,
+    lists=kimi_lists,
     label=KIMI_CODE,
     connects=True,
     results=KIMI_RESULT_CHARS,
@@ -1207,9 +1225,18 @@ class ACPAdapter(Keeps):
         slot the harness knows."""
         return target if _homed(target) else None
 
-    def asks(self, target: Any) -> bool:
-        """An agent whose profile names its question tool (Kimi's ``AskUserQuestion``)."""
-        return target.profile is not None and bool(target.profile.questions)
+    def asks(self, target: Any, options: Mapping[str, Any]) -> bool:
+        """An agent whose profile names its question tool (Kimi's ``AskUserQuestion``), where
+        the team's own configuration leaves it on its model's list (``Profile.lists``; a
+        sandboxed run reads none of the team's)."""
+        target = given(target, options)
+        profile = target.profile
+        if profile is None or not profile.questions:
+            return False
+        if profile.lists is None or target.sandbox is not None:
+            return True
+        env = {**os.environ, **target.env}
+        return any(profile.lists(env, name) for name in profile.questions)
 
     def thread_store(self, target: Any, options: Mapping[str, Any]) -> Any | None:
         return None

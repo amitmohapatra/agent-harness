@@ -659,7 +659,7 @@ class Agent:
         the framework's own where it has one and the run may ask (``Runtime.asks_natively``),
         else ``ask_user`` in a run a person is known to read (:meth:`tools_for`)."""
         runtime.asks_declared = any(t.name == ASK_USER for t in tools)
-        own = self.adapter.asks(self.target)
+        own = self.adapter.asks(self.target, runtime.framework_options)
         runtime.asks_natively = own and runtime.may_ask and not runtime.asks_declared
         if own and runtime.asks_declared and not self._one_ask_said:
             self._one_ask_said = True

@@ -147,7 +147,10 @@ the user Claude Code would ask:
   chat front end's, or fired by a schedule) whose agent does not declare `ask_user` is
   started with `AskUserQuestion` in the SDK's own `disallowed_tools`, and gets no note on when
   to ask: it never waits on nobody. A conversation's kept process an attended turn started is
-  started anew for such a one. An agent that declares `ask_user` (`tools=[ask_user()]`) asks
+  started anew for such a one. Where the options (a run's own over the agent's) leave Claude no
+  `AskUserQuestion` (`tools` that do not name it, `disallowed_tools` that do), a run a person
+  reads is offered `ask_user` instead; a `permissions.deny` rule of Claude Code's settings that
+  names it is not read. An agent that declares `ask_user` (`tools=[ask_user()]`) asks
   with it in any run, the run's one ask (`AskUserQuestion` disallowed: one UI shape on every
   adapter, `kind` and `fields` typed): its question pauses durably, resumed by any `Harness`
   on the same run store, and a run its schedule fired waits until its deadline.

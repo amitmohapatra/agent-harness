@@ -68,7 +68,7 @@ class FunctionAdapter(Keeps):
     def steers(self, target: Any) -> bool:
         return False  # a function has no step the harness sees between its calls
 
-    def asks(self, target: Any) -> bool:
+    def asks(self, target: Any, options: Mapping[str, Any]) -> bool:
         return False  # its code asks with ``agent.ask``; a model it calls, with ``ask_user``
 
     def prepare_input(

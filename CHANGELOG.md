@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: Claude Code or Kimi Code without its own question tool can ask
+
+A Claude agent whose options leave out `AskUserQuestion` (`tools` that do not name it,
+`disallowed_tools` that do), or a Kimi agent whose configuration does (`[tools]`), was offered no
+question tool at all: the harness held `ask_user` back for one that was not there. A run a person
+reads is now offered `ask_user` there, as on every framework with no question tool of its own (off:
+`without=["ask"]`). `Adapter.asks` takes the run's framework options beside the target.
+
 ### Fixed: a Kimi Code run nobody reads is not offered a question it may not ask
 
 In a run nobody is known to read (started from code, queued, fired by a schedule) whose agent does

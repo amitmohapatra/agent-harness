@@ -403,7 +403,7 @@ async def test_a_framework_with_a_question_tool_of_its_own_keeps_that_one() -> N
     sdk = SDKAgent(name="a", model=PlannedModel([]))
     graph = ReAct(system_prompt="x", model=PlannedChat([]))
     targets = [ClaudeAgentOptions(), kimi(), plain, function, graph, sdk]
-    assert [detect(t).asks(t) for t in targets] == [True, True, False, False, False, False]
+    assert [detect(t).asks(t, {}) for t in targets] == [True, True, False, False, False, False]
 
 
 # --------------------------------------------------------------------------- several values

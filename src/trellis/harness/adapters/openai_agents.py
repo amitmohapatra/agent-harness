@@ -300,7 +300,7 @@ class OpenAIAgentsAdapter(Keeps):
         (``RunConfig.call_model_input_filter``, :func:`_steering`)."""
         return True
 
-    def asks(self, target: Any) -> bool:
+    def asks(self, target: Any, options: Mapping[str, Any]) -> bool:
         return False  # the SDK pauses for an approval, never for a question of the model's
 
     def prepare_input(

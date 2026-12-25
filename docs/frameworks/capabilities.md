@@ -81,7 +81,8 @@ Columns: **Claude** (Agent SDK with Claude Code), **Kimi** (Kimi Code over ACP),
   (`elicitation/create`) when its client says it can show them; the harness says so. No other
   framework has a question tool: LangChain's approval middleware can answer a tool you write,
   and LangGraph's `interrupt` is a node's code, so `ask_user` is added
-  (`Agent.tools_for`: only where `Adapter.asks` is false, in a run a person reads).
+  (`Agent.tools_for`: only where `Adapter.asks` is false, in a run a person reads) — on Claude
+  and Kimi too, where your options or configuration take their own away.
 * **Shell.** Decided per agent (`Adapter.code`: `own`, `default`, `none`). A Deep Agents graph
   on its default file backend lists no `execute`; the harness gives Deep Agents' own `execute`
   its working folder (`Adapter.give_shell`), so the tool stays Deep Agents'. With file

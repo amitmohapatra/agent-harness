@@ -582,9 +582,14 @@ class ClaudeAdapter(Keeps):
             raise skills.SlotClosed(closed)
         return target if target.skills is not None else _on(target)
 
-    def asks(self, target: Any) -> bool:
-        """Claude Code's own :data:`QUESTION_TOOL`, asked as the run's (:func:`_answered`)."""
-        return True
+    def asks(self, target: Any, options: Mapping[str, Any]) -> bool:
+        """Claude Code's own :data:`QUESTION_TOOL`, asked as the run's (:func:`_answered`),
+        where the options (the run's own over the agent's) leave it (``tools``,
+        ``disallowed_tools``)."""
+        tools = options.get("tools", target.tools)
+        denied = options.get("disallowed_tools", target.disallowed_tools) or ()
+        listed = QUESTION_TOOL in tools if isinstance(tools, list) else True
+        return listed and QUESTION_TOOL not in denied
 
     def prepare_input(
         self, target: Any, input: Any, context: str | None, history: Sequence[Said] = ()

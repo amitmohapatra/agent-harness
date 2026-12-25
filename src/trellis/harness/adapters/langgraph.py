@@ -342,7 +342,7 @@ class LangGraphAdapter(Keeps):
         (``AgentMiddleware.before_model``); any other graph has no hook the harness owns."""
         return HARNESS_TOOLS in (getattr(target, "channels", None) or {})
 
-    def asks(self, target: Any) -> bool:
+    def asks(self, target: Any, options: Mapping[str, Any]) -> bool:
         return False  # LangGraph's ``interrupt`` is a node's code: its model has no question tool
 
     def thread_store(self, target: Any, options: Mapping[str, Any]) -> Any | None:

@@ -1171,7 +1171,11 @@ async def run_case(  # noqa: PLR0915 - the chat driven turn by turn, as the sche
         user = thread = f"ask-{tag}-{case.id}"
         app = None if case.plain else Frontend(tools=case.frontend)
         # an agent's own question tool asked with no component (Kimi's): asked with it
-        chat = Chat(own="AskUserQuestion" if agent.adapter.asks(agent.target) else None)
+        chat = Chat(
+            own="AskUserQuestion"
+            if agent.adapter.asks(agent.target, agent.framework_options)
+            else None
+        )
         replies = list(case.replies)
         started = time.monotonic()
         captured = Captured(Spend(None, None))

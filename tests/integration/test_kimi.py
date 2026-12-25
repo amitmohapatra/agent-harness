@@ -194,6 +194,21 @@ async def test_kimi_is_offered_one_ask(
     assert asks == ({"mcp__trellis__ask_user"} if declared else {"AskUserQuestion"}), offered
 
 
+@pytest.mark.usefixtures("attended")
+async def test_kimi_without_its_question_tool_is_offered_ask_user(
+    harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
+) -> None:
+    """The team's own ``[tools]`` take Kimi's ``AskUserQuestion`` away: ``ask_user`` is the one
+    ask of a run a person reads."""
+    (tmp_path / "kimi-home").mkdir()
+    config = '[tools]\ndisabled = ["AskUserQuestion"]\n'
+    (tmp_path / "kimi-home" / "config.toml").write_text(config)
+    agent = harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-fallback")
+    assert (await agent.run("hi", user="u1")).status is RunStatus.SUCCESS
+    asks = set(endpoint.offered()[0]) & {"mcp__trellis__ask_user", "AskUserQuestion"}
+    assert asks == {"mcp__trellis__ask_user"}
+
+
 async def test_kimi_is_offered_no_question_in_a_run_nobody_reads(
     harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
 ) -> None:

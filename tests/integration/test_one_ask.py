@@ -96,9 +96,14 @@ async def built(h: Harness, adapter: str, tmp: Path, questions: list[str], offer
     )
 
 
-def cli(adapter: str, tmp: Path, steps: list[dict[str, Any]]) -> Any:
+def cli(adapter: str, tmp: Path, steps: list[dict[str, Any]], *, own: bool = True) -> Any:
+    """``adapter``'s CLI, scripted; ``own`` false: the team took its own question tool away
+    (Claude's ``disallowed_tools``, the ``[tools]`` of Kimi's configuration)."""
     work = tmp / "work"
     work.mkdir(exist_ok=True)
+    if not own:
+        (tmp / "home").mkdir(exist_ok=True)
+        (tmp / "home" / "config.toml").write_text(f"[tools]\ndisabled = {[NATIVE[adapter]]}\n")
     if adapter == "claude":
         env = {
             "FAKE_CLAUDE_SCRIPT": json.dumps(steps),
@@ -106,7 +111,8 @@ def cli(adapter: str, tmp: Path, steps: list[dict[str, Any]]) -> Any:
             "FAKE_CLAUDE_SESSIONS": str(tmp),
             "FAKE_CLAUDE_BUILTINS": str(tmp / "builtins.jsonl"),
         }
-        return ClaudeAgentOptions(cli_path=CLI, cwd=str(work), env=env)
+        off = [] if own else [NATIVE[adapter]]
+        return ClaudeAgentOptions(cli_path=CLI, cwd=str(work), env=env, disallowed_tools=off)
     env = {
         "FAKE_ACP_SCRIPT": json.dumps(steps),
         "FAKE_ACP_RECORD": str(tmp / "record.json"),
@@ -139,7 +145,7 @@ def the_asks(adapter: str, offered: Offered, tmp: Path) -> set[str]:
     asks = {ASK_USER} & offered.tools[0]
     off: list[str] = []
     if adapter == "claude":
-        off = (json.loads((tmp / "cli.json").read_text())["disallowed_tools"] or "").split(",")
+        off = str(json.loads((tmp / "cli.json").read_text())["disallowed_tools"]).split(",")
     if adapter == "kimi":
         config = tomllib.loads((kimi_home_of("u") / "config.toml").read_text())
         off = config.get("tools", {}).get("disabled", [])
@@ -361,6 +367,68 @@ async def test_a_run_of_the_same_user_does_not_take_kimis_question_from_one_unde
     assert asks == [{"AskUserQuestion"}]
     await other.run("work", user="u")
     assert the_asks("kimi", during, tmp_path) == set()
+
+
+@pytest.mark.usefixtures("attended")
+@pytest.mark.parametrize("declared", [True, False])
+@pytest.mark.parametrize("adapter", sorted(NATIVE))
+async def test_where_the_team_took_the_framework_own_away_ask_user_asks(
+    harness: Harness, adapter: str, declared: bool, tmp_path: Path
+) -> None:
+    """Claude Code and Kimi Code, their own question tool taken away by the team's options or
+    configuration: ``ask_user`` is the one ask, declared or by itself, so the model of a run a
+    person reads can always ask."""
+    offered = Offered()
+    steps = [
+        {"tool": ASK_USER, "args": {"question": "Which one?", "options": OPTIONS}},
+        {"text": "Done. {last}"},
+    ]
+    target = cli(adapter, tmp_path, steps, own=False)
+    sources = [ask_user()] if declared else []
+    agent = arm(harness.wrap(target, id=f"off-{adapter}", hooks=[offered]), sources)
+    paused = await agent.run("pick", user="u", thread="t")
+    assert paused.interrupt is not None and paused.interrupt.question.startswith("Which one?")
+    done = await agent.resume(paused.interrupt.interrupt_id, "answer", answer=B, reviewer="u")
+    assert done.status is RunStatus.SUCCESS and B in str(done.answer), done
+    assert the_asks(adapter, offered, tmp_path) == {ASK_USER}
+
+
+@pytest.mark.usefixtures("attended")
+@pytest.mark.parametrize(
+    ("given", "asks"),
+    [
+        ({"disallowed_tools": ["AskUserQuestion"]}, {ASK_USER}),
+        ({"tools": ["Read"]}, {ASK_USER}),
+        ({"tools": ["Read", "AskUserQuestion"]}, {"AskUserQuestion"}),
+        ({"tools": {"type": "preset", "preset": "claude_code"}}, {"AskUserQuestion"}),
+    ],
+)
+async def test_a_runs_own_options_say_whether_claude_has_its_question_tool(
+    harness: Harness, given: dict[str, Any], asks: set[str], tmp_path: Path
+) -> None:
+    """``agent.run(framework_options=)`` are over the agent's own: the run they take Claude's
+    question tool from is offered ``ask_user``."""
+    offered = Offered()
+    target = cli("claude", tmp_path, [{"text": "ok"}])
+    agent = arm(harness.wrap(target, id="given", hooks=[offered]), [])
+    await agent.run("hi", user="u", framework_options=given)
+    assert the_asks("claude", offered, tmp_path) == asks
+
+
+@pytest.mark.usefixtures("attended")
+@pytest.mark.parametrize("config", ['[tools]\nenabled = ["Read"]\n', "[tools]\ndisabled = []\n"])
+async def test_kimis_tools_are_read_as_kimi_reads_them(
+    harness: Harness, config: str, tmp_path: Path
+) -> None:
+    """Kimi's ``[tools] enabled`` naming others leaves its question tool out, as ``disabled``
+    naming it does; a list of the team's that keeps it keeps it the run's ask."""
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home" / "config.toml").write_text(config)
+    offered = Offered()
+    agent = arm(harness.wrap(cli("kimi", tmp_path, [{"text": "ok"}]), id="kimi-lists",
+                             hooks=[offered]), [])  # fmt: skip
+    await agent.run("hi", user="u")
+    assert (ASK_USER in offered.tools[0]) is ("enabled" in config)
 
 
 @pytest.mark.parametrize("adapter", ADAPTERS)  # the SandboxAgent's: its own test, below
