@@ -45,7 +45,7 @@ from tests.matrix.world import (
     World,
     approve_all,
 )
-from tests.support.adapters import BUILDERS
+from tests.support.adapters import BUILDERS, own_taken_away
 from tests.support.arm import arm, native_tools
 from tests.support.memory import MEMORY_TOOLS
 from tests.support.own_runs import ANSWERED, APPROVAL, DONE, WAITING, WORKING, three
@@ -76,7 +76,7 @@ from trellis.contracts import (
 from trellis.harness import agent as agent_notes
 from trellis.harness import telemetry
 from trellis.harness.a2a import client as a2a_client
-from trellis.harness.agent import ABSTAIN_NOTES, ASKING, FITTING, HOW_TO_ASK
+from trellis.harness.agent import ABSTAIN_NOTES, FITTING, HOW_TO_ASK
 from trellis.harness.clients import bifrost
 from trellis.harness.credentials import Target
 from trellis.harness.events import WARNING
@@ -240,7 +240,9 @@ async def ask_user_choice(w: World) -> None:
 
     args = {"question": "Which regions?", "options": ["north", "east"], "multiple": True,
             "recommended": "north", "why": "your last choice"}  # fmt: skip
-    o = (await w.go([ask_user()], [("ask_user", args)], answer=answer)).succeeded()
+    with w.monkeypatch.context() as patch:
+        own_taken_away(patch)
+        o = (await w.go([ask_user()], [("ask_user", args)], answer=answer)).succeeded()
     [asked] = o.pauses
     assert asked.multiple and asked.options == [
         Option(value="north", description="your last choice", recommended=True),
@@ -272,7 +274,9 @@ async def ask_user_tool(w: World) -> None:
         return approve_all(interrupt)
 
     plan: list[Call] = [("ask_user", {"question": "Which day?", "kind": "date"})]
-    o = (await w.go([ask_user()], plan, answer=answer)).succeeded()
+    with w.monkeypatch.context() as patch:
+        own_taken_away(patch)
+        o = (await w.go([ask_user()], plan, answer=answer)).succeeded()
     [asked] = o.pauses
     assert asked.props == {"kind": "date", "options": []}, asked
     assert asked.question == "Which day? (a date, YYYY-MM-DD)"  # what plain chat reads
@@ -293,7 +297,9 @@ async def ask_user_form(w: World) -> None:
     fields = [{"name": "units", "kind": "number", "default": 200, "why": "your last order"},
               {"name": "supplier", "options": ["SUP-04", "SUP-07"], "default": "SUP-04"}]  # fmt: skip
     plan: list[Call] = [("ask_user", {"question": "Confirm the order.", "fields": fields})]
-    o = (await w.go([ask_user()], plan, answer=answer)).succeeded()
+    with w.monkeypatch.context() as patch:
+        own_taken_away(patch)
+        o = (await w.go([ask_user()], plan, answer=answer)).succeeded()
     [asked] = o.pauses
     assert asked.props is not None and asked.props["kind"] == "form", asked
     assert [f["name"] for f in asked.props["fields"]] == ["units", "supplier"]
@@ -333,8 +339,8 @@ IN_WORDS: Final = [
 
 
 #: The adapters whose framework has a question tool of its own (``AskUserQuestion``): the run's
-#: one ask where its agent declares no ``ask_user`` and a person reads the run (a declared
-#: ``ask_user`` is the one ask on every adapter, theirs not offered beside it).
+#: one ask where a person reads the run or its agent declares ``ask_user``, which is then not
+#: offered beside it.
 OWN_ASK: Final = ("claude", "kimi")
 
 
@@ -516,7 +522,9 @@ async def ask_once(w: World) -> None:
 
     # a model asked for the step again words its call anew (a framework not resumed in place)
     asking = Reworded({"question": "Which day?"}, again={"question": "What day should it be?"})
-    o = (await w.go([ask_user()], [("ask_user", asking)], answer=answer)).succeeded()
+    with w.monkeypatch.context() as patch:
+        own_taken_away(patch)
+        o = (await w.go([ask_user()], [("ask_user", asking)], answer=answer)).succeeded()
     [asked] = o.pauses  # the call made again is the one the person answered: asked once
     assert asked.question == "Which day?", asked
     assert o.answer == "Done. Friday", o.answer
@@ -968,7 +976,8 @@ async def asking_note_offered(w: World) -> None:
     from trellis import ask_user
 
     o = (await w.go([ask_user(), Desk().lookup()], [("lookup", {"topic": "x"})])).succeeded()
-    assert json.dumps(ASKING)[1:-1] in w.said() or ASKING in w.said(), "no note arrived"
+    note = agent_notes.asking_note(w.adapter not in OWN_ASK)  # how to use ``ask_user``: there
+    assert json.dumps(note)[1:-1] in w.said() or note in w.said(), "no note arrived"
     assert _first_said(w).count("## Asking the user") == 1, "said more than once"
     assert o.answer == "Done. facts about x"
 

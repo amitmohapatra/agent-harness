@@ -29,6 +29,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 
 from tests.features.conftest import ADAPTERS, eventually, harness, runs_http, runs_sql
 from tests.features.kit import armed, ledger, lookup, record
+from tests.support.adapters import own_taken_away
 from tests.support.arm import arm
 from trellis import Budget, Runtime, ask_user, tool
 from trellis.contracts import ConfigurationError, RunStatus
@@ -44,10 +45,11 @@ SECRET = "sk-live-0123456789abcdef0123456789abcdef"
 @pytest.mark.plan("HAR-ASK", "F36u", "RUN-07")
 @pytest.mark.parametrize("adapter", ADAPTERS)
 async def test_ask_user_pauses_in_agent_runs_and_the_answer_resumes_elsewhere(
-    adapter: str, tmp_path: Path, uid: str
+    adapter: str, tmp_path: Path, uid: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     user, agent_id = f"aki-{uid}", f"ask-{adapter}-{uid}"
     plan = [("ask_user", {"question": "Which day?", "kind": "date"})]
+    own_taken_away(monkeypatch)  # Claude's and Kimi's: the declared one asks there too
     async with harness() as h:
         agent, _ = await armed(adapter, h, tmp_path, plan, id=agent_id, tools=[ask_user()])
         paused = await agent.run("Book the delivery.", user=user, thread="c")

@@ -262,9 +262,10 @@ CLAUDE: Final[dict[str, list[list[dict[str, Any]]]]] = {
     "hitl-edit": [[RETIRE, {"text": f"Retired {B}."}]],
     "hitl-cancel": [[RETIRE, {"text": f"Retired {A}."}], [{"text": "Yes: nothing was retired."}]],
     "hitl-restart": [[RETIRE, {"text": f"Retired {A}."}]],
-    "hitl-ask": [[  # the agent's declared ask_user: the one ask, on every arm
-        {"tool": "ask_user", "args": {"question": "Which region do you mean?",
-                                      "options": ["north", "south", "east", "west"]}},
+    "hitl-ask": [[  # the agent declares ask_user: Claude's own question tool asks
+        {"builtin": "AskUserQuestion", "args": {"questions": [
+            {"question": "Which region do you mean?",
+             "options": [{"label": r} for r in ("north", "south", "east", "west")]}]}},
         {"tool": "stock_level", "args": {"sku": A, "region": "north"}}, {"text": "28"}]],
     "hitl-cli-approve": [[
         {"builtin": "Write", "args": {"file_path": "../handoff/note.txt", "content": "ready"}},
@@ -347,9 +348,8 @@ KIMI: Final[dict[str, list[dict[str, Any]]]] = {
     "hitl-edit": [RETIRE, {"text": f"Retired {B}."}],
     "hitl-restart": [RETIRE, {"text": f"Retired {A}."}],
     "hitl-cancel": [RETIRE, {"text": "Yes: nothing was retired."}],
-    "hitl-ask": [  # the agent's declared ask_user: the one ask, on every arm
-        {"tool": "ask_user", "args": {"question": "Which region do you mean?",
-                                      "options": ["north", "south", "east", "west"]}},
+    "hitl-ask": [  # the agent declares ask_user: Kimi's own question tool asks
+        {"question": "Which region do you mean?", "options": ["north", "south", "east", "west"]},
         {"tool": "stock_level", "args": {"sku": A, "region": "north"}}, {"text": "28"}],
     "hitl-cli-approve": [
         {"builtin": "Write", "args": {"path": "../handoff/note.txt", "content": "ready"},

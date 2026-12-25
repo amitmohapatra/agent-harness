@@ -13,8 +13,8 @@ The overlaps found are exactly the known ones (``native-features.md`` D1, narrow
 ``read_file`` is described for what its own ``Read`` cannot open, every other arm's as before);
 no arm is offered a
 memory tool (memory off), no CLI the harness's shell, file or search helpers, and no arm two
-ask tools: the declared ``ask_user`` is the one ask on every arm, a CLI's own
-``AskUserQuestion`` not offered beside it (D2 closed).
+ask tools: the declared ``ask_user`` is the one ask on every arm but a CLI's, whose own
+``AskUserQuestion`` asks instead (D2 closed).
 """
 
 from __future__ import annotations
@@ -70,13 +70,11 @@ async def _offered(arm: str, tmp: Path) -> set[str]:
         given = json.loads((tmp / "sessions" / "record.json").read_text())
         served = set(given["tools"])
         off = set((given["disallowed_tools"] or "").split(","))
-        assert "AskUserQuestion" in off  # the team's declared ask_user is the one ask
         return served | (listed - served - off)
     if arm == "kimi":
         given = json.loads((tmp / "record.json").read_text())
         served = set().union(*map(set, given["listed"]))
         off = _off_kimis_list()
-        assert "AskUserQuestion" in off  # the team's declared ask_user is the one ask
         return served | (listed - served - off)
     named, _ = cx.tools_in(requests)
     return named
@@ -102,9 +100,10 @@ async def test_every_arm_is_offered_no_duplicate_but_the_known_ones(
     own = results.READ_FILE_OWN_DESCRIPTION if arm in CLIS else results.READ_FILE_DESCRIPTION
     assert set(described) <= {own}, described
     assert described or arm not in CLIS
-    # one ask tool: the declared ask_user, on every arm
-    assert {"ask_user", "stock_level", "schedule_task", "list_runs"} <= names, sorted(names)
-    assert "AskUserQuestion" not in names, sorted(names)
+    assert {"stock_level", "schedule_task", "list_runs"} <= names, sorted(names)
+    # one ask tool: a CLI's own, on every other arm the declared ask_user
+    asks = names & {"ask_user", "AskUserQuestion"}
+    assert asks == {"AskUserQuestion" if arm in CLIS else "ask_user"}, sorted(names)
     found = {(a, b) for a, b in PAIRS if a in names and b in names}
     assert found == KNOWN.get(arm, set()), sorted(found)
     # memory off: none of the memory service's tools (``clients/memory.py``: ``memory_*``)

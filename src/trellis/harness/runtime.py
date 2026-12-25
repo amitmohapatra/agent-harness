@@ -355,7 +355,7 @@ class Runtime:
     #: though nobody is known to read the run (:attr:`may_ask`) — set by ``Agent.tools_for``
     asks_declared: bool = False
     #: the run's one ask is its framework's own question tool (``Adapter.asks``: Claude's and
-    #: Kimi's ``AskUserQuestion``): its agent declares no ``ask_user`` and the run may ask
+    #: Kimi's ``AskUserQuestion``): the run's model has it and the run may ask
     #: (:attr:`may_ask`) — set by ``Agent.tools_for`` (``Agent._one_ask``); where it is not,
     #: the framework's own is not offered (disallowed, or not listed and declined)
     asks_natively: bool = False

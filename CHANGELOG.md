@@ -5,6 +5,21 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Changed: a declared `ask_user` no longer replaces Claude Code's or Kimi Code's own question tool
+
+If you declare `ask_user` on a Claude or Kimi agent, its model now asks with its own
+`AskUserQuestion`, and `ask_user` is not offered to it (said once per agent, an info log): a
+framework's own feature is used as it is. The declaration still means what it meant for asking:
+the run may ask though nobody is known to read it, its question waits as before. What changes for
+such an agent: the interrupt's `source` and your hooks name `AskUserQuestion`; a question is a
+choice with words as another answer, so no `kind` (`date`, `number`) or filled-in `fields`; the
+model is not told how to use `ask_user`, and a prompt of yours that names it names a tool it has
+not. To keep `ask_user` there, take the framework's own away (Claude's
+`disallowed_tools=["AskUserQuestion"]`, Kimi's `[tools] disabled`). Answer the questions such an
+agent waits on before you deploy this: resumed, its model is told to repeat a call of `ask_user`.
+A tool you wrote yourself and named `ask_user` stays the run's ask, as before. This replaces "a
+declared `ask_user` is it on every adapter" below, for these two.
+
 ### Fixed: Claude Code or Kimi Code without its own question tool can ask
 
 A Claude agent whose options leave out `AskUserQuestion` (`tools` that do not name it,
@@ -20,6 +35,7 @@ not declare `ask_user`, Kimi Code's `AskUserQuestion` was listed to its model an
 declined. It is now off the model's list, as Claude Code's is. It stays listed, and declined, where
 your Kimi configuration has a `[tools]` of its own, and while another run of the same user's on the
 same server asks with it: they share one configuration.
+This replaces "Kimi Code's own question stays listed" below.
 
 ### Fixed: a long command typed by a Kimi Code model took the machine's memory
 

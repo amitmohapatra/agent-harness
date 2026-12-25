@@ -154,10 +154,10 @@ RULES: Final[dict[str, tuple[Rule, ...]]] = {
         _r("tool:(EnterPlanMode|ExitPlanMode)|mode:plan", "case", "native-plan-mode"),
         _r(
             "tool:AskUserQuestion",
-            "replaced",
-            "by the harness's ask_user (hitl-ask): disallowed in a run nobody attends "
-            "(adapters/claude.py:1902; " + _BUILTINS + "); offered only in a run a person "
-            "reads (a chat front end: matrix F36a)",
+            "case",
+            "hitl-ask (its agent declares ask_user, never offered beside it); disallowed in a "
+            "run that may not ask (adapters/claude.py `_disallowed`; " + _BUILTINS + "); by "
+            "itself in a run a person reads (a chat front end: matrix F36a)",
         ),
         _r(
             "tool:(CronCreate|CronDelete|CronList|ScheduleWakeup|RemoteTrigger)",
@@ -243,10 +243,11 @@ RULES: Final[dict[str, tuple[Rule, ...]]] = {
         ),
         _r(
             "tool:AskUserQuestion",
-            "design",
-            "asked over ACP forms as the run's question in a run a person reads (matrix "
-            "F36a); the harness offers no ask_user of its own beside it (adapters/acp.py:1096) "
-            "unless a team declares one: duplicate D2; " + _BUILTINS,
+            "case",
+            "hitl-ask (its agent declares ask_user, never offered beside it), asked over ACP "
+            "forms as the run's question; off its list in a run that may not ask "
+            "(adapters/acp.py `hidden_for`; " + _BUILTINS + "); by itself in a run a person "
+            "reads (matrix F36a)",
         ),
         _r(
             "tool:(CronCreate|CronList|CronDelete)",
@@ -927,8 +928,9 @@ FINDINGS: Final = (
      "`edit_file`, `delete`, `glob`, `grep`; middleware.py:248) on a state backend change only "
      "the graph's state: neither governed nor passed to the hooks (middleware.py:675), traced "
      "as scratch, so they are absent from a row's calls (the detector reads the requests)."),
-    ("N5", "Claude Code: `AskUserQuestion` disallowed in an unattended run "
-     "(adapters/claude.py:1902); Cron/ScheduleWakeup/RemoteTrigger (adapters/claude.py:320) "
+    ("N5", "Claude Code and Kimi Code: `AskUserQuestion` not offered in a run that may not ask "
+     "(adapters/claude.py `_disallowed`, adapters/acp.py `hidden_for`); "
+     "Cron/ScheduleWakeup/RemoteTrigger (adapters/claude.py:320) "
      "always disallowed; `WebFetch`/`WebSearch` and Kimi's "
      "`FetchURL`/`WebSearch` not offered until the catalog gives them a risk or an "
      "`approve_when` (tools/bridge.py `offline`)."),
@@ -1060,10 +1062,9 @@ REPLACED: Final = (
      "tests/unit/test_native_options.py; b: matrix F95); kimi: Cron* off (a: "
      "tests/unit/test_native_options.py, KIMI_DISABLE_CRON; b: F95); other arms: no native "
      "scheduler (b: F95)", "none"),
-    ("asking the user", "claude: AskUserQuestion disallowed unattended (a: "
-     "tests/unit/test_native_builtins.py; b: hitl-ask); kimi: its own AskUserQuestion kept, "
-     "the harness's held back (adapters/acp.py:1096); other arms: ask_user (hitl-ask)",
-     "D2 (kimi, a declared ask_user)"),
+    ("asking the user", "claude, kimi: their own AskUserQuestion, off in a run that may not ask "
+     "(a: tests/unit/test_native_builtins.py, tests/integration/test_one_ask.py; b: hitl-ask), "
+     "ask_user only where the team took it away; other arms: ask_user (hitl-ask)", "none"),
     ("planning", "Deep Agents' write_todos, Claude's TodoWrite, Kimi's TodoList are theirs "
      "(native-plan); the harness has no planning tool of its own to offer beside them; "
      "LangChain arm: the harness's Planning is LangChain's TodoListMiddleware (N1)", "none"),

@@ -34,8 +34,8 @@ Human in the loop, every arm: `hitl-approve`, `hitl-reject`, `hitl-edit`, `hitl-
 
 | family | arms | items | case | matrix | test | design | replaced | memory | type | gap |
 |---|---|---|---|---|---|---|---|---|---|---|
-| claude | claude | 292 | 18 | 0 | 113 | 23 | 6 | 0 | 132 | 0 |
-| kimi | kimi | 36 | 8 | 0 | 21 | 3 | 3 | 0 | 0 | 1 |
+| claude | claude | 292 | 19 | 0 | 113 | 23 | 5 | 0 | 132 | 0 |
+| kimi | kimi | 36 | 9 | 0 | 21 | 2 | 3 | 0 | 0 | 1 |
 | openai | openai | 305 | 24 | 9 | 61 | 132 | 0 | 0 | 79 | 0 |
 | langchain | langgraph, graph | 99 | 16 | 26 | 34 | 6 | 0 | 1 | 14 | 2 |
 | deepagents | deepagents, react-deep | 47 | 21 | 0 | 16 | 4 | 0 | 3 | 3 | 0 |
@@ -46,8 +46,8 @@ Human in the loop, every arm: `hitl-approve`, `hitl-reject`, `hitl-edit`, `hitl-
 
 | family | case | matrix | test | design | replaced | memory | type | gap |
 |---|---|---|---|---|---|---|---|---|
-| claude | 18 -> 18 | 0 -> 0 | 31 -> 113 | 33 -> 23 | 0 -> 6 | 0 -> 0 | 132 -> 132 | 80 -> 0 |
-| kimi | 10 -> 8 | 0 -> 0 | 10 -> 21 | 6 -> 3 | 0 -> 3 | 0 -> 0 | 0 -> 0 | 10 -> 1 |
+| claude | 18 -> 19 | 0 -> 0 | 31 -> 113 | 33 -> 23 | 0 -> 5 | 0 -> 0 | 132 -> 132 | 80 -> 0 |
+| kimi | 10 -> 9 | 0 -> 0 | 10 -> 21 | 6 -> 2 | 0 -> 3 | 0 -> 0 | 0 -> 0 | 10 -> 1 |
 | openai | 24 -> 24 | 9 -> 9 | 20 -> 61 | 132 -> 132 | 0 -> 0 | 0 -> 0 | 79 -> 79 | 41 -> 0 |
 | langchain | 16 -> 16 | 26 -> 26 | 11 -> 34 | 0 -> 6 | 0 -> 0 | 1 -> 1 | 12 -> 14 | 33 -> 2 |
 | deepagents | 21 -> 21 | 0 -> 0 | 6 -> 16 | 2 -> 4 | 0 -> 0 | 3 -> 3 | 3 -> 3 | 12 -> 0 |
@@ -60,7 +60,7 @@ Human in the loop, every arm: `hitl-approve`, `hitl-reject`, `hitl-edit`, `hitl-
 - **N2** Deep Agents' `interrupt_on` edit: the edited call is asked again by governance (a second approval) before it runs.
 - **N3** A framework's own pending interrupt (LangChain's and Deep Agents' approval middleware) on the arm's `InMemorySaver` (memory off) is lost with its process: resuming it elsewhere ends ERROR (pipeline.py:1610, 'give every process a shared checkpointer'). OpenAI's pending approval (its `RunState`) survives. `hitl-native-restart` gives these arms the run's `RunCheckpointer`, a durable one (native.py `durable_approval`).
 - **N4** Deep Agents' state tools (`write_todos`, `ls`, `read_file`, `write_file`, `edit_file`, `delete`, `glob`, `grep`; middleware.py:248) on a state backend change only the graph's state: neither governed nor passed to the hooks (middleware.py:675), traced as scratch, so they are absent from a row's calls (the detector reads the requests).
-- **N5** Claude Code: `AskUserQuestion` disallowed in an unattended run (adapters/claude.py:1902); Cron/ScheduleWakeup/RemoteTrigger (adapters/claude.py:320) always disallowed; `WebFetch`/`WebSearch` and Kimi's `FetchURL`/`WebSearch` not offered until the catalog gives them a risk or an `approve_when` (tools/bridge.py `offline`).
+- **N5** Claude Code and Kimi Code: `AskUserQuestion` not offered in a run that may not ask (adapters/claude.py `_disallowed`, adapters/acp.py `hidden_for`); Cron/ScheduleWakeup/RemoteTrigger (adapters/claude.py:320) always disallowed; `WebFetch`/`WebSearch` and Kimi's `FetchURL`/`WebSearch` not offered until the catalog gives them a risk or an `approve_when` (tools/bridge.py `offline`).
 - **N6** Claude Code and Kimi Code: a write in the working folder and the host shell run unasked (announced), so their own permission request reaches a person only for a write outside the folder (hitl-cli-approve): the harness answers it, it does not pass it through (scripted CLIs only).
 - **N7** Kimi Code: a turn cancelled while it waits is not resumed: the next turn is a new ACP session told the run was cancelled (scripted ACP agent).
 - **N8** Rule A: a cost budget never stops an OpenAI or a Kimi run: their usage is accounted without a cost (hooks/openai_agents.py `counted`; adapters/acp.py:2019 `_answered_usage`; bridges/acp_live.py `accounted`), so `max_cost` is never reached (tests/unit/test_native_layers.py).
@@ -78,7 +78,7 @@ Every arm's offered tools (a case declaring its own ask_user) are scanned for a 
 | pair | per adapter | duplicate |
 |---|---|---|
 | scheduling | claude: Cron*/ScheduleWakeup/RemoteTrigger disallowed (a: tests/unit/test_native_options.py; b: matrix F95); kimi: Cron* off (a: tests/unit/test_native_options.py, KIMI_DISABLE_CRON; b: F95); other arms: no native scheduler (b: F95) | none |
-| asking the user | claude: AskUserQuestion disallowed unattended (a: tests/unit/test_native_builtins.py; b: hitl-ask); kimi: its own AskUserQuestion kept, the harness's held back (adapters/acp.py:1096); other arms: ask_user (hitl-ask) | D2 (kimi, a declared ask_user) |
+| asking the user | claude, kimi: their own AskUserQuestion, off in a run that may not ask (a: tests/unit/test_native_builtins.py, tests/integration/test_one_ask.py; b: hitl-ask), ask_user only where the team took it away; other arms: ask_user (hitl-ask) | none |
 | planning | Deep Agents' write_todos, Claude's TodoWrite, Kimi's TodoList are theirs (native-plan); the harness has no planning tool of its own to offer beside them; LangChain arm: the harness's Planning is LangChain's TodoListMiddleware (N1) | none |
 | memory tools (memory off) | no memory tool offered on any arm (memory off: the offered tools of every arm in tests/unit/test_native_offered.py) | none |
 | large results | the harness keeps a large result on every arm (layers-large); on react-deep and deepagents Deep Agents' own read_file reads it (no second read_file) | D1 (claude, kimi: their own Read opens it; read_file kept for earlier runs and other chats' files, query_result beside Read) |
@@ -268,7 +268,7 @@ NOT COVERED (tools):
 | `option:client_app` | test | tests/unit/test_native_options.py (every option reaches the CLI as the team set it; what the harness adds to system_prompt, mcp_servers, disallowed_tools, settings, env, hooks, can_use_tool, sandbox and permission_prompt_tool_name is listed there; resume, continue_conversation and permission_prompt_tool_name as a run's own options are refused) |
 | `tool:Agent` | case | native-subagent |
 | `tool:Artifact` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
-| `tool:AskUserQuestion` | replaced | by the harness's ask_user (hitl-ask): disallowed in a run nobody attends (adapters/claude.py:1902; tests/unit/test_native_builtins.py); offered only in a run a person reads (a chat front end: matrix F36a) |
+| `tool:AskUserQuestion` | case | hitl-ask (its agent declares ask_user, never offered beside it); disallowed in a run that may not ask (adapters/claude.py `_disallowed`; tests/unit/test_native_builtins.py); by itself in a run a person reads (a chat front end: matrix F36a) |
 | `tool:Bash` | case | native-shell, hitl-cli-approve |
 | `tool:ClaudeDesign` | test | tests/unit/test_native_builtins.py (the harness's decision on it, from BUILTIN_SIDE_EFFECTS: run, a person asked, or refused) |
 | `tool:CronCreate` | replaced | by the harness's schedules (matrix F95): disallowed, as it dies with the query (adapters/claude.py:320; tests/unit/test_native_options.py) |
@@ -515,7 +515,7 @@ NOT COVERED (tools):
 |---|---|---|
 | `tool:Agent` | case | native-subagent |
 | `tool:AgentSwarm` | case | native-subagent |
-| `tool:AskUserQuestion` | design | asked over ACP forms as the run's question in a run a person reads (matrix F36a); the harness offers no ask_user of its own beside it (adapters/acp.py:1096) unless a team declares one: duplicate D2; tests/unit/test_native_builtins.py |
+| `tool:AskUserQuestion` | case | hitl-ask (its agent declares ask_user, never offered beside it), asked over ACP forms as the run's question; off its list in a run that may not ask (adapters/acp.py `hidden_for`; tests/unit/test_native_builtins.py); by itself in a run a person reads (matrix F36a) |
 | `tool:Bash` | case | native-shell, hitl-cli-approve |
 | `tool:CreateGoal` | test | tests/unit/test_native_builtins.py (the harness's answer to its permission request, from KIMI_BUILTINS) |
 | `tool:CronCreate` | replaced | by the harness's schedules (matrix F95): turned off, KIMI_DISABLE_CRON and [tools] disabled (adapters/acp.py:315; tests/unit/test_native_options.py) |

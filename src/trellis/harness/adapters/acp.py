@@ -2620,8 +2620,8 @@ class Attempt(_Records):
 
     def _unasked(self, name: str) -> bool:
         """Whether a call of ``name`` is the agent's question where it is not the run's one
-        ask (``Runtime.asks_natively``: nobody is known to read the run, or its agent declares
-        ``ask_user``, which is): declined, it never waits on nobody, nor is a second ask."""
+        ask (``Runtime.asks_natively``: nobody is known to read the run, or the team wrote
+        an ``ask_user``, which is): declined, it never waits on nobody, nor is a second ask."""
         return self._questions(name) and not self.runtime.asks_natively
 
     def _refused(self, call: _Call | None) -> None:

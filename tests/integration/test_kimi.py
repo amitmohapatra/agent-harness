@@ -179,19 +179,18 @@ async def test_kimi_is_offered_one_ask(
     declared: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The one ask, as Kimi's model is offered it: the declared ``ask_user`` (over the
-    harness's MCP server), Kimi's own ``AskUserQuestion`` off its list (the run's config's
-    ``[tools] disabled``); nothing declared, in a run a person reads, Kimi's own alone."""
+    """The one ask, as Kimi's model is offered it: Kimi's own ``AskUserQuestion``, in a run a
+    person reads and in one whose agent declares ``ask_user``, which is not offered beside it."""
     from trellis import ask_user
     from trellis.harness.runtime import Runtime
 
-    monkeypatch.setattr(Runtime, "attended", property(lambda run: run.scheduled is None))
+    monkeypatch.setattr(Runtime, "attended", property(lambda run: not declared))
     sources = [ask_user()] if declared else []
     agent = arm(harness.wrap(kimi_target(endpoint, tmp_path), id=f"kimi-ask-{declared}"), sources)
     assert (await agent.run("hi", user="u1")).status is RunStatus.SUCCESS
     offered = set(endpoint.offered()[0])
     asks = offered & {"mcp__trellis__ask_user", "AskUserQuestion"}
-    assert asks == ({"mcp__trellis__ask_user"} if declared else {"AskUserQuestion"}), offered
+    assert asks == {"AskUserQuestion"}, offered
 
 
 @pytest.mark.usefixtures("attended")

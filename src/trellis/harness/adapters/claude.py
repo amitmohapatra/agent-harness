@@ -319,7 +319,7 @@ CLAUDE_NETWORK: Final = frozenset({"WebFetch", "WebSearch"})
 SANDBOX_NETWORK: Final = "SandboxNetworkAccess"
 #: Claude Code's question to its user, asked as the run's (:func:`_answered`); disallowed
 #: where it is not the run's one ask (``Runtime.asks_natively``: :func:`_disallowed`): a run
-#: that may not ask never waits on a question, and one whose agent declares ``ask_user`` asks
+#: that may not ask never waits on a question, and one with an ``ask_user`` the team wrote asks
 #: with that one.
 QUESTION_TOOL: Final = "AskUserQuestion"
 #: What Claude Code is called when a person is asked about a call it asks about.

@@ -75,7 +75,7 @@ Claude Code's. Memory's tool
 hints disallow none: the query's `disallowed_tools` are the options' own, then only the
 built-ins no run can serve (those whose work outlives the query, `OUTLIVES_THE_QUERY`:
 `CronCreate`, `CronDelete`, `CronList`, `ScheduleWakeup`, ...; `AskUserQuestion`
-where it is not the run's one ask: nobody reads the run, or its agent declares `ask_user`; and
+where it is not the run's one ask: nobody reads the run and its agent does not declare `ask_user`; and
 `WebFetch`, `WebSearch` while the tool catalog has no word on them, below). `Skill` is
 never disallowed by the hints: it is how the run's skills
 (a skill source's plugin, your own skill folders) reach Claude.
@@ -150,10 +150,10 @@ the user Claude Code would ask:
   started anew for such a one. Where the options (a run's own over the agent's) leave Claude no
   `AskUserQuestion` (`tools` that do not name it, `disallowed_tools` that do), a run a person
   reads is offered `ask_user` instead; a `permissions.deny` rule of Claude Code's settings that
-  names it is not read. An agent that declares `ask_user` (`tools=[ask_user()]`) asks
-  with it in any run, the run's one ask (`AskUserQuestion` disallowed: one UI shape on every
-  adapter, `kind` and `fields` typed): its question pauses durably, resumed by any `Harness`
-  on the same run store, and a run its schedule fired waits until its deadline.
+  names it is not read. An agent that declares `ask_user` (`tools=[ask_user()]`) may ask
+  in any run, with `AskUserQuestion` too: `ask_user` is not offered beside it (said once in an
+  info log), only where the options leave Claude none. Its question pauses durably, resumed by
+  any `Harness` on the same run store, and a run its schedule fired waits until its deadline.
 * **Claude Code's permission prompt** is what the person reads when Claude Code asks about a
   call: its own `title` and `description` (`"Approve Edit? Claude wants to edit build.txt.
   Bumps the build number. Allow once, …"`); a CLI that sends neither is said as "Claude Code

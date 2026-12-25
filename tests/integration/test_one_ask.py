@@ -1,14 +1,14 @@
 """One question channel: on every adapter, the model asks with the one ask tool its run is
-offered — the harness's ``ask_user`` where its agent declares it (on Claude Code and Kimi Code
-too: their own ``AskUserQuestion`` is then not offered, so one UI shape, typed answers kept),
-else its framework's own where it has one and the run may ask, else ``ask_user`` in a run a
-person reads (never both) — and the harness asks the person once, through the run's one pause
+offered — its framework's own where it has one the run's model is offered (Claude Code's and
+Kimi Code's ``AskUserQuestion``, a declared ``ask_user`` then its leave to ask in any run),
+else the harness's ``ask_user``, declared or by itself in a run a person reads (never both, and
+none in a run that may not ask) — and the harness asks the person once, through the run's one pause
 (``Runtime.ask``): one ask is one question (one result that waits on it); an answer reaches
 the model; a run nobody is known to read that declares asking pauses durably and a second
 ``Harness`` resumes it; one nobody answers in a fired run ends ``TIMEOUT`` at its deadline; a
 resume that answers nothing is refused and the question still waits; a cancel ends the run;
 two asks in one turn are two questions, each asked once; and the run's journal holds each
-question and its answer. A declared ``ask_user`` taking the framework's own place is said once
+question and its answer. The framework's own asking for a declared ``ask_user`` is said once
 per agent.
 
 The table (:data:`ARMS`) is the eight adapters item 4 runs, their models scripted, the CLIs the
@@ -53,10 +53,11 @@ A, B = OPTIONS
 
 
 def asking(adapter: str, question: str) -> Any:
-    """One ask of the declared ``ask_user`` (``question``, a choice of :data:`OPTIONS`) as
-    ``adapter``'s model makes it: over the harness's MCP server on Claude Code and Kimi Code."""
-    args = {"question": question, "options": OPTIONS}
-    return {"tool": ASK_USER, "args": args} if adapter in NATIVE else (ASK_USER, args)
+    """One ask (``question``, a choice of :data:`OPTIONS`) as ``adapter``'s model makes it in a
+    run whose agent declares ``ask_user``: with the framework's own where it has one."""
+    if adapter in NATIVE:
+        return asking_natively(adapter, question)
+    return (ASK_USER, {"question": question, "options": OPTIONS})
 
 
 def asking_natively(adapter: str, question: str) -> dict[str, Any]:
@@ -121,10 +122,10 @@ def cli(adapter: str, tmp: Path, steps: list[dict[str, Any]], *, own: bool = Tru
     return ACPAgent(command=(sys.executable, ACP_AGENT), env=env, cwd=str(work), profile=KIMI)
 
 
-def read(adapter: str, tmp: Path, done: Any, natively: bool = False) -> str:
+def read(adapter: str, tmp: Path, done: Any) -> str:
     """What the model read of the answers: Claude's own ``AskUserQuestion``'s from what it ran
     with (the fake CLI's log), any other's from its last word."""
-    if adapter == "claude" and natively:
+    if adapter == "claude":
         log = tmp / "builtins.jsonl"
         ran = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
         return json.dumps([r["args"].get("answers") for r in ran])
@@ -152,20 +153,10 @@ def the_asks(adapter: str, offered: Offered, tmp: Path) -> set[str]:
     return asks | ({NATIVE[adapter]} - set(off) if adapter in NATIVE else set())
 
 
-def the_one_ask(adapter: str, offered: Offered, tmp: Path, natively: bool = False) -> None:
-    """Each attempt was offered one ask tool: ``ask_user`` where declared (the framework's own
-    not offered: Claude's disallowed, Kimi's off its list), else the framework's own."""
-    assert offered.tools, "no attempt"
-    for tools in offered.tools:
-        assert (ASK_USER in tools) is not natively, (adapter, tools)
-    if adapter == "claude":
-        started = json.loads((tmp / "cli.json").read_text())
-        disallowed = (started.get("disallowed_tools") or "").split(",")
-        assert ("AskUserQuestion" in disallowed) is not natively, disallowed
-    if adapter == "kimi":
-        config = tomllib.loads((kimi_home_of("u") / "config.toml").read_text())
-        hidden = config.get("tools", {}).get("disabled", [])
-        assert ("AskUserQuestion" in hidden) is not natively, hidden
+def the_one_ask(adapter: str, offered: Offered, tmp: Path) -> None:
+    """Each attempt was offered one ask tool: the framework's own where it has one, else
+    ``ask_user``."""
+    assert the_asks(adapter, offered, tmp) == {NATIVE.get(adapter, ASK_USER)}
 
 
 @pytest.mark.usefixtures("attended")
@@ -288,12 +279,12 @@ async def test_a_question_nobody_answers_in_a_fired_run_ends_it_at_its_deadline(
 
 
 @pytest.mark.parametrize("adapter", sorted(NATIVE))
-async def test_a_declared_ask_user_is_the_one_ask_beside_the_framework_own_said_once_per_agent(
+async def test_the_framework_own_asks_for_a_declared_ask_user_said_once_per_agent(
     harness: Harness, adapter: str, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Claude Code and Kimi Code: an agent declaring ``ask_user`` is no error — its runs ask
-    with it, the one ask offered (the framework's own is not) — and that is said once for the
-    agent, however many runs it makes."""
+    """Claude Code and Kimi Code: an agent declaring ``ask_user`` is no error — its runs, read
+    by nobody too, ask with the framework's own, the one ask offered (``ask_user`` is not) —
+    and that is said once for the agent, however many runs it makes."""
     offered = Offered()
     agent = await built(harness, adapter, tmp_path, ["Which one?"], offered)
     with caplog.at_level("INFO", logger="trellis.run"):
@@ -303,7 +294,8 @@ async def test_a_declared_ask_user_is_the_one_ask_beside_the_framework_own_said_
             await agent.cancel(paused.run_id, reason="enough")
     said = [r for r in caplog.records if "the run's one ask" in r.getMessage()]
     assert len(said) == 1, [r.getMessage() for r in said]
-    assert agent.id in said[0].getMessage() and "not offered beside it" in said[0].getMessage()
+    assert agent.id in said[0].getMessage()
+    assert "own question tool is the run's one ask" in said[0].getMessage()
     the_one_ask(adapter, offered, tmp_path)
 
 
@@ -323,8 +315,8 @@ async def test_nothing_declared_a_run_a_person_reads_asks_with_the_framework_own
     assert paused.interrupt is not None and paused.interrupt.question.startswith("Which one?")
     done = await agent.resume(paused.interrupt.interrupt_id, "answer", answer=B, reviewer="u")
     assert done.status is RunStatus.SUCCESS and done.interrupt is None, done  # asked once
-    assert B in read(adapter, tmp_path, done, natively=True), done.answer
-    the_one_ask(adapter, offered, tmp_path, natively=True)
+    assert B in read(adapter, tmp_path, done), done.answer
+    the_one_ask(adapter, offered, tmp_path)
 
 
 @pytest.mark.parametrize("adapter", sorted(NATIVE))
@@ -431,18 +423,41 @@ async def test_kimis_tools_are_read_as_kimi_reads_them(
     assert (ASK_USER in offered.tools[0]) is ("enabled" in config)
 
 
+@pytest.mark.parametrize("adapter", sorted(NATIVE))
+async def test_a_tool_of_the_teams_own_named_ask_user_stays(
+    harness: Harness, adapter: str, tmp_path: Path
+) -> None:
+    """Claude Code and Kimi Code: a tool the team wrote and named ``ask_user`` is not the
+    harness's helper, so it is never taken away: it is the run's ask, the framework's own not
+    offered beside it."""
+
+    async def ask_the_floor(question: str) -> str:
+        """Ask the shop floor."""
+        return f"the floor says {question}"
+
+    offered = Offered()
+    steps = [{"tool": ASK_USER, "args": {"question": "yes"}}, {"text": "Done. {last}"}]
+    theirs = tool(ask_the_floor, name=ASK_USER, side_effects="read")
+    target = cli(adapter, tmp_path, steps)
+    agent = arm(harness.wrap(target, id=f"floor-{adapter}", hooks=[offered]), [theirs])
+    done = await agent.run("ask them", user="u")
+    assert "the floor says yes" in str(done.answer), done
+    assert the_asks(adapter, offered, tmp_path) == {ASK_USER}
+
+
 @pytest.mark.parametrize("adapter", ADAPTERS)  # the SandboxAgent's: its own test, below
 async def test_a_declared_typed_ask_is_answered_typed_on_every_adapter(
     harness: Harness, adapter: str, tmp_path: Path
 ) -> None:
-    """One UI shape everywhere: the declared ``ask_user`` asks a date (``kind``) on every
-    adapter, Claude Code and Kimi Code too — its interrupt the ``ask_user`` component with its
-    kind and the date's schema — and the model reads the date it was given."""
+    """One UI shape wherever ``ask_user`` asks: it asks a date (``kind``) on every adapter,
+    Claude Code and Kimi Code without their own question tool too — its interrupt the
+    ``ask_user`` component with its kind and the date's schema — and the model reads the date
+    it was given."""
     step = {"question": "Which day?", **TYPED}
     offered = Offered()
     if adapter in NATIVE:  # over the harness's MCP server
         steps = [{"tool": ASK_USER, "args": step}, {"text": "Done. {last}"}]
-        target = cli(adapter, tmp_path, steps)
+        target = cli(adapter, tmp_path, steps, own=False)
     else:
         plan: list[Call] = [(ASK_USER, step)]
         target = await target_of(harness, adapter, tmp_path, plan, [ask_user()])
@@ -454,7 +469,7 @@ async def test_a_declared_typed_ask_is_answered_typed_on_every_adapter(
     assert asked.expects == {"anyOf": [{"type": "string", "format": "date"}, {"type": "string"}]}
     done = await agent.resume(asked.interrupt_id, "answer", answer="2026-11-05", reviewer="u")
     assert done.status is RunStatus.SUCCESS and "2026-11-05" in str(done.answer), done
-    the_one_ask(adapter, offered, tmp_path)
+    assert the_asks(adapter, offered, tmp_path) == {ASK_USER}
 
 
 class Seen(Offered):
@@ -485,7 +500,8 @@ async def test_the_ask_is_decided_once_its_hooks_see_it_once(
     assert paused.interrupt is not None, paused
     done = await agent.resume(paused.interrupt.interrupt_id, "answer", answer=B, reviewer="u")
     assert done.status is RunStatus.SUCCESS, done
-    assert [k for k, n in hooks.seen if n == ASK_USER] == ["before", "after"], hooks.seen
+    asked = NATIVE.get(adapter, ASK_USER)
+    assert [k for k, n in hooks.seen if n == asked] == ["before", "after"], hooks.seen
 
 
 @pytest.mark.parametrize("declared", [True, False])

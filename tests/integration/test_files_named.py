@@ -365,17 +365,21 @@ async def test_a_file_written_before_a_pause_is_given_when_the_resumed_run_names
     outside = tmp_path / "elsewhere.html"
     write = f"{WRITE}; echo x > {outside}"
     ask = {"question": "Go on?", "options": ["yes", "no"]}
+    # Claude Code and Kimi Code ask with their own question tool, the declared one its leave
+    choices = [{"label": o, "description": ""} for o in ask["options"]]
+    own = {"questions": [{"question": ask["question"], "header": "Go", "options": choices}]}
     final = f"The report is reports/q3.html, a copy at {outside}."
     if framework == "claude_agent_sdk":
         script = [
             {"builtin": "Bash", "args": {"command": write}, "run": True},
-            {"tool": "ask_user", "args": ask},
+            {"builtin": "AskUserQuestion", "args": own},
             {"text": final},
         ]
         target, tools = claude(tmp_path, script), [ask_user()]
     else:
         tool, argument = SHELL[framework]
-        plan: list[Call] = [(tool, {argument: write}), ("ask_user", ask)]
+        asks: Call = ("AskUserQuestion", own) if framework == "kimi" else ("ask_user", ask)
+        plan: list[Call] = [(tool, {argument: write}), asks]
         seen: list[Any] = []
         extra: dict[str, Any] = {"harness_tools": True} if framework == "graph" else {}
         sources: list[Any] = [ask_user()]

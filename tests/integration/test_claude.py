@@ -1866,7 +1866,8 @@ async def test_a_part_the_run_is_without_is_not_served_so_not_listed_loaded(
 async def test_a_run_with_skills_lists_the_harnesss_tools_loaded_and_the_declared_deferred(
     tmp_path: Path, thread: str | None
 ) -> None:
-    """A run whose builder declared data tools (and its own ``ask_user``) and gave skills (a
+    """A run whose builder declared data tools (and ``ask_user``: Claude's own question tool asks,
+    so it is not served) and gave skills (a
     plugin Claude Code's ``Skill`` loads): the request lists every tool the harness's server
     serves, the harness's own ones (the readers, the schedule tools and ``list_runs``) loaded,
     and every declared one left to Claude Code's tool search — the shape
@@ -1885,8 +1886,9 @@ async def test_a_run_with_skills_lists_the_harnesss_tools_loaded_and_the_declare
         assert (await agent.run("cover of SKU-1?", user="u1", thread=thread)).answer == "done"
     started = started_with(tmp_path)
     own = {"read_file", "query_result", "schedule_task", "list_schedules", "list_runs"}
-    teams = {"stock", "refund", "ask_user"}
+    teams = {"stock", "refund"}
     assert own | teams <= set(started["tools"]), started["tools"]
+    assert "ask_user" not in started["tools"], started["tools"]
     assert sorted(started["always_load"]) == sorted(set(started["tools"]) - teams)
 
 

@@ -1219,7 +1219,7 @@ def scripted_chat(steps: Sequence[Step], memory: bool) -> Any:
 
 #: Claude Code's own tools: a scripted Claude step calls these as its built-ins (its skills, a
 #: page, the notifications of its background tasks: the background stage's status).
-CLAUDE_BUILTINS: Final = frozenset({"Skill", "WebFetch", "ReadNotifications"})
+CLAUDE_BUILTINS: Final = frozenset({"Skill", "WebFetch", "ReadNotifications", "AskUserQuestion"})
 
 
 def claude_script(script: Sequence[tuple[str, Sequence[Any]]]) -> list[list[Any]]:
@@ -3676,6 +3676,19 @@ if __name__ == "__main__":
 NOTICE_PATH: Final = "/notices/dispatch"
 #: The framework's own tool that reads a web page, by adapter (none added by the set).
 PAGE_TOOLS: Final = {"claude": "WebFetch", "kimi": "FetchURL"}
+#: The tool an adapter asks its user with: its framework's own, else the harness's.
+ASKS: Final = {"claude": "AskUserQuestion", "kimi": "AskUserQuestion"}
+
+
+def _asking(adapter: str, question: str, options: Sequence[str]) -> tuple[str, dict[str, Any]]:
+    """``adapter``'s call asking its user one question with options to pick from."""
+    if adapter not in ASKS:
+        return "ask_user", {"question": question, "options": list(options)}
+    choices = [{"label": o, "description": ""} for o in options]
+    asked = {"question": question, "header": "Choice", "options": choices}
+    return ASKS[adapter], {"questions": [asked]}
+
+
 #: The account service the per-user credential unlocks (``Harness(credentials=)``).
 ACCOUNTS_DOC_PATH: Final = "/accounts/{id}"
 
@@ -3755,7 +3768,7 @@ def platform_steps(w: PlatformWorld, adapter: str) -> dict[str, Step]:
                          calls=((("ledger-read_resource", {"uri": "ledger://policy"}),),),
                          reply=f"The returns policy sets a {w.fee}% restocking fee."),
         "ask": Step("pf", f"Book a delivery slot for order {w.order}.", "pf-ask", calls=(
-            (("ask_user", {"question": "Which delivery slot?", "options": list(w.slots)}),),
+            (_asking(adapter, "Which delivery slot?", w.slots),),
             (("book_slot", {"order": w.order, "slot": w.slot}),),
         ), reply=f"Booked the {w.slot} slot: {w.booked[w.slot]}.", mentions=(w.order,)),
         "reject": Step("pf", f"Cancel order {w.doomed}.", "pf-reject",
@@ -3936,7 +3949,7 @@ async def run_platform(
                         "tool reached through its MCP allow-list (none faked)")  # fmt: skip
             out[-1]["need"] = "pf-gateway"
             _, row = await said("ask")
-            scored("ask", row, fr.Expect("pf-ask", tool="ask_user", steps=("book_slot",),
+            scored("ask", row, fr.Expect("pf-ask", tool=ASKS.get(kind, "ask_user"), steps=("book_slot",),
                                          step_args=({"order": w.order, "slot": w.slot},),
                                          values=(w.booked[w.slot],)))  # fmt: skip
             _, row = await said("reject")
@@ -5083,7 +5096,7 @@ HARNESS_TOOLS: Final = {
 FRAMEWORK_TOOLS: Final = frozenset({
     "Skill", "WebFetch", "WebSearch", "FetchURL", "Bash", "Shell", "Read", "ReadFile", "Write",
     "Edit", "Glob", "Grep", "write_todos", "task", "ls", "glob", "grep", "write_file", "edit_file",
-    "TodoWrite", "Agent",
+    "TodoWrite", "Agent", "AskUserQuestion",
 })  # fmt: skip
 #: The sub-agent tool of the platform conversation (the application's agent, run as a child).
 SUBAGENT_TOOLS: Final = frozenset({"inventory-helper"})
@@ -5094,7 +5107,7 @@ NEED_TOOLS: Final = {
     "job-progress": ("reconciliation_state",), "job-done": ("reconciliation_result",),
     "job-follow-up": ("schedule_task",), "pf-credential": ("get_account",),
     "pf-elicit": ("ledger-transfer_stock",), "pf-resource": ("ledger-read_resource",),
-    "pf-ask": ("ask_user",), "pf-large": ("ledger_entries",), "pf-subagent": ("inventory-helper",),
+    "pf-ask": ("ask_user", "AskUserQuestion"), "pf-large": ("ledger_entries",), "pf-subagent": ("inventory-helper",),
     "pf-multi": ("unit_price",),
     # whichever opened the page or ran the code: a page tool, a shell, the sandbox
     "pf-page": ("WebFetch", "FetchURL", "sandbox_exec", "execute", "Bash", "Shell"),

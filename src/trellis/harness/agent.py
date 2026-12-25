@@ -494,8 +494,8 @@ def conversation_budget(
 class Agent:
     """Run it, stream it, queue it, resume it, cancel it, schedule it, serve it."""
 
-    #: whether its declared ``ask_user`` taking the place of its framework's own question tool
-    #: was said (``_one_ask``: once, then set on the agent)
+    #: whether which of its declared ``ask_user`` and its framework's own question tool is its
+    #: runs' ask was said (``_one_ask``: once, then set on the agent)
     _one_ask_said: bool = False
     #: whether its skills reach its model through the skill tools among ``sources``
     #: (``skills.give``): a run with neither tool is refused (``skills.told``)
@@ -653,23 +653,26 @@ class Agent:
         self._unreached_said = False
 
     def _one_ask(self, runtime: Runtime, tools: list[Tool]) -> list[Tool]:
-        """The run's one ask, decided here alone: where ``tools`` declare ``ask_user``
-        (``Runtime.asks_declared``) it is the run's ask on every adapter, the framework's own
-        question tool (``Adapter.asks``) not offered beside it — said once per agent; else
-        the framework's own where it has one and the run may ask (``Runtime.asks_natively``),
-        else ``ask_user`` in a run a person is known to read (:meth:`tools_for`)."""
-        runtime.asks_declared = any(t.name == ASK_USER for t in tools)
+        """The run's one ask, decided here alone, and ``tools`` with no second one: the
+        framework's own question tool where the run's model has one (``Adapter.asks``) and the
+        run may ask (``Runtime.asks_natively``), a declared ``ask_user`` then being its leave
+        to ask (``Runtime.asks_declared``) and not offered beside it; else ``ask_user``,
+        declared or by itself (:meth:`tools_for`). A tool the team wrote and named
+        ``ask_user`` is no helper of the harness's (``ask.helper``): it stays, the
+        framework's own not offered. Which one gave way is said once per agent."""
+        declared = next((t for t in tools if t.name == ASK_USER), None)
+        runtime.asks_declared = declared is not None
         own = self.adapter.asks(self.target, runtime.framework_options)
-        runtime.asks_natively = own and runtime.may_ask and not runtime.asks_declared
-        if own and runtime.asks_declared and not self._one_ask_said:
+        helper = declared is None or ask.helper(declared)
+        runtime.asks_natively = own and runtime.may_ask and helper
+        if own and declared and not self._one_ask_said:
             self._one_ask_said = True
+            theirs = f"{self.adapter.name}'s own question tool"
+            asks, other = (theirs, ASK_USER) if helper else (ASK_USER, theirs)
             log.info(
-                "%s: its declared ask_user is the run's one ask: %s's own question tool is "
-                "not offered beside it",
-                self.id,
-                self.adapter.name,
+                "%s: %s is the run's one ask: %s is not offered beside it", self.id, asks, other
             )
-        return tools
+        return [t for t in tools if t is not declared] if runtime.asks_natively else tools
 
     async def aclose(self) -> None:
         """End what the agent's framework keeps running between runs in this process (the
@@ -1419,8 +1422,8 @@ class Agent:
         schedule tools (``schedules.py``) with ``list_runs`` (``own_runs.py``) and, in a run a
         person is known to read (``Runtime.attended``) whose framework's own question tool is
         not its ask (``Runtime.asks_natively``), ``ask_user`` (``tools/ask.py``; a target whose
-        tools are fixed gets none of these; one its agent declares is the run's one ask on
-        every adapter, the framework's own not offered beside it: :meth:`_one_ask`), less the tools
+        tools are fixed gets none of these; one its agent declares is offered in any run whose
+        framework has none of its own: :meth:`_one_ask`), less the tools
         of what the run is without (``without=``: its MCP tools...); and the tools the run's
         front end declared (``frontend.py``), but one named as one of those, which is said in
         a warning."""

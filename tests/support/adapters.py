@@ -51,6 +51,17 @@ Built = tuple[Any, list[Any]]
 SYSTEM: Final = "You work."
 
 
+def own_taken_away(patch: pytest.MonkeyPatch) -> None:
+    """The framework's own question tool taken away (Claude's, Kimi's), so a declared
+    ``ask_user`` asks on every adapter: how the team's options and configuration take it is
+    ``tests/integration/test_one_ask.py``'s."""
+    from trellis.harness.adapters.acp import ACPAdapter
+    from trellis.harness.adapters.claude import ClaudeAdapter
+
+    for adapter in (ACPAdapter, ClaudeAdapter):
+        patch.setattr(adapter, "asks", lambda *_: False)
+
+
 class Builder(Protocol):
     def __call__(
         self,

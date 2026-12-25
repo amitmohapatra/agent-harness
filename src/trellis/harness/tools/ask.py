@@ -8,7 +8,9 @@ decides each question's shape.
 
 A run a person is known to read (``Runtime.attended``: a chat front end's) is offered it by
 itself (:func:`offered`; off: ``without=["ask"]``); any other run only when its agent declares
-it (``ReAct(tools=[ask_user()])``), since a pause there may have nobody to answer it.
+it (``ReAct(tools=[ask_user()])``), since a pause there may have nobody to answer it. Where the
+framework has a question tool of its own (Claude Code, Kimi Code), that one asks instead, declared
+or not (``Agent._one_ask``).
 
 What a person sees follows from the arguments, for every surface:
 
@@ -378,6 +380,11 @@ def ask_user() -> FunctionTool:
     result is what the user answered then, no value that changes (``freshness="static"``): an
     earlier answer is never said to be one to ask again."""
     return tool(ask_question, name=ASK_USER, side_effects="read", freshness="static")
+
+
+def helper(tool: Tool) -> bool:
+    """Whether ``tool`` is the harness's own ``ask_user``, not one a team wrote by its name."""
+    return tool.spec == ask_user().spec
 
 
 #: What ``ask_user`` says before its own description, and of its ``kind``, in a run whose app
