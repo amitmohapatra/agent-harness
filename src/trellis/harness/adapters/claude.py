@@ -167,7 +167,7 @@ from trellis.harness.tools.ask import ask_own
 from trellis.harness.tools.base import UNDECLARED, SideEffects, arguments_problem, not_run
 from trellis.harness.tools.convert import NOT_RUN, WAITING
 from trellis.harness.tools.mcp import data_of_listed, side_effects_of
-from trellis.harness.tools.query import KEPT_FOLDER, all_on_disk
+from trellis.harness.tools.query import all_on_disk, kept_folder
 from trellis.harness.views import BadView
 
 log = logging.getLogger("trellis.harness")
@@ -678,7 +678,7 @@ class ClaudeAdapter(Keeps):
                 "(its tools) has that name"
             )
 
-    def workdir(self, target: Any, options: Mapping[str, Any]) -> Path | None:
+    def workdir(self, target: Any, options: Mapping[str, Any]) -> Path:
         """Where the CLI works: the options' ``cwd`` (the run's own over the agent's), else
         this process's working directory."""
         return Path(options.get("cwd") or target.cwd or os.getcwd())
@@ -714,7 +714,7 @@ class ClaudeAdapter(Keeps):
         # the folder it works in (a query's, a background subagent's session's alike)
         if self.opens_files(target, run.runtime.framework_options):
             cwd = self.workdir(target, run.runtime.framework_options)
-            run.runtime.results_folder = _kept_in(cwd)
+            run.runtime.results_folder = kept_folder(cwd, run.runtime)
         async with helping(run.runtime, self.name) as helpers:
             # a background subagent's run has no query of its own: its task works in a session
             found = cast("Background | None", self.live.attended.get(run.runtime.run_id))
@@ -1862,12 +1862,6 @@ async def _options(
             # Claude Code takes both only to fork
             changes["session_id"] = None
     return dataclasses.replace(options, **changes)
-
-
-def _kept_in(cwd: Path | None) -> str:
-    """The folder the run's kept results are files in for the CLI working in ``cwd``
-    (``Runtime.results_folder``: ``tools.query.told_path``)."""
-    return os.path.join(os.path.abspath(cwd or os.getcwd()), KEPT_FOLDER)
 
 
 def _settings(options: Any) -> str:

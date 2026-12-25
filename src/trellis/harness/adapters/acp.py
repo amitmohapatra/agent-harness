@@ -168,7 +168,7 @@ from trellis.harness.tools.ask import Field, ask_fields, ask_own
 from trellis.harness.tools.base import UNDECLARED, SideEffects
 from trellis.harness.tools.convert import SERVER, text_of
 from trellis.harness.tools.elicit import Elicited, elicited
-from trellis.harness.tools.query import KEPT_FOLDER, all_on_disk, saved, told_path
+from trellis.harness.tools.query import KEPT_FOLDER, all_on_disk, kept_folder, saved, told_path
 
 log = logging.getLogger("trellis.harness")
 
@@ -1000,13 +1000,15 @@ KIMI: Final = Profile(
 
 def _works_in(runtime: Runtime, target: ACPAgent, boxed: Sandboxed | None, *, opens: bool) -> str:
     """The folder the agent works in (its sandbox's, else its ``cwd``, else this process's);
-    where it ``opens`` files itself, the run's kept results are files in its
-    ``tools.query.KEPT_FOLDER`` (``Runtime.results_folder``), where the agent's ``Bash``,
-    ``Read`` and ``Grep`` open them: on this machine, and at that path in its sandbox too
+    where it ``opens`` files itself, the run's kept results are files there
+    (``Runtime.results_folder``), where the agent's ``Bash``, ``Read`` and ``Grep`` open them:
+    on this machine, in its conversation's own folder (``tools.query.kept_folder``); or, where
+    that folder is the run's own, in its ``KEPT_FOLDER``, and at that path in its sandbox too
     (``Sandboxed.box``)."""
     cwd = boxed.work if boxed is not None else target.cwd or os.getcwd()
     if opens:
-        runtime.results_folder = os.path.join(os.path.abspath(cwd), KEPT_FOLDER)
+        own = os.path.join(cwd, KEPT_FOLDER) if boxed is not None else kept_folder(cwd, runtime)
+        runtime.results_folder = own
     return cwd
 
 

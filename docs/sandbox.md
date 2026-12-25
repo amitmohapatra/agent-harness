@@ -447,7 +447,7 @@ run's hidden `.files/`, made by the first one written; a local folder with no is
 
 Claude Code and Kimi Code working in a folder of this machine find them in that folder, at
 `<cwd>/.files/<run>/<name>`, where they are told: written as the turn starts (a read of their
-own asks nobody), each once, and removed as the run ends however it ends, as their kept results'
+own asks nobody), each once, open to its owner alone (0600), and removed as the run ends however it ends, as their kept results'
 `.results/` copies are (a developer's own files there stay; an empty `.files/` stays); the note
 names no `read_file` for a file placed there, only for one that is not. A CLI in
 a sandbox finds them at `/files/<run>/<name>` there. The OpenAI Agents SDK's `SandboxAgent`

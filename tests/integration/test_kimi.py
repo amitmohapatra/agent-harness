@@ -27,6 +27,7 @@ from tests.integration.test_mcp_servers import http_server  # noqa: F401 - a fix
 from tests.support.arm import arm, with_governance
 from tests.support.catalog import FakeCatalog
 from tests.support.invariants import descendants
+from tests.support.kept import kept_at
 from tests.support.kimi import (
     KIMI_BIN,
     PlannedEndpoint,
@@ -2108,11 +2109,12 @@ async def test_a_kept_result_is_a_file_in_the_workspace_and_pages_smaller_than_k
     key = content_key("result", big)
     path = f"{results.PREFIX}/{key}"  # the result's own name: read_file reads it by it
     work = tmp_path / "kimi-work"
-    file = work / KEPT_FOLDER / key  # where the stub says it is: Kimi's own tools open it
+    # where the stub says it is: Kimi's own tools open it
+    file = kept_at(work, big, agent="kimi-big", user="u1", thread="t1")
     endpoint.plan = [("rows", {}), ("read_file", {"file_path": path})]
     agent = arm(harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-big"), [rows])
-    seen = held_while_running(monkeypatch, str(file))
-    result = await agent.run("count the rows", user="u1")
+    seen = held_while_running(monkeypatch, big)
+    result = await agent.run("count the rows", user="u1", thread="t1")
     assert result.status is RunStatus.SUCCESS, result.error
     told = [text_of(m.get("content")) for m in endpoint.requests[-1]["messages"]]
     stub, page = next(t for t in told if results.EVICTED in t), told[-1]
@@ -2142,9 +2144,10 @@ async def test_a_kept_result_is_a_file_in_the_workspace_and_pages_smaller_than_k
     told = text_of(endpoint.requests[-1]["messages"][-1].get("content"))
     assert "sku,units" not in told and told.startswith("<system>ERROR")
     # the path the stub names, read by Kimi's own Read while the run that kept it works
+    file = kept_at(work, big, agent="kimi-told", user="u1", thread="t1")
     endpoint.plan = [("rows", {}), ("Read", {"path": str(file)})]
     native = await arm(harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-told"), [rows]).run(
-        "read the kept rows", user="u1"
+        "read the kept rows", user="u1", thread="t1"
     )
     assert native.status is RunStatus.SUCCESS, native.error
     told = text_of(endpoint.requests[-1]["messages"][-1].get("content"))
@@ -2157,8 +2160,6 @@ async def test_a_later_turn_reads_with_kimis_own_read_the_path_an_earlier_turn_w
     """The stub a turn was told names the kept result's file; the turn's copy goes as it
     ends. The chat's next turn resumes Kimi's session, the path in it: Kimi's own ``Read``
     (which asks nothing) opens it there all the same."""
-    from trellis.harness.journal import content_key
-
     big = "sku,units\n" + "\n".join(f"s{n},{n % 7}" for n in range(12_000))
 
     @tool(side_effects="read")
@@ -2166,7 +2167,7 @@ async def test_a_later_turn_reads_with_kimis_own_read_the_path_an_earlier_turn_w
         """Every row."""
         return big
 
-    file = tmp_path / "kimi-work" / KEPT_FOLDER / content_key("result", big)
+    file = kept_at(tmp_path / "kimi-work", big, agent="kimi-later", user="u1", thread="t1")
     agent = arm(harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-later"), [rows])
     endpoint.plan = [("rows", {})]
     first = await agent.run("count the rows", user="u1", thread="t1")
@@ -2204,14 +2205,15 @@ async def test_a_result_kimi_would_keep_itself_is_kept_by_the_harness_first(
 
     key = content_key("result", big)
     # told where Kimi's own tools open it: its file in the folder Kimi works in, the result
-    file = tmp_path / "kimi-work" / KEPT_FOLDER / key
-    seen = held_while_running(monkeypatch, str(file))
+    seen = held_while_running(monkeypatch, big)
     endpoint.plan = [("rows", {})]
     agent = arm(harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-between"), [rows])
     result = await agent.run("count the rows", user="u1")
     assert result.status is RunStatus.SUCCESS, result.error
     told = [text_of(m.get("content")) for m in endpoint.requests[-1]["messages"]]
     stub = next(t for t in told if results.EVICTED in t)
+    work = tmp_path / "kimi-work"
+    file = kept_at(work, big, agent="kimi-between", user="u1", run=result.run_id)
     assert set(re.findall(rf'[^\s"]*/{key}', stub)) == {str(file)}, stub
     assert big in seen  # while the run works: removed as it ends (``query.let_go``)
     assert "query_result" in stub and len(stub) < KIMI.results

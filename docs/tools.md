@@ -268,15 +268,20 @@ A page holds at most 20,000 characters and says where the next one starts; a lin
 Claude and Kimi have file tools of their own (their `Bash`, `Read`, Kimi's `Grep`), which open
 files on the CLI's disk, not the harness's names. Each adapter says whether its framework does
 (`Adapter.opens_files`: Claude with its `Read` offered, an ACP agent whose profile lists one);
-where it does, a kept result is also a file in
-`.results/` of the folder the CLI works in (its `cwd`; a sandboxed Kimi's working folder, in its
-sandbox too), and that file's path is the one the model is told
-(`tests/integration/test_cli_told_paths.py`). A result that cannot be written there is told by
+where it does, a kept result is also a file under
+`.results/` of the folder the CLI works in, in a folder of its conversation's own
+(`<cwd>/.results/<conversation>/.results/<id>`, `query.kept_folder`: named by the tenant, user,
+agent and conversation, open to its owner alone, 0700 and 0600), so two users of one `cwd` share
+no copy; a sandboxed Kimi's is in the run's own working folder, and in its sandbox. That file's
+path is the one the model is told (`tests/integration/test_cli_told_paths.py`,
+`test_kept_folder.py`). The folder keeps the copies apart, it does not isolate the agents: every
+run on this machine works as the same account, and only a sandbox keeps one from reading
+another's files. A result that cannot be written there is told by
 its own name. `read_file` and `query_result` take the file's path (an earlier turn's too) as the
 result's own name: the journal is still where the result is kept, and an earlier turn's file is
 written again before the CLI's own tools run on another worker. The file is a copy of what the
 run store keeps, so the run removes those it made there as it ends, however it ends (a folder
-you gave too; another run's file there, your own files and the folder itself are left), and a
+you gave too; another run's file there, your own files and `.results/` itself are left), and a
 later turn's read by the same path writes it again from the store. Where that file is there
 (their stub, a kept table's note: `results.OWN_STUB`, `query.read_by`) they are told to open it
 with their own file tools, a part at a time, never `read_file` (rule B) — but for a result with

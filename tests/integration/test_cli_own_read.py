@@ -30,6 +30,7 @@ from tests.integration.test_cli_told_paths import (
     stock_list,
 )
 from tests.support.arm import arm
+from tests.support.kept import kept_at
 from tests.support.sandbox import FakeSandboxes
 from trellis import Harness, Settings, current, tool
 from trellis.contracts import RunStatus
@@ -81,7 +82,7 @@ async def test_a_clis_stub_names_its_own_file_and_no_read_file(
         "dump", user="u1"
     )
     assert result.status is RunStatus.SUCCESS, result.error
-    told = tmp_path / "work" / KEPT_FOLDER / content_key("result", LONG)
+    told = kept_at(tmp_path / "work", LONG, agent="ownread", user="u1", run=result.run_id)
     assert str(told) in result.answer, result.answer[:800]
     assert "read_file" not in result.answer, result.answer[:800]
     assert results.OWN_STUB.split("{tool_call_id}")[0] in result.answer
@@ -97,7 +98,7 @@ async def test_a_clis_kept_table_note_names_its_own_file_and_no_read_file(
     agent = arm(harness.wrap(_target(cli, tmp_path, steps), id="owntable"), [stock_list])
     result = await agent.run("look", user="u1")
     assert result.status is RunStatus.SUCCESS, result.error
-    told = tmp_path / "work" / KEPT_FOLDER / content_key("result", ROWS)
+    told = kept_at(tmp_path / "work", ROWS, agent="owntable", user="u1", run=result.run_id)
     assert str(told) in result.answer, result.answer[-800:]
     assert "read_file" not in result.answer, result.answer[-800:]
     private = results.PRIVATE.replace("read_file", query.OWN_TOOLS)  # its shell saves files

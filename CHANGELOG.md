@@ -47,6 +47,17 @@ result with a line over 5,000 characters (JSON on one line) is told `read_file` 
 since a file tool that pages by lines cannot page within one. `read_file` still answers any kept
 result's path.
 
+### Fixed: two users of one working folder shared the copies of their large results
+
+Claude Code and Kimi Code read a large kept result as a file under `.results/` of the folder they
+work in. It was named by its content alone and open to every account: two users of one folder with
+the same result had one file, and the run that ended first took it from the other. Each
+conversation now has a folder of its own there (`.results/<conversation>/.results/<id>`), it and
+its files open to their owner alone and each file written whole, removed as its runs end. The
+copies of a chat's kept files in `.files/` are open to their owner alone too. A chat begun before
+this release that names the old path reads it with `read_file` or `query_result`; its own `Read`
+does not find it there.
+
 ### Fixed: a long command typed by a Kimi Code model took the machine's memory
 
 While its model writes a call's arguments, Kimi Code sends each piece with all those before it. A

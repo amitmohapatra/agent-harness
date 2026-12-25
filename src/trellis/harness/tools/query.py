@@ -82,7 +82,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, cast
 
-from trellis.contracts import ErrorCategory, HarnessError, ToolError
+from trellis.contracts import ErrorCategory, HarnessError, ToolError, stable_id
 from trellis.harness import views
 from trellis.harness.bounded import LRU
 from trellis.harness.conversation import of_this
@@ -433,6 +433,14 @@ KEPT_PREFIX: Final = "/large_tool_results/"
 KEPT_FOLDER: Final = ".results"
 
 
+def kept_folder(cwd: str | Path, runtime: Any) -> str:
+    """The folder of ``cwd``'s kept results that is ``runtime``'s conversation's alone
+    (``Runtime.results_folder``: ``<cwd>/.results/<whose>/.results``): others work in ``cwd``
+    too, and a result is named by its content, so two of them may keep the same one."""
+    who = (runtime.tenant, runtime.user, runtime.agent_id, runtime.conversation)
+    return os.path.join(os.path.abspath(cwd), KEPT_FOLDER, stable_id(*who), KEPT_FOLDER)
+
+
 def told_path(path: str, runtime: Any = None) -> str:
     """The path ``runtime``'s model is told the kept result ``path`` is at: its file in the
     folder the agent's own file tools open it in (``Runtime.results_folder``: a CLI's, Claude
@@ -506,8 +514,7 @@ def on_disk(path: str, text: str, runtime: Any = None) -> None:
     try:
         if where.is_file():
             return  # named by its content: the same text (another run's, or made already)
-        where.parent.mkdir(parents=True, exist_ok=True)
-        where.write_text(text, encoding="utf-8", newline="")
+        _put(where, text.encode())
     except OSError as exc:
         log.warning("the kept result %s could not be written at %s: %s", path, where, exc)
         return
@@ -516,23 +523,40 @@ def on_disk(path: str, text: str, runtime: Any = None) -> None:
         replay.journal.results_made.append(str(where))
 
 
+def _put(file: Path, data: bytes) -> None:
+    """``data`` as ``file``, whole or not at all, its owner's alone (as is its folder, and that
+    one's): written beside it, then put in its place."""
+    file.parent.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    file.parent.mkdir(exist_ok=True, mode=0o700)
+    handle, part = tempfile.mkstemp(dir=file.parent)  # 0600
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(data)
+        os.replace(part, file)
+    except OSError:
+        os.unlink(part)
+        raise
+
+
 def let_go(journal: Any, run_id: str) -> None:
     """Remove the kept results' files the run made in its agent's folder (:func:`on_disk`), and
     its conversation's kept files' copies (:func:`files_on_disk`), as it ends, however it ends:
     each is a copy of what a store keeps, which a later run writes again. Nothing else in that
-    folder is touched: another run's file, the folder itself (an empty ``.results/`` stays; a
-    ``.files/<run>/`` emptied goes, and ``.files/`` then too, the harness's alone: a folder of
-    the developer's is left as it was). One not removed is said in the log, never raised."""
+    folder is touched: another run's file, the folder itself (an empty ``.results/`` stays; its
+    conversation's folder there (:func:`kept_folder`) emptied goes, and a ``.files/<run>/``,
+    ``.files/`` then too, the harness's alone: a folder of the developer's is left as it was).
+    One not removed is said in the log, never raised."""
     if journal is None or not journal.results_made:
         return
     for name in journal.results_made:
         made = Path(name)
         try:
             made.unlink(missing_ok=True)
-            if made.parent.parent.name == FILES_FOLDER:  # its run's folder there, if empty
-                with contextlib.suppress(OSError):
+            # its run's folder in .files, its conversation's in .results; none of a sandboxed run
+            if made.parent.parent.name == FILES_FOLDER or made.parents[2].name == KEPT_FOLDER:
+                with contextlib.suppress(OSError):  # each if empty: no other run's file there
                     made.parent.rmdir()
-                    made.parent.parent.rmdir()  # and .files, if no other run's is there
+                    made.parent.parent.rmdir()
         except OSError as exc:
             log.warning("run %s: a kept result's file was not removed: %s", run_id, exc)
     journal.results_made.clear()
@@ -586,8 +610,7 @@ def _not_on_disk(base: Path, files: list[tuple[str, str, str]]) -> list[tuple[Pa
 
 def _placed_on_disk(file: Path, data: bytes) -> bool:
     try:
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_bytes(data)
+        _put(file, data)
     except OSError as exc:
         log.warning("a kept file could not be written at %s: %s", file, type(exc).__name__)
         return False

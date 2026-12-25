@@ -26,6 +26,7 @@ from tests.conftest import deployment
 from tests.support.arm import arm, declaring, with_governance
 from tests.support.catalog import FakeCatalog
 from tests.support.gateway import FakeGateway
+from tests.support.kept import kept_at
 from tests.support.memory import MEMORY_TOOLS, FakeMemoryService, pushed
 from tests.support.today import noted
 from trellis import Deny, Harness, Hooks, Rewrite, Settings, current, tool
@@ -55,7 +56,6 @@ from trellis.harness.tools.base import Tool
 from trellis.harness.tools.convert import NOT_RUN, WAITING
 from trellis.harness.tools.convert import claude as convert_claude
 from trellis.harness.tools.convert.claude import _schema
-from trellis.harness.tools.query import KEPT_FOLDER
 
 #: These tests are about what a write does once it runs, not whether it asks.
 #: Claude Code runs its shell in a folder of this machine: the tests' deployment allows it
@@ -259,11 +259,12 @@ async def test_a_tool_result_over_a_mebibyte_reaches_claude_as_a_preview(
     script = [{"tool": "export", "args": {"rows": 3}}, {"text": "{last}"}]
     own = options(tmp_path, script, max_buffer_size=1024 * 1024)
     # named at its file in the CLI's folder (``tools.query.told_path``), where its Bash opens it
-    told = told_at(content_key("result", "x" * (1024 * 1024 + 1)))
-    seen = held_while_running(monkeypatch, told)
+    text = "x" * (1024 * 1024 + 1)
+    seen = held_while_running(monkeypatch, text)
     result = await arm(harness.wrap(own, id="small"), [export]).run("export", user="u")
+    told = kept_at(Path.cwd(), text, agent="small", user="u", run=result.run_id)
     assert result.status is RunStatus.SUCCESS and f"at this path: {told}\n" in result.answer
-    assert "x" * (1024 * 1024 + 1) in seen
+    assert text in seen
     assert len(result.answer) < 25_000
 
 
@@ -283,8 +284,7 @@ async def test_a_result_claude_code_would_save_itself_is_kept_by_the_harness_fir
         return rows
 
     script = [{"tool": "sales_rows", "args": {}}, {"text": "{last}"}]
-    told = told_at(content_key("result", rows))
-    seen = held_while_running(monkeypatch, told)
+    seen = held_while_running(monkeypatch, rows)
     result = await arm(harness.wrap(options(tmp_path, script), id="mid"), [sales_rows]).run(
         "sales", user="u"
     )
@@ -2042,23 +2042,14 @@ async def test_a_query_stopped_by_its_own_budget_keeps_its_error(
     assert "maximum budget" in result.error.message
 
 
-#: a result over ``tools.results.MAX_CHARS``, and where the run keeps it
+#: a result over ``tools.results.MAX_CHARS``, and where the run keeps it (a Claude run with no
+#: ``cwd`` works in this process's folder: its file is there, ``tests.support.kept``)
 LONG = "\n".join(f"row {n}" for n in range(1, 30_001))
 KEPT = f"/large_tool_results/{content_key('result', LONG)}"
 
 
-def told_at(name: str) -> str:
-    """Where a Claude run with no ``cwd`` (it works in this process's folder) is told the kept
-    result ``name`` is: its file in that folder's kept results (``tools.query.told_path``)."""
-    return str(Path.cwd().absolute() / KEPT_FOLDER / name)
-
-
-#: where the run tells Claude it keeps :data:`LONG`: the file its Bash and Read open
-TOLD = told_at(KEPT.rsplit("/", 1)[1])
-
-
-def held_while_running(monkeypatch: pytest.MonkeyPatch, told: str) -> list[str]:
-    """What the file at ``told`` holds each time the run writes a kept result there
+def held_while_running(monkeypatch: pytest.MonkeyPatch, kept: str) -> list[str]:
+    """What the file the model is told ``kept`` is at holds each time the run writes it there
     (``query.on_disk``): it is there while the run works, a copy of what the run store keeps,
     and removed as the run ends (``query.let_go``)."""
     seen: list[str] = []
@@ -2066,8 +2057,9 @@ def held_while_running(monkeypatch: pytest.MonkeyPatch, told: str) -> list[str]:
 
     def written(path: str, text: str, runtime: Any = None) -> None:
         writing(path, text, runtime)
-        if Path(told).is_file():
-            seen.append(Path(told).read_text())
+        told = Path(query.told_path(path, runtime))
+        if told.name == content_key("result", kept) and told.is_file():
+            seen.append(told.read_text())
 
     monkeypatch.setattr(query, "on_disk", written)
     return seen
@@ -2084,9 +2076,11 @@ async def test_a_large_result_is_previewed_naming_where_the_run_keeps_it(
 ) -> None:
     script = [{"tool": "dump", "args": {}}, {"text": "{last}"}]
     agent = arm(harness.wrap(options(tmp_path, script), id="d"), [dump])
-    seen = held_while_running(monkeypatch, TOLD)
-    preview = (await agent.run("dump it", user="u1")).answer
-    assert f"saved in the filesystem at this path: {TOLD}" in preview and len(preview) < 25_000
+    seen = held_while_running(monkeypatch, LONG)
+    result = await agent.run("dump it", user="u1")
+    told = kept_at(Path.cwd(), LONG, agent="d", user="u1", run=result.run_id)
+    preview = result.answer
+    assert f"saved in the filesystem at this path: {told}" in preview and len(preview) < 25_000
     assert LONG in seen
     assert "row 30000" in preview and "row 100" not in preview
 
@@ -2106,8 +2100,9 @@ async def test_a_kept_result_is_read_in_pages_after_a_pause(
     assert paused.status is RunStatus.PAUSED and paused.interrupt is not None
     finished = await agent.resume(paused.interrupt.interrupt_id, "approve", reviewer="u1")
     assert refunds == ["o1"]  # the session went on: read_file read the journal's copy
+    told = kept_at(Path.cwd(), LONG, agent="dumper", user="u1", run=finished.run_id)
     assert finished.answer == (
-        f'11  row 11\n12  row 12\n…[29988 more lines: read_file(file_path="{TOLD}", offset=12)]'
+        f'11  row 11\n12  row 12\n…[29988 more lines: read_file(file_path="{told}", offset=12)]'
     )
 
 

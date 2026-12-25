@@ -22,6 +22,7 @@ import pytest
 from claude_agent_sdk import ClaudeAgentOptions
 
 from tests.support.arm import arm
+from tests.support.kept import kept_at
 from tests.support.sandbox import FakeSandboxes
 from trellis import Harness, tool
 from trellis.contracts import RunStatus
@@ -29,7 +30,6 @@ from trellis.harness.adapters.acp import KIMI, ACPAgent
 from trellis.harness.journal import content_key
 from trellis.harness.sandbox import sandbox
 from trellis.harness.sandbox.local import LocalFolders
-from trellis.harness.tools.query import KEPT_FOLDER
 
 pytestmark = [pytest.mark.usefixtures("writes_unasked"), pytest.mark.host_execution]
 
@@ -242,7 +242,8 @@ async def test_every_path_the_model_is_told_of_a_saved_result_is_the_one_file(
     [told] = told_paths(result.answer, kind)
     if cli != "kimi-boxed":  # a file on this machine while the run works: a copy of what the
         # run store keeps, removed as the run ends (``query.let_go``)
-        assert told == str(tmp_path / "work" / ".results" / content_key("result", TEXT[kind]))
+        run = {"agent": "named", "user": "u1", "run": result.run_id}
+        assert told == str(kept_at(tmp_path / "work", TEXT[kind], **run))
         assert not Path(told).exists()  # noqa: ASYNC240
 
 
@@ -347,7 +348,7 @@ async def test_a_later_turn_reads_with_its_own_read_the_path_an_earlier_turn_was
     """The path a turn was told of a saved result is in the conversation the next turn
     resumes: the CLI's own ``Read`` there (Kimi's asking nothing, as its policy runs a read)
     opens it, though the turn that kept it removed its copy as it ended."""
-    told = tmp_path / "work" / KEPT_FOLDER / content_key("result", LONG)
+    told = kept_at(tmp_path / "work", LONG, agent="later", user="ada", thread="t1")
     first = {"tool": "dump", "args": {}}  # its stub names ``told`` (the tests above)
     own = (
         {"builtin": "Read", "args": {"file_path": str(told)}, "ask": True, "run": True}
