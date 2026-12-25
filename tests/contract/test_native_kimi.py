@@ -89,8 +89,9 @@ HOME_ENV = "KIMI_CODE_HOME"
 LINKED = ("credentials", "skills", "agents", "plugins", "AGENTS.md", "mcp.json")
 #: Kimi's schedule tools, off in the run's config (where the team's says nothing of [tools]).
 CRON = ["CronCreate", "CronDelete", "CronList"]
-#: With the web tools, off where the run's commands reach no network (offered, then refused).
-OFF = [*CRON, "FetchURL", "WebSearch"]
+#: With its question tool, off in a run nobody is known to read, and the web tools, off where
+#: the run's commands reach no network (offered, then refused).
+OFF = [*CRON, "AskUserQuestion", "FetchURL", "WebSearch"]
 #: The settings it may add after the team's config: the schedule tools off, an MCP call held
 #: while a person decides, ``ask`` rules so governance decides each call.
 ADDED_CONFIG = frozenset({"tools", "mcp", "permission"})

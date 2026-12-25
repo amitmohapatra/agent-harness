@@ -859,9 +859,9 @@ def cron_hidden(given: str, also: Sequence[str] = ()) -> str:
     """``given`` (a Kimi configuration) with Kimi's own ``[tools] disabled`` taking its schedule
     tools (:data:`KIMI_OUTLIVES_THE_TURN`) and ``also`` off its model's list, where it says
     nothing of ``[tools]``: the model is offered the harness's ``schedule_task`` alone (and
-    ``ask_user`` alone where the run's: :func:`hidden_for`). A team's own ``[tools]``, or a
-    config that does not parse, is left as it is (its schedule tools are then listed and
-    refused: ``KIMI_DISABLE_CRON``; its question tool listed and declined)."""
+    its question tool only where a run asks with it: :func:`hidden_for`). A team's own
+    ``[tools]``, or a config that does not parse, is left as it is (its schedule tools are then
+    listed and refused: ``KIMI_DISABLE_CRON``; its question tool listed and declined)."""
     try:
         if "tools" in tomllib.loads(given):
             return given
@@ -871,14 +871,33 @@ def cron_hidden(given: str, also: Sequence[str] = ()) -> str:
     return f"{given}\n[tools]\ndisabled = {json.dumps(hidden)}\n"
 
 
+#: The runs under way in this process that ask with the agent's own question tool, by id, each
+#: with whose it is (tenant and user): Kimi's config is its user's, and Kimi refuses a call of a
+#: tool the config disables while it runs, so another run of theirs (a child's, a schedule's)
+#: does not take the question tool off it meanwhile (:func:`hidden_for`).
+ASKING: Final[dict[str, tuple[str, str]]] = {}
+
+
+@contextlib.asynccontextmanager
+async def _asking(runtime: Runtime) -> AsyncGenerator[None, None]:
+    """The run is among :data:`ASKING` while its attempt goes on, where it asks so."""
+    if runtime.asks_natively:
+        ASKING[runtime.run_id] = (runtime.tenant, runtime.user)
+    try:
+        yield
+    finally:
+        ASKING.pop(runtime.run_id, None)
+
+
 async def hidden_for(runtime: Runtime, profile: Profile) -> list[str]:
     """The agent's own tools a run's configuration takes off its model's list: its question
-    tool where the agent declares ``ask_user``, the run's one ask (``Runtime.asks_declared``:
-    ``Agent._one_ask``), which a call of is declined all the same (``Deciding._unasked``).
-    Nothing declared, it stays listed: in a run that may not ask, a call of it is declined,
-    and Kimi tells its model so in its own words. Its network tools the tool catalog refuses
-    every call of (``bridge.offline``: :data:`KIMI_NETWORK`), refused all the same if called."""
-    questions = sorted(profile.questions) if runtime.asks_declared else []
+    tool where it is not the run's one ask (``Runtime.asks_natively``: ``Agent._one_ask``), as
+    Claude's is disallowed — listed all the same while another run of the user's asks with it
+    (:data:`ASKING`), and a call of it declined (``Deciding._unasked``). Its network tools the
+    tool catalog refuses every call of (``bridge.offline``: :data:`KIMI_NETWORK`), refused all
+    the same if called."""
+    asked = (runtime.tenant, runtime.user) in ASKING.values()
+    questions = [] if asked else sorted(profile.questions)
     return [*questions, *await bridge.offline(runtime, sorted(KIMI_NETWORK))]
 
 
@@ -1302,7 +1321,7 @@ class ACPAdapter(Keeps):
         its own: its attempt is its task's end (``acp_live.Background``); nor has a turn of the
         chat's own that tells what Kimi said of a task's end in a turn of its own
         (``live.replied``): that is its answer."""
-        async with helping(run.runtime, self.name):
+        async with _asking(run.runtime), helping(run.runtime, self.name):
             found = cast("Background | None", self.live.attended.get(run.runtime.run_id))
             told = shared.replied(self.live, run.runtime)
             if told is not None:

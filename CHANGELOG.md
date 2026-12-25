@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a Kimi Code run nobody reads is not offered a question it may not ask
+
+In a run nobody is known to read (started from code, queued, fired by a schedule) whose agent does
+not declare `ask_user`, Kimi Code's `AskUserQuestion` was listed to its model and every call of it
+declined. It is now off the model's list, as Claude Code's is. It stays listed, and declined, where
+your Kimi configuration has a `[tools]` of its own, and while another run of the same user's on the
+same server asks with it: they share one configuration.
+
 ### Fixed: a long command typed by a Kimi Code model took the machine's memory
 
 While its model writes a call's arguments, Kimi Code sends each piece with all those before it. A

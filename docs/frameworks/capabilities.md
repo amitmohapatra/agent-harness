@@ -215,8 +215,8 @@ it) and Claude Code's compaction (the note whole after it, its numbers kept).
   the harness's limit of child runs (Kimi's own default otherwise; not checked).
   `KIMI_CODE_HOME`: the run's own home over your team's, linking your team's credentials,
   skills, agents, plugins, `AGENTS.md` and `mcp.json`; `HOME` too with a sandbox.
-* `config.toml`: yours as it is, then `[tools] disabled` with its scheduling tools,
-  `[mcp] toolTimeoutMs` (a call waiting for a person is held) — each only where yours says
+* `config.toml`: yours as it is, then `[tools] disabled` with its scheduling tools and, in a
+  run it may not ask in, its `AskUserQuestion`, `[mcp] toolTimeoutMs` (a call waiting for a person is held) — each only where yours says
   nothing of it — and `ask` rules for the calls governance decides.
 * A process a turn, the session resumed (Kimi's own `session/resume`): Kimi resumed so — alone
   too — names `ReadMediaFile` among its sub-agents' tools in its `Agent` tool.

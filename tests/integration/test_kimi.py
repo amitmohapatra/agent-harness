@@ -194,6 +194,16 @@ async def test_kimi_is_offered_one_ask(
     assert asks == ({"mcp__trellis__ask_user"} if declared else {"AskUserQuestion"}), offered
 
 
+async def test_kimi_is_offered_no_question_in_a_run_nobody_reads(
+    harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
+) -> None:
+    """Nothing declared and nobody known to read the run: Kimi's own ``AskUserQuestion`` is off
+    its model's list, as Claude's is disallowed, and ``ask_user`` is not offered."""
+    agent = harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-no-ask")
+    assert (await agent.run("hi", user="u1")).status is RunStatus.SUCCESS
+    assert not set(endpoint.offered()[0]) & {"mcp__trellis__ask_user", "AskUserQuestion"}
+
+
 async def test_a_runs_before_tool_hook_sees_kimis_own_read(
     harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
 ) -> None:
@@ -745,8 +755,11 @@ async def test_every_question_kimi_asks_in_one_call_reaches_the_person(
 async def test_an_unattended_run_declines_kimis_question_in_kimis_own_words(
     harness: Harness, tmp_path: Path
 ) -> None:
-    """A run nobody is known to read never waits on a question: Kimi's form is declined, and
-    Kimi tells its model so itself (its "dismissed" note); the run goes on to its answer."""
+    """A run nobody is known to read never waits on a question: where the team's own ``[tools]``
+    keep Kimi's question tool listed, its form is declined, and Kimi tells its model so itself
+    (its "dismissed" note); the run goes on to its answer."""
+    (tmp_path / "kimi-home").mkdir()
+    (tmp_path / "kimi-home" / "config.toml").write_text('[tools]\ndisabled = ["TodoList"]\n')
 
     def asks_once(body: dict[str, Any]) -> Any:
         results = [result_text(m["content"]) for m in body["messages"] if m.get("role") == "tool"]

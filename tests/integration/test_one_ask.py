@@ -32,7 +32,7 @@ from tests.support.arm import arm
 from tests.support.journals import journal_of
 from tests.support.kimi import kimi_home_of
 from tests.support.planned import Call
-from trellis import Harness, Hooks, Runtime, Settings, ask_user
+from trellis import Harness, Hooks, Runtime, Settings, ask_user, tool
 from trellis.contracts import RunStatus
 from trellis.harness.adapters.acp import KIMI, ACPAgent
 from trellis.harness.agent import HOW_TO_ASK, WHEN_TO_ASK
@@ -128,6 +128,22 @@ def read(adapter: str, tmp: Path, done: Any, natively: bool = False) -> str:
 async def journaled(h: Harness, run_id: str) -> Any:
     """The journal a paused run's record holds."""
     return await journal_of(h.runs, await h.runs.get(run_id))
+
+
+def the_asks(adapter: str, offered: Offered, tmp: Path) -> set[str]:
+    """The ask tools every attempt of the run was offered: the harness's ``ask_user``, and the
+    framework's own unless the run took it off its model's list (Claude's ``disallowed_tools``,
+    ``[tools] disabled`` of the configuration Kimi was started with)."""
+    assert offered.tools, "no attempt"
+    assert len({ASK_USER in tools for tools in offered.tools}) == 1, offered.tools
+    asks = {ASK_USER} & offered.tools[0]
+    off: list[str] = []
+    if adapter == "claude":
+        off = (json.loads((tmp / "cli.json").read_text())["disallowed_tools"] or "").split(",")
+    if adapter == "kimi":
+        config = tomllib.loads((kimi_home_of("u") / "config.toml").read_text())
+        off = config.get("tools", {}).get("disabled", [])
+    return asks | ({NATIVE[adapter]} - set(off) if adapter in NATIVE else set())
 
 
 def the_one_ask(adapter: str, offered: Offered, tmp: Path, natively: bool = False) -> None:
@@ -303,6 +319,48 @@ async def test_nothing_declared_a_run_a_person_reads_asks_with_the_framework_own
     assert done.status is RunStatus.SUCCESS and done.interrupt is None, done  # asked once
     assert B in read(adapter, tmp_path, done, natively=True), done.answer
     the_one_ask(adapter, offered, tmp_path, natively=True)
+
+
+@pytest.mark.parametrize("adapter", sorted(NATIVE))
+async def test_nothing_declared_a_run_nobody_reads_is_offered_no_ask(
+    harness: Harness, adapter: str, tmp_path: Path
+) -> None:
+    """Claude Code and Kimi Code, no ``ask_user`` declared, a run nobody is known to read: it
+    may not ask, so its model is offered neither ``ask_user`` nor the framework's own."""
+    offered = Offered()
+    target = cli(adapter, tmp_path, [{"text": "ok"}])
+    agent = arm(harness.wrap(target, id=f"none-{adapter}", hooks=[offered]), [])
+    assert (await agent.run("work", user="u")).status is RunStatus.SUCCESS
+    assert the_asks(adapter, offered, tmp_path) == set()
+
+
+async def test_a_run_of_the_same_user_does_not_take_kimis_question_from_one_under_way(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A user's Kimi runs share one configuration, and Kimi refuses a call of a tool it disables
+    while it runs: a run that may not ask, started while a chat of theirs is served (a child
+    run, a schedule's), leaves the question tool listed; the next one once the chat's turn
+    ended takes it off."""
+    monkeypatch.setattr(Runtime, "attended", property(lambda run: run.agent_id == "chat"))
+    offered, during = Offered(), Offered()
+    (tmp_path / "other").mkdir()
+    working = cli("kimi", tmp_path / "other", [{"text": "ok"}, {"text": "ok"}])
+    other = arm(harness.wrap(working, id="other", hooks=[during]), [])
+    asks: list[set[str]] = []
+
+    async def look() -> str:
+        """Look it up."""
+        await other.run("work", user="u")
+        asks.append(the_asks("kimi", during, tmp_path))
+        return "found"
+
+    steps = [{"tool": "look", "args": {}}, {"text": "ok"}]
+    chat = harness.wrap(cli("kimi", tmp_path, steps), id="chat", hooks=[offered])
+    done = await arm(chat, [tool(look, side_effects="read")]).run("hi", user="u")
+    assert done.status is RunStatus.SUCCESS, done
+    assert asks == [{"AskUserQuestion"}]
+    await other.run("work", user="u")
+    assert the_asks("kimi", during, tmp_path) == set()
 
 
 @pytest.mark.parametrize("adapter", ADAPTERS)  # the SandboxAgent's: its own test, below
