@@ -1,7 +1,7 @@
 From e8964052b0a076cb6986be631f6f524bae35f87b Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 23 Dec 2026 18:43:37 +0000
-Subject: [PATCH 11/27] fix(memory): a tool the context names behind Code Mode
+Subject: [PATCH 11/31] fix(memory): a tool the context names behind Code Mode
  is said to be reached by a script
 
 Memory is asked about the tools behind Code Mode too, so its context may name one as the next

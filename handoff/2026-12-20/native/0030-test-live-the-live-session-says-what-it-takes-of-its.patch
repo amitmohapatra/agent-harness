@@ -1,0 +1,266 @@
+From 21196a427d159dc288d389d85cf80898c3ac5b3d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 12:54:03 +0000
+Subject: [PATCH 30/31] test(live): the live session says what it takes of its
+ machine, and ends before it takes it down
+
+A paid Kimi Code run lost its runner, and its log with it. Every ten seconds a line now
+gives the memory and number of the session's processes and what the machine has free;
+past a bound the largest processes and the stacks are said and the session exits.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/live/conftest.py           |  19 ++++-
+ tests/live/watchdog.py           | 125 +++++++++++++++++++++++++++++++
+ tests/unit/test_live_watchdog.py |  69 +++++++++++++++++
+ 3 files changed, 212 insertions(+), 1 deletion(-)
+ create mode 100644 tests/live/watchdog.py
+ create mode 100644 tests/unit/test_live_watchdog.py
+
+diff --git a/tests/live/conftest.py b/tests/live/conftest.py
+index dd5c21d5..c929f9d0 100644
+--- a/tests/live/conftest.py
++++ b/tests/live/conftest.py
+@@ -45,7 +45,7 @@ import pytest
+ from bifrost_sdk import Bifrost, MCPClientConfig, MCPConnection
+ from bifrost_sdk.admin import Admin
+ 
+-from tests.live import shards
++from tests.live import shards, watchdog
+ from tests.support.stack import env as _env
+ from trellis import Harness, Settings
+ from trellis.harness import agent as agent_module
+@@ -88,6 +88,23 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
+         items[:] = [i for i in items if i not in dropped]
+ 
+ 
++@pytest.fixture(scope="session", autouse=True)
++def watched(request: pytest.FixtureRequest) -> Iterator[None]:
++    """The session watched (``tests.live.watchdog``), its lines in the log as they come: written
++    to the output pytest was started with, not to the one it captures of a test."""
++    if not sys.platform.startswith("linux"):
++        yield
++        return
++    captured: Any = request.config.pluginmanager.getplugin("capturemanager")
++    with captured.global_and_fixture_disabled():
++        log = os.dup(1)
++    try:
++        with watchdog.watching(log):
++            yield
++    finally:
++        os.close(log)
++
++
+ def _reachable(url: str | None, path: str) -> bool:
+     if url is None:
+         return False
+diff --git a/tests/live/watchdog.py b/tests/live/watchdog.py
+new file mode 100644
+index 00000000..bfe7a6ac
+--- /dev/null
++++ b/tests/live/watchdog.py
+@@ -0,0 +1,125 @@
++"""What the live session takes of its machine, said in its log as it runs, and the session ended
++before it takes the machine down: a runner that dies takes the log of why with it (a Kimi Code
++case typed a table into a command, and its updates took the memory).
++
++Every :data:`EVERY` seconds a line says the memory and number of this process and its
++descendants, the memory and the temporary disk still free. Past a bound the largest processes and
++this one's stacks are said, the descendants killed, and the session exits at once: a loop that is
++busy or a call that waits never reaches a gentler stop. Linux alone (``/proc``)."""
++
++from __future__ import annotations
++
++import contextlib
++import faulthandler
++import os
++import shutil
++import signal
++import tempfile
++import threading
++import time
++from collections.abc import Iterator
++from dataclasses import dataclass
++from pathlib import Path
++from typing import Final
++
++EVERY: Final = 10.0
++GB: Final = 1 << 30
++#: The bounds: what the session's processes hold together, how many they are, and what the
++#: machine must keep free of memory and of temporary disk.
++MOST_MEMORY: Final = 8 * GB
++MOST_PROCESSES: Final = 400
++LEAST_FREE: Final = GB
++#: What the session exits with: a failure of its own, no test's.
++EXIT: Final = 3
++
++
++@dataclass(frozen=True)
++class Taken:
++    """What the session takes now: each process's memory by its id, and what is free."""
++
++    memory: dict[int, int]
++    free_memory: int
++    free_disk: int
++
++    def past(self) -> str | None:
++        """The bound passed, if one is."""
++        if sum(self.memory.values()) > MOST_MEMORY:
++            return f"its processes hold more than {MOST_MEMORY // GB} GB"
++        if len(self.memory) > MOST_PROCESSES:
++            return f"it has more than {MOST_PROCESSES} processes"
++        for what, free in (("memory", self.free_memory), ("temporary disk", self.free_disk)):
++            if free < LEAST_FREE:
++                return f"less than {LEAST_FREE // GB} GB of {what} is free"
++        return None
++
++    def said(self) -> str:
++        held = sum(self.memory.values()) / GB
++        return (
++            f"{held:.2f} GB in {len(self.memory)} processes; "
++            f"free: memory {self.free_memory / GB:.1f} GB, disk {self.free_disk / GB:.1f} GB"
++        )
++
++
++def taken(root: int) -> Taken:
++    """What ``root`` and its descendants take now (a process that ends meanwhile: nothing)."""
++    page = os.sysconf("SC_PAGE_SIZE")
++    held: dict[int, int] = {}
++    children: dict[int, list[int]] = {}
++    for stat in Path("/proc").glob("[0-9]*/stat"):
++        with contextlib.suppress(OSError):
++            fields = (
++                stat.read_text().rpartition(")")[2].split()
++            )  # after the name, which may hold any
++            pid = int(stat.parent.name)
++            children.setdefault(int(fields[1]), []).append(pid)
++            held[pid] = int(fields[21]) * page
++    found, pending = {}, [root]
++    while pending:
++        pid = pending.pop()
++        found[pid] = held.get(pid, 0)
++        pending += children.get(pid, [])
++    lines = Path("/proc/meminfo").read_text().splitlines()
++    free = next(int(line.split()[1]) * 1024 for line in lines if line.startswith("MemAvailable:"))
++    return Taken(found, free, shutil.disk_usage(tempfile.gettempdir()).free)
++
++
++def _name(pid: int) -> str:
++    try:
++        return Path(f"/proc/{pid}/comm").read_text().strip()
++    except OSError:
++        return "ended"
++
++
++def _ended(log: int, now: Taken, why: str) -> None:
++    """The session ended: why, its largest processes and its stacks said, nothing left running."""
++    largest = sorted(now.memory.items(), key=lambda item: -item[1])[:5]
++    shown = ", ".join(f"{_name(pid)} {size / GB:.2f} GB" for pid, size in largest)
++    os.write(log, f"[watchdog] the session is ended: {why}. Largest: {shown}\n".encode())
++    faulthandler.dump_traceback(log)
++    for pid in now.memory:
++        if pid != os.getpid():
++            with contextlib.suppress(OSError):
++                os.kill(pid, signal.SIGKILL)
++    os._exit(EXIT)
++
++
++@contextlib.contextmanager
++def watching(log: int) -> Iterator[None]:
++    """The session watched, its lines written to the file descriptor ``log``."""
++    done, started = threading.Event(), time.monotonic()
++
++    def watch() -> None:
++        while not done.wait(EVERY):
++            now = taken(os.getpid())
++            minutes = (time.monotonic() - started) / 60
++            os.write(log, f"[watchdog] {minutes:.1f} min: {now.said()}\n".encode())
++            if (why := now.past()) is not None:
++                _ended(log, now, why)
++
++    thread = threading.Thread(target=watch, name="live-watchdog", daemon=True)
++    thread.start()
++    try:
++        yield
++    finally:
++        done.set()
++        thread.join()
+diff --git a/tests/unit/test_live_watchdog.py b/tests/unit/test_live_watchdog.py
+new file mode 100644
+index 00000000..6d82fcea
+--- /dev/null
++++ b/tests/unit/test_live_watchdog.py
+@@ -0,0 +1,69 @@
++"""The live session's watchdog (``tests.live.watchdog``): its lines reach the log while a test
++runs, and past a bound the session ends at once with what it started, saying why."""
++
++from __future__ import annotations
++
++import subprocess
++import sys
++import textwrap
++from pathlib import Path
++
++import pytest
++
++from tests.live import watchdog
++from tests.live.watchdog import GB, MOST_PROCESSES, Taken
++
++pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
++ROOT = Path(__file__).resolve().parents[2]
++CONFTEST = """
++    import tests.live.watchdog as watchdog
++    from tests.live.conftest import watched
++    watchdog.EVERY = 0.1
++    watchdog.MOST_MEMORY = {most}
++"""
++CASE = """
++    import subprocess, time
++    def test_it():
++        child = subprocess.Popen(["sleep", "300"])
++        open("child", "w").write(str(child.pid))
++        print("said by the test")
++        time.sleep({seconds})
++        child.kill()
++"""
++
++
++@pytest.mark.parametrize("over", [False, True], ids=["within", "past"])
++def test_a_session_is_said_in_its_log_and_ended_past_a_bound(tmp_path: Path, over: bool) -> None:
++    most, seconds = (1, 60) if over else (64 * GB, 1)
++    (tmp_path / "conftest.py").write_text(textwrap.dedent(CONFTEST).format(most=most))
++    (tmp_path / "test_it.py").write_text(textwrap.dedent(CASE).format(seconds=seconds))
++    done = subprocess.run(
++        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir=."],
++        cwd=tmp_path,
++        env={"PYTHONPATH": f"{ROOT}:{ROOT / 'src'}", "PATH": "/usr/bin:/bin"},
++        capture_output=True,
++        text=True,
++        timeout=50,
++        check=False,
++    )
++    said = done.stdout + done.stderr
++    assert " processes; free: memory " in said, said
++    assert "said by the test" not in said  # the test's own output is captured as ever
++    child = Path("/proc", (tmp_path / "child").read_text(), "stat")
++    assert not child.exists() or child.read_text().rpartition(")")[2].split()[0] == "Z"
++    if over:
++        assert done.returncode == watchdog.EXIT, said
++        assert "the session is ended: its processes hold more than" in said
++        assert "sleep" in said and "in test_it" in said  # what ran, and where the test was
++    else:
++        assert done.returncode == 0 and "1 passed" in said, said
++
++
++def test_each_bound_is_said() -> None:
++    fine = Taken({1: GB}, 4 * GB, 4 * GB)
++    assert fine.past() is None
++    assert "8 GB" in str(Taken({1: 5 * GB, 2: 4 * GB}, 4 * GB, 4 * GB).past())
++    many = Taken(dict.fromkeys(range(MOST_PROCESSES + 1), 0), 4 * GB, 4 * GB)
++    assert "processes" in str(many.past())
++    assert "of memory" in str(Taken({1: GB}, GB - 1, 4 * GB).past())
++    assert "temporary disk" in str(Taken({1: GB}, 4 * GB, GB - 1).past())
+-- 
+2.43.0
+
