@@ -1,7 +1,7 @@
 From a2a47b333e1c29c50beb72c3a716ea4f3b3cd9fc Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 23 Dec 2026 20:54:43 +0000
-Subject: [PATCH 15/31] test(live): a failed memory or sandbox-compute run says
+Subject: [PATCH 15/32] test(live): a failed memory or sandbox-compute run says
  what was written and what the code ran
 
 The memory failure now shows the told conversation as the memory service holds it and the

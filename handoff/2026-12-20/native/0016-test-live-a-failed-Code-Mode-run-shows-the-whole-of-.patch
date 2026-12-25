@@ -1,7 +1,7 @@
 From e95f4158a885c865d4b3afc30292b45b2310b6a6 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 24 Dec 2026 05:17:57 +0000
-Subject: [PATCH 16/31] test(live): a failed Code Mode run shows the whole of
+Subject: [PATCH 16/32] test(live): a failed Code Mode run shows the whole of
  what it says
 
 pytest cuts an assertion message that is not a string to 240 characters, so the

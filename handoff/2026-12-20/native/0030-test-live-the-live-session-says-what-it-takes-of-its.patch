@@ -1,7 +1,7 @@
 From 21196a427d159dc288d389d85cf80898c3ac5b3d Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 12:54:03 +0000
-Subject: [PATCH 30/31] test(live): the live session says what it takes of its
+Subject: [PATCH 30/32] test(live): the live session says what it takes of its
  machine, and ends before it takes it down
 
 A paid Kimi Code run lost its runner, and its log with it. Every ten seconds a line now

@@ -1,7 +1,7 @@
 From 0afb42c923cb22dbb77cef5a16ab7beaacf95d0d Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 23 Dec 2026 17:26:34 +0000
-Subject: [PATCH 09/31] test(live): the memory seeded for a target's run is one
+Subject: [PATCH 09/32] test(live): the memory seeded for a target's run is one
  its question needs
 
 Memory packs a context for the question asked and leaves out what is about something

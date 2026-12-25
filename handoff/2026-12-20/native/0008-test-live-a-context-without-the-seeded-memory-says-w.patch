@@ -1,7 +1,7 @@
 From 0885a5fc46b42c26c2aef2282cd8ab20e9df5b6b Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 23 Dec 2026 17:25:40 +0000
-Subject: [PATCH 08/31] test(live): a context without the seeded memory says
+Subject: [PATCH 08/32] test(live): a context without the seeded memory says
  what memory answered
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>

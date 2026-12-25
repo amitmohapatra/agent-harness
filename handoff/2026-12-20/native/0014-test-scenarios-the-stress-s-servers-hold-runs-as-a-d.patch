@@ -1,7 +1,7 @@
 From 8dabedd522b2b8c606bf8ecb0a9e9db4fa3e836e Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 23 Dec 2026 19:39:30 +0000
-Subject: [PATCH 14/31] test(scenarios): the stress's servers hold runs as a
+Subject: [PATCH 14/32] test(scenarios): the stress's servers hold runs as a
  deployment does, on a run service sized for it
 
 The 100-chat stress held its runs for 10 s, a short hold only the scenarios that kill a server or outlast its hold need; nothing in it does, and on a slow machine it can lapse under a run still working. It now has the product's own hold. The stack gives agent-runs' API 56 PostgreSQL connections (SCEN_RUNS_CONNECTIONS), as it gives the memory service; the ticker keeps its default.

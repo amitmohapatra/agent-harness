@@ -1,7 +1,7 @@
 From 8f2e1623d4c1201d130f6388eb5e5772194beacd Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 23 Dec 2026 12:46:22 +0000
-Subject: [PATCH 01/31] fix(memory): a write spooled as another process claims
+Subject: [PATCH 01/32] fix(memory): a write spooled as another process claims
  the spool is kept
 
 A process could open the spool file, another claim, read and remove it, and the first then add

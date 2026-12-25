@@ -1,7 +1,7 @@
 From bffc53b7bece5011cce86fd9680587b5df50a060 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 12:54:03 +0000
-Subject: [PATCH 31/31] fix(results): without results, a long result is one
+Subject: [PATCH 31/32] fix(results): without results, a long result is one
  file, the run's
 
 A result says first which file of the run's it is. Past their own limits Claude Code,

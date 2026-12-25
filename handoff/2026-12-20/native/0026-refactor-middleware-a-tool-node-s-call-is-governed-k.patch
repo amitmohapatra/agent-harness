@@ -1,7 +1,7 @@
 From 6244357c541e5ae8e51ae734fbbc2d437c7382e9 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 08:24:31 +0000
-Subject: [PATCH 26/31] refactor(middleware): a tool node's call is governed
+Subject: [PATCH 26/32] refactor(middleware): a tool node's call is governed
  knowing its run and its tool
 
 A call of a tool the graph does not have is refused before it is governed since the unoffered

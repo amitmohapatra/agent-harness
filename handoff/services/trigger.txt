@@ -1,6 +1,7 @@
 suite: live
-k: test_live_native_history and kimi
+k: test_an_aggregate_over or test_code_in_the_sandbox or test_a_file_one_run_kept
+args: --live-results=off
 code: native
 shards: 1
-cap: 1
-# run n8
+cap: 2
+# run n9

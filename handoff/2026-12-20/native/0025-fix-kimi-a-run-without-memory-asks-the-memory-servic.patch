@@ -1,7 +1,7 @@
 From 049cfb623313991f86a08332ace832a94f7bc8f2 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 06:50:30 +0000
-Subject: [PATCH 25/31] fix(kimi): a run without memory asks the memory service
+Subject: [PATCH 25/32] fix(kimi): a run without memory asks the memory service
  nothing
 
 Naming the tools a chat's other turns may have asked the service to list its own. They are now

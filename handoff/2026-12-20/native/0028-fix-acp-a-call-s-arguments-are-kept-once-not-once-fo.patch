@@ -1,7 +1,7 @@
 From ae534918e0f39eb25d5307363e1440364b04d463 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 12:24:32 +0000
-Subject: [PATCH 28/31] fix(acp): a call's arguments are kept once, not once
+Subject: [PATCH 28/32] fix(acp): a call's arguments are kept once, not once
  for each piece the model streams
 
 Kimi Code sends each piece of a streamed call with all those before it, and a turn

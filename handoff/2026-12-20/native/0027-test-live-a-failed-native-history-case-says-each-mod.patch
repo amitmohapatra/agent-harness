@@ -1,7 +1,7 @@
 From 39de067818debf150176307697610290d4c82128 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 11:10:58 +0000
-Subject: [PATCH 27/31] test(live): a failed native-history case says each
+Subject: [PATCH 27/32] test(live): a failed native-history case says each
  model reply, its stop reason and tokens
 
 A Claude case ended at its reply cap and its report held neither the replies nor what
