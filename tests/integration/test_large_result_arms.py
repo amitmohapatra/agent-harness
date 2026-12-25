@@ -19,6 +19,7 @@ from tests.support.arm import arm
 from tests.support.planned import PlannedChat, PlannedChatModel, PlannedModel
 from trellis import Harness, ReAct, Settings, ask_user, sandbox, tool
 from trellis.contracts import RunStatus
+from trellis.harness.adapters.claude import QUESTION_TOOL
 from trellis.harness.agui.sse import decode
 from trellis.harness.files import scope
 from trellis.harness.identity import conversation_key
@@ -84,6 +85,8 @@ UNKEPT: Final = {NO_MODEL, "graph", "deepagents", "react-deep"}
 #: the arms whose model is offered and told no reader today: no model, and a graph built by
 #: hand that binds none
 UNTOLD: Final = {NO_MODEL, "graph"}
+#: the arms that ask with a question tool of their own, not ``ask_user``
+OWN_QUESTION: Final = {"claude_agent_sdk", "kimi"}
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -95,6 +98,9 @@ async def test_a_run_with_a_large_result_an_ask_and_a_file_works(tmp_path: Path,
     async with Harness(config=Settings(files_url=url, host_execution="allow")) as h:
         folders = sandbox(LocalFolders(tmp_path / "runs"))
         ask = ("ask_user", {"question": "Which one?", "options": OPTIONS})
+        if name in OWN_QUESTION:  # the framework's own question tool is the run's one ask
+            labelled = [{"label": o, "description": ""} for o in OPTIONS]
+            ask = (QUESTION_TOOL, {"questions": [{"question": "Which one?", "options": labelled}]})
         plan = [("stock", {}), ask, ("sandbox_exec", {"command": WRITE})]
         seen: list[Any] = []
         sources = [stock, ask_user(), folders.tools()]
