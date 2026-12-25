@@ -5,6 +5,13 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: a long command typed by a Kimi Code model took the machine's memory
+
+While its model writes a call's arguments, Kimi Code sends each piece with all those before it. A
+run kept every one of them to its turn's end, so its memory grew with the square of the
+arguments' length: a command of 200,000 characters, a table typed out, took 6.5 GB. They are let go
+now as they are read, for every ACP agent; the same run holds a few megabytes.
+
 ### Fixed: a tool behind Code Mode that the memory context names is said to be reached by a script
 
 The memory context may name a tool behind Code Mode, as the next step or a learned skill's step.

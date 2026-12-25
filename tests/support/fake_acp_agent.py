@@ -23,7 +23,8 @@ runs again with the prompt's arguments — what Kimi's model does, told so:
   Kimi's searches never ask the client; ``{told}`` in a step's arguments is the path the last
   result named by its ``"told"`` pattern (:func:`told_in`);
 * ``{"agent": {...}, "result": "...", "fails": false}`` a sub-agent (``Agent``, its own call
-  asking nothing; ``"streams": true`` its arguments streamed first, as a model streams them; its spawn in the main agent's log; ``"runs"`` a call it makes asking nothing,
+  asking nothing; ``"streams": true`` its arguments streamed first, as a model streams them
+  (a number: in as many pieces); its spawn in the main agent's log; ``"runs"`` a call it makes asking nothing,
   ``"asks": {...builtin step}`` one it asks permission for, neither showing an update — each in
   its own log as a background one's, below); ``{"swarm": {...}, "result": "..."}`` a swarm
   (``AgentSwarm``);
@@ -797,12 +798,12 @@ class FakeAgent:
         )
 
     async def streamed(
-        self, session_id: str, call_id: str, title: str, args: dict[str, Any]
+        self, session_id: str, call_id: str, title: str, args: dict[str, Any], pieces: int
     ) -> None:
         """A call whose arguments the model streams, as Kimi shows it: the call made of
         the first ``tool.call.delta`` (no text yet), then an ``in_progress`` update of the text
-        so far — half the arguments, which the client takes before the rest comes — then the
-        rest; Kimi runs it with them whole (its ``rawInput``: the caller's next update)."""
+        so far for each of ``pieces``, which the client takes before the next comes; Kimi
+        runs it with them whole (its ``rawInput``: the caller's next update)."""
         await self.conn.session_update(
             session_id,
             ToolCallStart(
@@ -815,10 +816,11 @@ class FakeAgent:
             ),
         )
         text = json.dumps(args)
-        for part in (text[: len(text) // 2], text):
-            said = [ContentToolCallContent(type="content", content=text_block(part))]
+        for n in range(1, pieces + 1):
+            part = text_block(text[: len(text) * n // pieces])
+            said = [ContentToolCallContent(type="content", content=part)]
             await self.progress(session_id, call_id, status="in_progress", content=said)
-            await asyncio.sleep(0.3)  # a model streams: the client reads what came so far
+            await asyncio.sleep(0.6 / pieces)  # a model streams: the client reads what came so far
 
     async def progress(self, session_id: str, call_id: str, **fields: Any) -> None:
         await self.conn.session_update(
@@ -1162,8 +1164,9 @@ class FakeAgent:
     async def subagent(self, session_id: str, step: dict[str, Any]) -> str:
         args = step["agent"]
         call_id = self.call_id()
-        if step.get("streams"):
-            await self.streamed(session_id, call_id, "Agent", args)
+        if streams := step.get("streams"):
+            pieces = 2 if streams is True else streams
+            await self.streamed(session_id, call_id, "Agent", args, pieces)
         else:
             await self.started(session_id, call_id, "Agent", args)
         await self.progress(

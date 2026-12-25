@@ -39,6 +39,7 @@ from trellis.harness.adapters.acp import (
     KIMI_ASKED,
     KIMI_ENV,
     REJECTED,
+    ACPAdapter,
     ACPAgent,
     UsageLog,
     kimi,
@@ -998,6 +999,30 @@ async def test_a_sub_agent_whose_arguments_stream_is_a_child_run_of_its_whole_ar
     assert done.status is RunStatus.SUCCESS, done.error
     [kid] = await children(harness, done.run_id)
     assert (kid.input, kid.metadata["native_helper"]["name"]) == ("find tea", "explore")
+
+
+async def test_a_call_whose_arguments_stream_is_kept_once_however_many_pieces_they_come_in(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each update of a call whose arguments stream (Kimi's ``tool.call.delta``) holds all of
+    them so far. The turn kept every one to its end, so what it held grew with the square of
+    their length: 200,000 characters typed in one command took 6.5 GB."""
+    kept: list[Any] = []
+    extract = ACPAdapter.extract
+
+    def read(self: ACPAdapter, target: Any, output: Any) -> Any:
+        kept.extend(output)
+        return extract(self, target, output)
+
+    monkeypatch.setattr(ACPAdapter, "extract", read)
+    typed = {"description": "add", "prompt": "add these: " + "P0001,late,Norvik,5\n" * 500}
+    script = [{"agent": typed, "result": "added", "streams": 200}, {"text": "done"}]
+    done = await harness.wrap(fake(tmp_path, script), id="pieces").run("add", user="u1")
+    assert done.status is RunStatus.SUCCESS, done.error
+    held = sum(len(item.model_dump_json()) for item in kept)
+    assert held < 5 * len(json.dumps(typed))  # before: about 100 times
+    [kid] = await children(harness, done.run_id)
+    assert kid.input == typed["prompt"]
 
 
 async def test_a_foreground_sub_agents_harness_tool_call_is_recorded_once(

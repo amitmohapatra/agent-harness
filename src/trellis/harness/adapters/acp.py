@@ -677,6 +677,17 @@ def _answers(item: Any, answered: bool) -> bool:
     return answered
 
 
+def _under_way(item: Any) -> bool:
+    """Whether ``item`` is an update of a call neither ended nor given its arguments whole,
+    which nothing reads once it is seen (:meth:`Attempt._seen`): never the turn's to keep. As a
+    model streams a call's arguments, Kimi sends each piece with all those before it: kept to
+    the turn's end, the updates of one command of 200,000 characters took 6.5 GB."""
+    from acp.schema import ToolCallProgress
+
+    ended = getattr(item, "status", None) in ("completed", "failed")
+    return isinstance(item, ToolCallProgress) and item.raw_input is None and not ended
+
+
 def _kept_whole(compacted: dict[str, Any]) -> bool:
     """Whether Kimi's compaction (:data:`COMPACTED`) kept the user's messages word for word:
     some kept, none elided."""
@@ -1302,7 +1313,8 @@ class ACPAdapter(Keeps):
                 source = self._attended(run, found)
             async with contextlib.aclosing(source) as items:
                 async for item in items:
-                    yield item
+                    if not _under_way(item):
+                        yield item
 
     async def _attended(self, run: Invocation, found: Background) -> AsyncGenerator[Any, None]:
         """One attempt of a background sub-agent's run: what its sub-agent asks permission for
