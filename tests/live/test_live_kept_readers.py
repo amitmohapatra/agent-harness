@@ -32,6 +32,8 @@ ONE_LINE: Final = LOG.replace("\n", " | ")
 OWN: Final = {"Read", "Grep", "Bash"}
 FIND: Final = "Call get_log once. Then read the saved log and tell me the code word in entry 07713."
 AGAIN: Final = "Open the same saved log file again, do not call get_log, and quote entry 07713."
+#: The same asked of the agent's own file tools: both readers are offered, the model's to pick.
+ITSELF: Final = " Open the file with your own Grep or Read tool, not query_result or read_file."
 CLIS: Final = engines(only=("claude_agent_sdk", "kimi"))
 
 
@@ -77,6 +79,16 @@ def _opened(agent: Made, *names: str) -> list[str]:
     ]
 
 
+def _said(agent: Made, result: Any) -> str:
+    """What a failed case shows: each call, the ends of how it ended, and the answer."""
+    ends = [
+        (c.tool, dict(c.args), len(str(o)), str(o)[:400], str(o)[-400:])
+        for c, o in agent.seen.ended
+    ]
+    asked = [(c.tool, dict(c.args)) for c in agent.seen.asked]
+    return f"asked={asked} ended={ends} answer={str(result.answer)[:600]}"
+
+
 @pytest.mark.parametrize("engine", CLIS)
 async def test_a_cli_opens_its_kept_result_itself_and_again_after_a_restart(
     engine: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -84,12 +96,12 @@ async def test_a_cli_opens_its_kept_result_itself_and_again_after_a_restart(
     _with(monkeypatch, engine)
     async with live_harness(host_execution="allow") as h:
         agent = await made(engine, h, Kit([get_log]), tmp_path, "own-read")
-        first = await agent.run(FIND, user="ada", thread="t1")
+        first = await agent.run(FIND + ITSELF, user="ada", thread="t1")
         assert first.status is RunStatus.SUCCESS and WORD in str(first.answer), first
-        assert _opened(agent, *OWN) and not _opened(agent, "read_file"), agent.seen.asked
+        assert _opened(agent, *OWN) and not _opened(agent, "read_file"), _said(agent, first)
         before = len(agent.seen.asked)
         await agent.agent.aclose()  # its live process gone: the next turn resumes the session
-        second = await agent.run(AGAIN, user="ada", thread="t1")
+        second = await agent.run(AGAIN + ITSELF, user="ada", thread="t1")
         assert second.status is RunStatus.SUCCESS and WORD in str(second.answer), second
         assert any(c.tool in OWN for c in agent.seen.asked[before:]), agent.seen.asked
 
@@ -109,9 +121,9 @@ async def test_claude_opens_it_under_its_stricter_modes(
     _with(monkeypatch, engine, **changes)
     async with live_harness(host_execution="allow") as h:
         agent = await made(engine, h, Kit([get_log]), tmp_path, "modes")
-        done = await agent.run(FIND, user="ada")
+        done = await agent.run(FIND + ITSELF, user="ada")
         assert done.status is RunStatus.SUCCESS and WORD in str(done.answer), done
-        assert _opened(agent, *OWN), agent.seen.asked
+        assert _opened(agent, *OWN), _said(agent, done)
 
 
 @pytest.mark.parametrize("engine", engines(only=("claude_agent_sdk",)))
