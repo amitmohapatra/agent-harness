@@ -1,0 +1,1273 @@
+From e4a5d43111d8fdada66185ad1ef143a61d8b2e7e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 14:48:39 +0000
+Subject: [PATCH 19/27] feat(without)!: the readers of a large result cannot be
+ turned off
+
+`results` is no name of `without=` any more: every run keeps a tool result too large to read and
+offers read_file and query_result over it. The name is refused as any unknown one is, and what
+only existed for it is gone (results.used, results.NONE, CLEARED_UNREAD and each branch on them).
+
+A run stored without a part this version does not have was run with it, nothing said. Its next
+attempt now ends with a ConfigurationError naming the part, before its framework is started.
+
+BREAKING CHANGE: without={"results"} raises ConfigurationError.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                                  |  25 +-
+ docs/configuration.md                         |   7 +-
+ docs/frameworks/capabilities.md               |   6 +-
+ src/trellis/harness/adapters/claude.py        |  11 +-
+ src/trellis/harness/adapters/openai_agents.py |   7 +-
+ src/trellis/harness/features.py               |  28 +-
+ src/trellis/harness/middleware.py             |  46 +--
+ src/trellis/harness/pipeline.py               |   4 +-
+ src/trellis/harness/tools/results.py          |  46 +--
+ src/trellis/harness/tools/stored.py           |   5 +-
+ tests/integration/test_large_result_arms.py   | 188 ++++++++++
+ tests/integration/test_selection.py           |  86 ++++-
+ tests/integration/test_without_results.py     | 320 ------------------
+ tests/unit/test_every_arm_tables.py           |   3 +-
+ tests/unit/test_without_results.py            |  65 ----
+ 15 files changed, 335 insertions(+), 512 deletions(-)
+ create mode 100644 tests/integration/test_large_result_arms.py
+ delete mode 100644 tests/integration/test_without_results.py
+ delete mode 100644 tests/unit/test_without_results.py
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index b6d0c341..90c3f166 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -23,6 +23,18 @@ model went on still ends as a success. On LangGraph and the OpenAI Agents SDK th
+ made three times in a row is stopped as a loop, as a harness tool's is. The harness wraps your
+ `RunConfig.tool_error_formatter` for it; what yours says is what the model reads.
+ 
++### Breaking: `results` is no name of `without=` any more
++
++Every run keeps a tool result too large to read and offers its model `read_file` and
++`query_result` over it: the harness's readers cannot be turned off. `without={"results"}`, which
++this version had for a while, is refused like any word that names no part (`ConfigurationError`,
++naming the ten there are).
++
++A run stored without a part the version that takes it up does not have ends with a
++`ConfigurationError` naming it, once a person answers it or a worker claims it, before its agent
++does anything more; it can still be cancelled. The name was left out and the run went on with the
++part on, nothing said.
++
+ ### Fixed: a tool behind Code Mode that the memory context names is said to be reached by a script
+ 
+ The memory context may name a tool behind Code Mode, as the next step or a learned skill's step.
+@@ -257,19 +269,6 @@ one whose calls name it, else the first to end; a run moves a file out before it
+ one not kept goes back. Any error in keeping a run's files now ends the run `ERROR`
+ (an unreachable sandbox service's own error left it unfinished too).
+ 
+-### Added: `without={"results"}`, the framework's own handling of a large result
+-
+-An eleventh `without=` name, per agent or per run, on every adapter: the harness keeps no tool
+-result for the model. A result reaches the framework whole, as the tool returned it, and its own
+-handling applies — Claude Code and Kimi Code save one past their own limit to a file their own
+-tools read (Claude Code's MCP limit is left at its default, not raised), Deep Agents and
+-`ReAct` save it to their files and read it with Deep Agents' `read_file`, and any other
+-framework's model reads it whole. Neither `read_file` nor `query_result` is offered, nothing
+-the model is told names them (the kept-result notes, the files and earlier runs' notes, a
+-cleared result's placeholder), and a call of one is refused as a tool the run does not offer
+-(`ToolNotFoundError`). The chat surface's results routes serve a cut result by its call as
+-before. Without the name nothing changes.
+-
+ ### Changed: Claude Code's messages to other agents and agent teams are offered
+ 
+ `SendMessage`, `ListAgents`, `TeamCreate` and `TeamDelete` were added to every query's
+diff --git a/docs/configuration.md b/docs/configuration.md
+index 6f7c97c5..88840b14 100644
+--- a/docs/configuration.md
++++ b/docs/configuration.md
+@@ -276,10 +276,11 @@ await agent.run(question, user="ada", without={"memory"})  # this run: no memory
+ | `runs` | always (agent-runs' schedules with `RUNS_URL`, else in process) | the agent's own tools over the run store: the four a user schedules tasks with in chat and `list_runs`, their runs in any chat ([runs.md](runs.md#schedules-users-set-in-chat)) | none of those tools; the run store stays: its runs are kept and resumed, and schedules already set still fire |
+ | `ask` | a run a chat front end started (`serve_chat`), on a framework with no question tool of its own | `ask_user`, the model's question to the person, offered with nothing declared ([interrupts.md](interrupts.md#asking)) | no `ask_user` by itself: one the agent declares stays, and the model asks in its reply |
+ | `code` | `TRELLIS_HOST_EXECUTION=allow` (the default), on a framework with no shell of its own | the shell the harness gives an agent by itself, in a working folder of the run's own (`ReAct`'s and Deep Agents' `execute`, the OpenAI Agents SDK's `shell`, else `sandbox_exec`) | no shell given by the harness: a shell or sandbox the agent brings stays |
+-| `results` | always | a tool result too large to read kept whole in the run, the model reading a preview, `read_file` paging it and `query_result` computing over its rows, exactly ([tools.md](tools.md)) | a tool's result reaches the framework whole, as the tool returned it, and the framework's own handling applies (Claude Code and Kimi Code save one past their own limit to a file their own tools read, Claude Code's limit left at its default; Deep Agents and `ReAct` save it to their files, read with Deep Agents' `read_file`; any other model reads it whole); neither reader is offered and nothing the model is told names them; a call of one is refused as a tool the run does not offer. The chat surface's results routes still serve a cut result by its call |
+ 
+-These eleven, and only these, are names: any other is refused (`ConfigurationError`, naming
+-them). `without={"memory"}` is per agent or per run: the rest of the deployment keeps memory,
++These ten, and only these, are names: any other is refused (`ConfigurationError`, naming
++them). A run stored by another version without a part this one does not have ends with a
++`ConfigurationError` naming it when it is taken up again, and does no more work: start it again.
++`without={"memory"}` is per agent or per run: the rest of the deployment keeps memory,
+ and the tenant, `h.add_document` and `h.feedback` keep working. `Harness(memory=False)` is the
+ whole deployment with no memory service: no client even with `MEMORY_URL` set, the local
+ tenant, no `h.add_document`, and `RUNS_URL` refused ([api.md](api.md#harness)). A `ReAct`'s long-task tools (`write_todos`, scratch files) are its own, offered on a
+diff --git a/docs/frameworks/capabilities.md b/docs/frameworks/capabilities.md
+index 263e5abd..42afafe0 100644
+--- a/docs/frameworks/capabilities.md
++++ b/docs/frameworks/capabilities.md
+@@ -95,11 +95,7 @@ Columns: **Claude** (Agent SDK with Claude Code), **Kimi** (Kimi Code over ACP),
+   and shortens older results only). Today the harness raises Claude's MCP limit to 60,000
+   tokens and cuts its own tools' results at 80,000 characters, and at Kimi's 50,000 on Kimi
+   (its `Profile.results`: Kimi's cut is not a setting), so on Claude and Kimi ours runs
+-  before theirs: to change, after the file's place and lifetime are recorded. A run
+-  `without={"results"}` has none of ours, on every framework: the result reaches the framework
+-  whole, Claude's MCP limit is left at its default, and each framework's own handling above
+-  applies — neither `read_file` nor `query_result` is offered
+-  ([configuration.md](../configuration.md#what-is-on-and-how-to-turn-it-off)).
++  before theirs: to change, after the file's place and lifetime are recorded.
+ * **Exact compute over rows.** A table of `results.TABLE_ROWS` rows or more is also kept, and
+   the model is told to compute over it with `query_result`: a model counting or adding a few
+   dozen rows by hand gets it wrong (the measured cases are in `results.TABLE_ROWS`). No
+diff --git a/src/trellis/harness/adapters/claude.py b/src/trellis/harness/adapters/claude.py
+index d8dd4ce2..109e2d8f 100644
+--- a/src/trellis/harness/adapters/claude.py
++++ b/src/trellis/harness/adapters/claude.py
+@@ -1880,12 +1880,11 @@ def _env(
+ ) -> dict[str, str]:
+     """The environment the CLI starts with: the options' ``env`` (routed through the gateway:
+     :func:`routed_env`) with what the harness sets where the team said nothing — room for a large
+-    tool result (:data:`MCP_OUTPUT_ENV`; Claude Code's own in a run without ``results``, which
+-    keeps none: ``results.used``), the run's tenant and user's own Claude Code folder with
++    tool result (:data:`MCP_OUTPUT_ENV`), the run's tenant and user's own Claude Code folder with
+     no auto memory, and, for an agent the harness gives skills, the listing budget that lists
+     each with its description (:data:`SKILLS_BUDGET_ENV`)."""
+     env = dict(routed_env(options.env, runtime, headers) or options.env)
+-    if MCP_OUTPUT_ENV not in env and MCP_OUTPUT_ENV not in os.environ and results.used(runtime):
++    if MCP_OUTPUT_ENV not in env and MCP_OUTPUT_ENV not in os.environ:
+         env[MCP_OUTPUT_ENV] = str(MCP_OUTPUT_TOKENS)
+     if runtime.agent.skills is not None and not _own_budget(env, settings):
+         env[SKILLS_BUDGET_ENV] = str(SKILLS_BUDGET)
+@@ -2499,11 +2498,9 @@ def _stub(name: str, response: Any) -> Any | None:
+     ``read_file`` read it) and the model reads the stub naming it, a text block as an MCP
+     tool's result is (Claude Code takes it for an MCP tool's: the contract test); a shorter
+     result is the model's as it was (``None``) — past Claude Code's own limit
+-    (:data:`CLAUDE_RESULT_CHARS`, where it saves the result itself), kept in the run too. In a
+-    run without ``results`` (``results.used``) every result is the model's as it was: Claude
+-    Code's own handling."""
++    (:data:`CLAUDE_RESULT_CHARS`, where it saves the result itself), kept in the run too."""
+     text = _result_text(response)
+-    if not results.used() or results.fits(text, CLAUDE_RESULT_CHARS):
++    if results.fits(text, CLAUDE_RESULT_CHARS):
+         return None
+     if results.fits(text, results.MAX_CHARS):
+         results.keep(text, tool=name)
+diff --git a/src/trellis/harness/adapters/openai_agents.py b/src/trellis/harness/adapters/openai_agents.py
+index e9d8641d..147b7f17 100644
+--- a/src/trellis/harness/adapters/openai_agents.py
++++ b/src/trellis/harness/adapters/openai_agents.py
+@@ -105,7 +105,7 @@ from trellis.harness.history import MEMORY_THREAD, Called, Said, Speaker, answer
+ from trellis.harness.journal import Pending, governance_held
+ from trellis.harness.runtime import Runtime, current, reason_of
+ from trellis.harness.skills import SkillSet, apart, carried, carried_by_tool, listing_for, team
+-from trellis.harness.tools import bridge, query, results
++from trellis.harness.tools import bridge, query
+ from trellis.harness.tools.base import arguments_of
+ from trellis.harness.tools.convert.openai_local import through
+ from trellis.harness.tools.mcp import data_of_listed, side_effects_of
+@@ -793,10 +793,9 @@ def _governing(kind: type) -> type:
+             )
+             said = boxes.WORKS_IN if kept is not None else boxes.DELIVERED
+             # where its code finds the results the run keeps, once it keeps one
+-            # (:func:`_with_results`) — a run without ``results`` reads none of them
++            # (:func:`_with_results`)
+             journal = runtime.replay.journal
+-            held = query.saved(runtime) or journal.result_refs
+-            files = KEPT_FILES if held and results.used(runtime) else None
++            files = KEPT_FILES if query.saved(runtime) or journal.result_refs else None
+             return "\n".join(part for part in (own, said, files) if part)
+ 
+     from agents.sandbox.capabilities.shell import Shell
+diff --git a/src/trellis/harness/features.py b/src/trellis/harness/features.py
+index 52462f1e..44c2ee9e 100644
+--- a/src/trellis/harness/features.py
++++ b/src/trellis/harness/features.py
+@@ -1,7 +1,7 @@
+ """What a wrapped agent does around every run, and the one switch that turns parts of it off:
+ ``without=`` — on ``h.wrap`` for every run of the agent, on ``agent.run``/``stream``/``start``
+ for one run (added to the agent's). Everything configured is on unless named here; nothing
+-else is a setting. Eleven names, each one part (:data:`NAMES`):
++else is a setting. Ten names, each one part (:data:`NAMES`):
+ 
+ * ``memory`` — the memory context pushed, the memory tools, the records, the tool hints;
+ * ``recall`` — what memory ranks for the request (memories, document passages, graph facts,
+@@ -27,13 +27,7 @@ else is a setting. Eleven names, each one part (:data:`NAMES`):
+ * ``code`` — the shell the harness gives an agent by itself, in a working folder of the run's
+   own (``sandbox.code_for``: ``ReAct``'s ``execute``, else ``sandbox_exec``) — its per-agent
+   switch, as Claude Code's ``disallowed_tools`` is its own shell's; a shell or sandbox the
+-  agent brings stays;
+-* ``results`` — the harness's layer over a large tool result: kept in the run and read back
+-  with ``read_file`` and ``query_result`` (``tools/results.py``). Without it a tool's result
+-  reaches the framework whole, as the tool returned it, and the framework's own handling
+-  applies (Claude Code and Kimi Code save one past their cut to a file their own tools read,
+-  Deep Agents to its files); neither reader is offered, a call of one is refused as an
+-  unoffered tool's, and nothing the model is told names them.
++  agent brings stays.
+ 
+ A run's own ``without=`` is kept with its record (``RunStart.metadata``, as the parts it covers),
+ so every attempt — a resume, a worker's after a crash — and every child run it starts works
+@@ -59,7 +53,6 @@ Name = Literal[
+     "runs",
+     "ask",
+     "code",
+-    "results",
+ ]
+ #: The parts of the harness's work a run asks about (``Runtime.uses``): what the names cover.
+ Feature = Literal[
+@@ -77,7 +70,6 @@ Feature = Literal[
+     "runs",
+     "ask",
+     "code",
+-    "results",
+ ]
+ #: The names, in the order they are said.
+ NAMES: Final[tuple[str, ...]] = get_args(Name)
+@@ -93,7 +85,6 @@ COVERS: Final[dict[str, tuple[Feature, ...]]] = {
+     "runs": ("runs",),
+     "ask": ("ask",),
+     "code": ("code",),
+-    "results": ("results",),
+ }
+ #: The parts of the memory service's agent tools (``Harness.pull_tools``): its pull tools and
+ #: ``tool_search``.
+@@ -116,7 +107,20 @@ def features(names: Iterable[str]) -> frozenset[Feature]:
+ 
+ 
+ def run_without(record: RunRecord) -> frozenset[Feature]:
+-    """The parts a run turned off itself (its ``without=``, kept with its record)."""
++    """The parts a run turned off itself (its ``without=``, kept with its record): those there
++    are (:func:`gone` for the rest)."""
+     known: tuple[str, ...] = get_args(Feature)
+     kept = [f for f in record.metadata.get(WITHOUT, ()) if f in known]
+     return frozenset(cast("list[Feature]", kept))
++
++
++def gone(record: RunRecord) -> ConfigurationError | None:
++    """The error a run ends with that was stored without a part there is no more (an earlier
++    version's): it cannot be run as it was asked to be, and is not run otherwise unsaid."""
++    unknown = [f for f in record.metadata.get(WITHOUT, ()) if f not in get_args(Feature)]
++    if not unknown:
++        return None
++    return ConfigurationError(
++        f"run {record.run_id} was started without {', '.join(map(repr, unknown))}, which this "
++        "version cannot turn off: start it again without that name"
++    )
+diff --git a/src/trellis/harness/middleware.py b/src/trellis/harness/middleware.py
+index aced5087..8a5de87d 100644
+--- a/src/trellis/harness/middleware.py
++++ b/src/trellis/harness/middleware.py
+@@ -1245,12 +1245,8 @@ async def _kept_read(runtime: Runtime, request: ToolCallRequest) -> ToolMessage
+     """A call reading a result the run keeps, answered: ``read_file`` with its page (the graph
+     has no ``read_file`` of its own, or the path is one the run keeps: a result cut to fit the
+     window, in a Deep Agents graph); ``query_result`` with what it computes (``tools.query``)
+-    — over a result the run keeps, or one Deep Agents saved in the graph's state; in a run
+-    without ``results`` (``results.used``), only a call of the harness's own reader the graph
+-    binds, refused there (``results.decided``). Any other call: ``None`` — the graph's own
+-    tool, or its refusal of one it does not have."""
+-    if not results.used() and not own_reader(request.tool):
+-        return None
++    — over a result the run keeps, or one Deep Agents saved in the graph's state. Any other
++    call: ``None``."""
+     call = request.tool_call
+     args = dict(call["args"])
+     path = "/" + str(args.get("file_path", "")).lstrip("/")
+@@ -1452,11 +1448,9 @@ def _for_commands(runtime: Runtime, request: ToolCallRequest) -> Iterator[None]:
+ 
+ 
+ def _saved(state: Any) -> bool:
+-    """Whether the run keeps a result, or the graph's state holds one Deep Agents saved, for
+-    the harness's readers: never in a run without ``results`` (``results.used``)."""
++    """Whether the run keeps a result, or the graph's state holds one Deep Agents saved."""
+     files = (state.get("files") if isinstance(state, Mapping) else None) or {}
+-    held = results.kept() or any(str(p).startswith(results.PREFIX) for p in files)
+-    return held and results.used()
++    return results.kept() or any(str(p).startswith(results.PREFIX) for p in files)
+ 
+ 
+ def _kept_own(
+@@ -1508,14 +1502,13 @@ def _reader(name: str, description: str, schema: dict[str, Any], answer: Any) ->
+         return str(await answer(args))
+ 
+     # a read, as a graph that binds it itself (``Harness.harness_tools``) is governed by it;
+-    # of a kept result, which does not change: static (never a value to fetch again); a part
+-    # of ``results``, not offered in a run without it (:func:`_offers`)
++    # of a kept result, which does not change: static (never a value to fetch again)
+     return StructuredTool.from_function(
+         coroutine=run,
+         name=name,
+         description=description,
+         args_schema=schema,
+-        metadata={"side_effects": "read", FRESHNESS: STATIC, converted.FEATURE: "results"},
++        metadata={"side_effects": "read", FRESHNESS: STATIC},
+     )
+ 
+ 
+@@ -1533,7 +1526,6 @@ _OFFERED: Final = {
+     id(results.READERS): READERS,
+     id(results.SAVING): SAVING,
+     id(results.CODING): CODING,
+-    id(results.NONE): {},
+ }
+ #: The runs a :class:`HarnessTools` offers the harness's tools to (:func:`_paged`).
+ _PAGED: Final[weakref.WeakSet[Runtime]] = weakref.WeakSet()
+@@ -1562,10 +1554,9 @@ def _kept_said(request: ModelRequest[Any]) -> ModelRequest[Any]:
+     """The request with :data:`KEPT_SAID` after its instructions, said once, where it offers
+     a tool — :data:`READ_SAID` where one of them is ``query_result``: the line follows the
+     tools the request offers (``_readers``), so it changes at the request whose tools change
+-    and is the same for every call in between (one cached prefix). Nothing in a run without
+-    ``results`` (``results.used``): it keeps no result."""
++    and is the same for every call in between (one cached prefix)."""
+     system = request.system_message
+-    if not request.tools or not results.used():
++    if not request.tools:
+         return request
+     said = READ_SAID if query.QUERY_RESULT in {_named(t) for t in request.tools} else KEPT_SAID
+     if system is not None and said in system.text:
+@@ -2354,9 +2345,9 @@ def _read_now(tools: Sequence[BaseTool | dict[str, Any]]) -> dict[str, BaseTool]
+     the run offers them now, by name, where they differ: the run's (``results.readers()``,
+     as :func:`_readers` offers them), ``query_result`` saving its result as a file in a run
+     with no tool that runs code."""
+-    run = _OFFERED[id(results.readers())]  # none in a run without ``results`` (:func:`_offers`)
++    run = _OFFERED[id(results.readers())]
+     bound = [r for r in _OWN_READERS if any(t is r for t in tools)]
+-    return {r.name: run[r.name] for r in bound if run.get(r.name, r) is not r}
++    return {r.name: run[r.name] for r in bound if run[r.name] is not r}
+ 
+ 
+ def _offers(runtime: Runtime, tool: BaseTool | dict[str, Any]) -> bool:
+@@ -2406,10 +2397,7 @@ def _stubs_tabled(runtime: Runtime, request: ModelRequest[Any]) -> ModelRequest[
+     (``results.readable``): ``query_result`` reads it as that table (:func:`_kept_read`), and a
+     model not told its name took ``result`` for it in another file's query (the priced pilot's
+     ``long-data-02`` on ``ReAct`` with a backend: a failed query, one step more over 80,000
+-    tokens of results). The request's copy says it, once, never the graph's state — and not
+-    in a run without ``results`` (``results.used``): Deep Agents' stub is its own."""
+-    if not results.used():
+-        return request
++    tokens of results). The request's copy says it, once, never the graph's state."""
+     files, tools = _graph_results(request.state, runtime)
+     # a copy of a result the run keeps (:func:`_kept_copy`) is that result's table
+     whole = _graph_results(request.state)[0]
+@@ -3909,10 +3897,6 @@ class ContextTooLarge(ModelError):
+     code = budget.CONTEXT_TOO_LARGE
+ 
+ 
+-#: What a cleared result reads as in a run without ``results``, whose readers are not offered.
+-CLEARED_UNREAD: Final = "[result cleared to keep the context small]"
+-
+-
+ @dataclass(slots=True)
+ class ThisTurnsResults(ClearToolUsesEdit):
+     """LangChain's ``ClearToolUsesEdit`` for the turn under way: past its ``trigger`` (counted
+@@ -3925,8 +3909,7 @@ class ThisTurnsResults(ClearToolUsesEdit):
+     ``placeholder`` names where it is read again (``{path}``: Deep Agents' path for its call,
+     ``/large_tool_results/<call id>``, which :func:`_cleared_result` reads) — a model is not
+     shown the ids of its calls, so a placeholder that left the id to it sent it to fetch the
+-    result again. In a run without ``results`` (``results.used``) nothing reads it again: it
+-    reads :data:`CLEARED_UNREAD`."""
++    result again."""
+ 
+     def apply(self, messages: list[AnyMessage], *, count_tokens: TokenCounter) -> None:
+         start = next(
+@@ -3939,11 +3922,8 @@ class ThisTurnsResults(ClearToolUsesEdit):
+         ClearToolUsesEdit.apply(
+             replace(self, trigger=self.trigger - earlier), turn, count_tokens=count_tokens
+         )
+-        kept = results.used()
+         for n, message in enumerate(turn):
+-            if _cleared(message) and message.content == self.placeholder and not kept:
+-                turn[n] = message.model_copy(update={"content": CLEARED_UNREAD})
+-            elif _cleared(message) and message.content == self.placeholder:
++            if _cleared(message) and message.content == self.placeholder:
+                 # the result's own rows, never the message's words: a kept table's message
+                 # ends with its note, and read with it a JSON result's "columns" were its data
+                 path, result = _shown(shown[n], f"{results.PREFIX}/{message.tool_call_id}")
+diff --git a/src/trellis/harness/pipeline.py b/src/trellis/harness/pipeline.py
+index dd69c042..8515b857 100644
+--- a/src/trellis/harness/pipeline.py
++++ b/src/trellis/harness/pipeline.py
+@@ -112,7 +112,7 @@ from trellis.harness.conversation import (
+     steering_elsewhere,
+ )
+ from trellis.harness.events import DECISION, RunEvents
+-from trellis.harness.features import run_without
++from trellis.harness.features import gone, run_without
+ from trellis.harness.files import part
+ from trellis.harness.frontend import Frontend
+ from trellis.harness.history import SCHEDULE, Called, Said, Speaker, notification_in
+@@ -472,7 +472,7 @@ async def _attempt(
+     budget = _budget(agent, record, remaining)
+     journal = journal or Journal()
+     continued = await _continued_session(agent, record, journal, parent)
+-    unresumable = await _unheld(agent, identity, journal, resolution)
++    unresumable = gone(record) or await _unheld(agent, identity, journal, resolution)
+     pending = journal.pending
+     events = _emitter(agent, identity, record.attempt, listener, job)
+     runtime = Runtime(
+diff --git a/src/trellis/harness/tools/results.py b/src/trellis/harness/tools/results.py
+index d1b4540d..0a01e355 100644
+--- a/src/trellis/harness/tools/results.py
++++ b/src/trellis/harness/tools/results.py
+@@ -20,10 +20,6 @@ their parts 5.1, 5.2… in one page): a one-line JSON result pages too.
+ a top-N or a group over every row, exact — and the stub says so before its preview, naming the
+ table's columns; a run with a sandbox is also told the result is a file there to run code over
+ (:data:`CODE`: the sandbox writes every kept result in, ``SandboxSource.with_results``).
+-
+-A run without ``results`` (``without={"results"}``: :func:`used`) has none of this: a result is
+-the framework's whole, as the tool returned it, nothing is kept for the model, no reader is
+-offered, and a call of one is refused as an unoffered tool's.
+ """
+ 
+ from __future__ import annotations
+@@ -34,7 +30,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+ from dataclasses import dataclass, field
+ from typing import TYPE_CHECKING, Any, Final, Protocol
+ 
+-from trellis.contracts import ToolCall, ToolNotFoundError, ToolOutcome, ToolSpec, ToolStatus
++from trellis.contracts import ToolCall, ToolOutcome, ToolSpec, ToolStatus
+ from trellis.harness import snapshots
+ from trellis.harness.bounded import LRU
+ from trellis.harness.history import Said
+@@ -43,7 +39,7 @@ from trellis.harness.runtime import current
+ from trellis.harness.task_tools import UNFINISHED, outdated
+ from trellis.harness.tools import bridge, query
+ from trellis.harness.tools.base import Tool, arguments_problem, execute, not_run
+-from trellis.harness.tools.convert import NO_TOOL, text_of
++from trellis.harness.tools.convert import text_of
+ 
+ if TYPE_CHECKING:
+     from trellis.harness.chats import Steps
+@@ -170,13 +166,6 @@ CLIPPED: Final = (
+ )
+ 
+ 
+-def used(runtime: Any = None) -> bool:
+-    """Whether ``runtime``'s run (else the current one) keeps large results for its model
+-    (``without={"results"}`` turns it off); outside a run, nothing is kept either way."""
+-    uses = getattr(runtime or current(), "uses", None)  # a test's stand-in run says nothing
+-    return uses is None or uses("results")
+-
+-
+ def readable(
+     output: Any,
+     tool: str | None = None,
+@@ -273,13 +262,10 @@ def tabled(
+     more (``tools.query.rows_of``: CSV with a header, or JSON objects), kept as well, followed
+     by where and how ``query_result`` computes over its rows, so a count, a sum or a ranking is
+     exact rather than done by hand. Parsed only when long enough to hold that many rows; a text
+-    over ``most`` is the cut's (:func:`readable`, or the framework's own), not this; a run
+-    without ``results`` (:func:`used`) reads it as it is."""
++    over ``most`` is the cut's (:func:`readable`, or the framework's own), not this."""
+     runtime = current()
+     if runtime is None or len(text) < TABLE_ROWS * MIN_ROW_CHARS or not fits(text, most):
+         return text
+-    if not used():  # a run without ``results`` keeps no table for a query
+-        return text
+     columns, rows = query.rows_of(text)
+     if len(rows) < TABLE_ROWS or columns == ["line"]:
+         return text
+@@ -316,10 +302,9 @@ def keep(text: str, *, tool: str | None = None) -> str | None:
+     run's sandbox finds it: ``sandbox.SandboxSource``), and the path it is kept at — named by
+     its content, so the same text is kept once; ``None`` outside a run. ``tool``: what its
+     table is named in a query (``tools.query.tables``) — the tool that returned it, and, of a
+-    reply's several calls of that tool, what this one asked (``middleware._table``). ``None``
+-    in a run without ``results`` too (:func:`used`)."""
++    reply's several calls of that tool, what this one asked (``middleware._table``)."""
+     runtime = current()
+-    if runtime is None or not used():
++    if runtime is None:
+         return None
+     journal = runtime.replay.journal
+     path = f"{PREFIX}/{content_key('result', text)}"
+@@ -436,9 +421,9 @@ def kept() -> bool:
+     held here, or by reference, ``Journal.result_refs``), was told of files
+     kept for its user (``tools.stored``), or of past results an earlier conversation's steps
+     name (``Runtime.past_results``), or given an earlier run's addresses (``Runtime.runs_told``):
+-    ``read_file`` and ``query_result`` are offered then — never in a run without ``results``."""
++    ``read_file`` and ``query_result`` are offered then."""
+     runtime = current()
+-    if runtime is None or not used():
++    if runtime is None:
+         return False
+     return (
+         bool(query.saved(runtime))
+@@ -759,20 +744,11 @@ async def decided(
+     reads why), governance's risk a read's —, answered (``answer``, with the arguments the
+     hooks leave), and :func:`recorded` with what its ``after_tool`` hooks make of it: what the
+     model reads — the one place every adapter's readers are decided. Outside a run: answered;
+-    a run with no tool hooks has nothing to ask first. In a run without ``results``, refused
+-    as an unoffered tool's call is (``ToolNotFoundError``): the reader is not the run's."""
++    a run with no tool hooks has nothing to ask first."""
+     runtime = current()
+     if runtime is None:
+         return await answer(args)
+     runtime.replay.began(ToolCall(tool=name, args=args))  # when its step began
+-    if not used():
+-        gone = ToolOutcome(
+-            tool=name,
+-            status=ToolStatus.ERROR,
+-            output=NO_TOOL.format(name=name),
+-            error_class=ToolNotFoundError.__name__,
+-        )
+-        return await recorded(name, args, gone, ref=ref)
+     spec = ToolSpec(name=name, side_effects="read")
+     if runtime.agent.hooks:
+         allowed = await bridge.hooked_only(spec, args, call_id=ref)
+@@ -878,15 +854,11 @@ def readers() -> tuple[Reader, ...]:
+     that runs code (``query.saving``), :data:`CODING` in one with a sandbox
+     (:func:`coding_tool`), else :data:`READERS` — ``read_file`` described as reading what the
+     framework's own file tools cannot (:data:`READ_FILE_OWN_DESCRIPTION`) where they open the
+-    rest (:func:`opens_own`); none in a run without ``results`` (:func:`used`)."""
+-    if not used():
+-        return NONE
++    rest (:func:`opens_own`)."""
+     found = SAVING if query.saving(current()) else CODING if coding_tool() is not None else READERS
+     return (OWN_READER, *found[1:]) if opens_own() else found
+ 
+ 
+-#: The readers of a run without ``results``: none.
+-NONE: Final[tuple[Reader, ...]] = ()
+ #: ``read_file`` as a run whose framework opens its kept files itself is offered it.
+ OWN_READER: Final[Reader] = (READ_FILE, READ_FILE_OWN_DESCRIPTION, *READERS[0][2:])
+ 
+diff --git a/src/trellis/harness/tools/stored.py b/src/trellis/harness/tools/stored.py
+index 6dae3cc1..d3c1fb07 100644
+--- a/src/trellis/harness/tools/stored.py
++++ b/src/trellis/harness/tools/stored.py
+@@ -235,10 +235,7 @@ async def note(runtime: Runtime) -> str | None:
+ def readers(runtime: Runtime) -> set[str]:
+     """The readers of a kept file the run is offered: the harness's own, offered a run told of
+     files (``results.kept``) — but a target whose tools are fixed when it is built (a graph
+-    built by hand) has only those it binds (``Adapter.binds``: ``h.harness_tools()``); a run
+-    without ``results`` none (``results.used``)."""
+-    if not results.used(runtime):
+-        return set()
++    built by hand) has only those it binds (``Adapter.binds``: ``h.harness_tools()``)."""
+     names = {results.READ_FILE, query.QUERY_RESULT}
+     agent = runtime.agent
+     if not agent.adapter.fixed_tools:
+diff --git a/tests/integration/test_large_result_arms.py b/tests/integration/test_large_result_arms.py
+new file mode 100644
+index 00000000..8b4b992f
+--- /dev/null
++++ b/tests/integration/test_large_result_arms.py
+@@ -0,0 +1,188 @@
++"""A tool's result past the harness's cut (``tools.results.MAX_CHARS``), on every arm (the
++adapters' table, ``tests.support.adapters.ARMS``): in a run that asks its user and writes a file
++too, kept in the run with ``query_result`` offered or named where the harness keeps it; read back
++from Deep Agents' files where it saved it; and served whole, by its call, to the chat surface."""
++
++from __future__ import annotations
++
++import json
++from pathlib import Path
++from typing import Any, Final
++
++import httpx
++import pytest
++from fastapi import FastAPI, Request
++
++from tests.support.adapters import ARMS as MORE
++from tests.support.adapters import BUILDERS, options_of
++from tests.support.arm import arm
++from tests.support.planned import PlannedChat, PlannedChatModel, PlannedModel
++from trellis import Harness, ReAct, Settings, ask_user, sandbox, tool
++from trellis.contracts import RunStatus
++from trellis.harness.agui.sse import decode
++from trellis.harness.files import scope
++from trellis.harness.identity import conversation_key
++from trellis.harness.journal import Journal
++from trellis.harness.sandbox.local import LocalFolders
++from trellis.harness.tools.results import EVICTED
++
++ARMS: Final = {
++    **BUILDERS,
++    "react-deep": MORE["react-deep"],
++    "openai-sandbox": MORE["openai-sandbox"],
++}
++#: each arm, the SDK's ``SandboxAgent`` marked ``host_execution`` (its shell runs here)
++NAMES: Final = [
++    pytest.param(n, marks=pytest.mark.host_execution) if n == "openai-sandbox" else n
++    for n in sorted(ARMS)
++]
++#: a table past the harness's cut, and its last row
++ROWS: Final = "sku,stock\n" + "".join(f"S{i:05d},{i}\n" for i in range(9_000))
++LAST: Final = "S08999,8999"
++
++
++@tool(side_effects="read")
++def stock() -> str:
++    """The stock list."""
++    return ROWS
++
++
++def told(model: Any) -> tuple[set[str], str]:
++    """The tools ``model`` was offered in any request, and everything it was sent, as each test
++    model records them — for Claude Code's CLI, what its record says it was started with."""
++    if isinstance(model, Path):
++        record = json.loads(model.read_text())
++        return set(record["tools"]), json.dumps(record)
++    if isinstance(model, PlannedModel):
++        return {n for names in model.tools for n in names}, model.said()
++    if isinstance(model, PlannedChatModel):
++        return {n for r in model.requests for n in r["tools"]}, model.said()
++    if isinstance(model, PlannedChat):
++        bodies = model.requests
++        return {t["function"]["name"] for b in bodies for t in b.get("tools") or ()}, model.said()
++    return {n for names in model.offered() for n in names}, model.said()  # Kimi's endpoint
++
++
++async def _kept(h: Harness, run_id: str) -> dict[str, str]:
++    """The results run ``run_id`` kept for its model, as its journal saved them."""
++    record = await h.runs.get(run_id, tenant=await h._tenant())
++    assert record is not None
++    journal = await Journal.read(record.checkpoint, h.runs.artifacts, tenant=record.tenant_id)
++    refs = {*journal.stored, *journal.result_refs}  # stored by reference as the run saved
++    return {**journal.results, **dict.fromkeys(refs, "stored")}
++
++
++#: what a run writes for its user with the harness's shell, and the choices its ask offers
++WRITE: Final = "mkdir -p outputs && printf 'n\\n1\\n' > outputs/report.txt"
++OPTIONS: Final = ["amber-7", "basalt-9"]
++#: the arm with no model of its own: its code calls the tools, and nothing is offered
++NO_MODEL: Final = "function"
++#: the arms whose run keeps no large result in its journal today: the function's code
++#: reads it whole, a graph built by hand binds no reader of the harness's, and a Deep Agents
++#: graph and ``ReAct`` on Deep Agents' files save it in their files themselves
++UNKEPT: Final = {NO_MODEL, "graph", "deepagents", "react-deep"}
++#: the arms whose model is offered and told no reader today: no model, and a graph built by
++#: hand that binds none
++UNTOLD: Final = {NO_MODEL, "graph"}
++
++
++@pytest.mark.parametrize("name", NAMES)
++async def test_a_run_with_a_large_result_an_ask_and_a_file_works(tmp_path: Path, name: str) -> None:
++    """A large result read, the user asked, a file written in ``outputs/``, in one run, on every
++    arm: it asks once, ends with the answer it got, and the file reaches the user; the large
++    result is kept and ``query_result`` offered or named."""
++    url = f"file://{tmp_path / 'files'}"
++    async with Harness(config=Settings(files_url=url, host_execution="allow")) as h:
++        folders = sandbox(LocalFolders(tmp_path / "runs"))
++        ask = ("ask_user", {"question": "Which one?", "options": OPTIONS})
++        plan = [("stock", {}), ask, ("sandbox_exec", {"command": WRITE})]
++        seen: list[Any] = []
++        sources = [stock, ask_user(), folders.tools()]
++        target, tools = await ARMS[name](h, sources, tmp_path, plan, seen=seen)
++        wrapped = h.wrap(target, id=f"large-{name}", framework_options=options_of(target))
++        agent = arm(wrapped, tools)
++        paused = await agent.run("save the report", user="ada", thread="t1")
++        assert paused.interrupt is not None, (paused.status, paused.error)
++        assert paused.interrupt.question.startswith("Which one?"), paused.interrupt
++        done = await agent.resume(
++            paused.interrupt.interrupt_id, "answer", answer=OPTIONS[1], reviewer="ada"
++        )
++        assert done.status is RunStatus.SUCCESS and done.interrupt is None, done.error
++        chat = conversation_key("default", "ada", "t1")
++        assert await h.files.read(scope("default", "ada", chat, done.run_id), "report.txt") == (
++            b"n\n1\n"
++        )
++        kept = await _kept(h, done.run_id)
++        offered, said = told(seen[0]) if name != NO_MODEL else (set(), "")
++    named = "query_result" in offered or "query_result" in said
++    # kept by the run where the harness keeps it, the reader offered or named
++    assert bool(kept) is (name not in UNKEPT), kept.keys()
++    assert named is (name not in UNTOLD), offered
++
++
++#: where Deep Agents saves the planned call's result, by arm: its path names the call's id
++SAVED_AT: Final = {
++    "react": "/large_tool_results/call_1",
++    "react-deep": "/large_tool_results/call_1",
++    "deepagents": "/large_tool_results/call_1_0",
++}
++
++
++@pytest.mark.parametrize("name", sorted(SAVED_AT))
++async def test_deep_agents_reads_back_the_result_it_saved_with_its_own_read_file(
++    harness: Harness, tmp_path: Path, name: str
++) -> None:
++    """On Deep Agents (``ReAct`` is built on it), ``read_file`` pages the result it saved, at
++    the path its call has."""
++    plan = [("stock", {}), ("read_file", {"file_path": SAVED_AT[name], "offset": 8990})]
++    target, tools = await ARMS[name](harness, [stock], tmp_path, plan)
++    agent = arm(harness.wrap(target, id=f"read-{name}"), tools)
++    done = await agent.run("how much stock?", user="ada")
++    assert done.status is RunStatus.SUCCESS, done.error
++    assert LAST.split(",")[0] in str(done.answer) and EVICTED not in str(done.answer), done.answer
++
++
++class _Front:
++    """A chat front end of user ``u1``, and its results routes."""
++
++    def __init__(self, agent: Any) -> None:
++        app = FastAPI()
++
++        def user_of(request: Request) -> str:
++            return request.headers.get("x-user", "")
++
++        agent.serve_chat(app, path="/chat", identity=user_of)
++        self.http = httpx.AsyncClient(
++            transport=httpx.ASGITransport(app=app), base_url="http://a", headers={"x-user": "u1"}
++        )
++
++    async def get(self, route: str, **params: str) -> httpx.Response:
++        return await self.http.get(f"/chat{route}", params=params)
++
++
++async def test_the_results_routes_serve_a_large_result_by_its_call(
++    harness: Harness,
++) -> None:
++    """A front end pages the large result by the call its cut event names: the whole result, and
++    its table; a reference the run never kept is the routes' 404."""
++    react = ReAct("You work.", PlannedChat([("stock", {})]), tools=[stock])
++    front = _Front(harness.wrap(react, id="large-ui"))
++    body = {"threadId": "t1", "messages": [{"id": "q", "role": "user", "content": "stock?"}]}
++    events = [e for _, e in decode((await front.http.post("/chat/run", json=body)).text)]
++    assert events[-1]["type"] == "RUN_FINISHED", events[-1]
++    run_id = events[-1]["runId"]
++    (cut,) = [
++        e
++        for e in events
++        if e["type"] == "TOOL_CALL_RESULT"
++        and e.get("metadata", {}).get("trellis", {}).get("result")
++    ]
++    route = f"/runs/{run_id}/results/{cut['metadata']['trellis']['result']}"
++    whole = await front.get(route, limit="1000000")
++    assert whole.status_code == 200 and whole.json()["text"] == ROWS, whole.text[:300]
++    tables = await front.get(f"{route}/tables")
++    assert tables.status_code == 200, tables.text
++    assert [t["rows"] for t in tables.json()["tables"]] == [9_000], tables.text
++    missing = await front.get(f"/runs/{run_id}/results/{'0' * 32}/tables")
++    assert missing.status_code == 404, missing.text
++    await front.http.aclose()
+diff --git a/tests/integration/test_selection.py b/tests/integration/test_selection.py
+index 5d75e7c1..2266114e 100644
+--- a/tests/integration/test_selection.py
++++ b/tests/integration/test_selection.py
+@@ -5,9 +5,9 @@ agent's, kept with the run across a pause, a worker and its sub-agents' runs).""
+ from __future__ import annotations
+ 
+ import json
+-from collections.abc import Sequence
++from collections.abc import Iterator, Sequence
+ from pathlib import Path
+-from typing import Any, Final, cast
++from typing import Any, Final, Literal, cast, get_args
+ 
+ import pytest
+ from langchain_core.utils.function_calling import convert_to_openai_tool
+@@ -21,6 +21,7 @@ from tests.unit.test_toolbox import Def
+ from tests.unit.test_toolbox import Gateway as StubGateway
+ from trellis import Harness, Runtime, Settings, tool
+ from trellis.contracts import ConfigurationError, RunStatus
++from trellis.harness import features as switches
+ from trellis.harness import middleware
+ from trellis.harness.clients.bifrost import Gateway
+ from trellis.harness.evals import EvalCase, EvalScore
+@@ -63,15 +64,28 @@ def test_runs_names_the_agents_run_store_tools_and_schedules_is_no_name() -> Non
+     tools, ``list_runs``); ``schedules``, its name before, is refused like any word that
+     names no feature."""
+     assert features(["runs"]) == {"runs"}
+-    every = (
+-        "memory, recall, tool_search, mcp, code_mode, grounding, judges, runs, ask, code, results"
+-    )
++    every = "memory, recall, tool_search, mcp, code_mode, grounding, judges, runs, ask, code"
+     with pytest.raises(
+         ConfigurationError, match=f"names no feature 'schedules': the features are {every}$"
+     ):
+         features(["schedules"])
+ 
+ 
++async def test_the_readers_of_a_large_result_cannot_be_turned_off(harness: Harness) -> None:
++    """``results`` is no name: every run keeps a large result and offers its readers."""
++
++    async def fn(input: str, agent: Runtime) -> str:
++        return input
++
++    every = "memory, recall, tool_search, mcp, code_mode, grounding, judges, runs, ask, code"
++    refused = f"names no feature 'results': the features are {every}$"
++    without: Any = {"results"}
++    with pytest.raises(ConfigurationError, match=refused):
++        harness.wrap(fn, id="a", without=without)
++    with pytest.raises(ConfigurationError, match=refused):
++        await harness.wrap(fn, id="b").run("x", user="u", without=without)
++
++
+ async def test_an_unknown_feature_is_refused_on_wrap_and_on_run(harness: Harness) -> None:
+     async def fn(input: str, agent: Runtime) -> str:
+         return input
+@@ -326,3 +340,65 @@ async def test_a_queued_run_and_its_sub_agents_keep_its_without(
+             "agent_group": handle.id,  # the delegation tree, named by its top run
+         }
+     assert reached(memory_service) == set()
++
++
++# ------------------------------------------------- a stored run without what is no part any more
++async def _asks_then_done(input: str, agent: Runtime) -> str:
++    worked.append(await agent.ask("Which size?"))
++    return "done"
++
++
++#: what :func:`_asks_then_done` went on with once it was answered
++worked: list[Any] = []
++
++
++@pytest.fixture
++def an_older_version(monkeypatch: pytest.MonkeyPatch) -> Iterator[pytest.MonkeyPatch]:
++    """``without=`` as a version with a part this one does not have takes it, until undone."""
++    worked.clear()
++    monkeypatch.setitem(switches.COVERS, "results", cast("Any", ("results",)))
++    parts = Literal[(*get_args(switches.Feature), "results")]  # type: ignore[valid-type]
++    monkeypatch.setattr(switches, "Feature", parts)
++    yield monkeypatch
++
++
++async def test_a_paused_run_stored_without_a_part_there_is_no_more_ends_saying_so(
++    harness: Harness, an_older_version: pytest.MonkeyPatch
++) -> None:
++    """Answered after the upgrade, it cannot be without that part: it ends with a typed error
++    naming it, its work not gone on with — never run as if it had not asked."""
++    agent = harness.wrap(_asks_then_done, id="stored")
++    without: Any = {"results", "judges"}
++    paused = await agent.run("go", user="u", without=without)
++    assert paused.interrupt is not None, paused.error
++    an_older_version.undo()
++    done = await agent.resume(paused.interrupt.interrupt_id, "answer", answer="M", reviewer="u")
++    assert done.status is RunStatus.ERROR and done.error is not None, done
++    assert done.error.code == ConfigurationError.code and worked == []
++    assert f"run {done.run_id} was started without 'results'" in done.error.message
++    record = await harness.runs.get(done.run_id, tenant="default")
++    assert record is not None and record.status is RunStatus.ERROR  # over: nobody waits on it
++
++
++async def test_a_paused_run_stored_without_a_part_there_is_no_more_is_cancelled_as_any(
++    harness: Harness, an_older_version: pytest.MonkeyPatch
++) -> None:
++    agent = harness.wrap(_asks_then_done, id="stored")
++    paused = await agent.run("go", user="u", without=cast("Any", {"results"}))
++    assert paused.interrupt is not None, paused.error
++    an_older_version.undo()
++    done = await agent.resume(paused.interrupt.interrupt_id, "cancel", reviewer="u")
++    assert done.status is RunStatus.CANCELLED
++
++
++async def test_a_queued_run_stored_without_a_part_there_is_no_more_ends_saying_so(
++    harness: Harness, an_older_version: pytest.MonkeyPatch
++) -> None:
++    agent = harness.wrap(_asks_then_done, id="stored")
++    handle = await agent.start("go", user="u", without=cast("Any", {"results"}))
++    an_older_version.undo()
++    assert await harness.worker([agent]).run_once() is True
++    done = await handle.result(wait=5)
++    assert done.status is RunStatus.ERROR and done.error is not None, done
++    assert done.error.code == ConfigurationError.code
++    assert "without 'results'" in done.error.message
+diff --git a/tests/integration/test_without_results.py b/tests/integration/test_without_results.py
+deleted file mode 100644
+index c77714dd..00000000
+--- a/tests/integration/test_without_results.py
++++ /dev/null
+@@ -1,320 +0,0 @@
+-"""``without={"results"}``: the harness's layer over a large tool result off, on every arm (the
+-adapters' table, ``tests.support.adapters.ARMS``). A tool's result past the harness's cut
+-(``tools.results.MAX_CHARS``) reaches the framework whole, so its own handling applies — Deep
+-Agents' (``ReAct``, which is built on it, and a Deep Agents graph) saves it to its files and
+-its own ``read_file`` reads it; Kimi Code cuts it at its own limit; every other arm's model
+-reads it whole. Nothing is kept in the run for the model, neither ``read_file`` nor
+-``query_result`` is offered, nothing the model is sent names them, Claude Code's own limit on
+-an MCP result is left at its default, and a call of a reader is refused as an unoffered tool's.
+-The chat surface's results routes still serve the whole result by its call."""
+-
+-from __future__ import annotations
+-
+-import json
+-from pathlib import Path
+-from typing import Any, Final
+-
+-import httpx
+-import pytest
+-from fastapi import FastAPI, Request
+-from langchain.agents import create_agent
+-
+-from tests.support.adapters import ARMS as MORE
+-from tests.support.adapters import BUILDERS, _graph, options_of
+-from tests.support.arm import arm, native_tools
+-from tests.support.planned import PlannedChat, PlannedChatModel, PlannedModel
+-from trellis import Harness, ReAct, Settings, ask_user, middleware, sandbox, tool
+-from trellis.contracts import RunStatus
+-from trellis.harness import trail
+-from trellis.harness.agui.sse import decode
+-from trellis.harness.files import scope
+-from trellis.harness.identity import conversation_key
+-from trellis.harness.journal import Journal
+-from trellis.harness.middleware import RunCheckpointer
+-from trellis.harness.sandbox.local import LocalFolders
+-from trellis.harness.tools.results import EVICTED, MAX_CHARS
+-
+-ARMS: Final = {
+-    **BUILDERS,
+-    "react-deep": MORE["react-deep"],
+-    "openai-sandbox": MORE["openai-sandbox"],
+-}
+-#: each arm, the SDK's ``SandboxAgent`` marked ``host_execution`` (its shell runs here)
+-NAMES: Final = [
+-    pytest.param(n, marks=pytest.mark.host_execution) if n == "openai-sandbox" else n
+-    for n in sorted(ARMS)
+-]
+-#: a table past the harness's cut, and its last row
+-ROWS: Final = "sku,stock\n" + "".join(f"S{i:05d},{i}\n" for i in range(9_000))
+-LAST: Final = "S08999,8999"
+-#: the arms whose framework saves a large result itself: Deep Agents' (``ReAct`` is built on it)
+-SAVED_BY_FRAMEWORK: Final = {"react", "react-deep", "deepagents"}
+-#: Kimi Code: past its own limit it keeps the result itself, and its model reads its notice
+-CUT_BY_FRAMEWORK: Final = {"kimi"}
+-#: a query of a result, as a model told of one would make it
+-QUERY: Final = ("query_result", {"file_path": "/large_tool_results/x", "sql": "SELECT 1 AS one"})
+-
+-
+-@tool(side_effects="read")
+-def stock() -> str:
+-    """The stock list."""
+-    return ROWS
+-
+-
+-def told(model: Any) -> tuple[set[str], str]:
+-    """The tools ``model`` was offered in any request, and everything it was sent, as each test
+-    model records them — for Claude Code's CLI, what its record says it was started with."""
+-    if isinstance(model, Path):
+-        record = json.loads(model.read_text())
+-        return set(record["tools"]), json.dumps(record)
+-    if isinstance(model, PlannedModel):
+-        return {n for names in model.tools for n in names}, model.said()
+-    if isinstance(model, PlannedChatModel):
+-        return {n for r in model.requests for n in r["tools"]}, model.said()
+-    if isinstance(model, PlannedChat):
+-        bodies = model.requests
+-        return {t["function"]["name"] for b in bodies for t in b.get("tools") or ()}, model.said()
+-    return {n for names in model.offered() for n in names}, model.said()  # Kimi's endpoint
+-
+-
+-async def _kept(h: Harness, run_id: str) -> dict[str, str]:
+-    """The results run ``run_id`` kept for its model, as its journal saved them."""
+-    record = await h.runs.get(run_id, tenant=await h._tenant())
+-    assert record is not None
+-    journal = await Journal.read(record.checkpoint, h.runs.artifacts, tenant=record.tenant_id)
+-    refs = {*journal.stored, *journal.result_refs}  # stored by reference as the run saved
+-    return {**journal.results, **dict.fromkeys(refs, "stored")}
+-
+-
+-@pytest.mark.parametrize("name", NAMES)
+-async def test_a_large_result_reaches_the_framework_whole_and_no_reader_is_told(
+-    harness: Harness, tmp_path: Path, name: str
+-) -> None:
+-    """The run is without ``results``: nothing is kept for the model, no reader is offered or
+-    named, and the result reaches the framework whole — its own handling applies."""
+-    assert len(ROWS) > MAX_CHARS
+-    seen: list[Any] = []
+-    target, tools = await ARMS[name](harness, [stock], tmp_path, [("stock", {})], seen=seen)
+-    wrapped = harness.wrap(target, id=f"wr-{name}", framework_options=options_of(target))
+-    done = await arm(wrapped, tools).run(
+-        "how much stock?", user="ada", thread="t1", without={"results"}
+-    )
+-    assert done.status is RunStatus.SUCCESS, done.error
+-    assert await _kept(harness, done.run_id) == {}
+-    offered, said = told(seen[0]) if seen else (set(), "")
+-    answer = str(done.answer)
+-    assert "query_result" not in offered and "query_result" not in said + answer
+-    if name in SAVED_BY_FRAMEWORK:  # Deep Agents' own stub: its own read_file reads its file
+-        assert answer.startswith(f"Done. {EVICTED}") and LAST in answer, answer[:300]
+-    elif name in CUT_BY_FRAMEWORK:  # Kimi's own cut: its file, read with its own Read
+-        assert "read_file" not in offered and EVICTED not in answer, answer[:300]
+-        assert "the full output was saved to a file" in answer, answer[:300]
+-    else:  # the framework's model reads it whole
+-        assert "read_file" not in offered and "read_file" not in said, offered
+-        assert answer.rstrip().endswith(LAST) and "S00000" in answer, answer[-300:]
+-    if name == "claude_agent_sdk":  # Claude Code's own limit on an MCP result: its default
+-        assert json.loads(said)["max_mcp_output_tokens"] is None
+-
+-
+-#: what a run writes for its user with the harness's shell, and the choices its ask offers
+-WRITE: Final = "mkdir -p outputs && printf 'n\\n1\\n' > outputs/report.txt"
+-OPTIONS: Final = ["amber-7", "basalt-9"]
+-#: the arm with no model of its own: its code calls the tools, and nothing is offered
+-NO_MODEL: Final = "function"
+-#: the arms whose run keeps no large result in its journal today, with ``results`` on: the
+-#: function's code reads it whole, a graph built by hand binds no reader of the harness's, and
+-#: a Deep Agents graph and ``ReAct`` on Deep Agents' files save it in their files themselves
+-UNKEPT: Final = {NO_MODEL, "graph", "deepagents", "react-deep"}
+-#: the arms whose model is offered and told no reader today: no model, and a graph built by
+-#: hand that binds none
+-UNTOLD: Final = {NO_MODEL, "graph"}
+-
+-
+-@pytest.mark.parametrize("switch", ["on", "off"])
+-@pytest.mark.parametrize("name", NAMES)
+-async def test_a_run_with_tools_an_ask_and_a_file_works_with_and_without_results(
+-    tmp_path: Path, name: str, switch: str
+-) -> None:
+-    """The same run both ways — a large result read, the user asked, a file written in
+-    ``outputs/`` — on every arm: it asks once, ends with the answer it got, and the file reaches
+-    the user. Without ``results`` nothing is kept for the model and nothing offers or names
+-    ``query_result``; with it, as today, the large result is kept and ``query_result`` is
+-    offered or named."""
+-    without = {"results"} if switch == "on" else set()
+-    url = f"file://{tmp_path / 'files'}"
+-    async with Harness(config=Settings(files_url=url, host_execution="allow")) as h:
+-        folders = sandbox(LocalFolders(tmp_path / "runs"))
+-        ask = ("ask_user", {"question": "Which one?", "options": OPTIONS})
+-        plan = [("stock", {}), ask, ("sandbox_exec", {"command": WRITE})]
+-        seen: list[Any] = []
+-        sources = [stock, ask_user(), folders.tools()]
+-        target, tools = await ARMS[name](h, sources, tmp_path, plan, seen=seen)
+-        wrapped = h.wrap(target, id=f"wr-both-{name}", framework_options=options_of(target))
+-        agent = arm(wrapped, tools)
+-        paused = await agent.run("save the report", user="ada", thread="t1", without=without)
+-        assert paused.interrupt is not None, (paused.status, paused.error)
+-        assert paused.interrupt.question.startswith("Which one?"), paused.interrupt
+-        done = await agent.resume(
+-            paused.interrupt.interrupt_id, "answer", answer=OPTIONS[1], reviewer="ada"
+-        )
+-        assert done.status is RunStatus.SUCCESS and done.interrupt is None, done.error
+-        chat = conversation_key("default", "ada", "t1")
+-        assert await h.files.read(scope("default", "ada", chat, done.run_id), "report.txt") == (
+-            b"n\n1\n"
+-        )
+-        kept = await _kept(h, done.run_id)
+-        offered, said = told(seen[0]) if name != NO_MODEL else (set(), "")
+-    named = "query_result" in offered or "query_result" in said
+-    if switch == "on":
+-        assert kept == {} and not named, (kept.keys(), offered)
+-    else:  # as today: kept by the run where the harness keeps it, the reader offered or named
+-        assert bool(kept) is (name not in UNKEPT), kept.keys()
+-        assert named is (name not in UNTOLD), offered
+-
+-
+-#: where Deep Agents saves the planned call's result, by arm: its path names the call's id
+-SAVED_AT: Final = {
+-    "react": "/large_tool_results/call_1",
+-    "react-deep": "/large_tool_results/call_1",
+-    "deepagents": "/large_tool_results/call_1_0",
+-}
+-
+-
+-@pytest.mark.parametrize("name", sorted(SAVED_AT))
+-async def test_deep_agents_reads_back_the_result_it_saved_with_its_own_read_file(
+-    harness: Harness, tmp_path: Path, name: str
+-) -> None:
+-    """A run without ``results`` on Deep Agents (``ReAct`` is built on it): its own
+-    ``read_file`` pages the result it saved — the harness answers none of its calls."""
+-    plan = [("stock", {}), ("read_file", {"file_path": SAVED_AT[name], "offset": 8990})]
+-    target, tools = await ARMS[name](harness, [stock], tmp_path, plan)
+-    agent = arm(harness.wrap(target, id=f"wr-read-{name}"), tools)
+-    done = await agent.run("how much stock?", user="ada", without={"results"})
+-    assert done.status is RunStatus.SUCCESS, done.error
+-    assert LAST.split(",")[0] in str(done.answer) and EVICTED not in str(done.answer), done.answer
+-
+-
+-async def test_without_results_per_agent_keeps_nothing_for_any_run(
+-    harness: Harness, tmp_path: Path
+-) -> None:
+-    """``h.wrap(without={"results"})``: every run of the agent is without it."""
+-    model = PlannedChatModel(plan=[("stock", {})])
+-    graph = create_agent(model, tools=await native_tools(harness, stock, framework="langgraph"))
+-    agent = arm(harness.wrap(graph, id="wr-agent", without={"results"}), [stock])
+-    done = await agent.run("how much stock?", user="ada")
+-    assert done.status is RunStatus.SUCCESS, done.error
+-    assert await _kept(harness, done.run_id) == {}
+-    assert str(done.answer).rstrip().endswith(LAST)
+-    assert not {"read_file", "query_result"} & {n for r in model.requests for n in r["tools"]}
+-
+-
+-#: each arm, and what its framework says of a call of a tool its run does not offer — the
+-#: LangChain graphs' tool nodes, the OpenAI Agents SDK, Claude Code and Kimi Code their own;
+-#: a graph that binds the harness's readers (``h.harness_tools()``) the harness's refusal
+-REFUSING: Final = {
+-    "react": "query_result is not a valid tool",
+-    "react-deep": "query_result is not a valid tool",
+-    "middleware": "query_result is not a valid tool",
+-    "langgraph": "query_result is not a valid tool",
+-    "deepagents": "query_result is not a valid tool",
+-    "graph": "query_result is not a valid tool",
+-    "graph-readers": "no tool named 'query_result'",
+-    "middleware-readers": "no tool named 'query_result'",
+-    "openai_agents": "Tool 'query_result' not found",
+-    "openai-sandbox": "Tool 'query_result' not found",
+-    "claude_agent_sdk": "Tool 'query_result' not found",
+-    "kimi": 'Tool "mcp__trellis__query_result" not found',
+-}
+-REFUSED: Final = [
+-    pytest.param(n, marks=pytest.mark.host_execution) if n == "openai-sandbox" else n
+-    for n in sorted(REFUSING)
+-]
+-
+-
+-@pytest.mark.parametrize("name", REFUSED)
+-async def test_a_call_of_a_reader_is_refused_as_an_unoffered_tools(
+-    harness: Harness, tmp_path: Path, name: str
+-) -> None:
+-    """A model that calls ``query_result`` in a run without ``results`` is refused as for any
+-    tool its run does not offer: the query does not run."""
+-    plan, seen = [("stock", {}), QUERY], []
+-    if name == "graph-readers":  # bound as it is built, before a run says what it is without
+-        built = await _graph(harness, [stock], tmp_path, plan, seen=seen, harness_tools=True)
+-    elif name == "middleware-readers":  # bound too: its middleware offers per model call
+-        built = await _with_readers(harness, plan, seen)
+-    else:
+-        built = await ARMS[name](harness, [stock], tmp_path, plan, seen=seen)
+-    target, tools = built
+-    wrapped = harness.wrap(target, id=f"wr-refused-{name}", framework_options=options_of(target))
+-    done = await arm(wrapped, tools).run("how much stock?", user="ada", without={"results"})
+-    assert REFUSING[name] in str(done.answer), done.answer
+-    # a graph built by hand offers what it bound (as every part a run is without:
+-    # ``test_harness_tools_up_front.PER_RUN``); a call of it is refused all the same
+-    assert ("query_result" in told(seen[0])[0]) is (name == "graph-readers")
+-    if name.endswith("-readers"):  # the harness's refusal, recorded once
+-        record = await harness.runs.get(done.run_id, tenant=await harness._tenant())
+-        assert record is not None
+-        kept = await trail.read(harness.runs.artifacts, record)
+-        assert kept is not None
+-        (step,) = [s for s in kept["steps"] if s["tool"] == "query_result"]
+-        assert step["status"] == "error" and step["error_class"] == "ToolNotFoundError", step
+-
+-
+-async def _with_readers(h: Harness, plan: list[Any], seen: list[Any]) -> tuple[Any, list[Any]]:
+-    """``create_agent`` with ``trellis.middleware()``, given the harness's tools as they are
+-    built (``h.harness_tools()``: the readers among them)."""
+-    model = PlannedChatModel(plan=plan)
+-    seen.append(model)
+-    given = [*await native_tools(h, stock, framework="langgraph"), *await h.harness_tools()]
+-    unique = list({t.name: t for t in given}.values())
+-    graph = create_agent(
+-        model, tools=unique, middleware=middleware(), checkpointer=RunCheckpointer()
+-    )
+-    return graph, [stock]
+-
+-
+-class _Front:
+-    """A chat front end of user ``u1``, and its results routes."""
+-
+-    def __init__(self, agent: Any) -> None:
+-        app = FastAPI()
+-
+-        def user_of(request: Request) -> str:
+-            return request.headers.get("x-user", "")
+-
+-        agent.serve_chat(app, path="/chat", identity=user_of)
+-        self.http = httpx.AsyncClient(
+-            transport=httpx.ASGITransport(app=app), base_url="http://a", headers={"x-user": "u1"}
+-        )
+-
+-    async def get(self, route: str, **params: str) -> httpx.Response:
+-        return await self.http.get(f"/chat{route}", params=params)
+-
+-
+-async def test_the_results_routes_serve_a_run_without_results_by_its_call(
+-    harness: Harness,
+-) -> None:
+-    """A front end of a run without ``results`` pages the large result by the call its cut
+-    event names, as for any run: the whole result, and its table; a reference the run never
+-    kept is the routes' 404."""
+-    react = ReAct("You work.", PlannedChat([("stock", {})]), tools=[stock])
+-    front = _Front(harness.wrap(react, id="wr-ui", without={"results"}))
+-    body = {"threadId": "t1", "messages": [{"id": "q", "role": "user", "content": "stock?"}]}
+-    events = [e for _, e in decode((await front.http.post("/chat/run", json=body)).text)]
+-    assert events[-1]["type"] == "RUN_FINISHED", events[-1]
+-    run_id = events[-1]["runId"]
+-    (cut,) = [
+-        e
+-        for e in events
+-        if e["type"] == "TOOL_CALL_RESULT"
+-        and e.get("metadata", {}).get("trellis", {}).get("result")
+-    ]
+-    route = f"/runs/{run_id}/results/{cut['metadata']['trellis']['result']}"
+-    whole = await front.get(route, limit="1000000")
+-    assert whole.status_code == 200 and whole.json()["text"] == ROWS, whole.text[:300]
+-    tables = await front.get(f"{route}/tables")
+-    assert tables.status_code == 200, tables.text
+-    assert [t["rows"] for t in tables.json()["tables"]] == [9_000], tables.text
+-    missing = await front.get(f"/runs/{run_id}/results/{'0' * 32}/tables")
+-    assert missing.status_code == 404, missing.text
+-    await front.http.aclose()
+diff --git a/tests/unit/test_every_arm_tables.py b/tests/unit/test_every_arm_tables.py
+index d56edb09..ad96f19b 100644
+--- a/tests/unit/test_every_arm_tables.py
++++ b/tests/unit/test_every_arm_tables.py
+@@ -44,8 +44,7 @@ TABLES: Final[dict[str, dict[str, str]]] = {
+     "tests.integration.test_run_history:SKILL_ARMS": {},
+     "tests.integration.test_react_many_tools:FITTED": {},
+     "tests.integration.test_harness_tools_up_front:UP_FRONT": {},
+-    "tests.integration.test_without_results:NAMES": {},
+-    "tests.integration.test_without_results:REFUSED": {},
++    "tests.integration.test_large_result_arms:NAMES": {},
+ }
+ _STALL = (
+     "its loop is stopped first by StallGuard (src/trellis/harness/middleware.py:3134), which "
+diff --git a/tests/unit/test_without_results.py b/tests/unit/test_without_results.py
+deleted file mode 100644
+index 41eae104..00000000
+--- a/tests/unit/test_without_results.py
++++ /dev/null
+@@ -1,65 +0,0 @@
+-"""``without={"results"}`` at the shared layer (``tools.results.used``): the name and what it
+-covers, a table read whole kept for no query, no reader of a kept file named, and a result
+-the turn's older results clear says nothing of a reader."""
+-
+-from __future__ import annotations
+-
+-from collections.abc import Iterator
+-from types import SimpleNamespace
+-
+-import pytest
+-from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMessage
+-from langchain_core.messages.utils import count_tokens_approximately
+-
+-from trellis.contracts import ConfigurationError
+-from trellis.harness import runtime as runtime_module
+-from trellis.harness.features import NAMES, features
+-from trellis.harness.journal import Journal
+-from trellis.harness.middleware import CLEARED_UNREAD, ThisTurnsResults
+-from trellis.harness.react import CLEARED
+-from trellis.harness.tools import results, stored
+-
+-#: a table of more rows than a table read whole is kept from (``results.TABLE_ROWS``)
+-TABLE = "sku,stock\n" + "".join(f"S{i},{i}\n" for i in range(20))
+-
+-
+-@pytest.fixture
+-def without() -> Iterator[Journal]:
+-    """A run without ``results`` in progress."""
+-    journal = Journal()
+-    run = SimpleNamespace(
+-        replay=SimpleNamespace(journal=journal), uses=lambda feature: feature != "results"
+-    )
+-    token = runtime_module._current.set(run)  # type: ignore[arg-type]
+-    yield journal
+-    runtime_module._current.reset(token)
+-
+-
+-def test_results_is_a_name_of_its_own() -> None:
+-    assert "results" in NAMES and features(["results"]) == {"results"}
+-    with pytest.raises(ConfigurationError, match="results"):
+-        features(["result"])
+-
+-
+-def test_a_table_read_whole_is_kept_for_no_query(without: Journal) -> None:
+-    assert results.tabled(TABLE, "stock") == TABLE and results.readable(TABLE, "stock") == TABLE
+-    assert without.results == {} and not results.kept() and results.readers() == ()
+-
+-
+-def test_a_kept_file_is_read_by_no_reader_of_the_harness() -> None:
+-    assert stored.readers(SimpleNamespace(uses=lambda feature: False)) == set()  # type: ignore[arg-type]
+-
+-
+-def test_a_cleared_result_names_no_reader(without: Journal) -> None:
+-    messages: list[AnyMessage] = [HumanMessage("stock?")]
+-    for n in range(3):
+-        call = {"id": f"c{n}", "name": "stock", "args": {"n": n}}
+-        messages += [
+-            AIMessage("", tool_calls=[call]),
+-            ToolMessage(TABLE * 10, tool_call_id=f"c{n}"),
+-        ]
+-    ThisTurnsResults(trigger=100, keep=1, placeholder=CLEARED).apply(
+-        messages, count_tokens=count_tokens_approximately
+-    )
+-    said = [m.content for m in messages if isinstance(m, ToolMessage)]
+-    assert said == [CLEARED_UNREAD, CLEARED_UNREAD, TABLE * 10]
+-- 
+2.43.0
+

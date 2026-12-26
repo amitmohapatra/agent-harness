@@ -1,0 +1,171 @@
+From e8964052b0a076cb6986be631f6f524bae35f87b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 18:43:37 +0000
+Subject: [PATCH 11/27] fix(memory): a tool the context names behind Code Mode
+ is said to be reached by a script
+
+Memory is asked about the tools behind Code Mode too, so its context may name one as the next
+step, or as a learned skill's step, by a name the model is not offered. A small model called it
+by that name, which is refused. A line beside the context now names those the context names and
+says how each is called.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                              |  7 ++++++
+ docs/tools.md                             |  8 +++++-
+ src/trellis/harness/agent.py              | 24 +++++++++++++++---
+ tests/integration/test_memory_pipeline.py | 30 +++++++++++++++++++++++
+ 4 files changed, 65 insertions(+), 4 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 8d88bcc3..6e7376c1 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,13 @@ tested with are in [docs/versioning.md](docs/versioning.md).
+ 
+ ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
+ 
++### Fixed: a tool behind Code Mode that the memory context names is said to be reached by a script
++
++The memory context may name a tool behind Code Mode, as the next step or a learned skill's step.
++The model is not offered that name, and a small one called it all the same, which is refused. A
++line beside the context now says that those it names are called inside an `execute_tool_code`
++script, `server-tool` as `server.tool(param=value)`.
++
+ ### Fixed: a run agent-runs ended first ends with agent-runs' reason
+ 
+ A run whose hold lapsed while agent-runs could not be reached is ended there (`holder_lost`). An
+diff --git a/docs/tools.md b/docs/tools.md
+index 8aef74cd..d30493d0 100644
+--- a/docs/tools.md
++++ b/docs/tools.md
+@@ -711,7 +711,13 @@ Of your tools, these fit this request, best first: find_sku, get_stock.
+ Below the floor — the service names no tools, nothing matched the task (as before the index has
+ the tools), or the context call failed — there is no line and nothing is kept. A confident hint
+ also means a tool answers the question: the "Memory holds nothing … do not guess" note is then
+-left out of the context. The tools behind Code Mode are asked about too.
++left out of the context. The tools behind Code Mode are asked about too: the context may name
++one, as the next step or a learned skill's step, by a name the model cannot call, so a line
++beside it says how those it names are reached (`agent.scripted_line`):
++
++```
++Not callable by name: wiki-read_page. Call each inside an execute_tool_code script, server-tool as server.tool(param=value).
++```
+ 
+ The hints change what the model is offered in one case: `middleware.FitWindow`, which fits a
+ request into a small model window, ranks the `fitting` tools first when the window cannot hold
+diff --git a/src/trellis/harness/agent.py b/src/trellis/harness/agent.py
+index 8b28adaa..f04f135a 100644
+--- a/src/trellis/harness/agent.py
++++ b/src/trellis/harness/agent.py
+@@ -285,6 +285,21 @@ def fitting_line(candidates: Sequence[str], context: str) -> str | None:
+     return FITTING.format(tools=", ".join(left)) if left else None
+ 
+ 
++#: The line beside a memory context that names tools behind Code Mode (as the next step, a
++#: learned skill's steps), by names the model cannot call: how each is reached.
++SCRIPTED: Final = (
++    "Not callable by name: {tools}. Call each inside an execute_tool_code script, "
++    "server-tool as server.tool(param=value)."
++)
++
++
++def scripted_line(behind: Sequence[str], context: str) -> str | None:
++    """:data:`SCRIPTED` for the tools ``behind`` Code Mode the ``context`` names (none:
++    ``None``)."""
++    named = named_in(context, behind)
++    return SCRIPTED.format(tools=", ".join(n for n in behind if n in named)) if named else None
++
++
+ #: The line beside a memory context the service answered at its deadline without some of its
+ #: parts (its ``missing_sections``): a fact, said once, with where the rest is when the run
+ #: has the search tool (:data:`PARTIAL_SEARCH`), else a full stop.
+@@ -1719,7 +1734,8 @@ class Agent:
+         (:func:`fitting_line`, those the context does not name already) and kept in the
+         runtime (``Runtime.fitting``); every tool stays offered as its framework offers it.
+         The tenant's first hints wait for its tools to be indexed (``Toolbox.indexed``); hints
+-        below :data:`HINT_FLOOR` name none; the tools behind Code Mode are asked about too.
++        below :data:`HINT_FLOOR` name none; the tools behind Code Mode are asked about too, and
++        those the context names are said to be reached by a script (:func:`scripted_line`).
+         ``budget``: its tokens (else the agent's :attr:`context_budget`). A failure is a
+         warning."""
+         memory = runtime.run_memory
+@@ -1728,7 +1744,8 @@ class Agent:
+         own = runtime.tool_set()
+         hints = runtime.uses("hints")
+         box = self._toolbox(runtime.tenant)
+-        behind = box.hidden(code_mode=runtime.uses("code_mode")) if hints else []
++        hidden = box.hidden(code_mode=runtime.uses("code_mode"))
++        behind = [n for n in hidden if n not in own]
+         if hints:
+             await box.indexed()
+         window = await self.asked_window(runtime)
+@@ -1742,7 +1759,7 @@ class Agent:
+             try:
+                 pushed = await memory.context(
+                     runtime.task,
+-                    tools=[*own, *behind] or None,
++                    tools=[*own, *(behind if hints else ())] or None,
+                     window=window,
+                     hints=hints,
+                     budget=self.context_budget if budget is None else budget,
+@@ -1790,6 +1807,7 @@ class Agent:
+         parts = (
+             told_once(pushed.rendered, note),
+             fitting_line(runtime.fitting, pushed.rendered),
++            scripted_line(behind, pushed.rendered),
+             partial_line(missing, search=SEARCH_TOOL in runtime.toolbox),
+             self.unwritten_said(runtime, pushed.rendered, on_its_way),
+             note,
+diff --git a/tests/integration/test_memory_pipeline.py b/tests/integration/test_memory_pipeline.py
+index bbbce278..befb2656 100644
+--- a/tests/integration/test_memory_pipeline.py
++++ b/tests/integration/test_memory_pipeline.py
+@@ -42,6 +42,7 @@ from trellis.harness.agent import (
+     PARTIAL,
+     PARTIAL_SEARCH,
+     REMEMBERED,
++    SCRIPTED,
+     WHEN_TO_ASK,
+ )
+ from trellis.harness.clients.bifrost import CODE_MODE_TOOLS, Gateway
+@@ -551,6 +552,35 @@ async def test_a_hint_behind_code_mode_is_asked_about_and_every_tool_stays_offer
+     assert fitting("t3") in pushed(model.requests[0])  # wiki-t4 is reached by a script
+ 
+ 
++async def test_a_tool_the_context_names_behind_code_mode_is_said_to_be_reached_by_a_script(
++    memory_service: FakeMemoryService,
++) -> None:
++    """The context may name a tool behind Code Mode as the next step, by the name the model
++    cannot call: it is told those the context names, and only those, are called in a script.
++    A learned skill names its steps the same way, with the hints off too."""
++    stub = StubGateway([Def(f"wiki-t{i}", "wiki") for i in range(20)])
++    memory_service.candidates = ["wiki-t4", "t3"]
++    memory_service.learned_skills = "- read docs: wiki-t7 -> t2 (worked 100% of 3 runs)"
++    model = ScriptedChat(["done", "done", "done"])
++    async with Harness(
++        config=Settings(), memory=memory_service.client(), gateway=cast("Gateway", stub)
++    ) as h:
++        agent = arm(h.wrap(ReAct(system_prompt="s", model=model), id="cm"), many(6))
++        for without in (set[str](), {"tool_search"}, {"code_mode"}):
++            result = await agent.run("what do the docs say", user="u", without=without)
++            assert result.status is RunStatus.SUCCESS, result.error
++    hinted, unhinted, direct = (pushed(r) for r in model.requests)
++    assert "## Tools\n- wiki-t4 " in hinted
++    offered = {t["function"]["name"] for t in model.requests[0]["tools"]}
++    assert "wiki-t4" not in offered and "execute_tool_code" in offered
++    assert SCRIPTED.format(tools="wiki-t4, wiki-t7") in hinted
++    assert "## Tools\n" not in unhinted
++    assert SCRIPTED.format(tools="wiki-t7") in unhinted
++    # without Code Mode each is a tool the model calls by its name
++    assert "wiki-t4" in {t["function"]["name"] for t in model.requests[2]["tools"]}
++    assert SCRIPTED.split("{", 1)[0] not in direct
++
++
+ async def test_a_create_agent_graph_is_offered_every_tool_with_the_hints(
+     memory_harness: Harness, memory_service: FakeMemoryService
+ ) -> None:
+-- 
+2.43.0
+

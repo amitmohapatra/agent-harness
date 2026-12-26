@@ -1,7 +1,5 @@
 suite: live
-k: test_an_aggregate_over or test_code_in_the_sandbox or test_a_file_one_run_kept
-args: --live-results=off
-code: native
-shards: 1
+code: faults
+shards: 6
 cap: 2
-# run n9
+# run t1: track 1, eleven commits on main, the whole live suite

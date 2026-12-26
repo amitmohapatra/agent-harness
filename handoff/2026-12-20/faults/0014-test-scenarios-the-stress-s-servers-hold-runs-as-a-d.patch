@@ -1,0 +1,55 @@
+From 8dabedd522b2b8c606bf8ecb0a9e9db4fa3e836e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 19:39:30 +0000
+Subject: [PATCH 14/27] test(scenarios): the stress's servers hold runs as a
+ deployment does, on a run service sized for it
+
+The 100-chat stress held its runs for 10 s, a short hold only the scenarios that kill a server or outlast its hold need; nothing in it does, and on a slow machine it can lapse under a run still working. It now has the product's own hold. The stack gives agent-runs' API 56 PostgreSQL connections (SCEN_RUNS_CONNECTIONS), as it gives the memory service; the ticker keeps its default.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ scripts/scenarios/stack.sh                    | 6 +++++-
+ tests/scenarios/test_s14_conversation_more.py | 2 +-
+ 2 files changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/scripts/scenarios/stack.sh b/scripts/scenarios/stack.sh
+index 03a7ccb9..26c911e9 100755
+--- a/scripts/scenarios/stack.sh
++++ b/scripts/scenarios/stack.sh
+@@ -18,6 +18,9 @@
+ #   SCEN_MEM_CONNECTIONS=56         the memory process's PostgreSQL connections (API and jobs in one
+ #                                   process here: the default 28 is one API process's share, too few
+ #                                   for the stress scenario's 100 chats on three servers)
++#   SCEN_RUNS_CONNECTIONS=56        agent-runs' API's, for the same stress (its default is 20; the
++#                                   ticker keeps its own 20). All three at their most are 132: a
++#                                   cluster of max_connections=100 needs more, or less given here
+ set -uo pipefail
+ HERE=$(cd "$(dirname "$0")/../.." && pwd)
+ # this script by its absolute path: `runs` changes directory before `start` relaunches it
+@@ -75,7 +78,8 @@ runs() {  # runs migrate|api|ticker
+   cd "$SCEN_RUNS_ROOT" || exit 1
+   case $1 in
+     migrate) env -i "${env[@]}" "$SCEN_RUNS_PY" "$(dirname "$SCEN_RUNS_PY")/alembic" upgrade head ;;
+-    api) exec env -i "${env[@]}" "$SCEN_RUNS_PY" -m agent_runs ;;
++    api) exec env -i "${env[@]}" RUNS__DATABASE__CONNECTION_BUDGET="${SCEN_RUNS_CONNECTIONS:-56}" \
++      "$SCEN_RUNS_PY" -m agent_runs ;;
+     ticker) exec env -i "${env[@]}" "$SCEN_RUNS_PY" -m agent_runs.ticker ;;
+   esac
+ }
+diff --git a/tests/scenarios/test_s14_conversation_more.py b/tests/scenarios/test_s14_conversation_more.py
+index aad3274d..045daf65 100644
+--- a/tests/scenarios/test_s14_conversation_more.py
++++ b/tests/scenarios/test_s14_conversation_more.py
+@@ -190,7 +190,7 @@ async def test_stress_many_chats_on_three_servers(uid: str, tmp_path: Path) -> N
+     chats = int(os.environ.get("SCEN_STRESS_CHATS", "100"))
+     rng = random.Random(seed)
+     agent_id = f"s14x-{uid}"
+-    spec = {"mode": "agui", "hold": 10, "agents": [{"adapter": "function", "id": agent_id}]}
++    spec = {"mode": "agui", "agents": [{"adapter": "function", "id": agent_id}]}
+     servers = [
+         await Served({**spec, "port": free_port()}, tmp_path, f"s{n}").started() for n in range(3)
+     ]
+-- 
+2.43.0
+

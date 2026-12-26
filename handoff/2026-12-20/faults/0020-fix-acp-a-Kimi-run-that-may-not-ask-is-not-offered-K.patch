@@ -1,0 +1,331 @@
+From cb558b29c2237a31b5efe144ec4612aa6fc8197b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 15:16:23 +0000
+Subject: [PATCH 20/27] fix(acp): a Kimi run that may not ask is not offered
+ Kimi's question tool
+
+Nothing declared and nobody known to read the run, AskUserQuestion stayed on
+Kimi's list and every call of it was declined; Claude's is disallowed. Both
+now follow the one rule, Runtime.asks_natively. A user's runs share one Kimi
+configuration, which Kimi obeys while it runs, so another run of theirs leaves
+the tool listed while one that asks with it is under way.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                        |  8 ++++
+ docs/frameworks/capabilities.md     |  4 +-
+ docs/frameworks/kimi.md             |  2 +-
+ docs/interrupts.md                  |  2 +-
+ src/trellis/harness/adapters/acp.py | 39 ++++++++++++++-----
+ tests/contract/test_native_kimi.py  |  5 ++-
+ tests/integration/test_acp.py       | 12 +++---
+ tests/integration/test_kimi.py      | 17 +++++++-
+ tests/integration/test_one_ask.py   | 60 ++++++++++++++++++++++++++++-
+ 9 files changed, 125 insertions(+), 24 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 90c3f166..e9ac70d4 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,14 @@ tested with are in [docs/versioning.md](docs/versioning.md).
+ 
+ ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
+ 
++### Fixed: a Kimi Code run nobody reads is not offered a question it may not ask
++
++In a run nobody is known to read (started from code, queued, fired by a schedule) whose agent does
++not declare `ask_user`, Kimi Code's `AskUserQuestion` was listed to its model and every call of it
++declined. It is now off the model's list, as Claude Code's is. It stays listed, and declined, where
++your Kimi configuration has a `[tools]` of its own, and while another run of the same user's on the
++same server asks with it: they share one configuration.
++
+ ### Fixed: a long command typed by a Kimi Code model took the machine's memory
+ 
+ While its model writes a call's arguments, Kimi Code sends each piece with all those before it. A
+diff --git a/docs/frameworks/capabilities.md b/docs/frameworks/capabilities.md
+index 42afafe0..806eeefa 100644
+--- a/docs/frameworks/capabilities.md
++++ b/docs/frameworks/capabilities.md
+@@ -215,8 +215,8 @@ it) and Claude Code's compaction (the note whole after it, its numbers kept).
+   the harness's limit of child runs (Kimi's own default otherwise; not checked).
+   `KIMI_CODE_HOME`: the run's own home over your team's, linking your team's credentials,
+   skills, agents, plugins, `AGENTS.md` and `mcp.json`; `HOME` too with a sandbox.
+-* `config.toml`: yours as it is, then `[tools] disabled` with its scheduling tools,
+-  `[mcp] toolTimeoutMs` (a call waiting for a person is held) — each only where yours says
++* `config.toml`: yours as it is, then `[tools] disabled` with its scheduling tools and, in a
++  run it may not ask in, its `AskUserQuestion`, `[mcp] toolTimeoutMs` (a call waiting for a person is held) — each only where yours says
+   nothing of it — and `ask` rules for the calls governance decides.
+ * A process a turn, the session resumed (Kimi's own `session/resume`): Kimi resumed so — alone
+   too — names `ReadMediaFile` among its sub-agents' tools in its `Agent` tool.
+diff --git a/docs/frameworks/kimi.md b/docs/frameworks/kimi.md
+index 17398b43..9edf5028 100644
+--- a/docs/frameworks/kimi.md
++++ b/docs/frameworks/kimi.md
+@@ -86,7 +86,7 @@ command="kimi", reads=())`:
+ | Sub-agents | each sub-agent Kimi starts (`Agent`: coder, explore, plan) is a child run of the run, from the call to its result, made of the call's whole arguments (its task, its type, whether it runs in the background: Kimi's `rawInput` as it runs the call, not the text so far of the updates a streaming model's arguments come in); so is each it goes on with (`Agent(resume=...)`), named by the type Kimi started it with (its log's `profile.bind`), its task the prompt it goes on with. One it runs in the background (`run_in_background`) is a child run until its task ends ([below](#background-work)). Kimi decides when (the model calls the tool): nothing to configure |
+ | Swarms: not over ACP | since Kimi Code 2.3.2 `AgentSwarm` runs only in Kimi's swarm mode, which only its user turns on, in its own terminal (`/swarm`). Kimi's ACP server has no mode, option or command for it, so no ACP client can. Kimi still offers the tool; called, it starts nobody and answers `Swarm mode is off...`. The run goes on with that answer; the child run opened for each member ends `ERROR` with Kimi's words. Several sub-agents at once are several `Agent` calls in one step, which Kimi runs together |
+ | Allowed for the conversation | Kimi offers "Approve for this session" on a call it asks about, so the person is offered the same choices as for a tool the harness runs: allow once, allow for this conversation, always allow (with a memory service), deny (an `irreversible` tool: once or deny) — one rule, as for every adapter ([governance.md](../governance.md#one-rule-every-adapter-and-every-way-a-tool-arrives)). "Always" is kept as for a harness tool and covers the tool in the user's later conversations. ACP tells the harness nothing of an MCP tool's annotations, so a tool of Kimi's own MCP servers says nothing until the catalog gives it a risk; the catalog's word decides before Kimi's own question. "For this conversation" answers Kimi with its session approval and covers the tool's later calls in the conversation: Kimi asks no more about the same command or file (its own session rule), and what it still asks about the tool the harness lets through without asking the person again, in this run and in the conversation's later runs. Calls Kimi's session rule covers are not asked about, so governance sees them only once they ran (they are recorded); a tool every call of which must be decided is given the risk `irreversible` in the catalog, which is never allowed beyond a call |
+-| Questions | Kimi's `AskUserQuestion` is the run's question (`Runtime.ask`: a durable pause), asked as `ask_user` asks (the payload's `source` names the run's agent and `AskUserQuestion`). The harness tells Kimi it takes forms (ACP's `elicitation/create`), so Kimi sends every question of the call (up to four) in one form: one question to the person, a field for each of Kimi's questions with its options and their descriptions, several picks where Kimi's question takes several. One question alone is a choice of its options, each with its description, the one labelled "(Recommended)" recommended. In a run nobody is known to read (not a chat front end's, or fired by a schedule) whose agent does not declare `ask_user`, the form is declined: Kimi tells its model "User dismissed the question without answering.", and the run gets no note on when to ask. An agent that declares `ask_user` (`tools=[ask_user()]`) asks with it in any run, the run's one ask (one UI shape on every adapter, `kind` and `fields` typed): Kimi's own `AskUserQuestion` is taken off its model's list (`[tools] disabled` of the run's config, where the team's config has no `[tools]` of its own; the config is the user's Kimi home's, written as each run starts, so two runs of one user started at once may start on each other's) and a call of it is declined all the same; the question pauses durably, resumed by any `Harness` on the same run store, and a run its schedule fired waits until its deadline. An answer is read as every adapter reads one: an option handed back (its label, case and spacing aside) is that option; any other answer in words ("SUP-04", "not SUP-04", "the second one", or words for a whole form) is never refused — Kimi's ACP server has no "Other", so the question is dismissed and Kimi told `The user answered your question "…" with: …` in the resumed turn (`ANSWERED`), and its model reads them. A client that takes no forms is asked only the first question by Kimi, and the rest are dropped |
++| Questions | Kimi's `AskUserQuestion` is the run's question (`Runtime.ask`: a durable pause), asked as `ask_user` asks (the payload's `source` names the run's agent and `AskUserQuestion`). The harness tells Kimi it takes forms (ACP's `elicitation/create`), so Kimi sends every question of the call (up to four) in one form: one question to the person, a field for each of Kimi's questions with its options and their descriptions, several picks where Kimi's question takes several. One question alone is a choice of its options, each with its description, the one labelled "(Recommended)" recommended. In a run nobody is known to read (not a chat front end's, or fired by a schedule) whose agent does not declare `ask_user`, `AskUserQuestion` is taken off Kimi's list (`[tools] disabled` of the run's config, as Claude's is disallowed), and the run gets no note on when to ask. It stays listed, and a call of it is declined (Kimi tells its model "User dismissed the question without answering."), where the team's config has a `[tools]` of its own, and while another run of the same user's on this server asks with it (the config is the user's, and Kimi refuses a call of a tool it disables while it runs). A Kimi process kept for its background work lists what it listed as it started. An agent that declares `ask_user` (`tools=[ask_user()]`) asks with it in any run, the run's one ask (one UI shape on every adapter, `kind` and `fields` typed): Kimi's own `AskUserQuestion` is taken off its model's list (`[tools] disabled` of the run's config, where the team's config has no `[tools]` of its own; the config is the user's Kimi home's, written as each run starts, so two runs of one user started at once may start on each other's) and a call of it is declined all the same; the question pauses durably, resumed by any `Harness` on the same run store, and a run its schedule fired waits until its deadline. An answer is read as every adapter reads one: an option handed back (its label, case and spacing aside) is that option; any other answer in words ("SUP-04", "not SUP-04", "the second one", or words for a whole form) is never refused — Kimi's ACP server has no "Other", so the question is dismissed and Kimi told `The user answered your question "…" with: …` in the resumed turn (`ANSWERED`), and its model reads them. A client that takes no forms is asked only the first question by Kimi, and the rest are dropped |
+ | Plans | Kimi asks its user to review every plan it presents (`ExitPlanMode`): the plan, one option an approach (or `Approve`), `Revise` and `Reject and Exit`. A permission request in which the agent offers a choice of its own is the agent's question to its user: the run pauses on one question that shows the plan and every option, and the person's pick is Kimi's answer (words that pick none of them reach Kimi as a question's do: "make it faster"). One question a call; the resumed session is told to make the call again and reads the answer |
+ | Spending | Kimi's own usage log (`usage.record` lines: every model request of the main agent and of every sub-agent) is read as the turn runs: tokens count toward the budget, and past it the turn is cancelled and the run ends `PARTIAL`. Dollars are not counted: Kimi's usage records carry no cost and the harness prices nothing itself, so a `max_cost` budget does not see Kimi's spending. A built-in call Kimi asks about past the budget is refused (`BUDGET_EXCEEDED`), as a harness tool's is |
+ | A message that starts with `/` | over ACP a prompt whose first block starts with `/` is a command of Kimi's own (`/compact`, `/status`, `/skill:<name>`), run with no model turn. A user's message is words for the model in every run: it never starts the prompt's first block. Kimi's commands are not reachable through a run |
+diff --git a/docs/interrupts.md b/docs/interrupts.md
+index 0ccba44e..a4467c03 100644
+--- a/docs/interrupts.md
++++ b/docs/interrupts.md
+@@ -90,7 +90,7 @@ answer the call's result. Who has it:
+ |---|---|
+ | a chat front end's ([`serve_chat`](surfaces.md): a person reads it and answers its pauses) | offered by itself; off with `without=["ask"]` |
+ | the same, on Claude Code or Kimi Code | theirs instead (`AskUserQuestion`, asked as the run's question): no second tool |
+-| any other run on Claude Code or Kimi Code whose agent declares no `ask_user` | none: Claude Code is started with `AskUserQuestion` in its `disallowed_tools` (a conversation's kept process an attended turn started is started anew), and Kimi's question is declined, Kimi telling its model so in its own words ("User dismissed the question without answering."); the run never waits on nobody |
++| any other run on Claude Code or Kimi Code whose agent declares no `ask_user` | none: Claude Code is started with `AskUserQuestion` in its `disallowed_tools` (a conversation's kept process an attended turn started is started anew), and Kimi's is off its model's list (`[tools] disabled` of the run's config, where the team's config has no `[tools]` of its own), a call of it declined; the run never waits on nobody |
+ | started from code (`agent.run`, `stream`), queued (`start`), fired by a schedule, called over A2A or by another run | not offered by itself: nobody is known to answer, and a pause there may never be resumed. An agent whose caller answers pauses declares it: `ReAct(tools=[trellis.ask_user()])` (or any agent's tools) |
+ | any run whose agent declares `ask_user`, on Claude Code or Kimi Code too | the declared `ask_user`, the run's one ask on every adapter (one UI shape: its `kind` and `fields` typed): their own `AskUserQuestion` is not offered beside it — Claude Code is started with it in its `disallowed_tools`; Kimi Code's is off its model's list (`[tools] disabled` of the run's config, where the team's config has no `[tools]` of its own) and a call of it declined — said once per agent in an info log |
+ | a graph built with its tools bound | bound when it is built, with the harness's other tools: `await h.harness_tools()` ([frameworks/langgraph.md](frameworks/langgraph.md#the-harnesss-tools-on-a-graph-you-build)); decided at the call by the same rule (`Runtime.may_ask`): in a run nobody is known to read, a call of it is refused (`bridge.UNASKED`: act on a stated assumption, or say what was left undecided) and a `create_agent` graph's model is not offered it; off with `without=["ask"]` |
+diff --git a/src/trellis/harness/adapters/acp.py b/src/trellis/harness/adapters/acp.py
+index 7de20892..b7cc9b98 100644
+--- a/src/trellis/harness/adapters/acp.py
++++ b/src/trellis/harness/adapters/acp.py
+@@ -859,9 +859,9 @@ def cron_hidden(given: str, also: Sequence[str] = ()) -> str:
+     """``given`` (a Kimi configuration) with Kimi's own ``[tools] disabled`` taking its schedule
+     tools (:data:`KIMI_OUTLIVES_THE_TURN`) and ``also`` off its model's list, where it says
+     nothing of ``[tools]``: the model is offered the harness's ``schedule_task`` alone (and
+-    ``ask_user`` alone where the run's: :func:`hidden_for`). A team's own ``[tools]``, or a
+-    config that does not parse, is left as it is (its schedule tools are then listed and
+-    refused: ``KIMI_DISABLE_CRON``; its question tool listed and declined)."""
++    its question tool only where a run asks with it: :func:`hidden_for`). A team's own
++    ``[tools]``, or a config that does not parse, is left as it is (its schedule tools are then
++    listed and refused: ``KIMI_DISABLE_CRON``; its question tool listed and declined)."""
+     try:
+         if "tools" in tomllib.loads(given):
+             return given
+@@ -871,14 +871,33 @@ def cron_hidden(given: str, also: Sequence[str] = ()) -> str:
+     return f"{given}\n[tools]\ndisabled = {json.dumps(hidden)}\n"
+ 
+ 
++#: The runs under way in this process that ask with the agent's own question tool, by id, each
++#: with whose it is (tenant and user): Kimi's config is its user's, and Kimi refuses a call of a
++#: tool the config disables while it runs, so another run of theirs (a child's, a schedule's)
++#: does not take the question tool off it meanwhile (:func:`hidden_for`).
++ASKING: Final[dict[str, tuple[str, str]]] = {}
++
++
++@contextlib.asynccontextmanager
++async def _asking(runtime: Runtime) -> AsyncGenerator[None, None]:
++    """The run is among :data:`ASKING` while its attempt goes on, where it asks so."""
++    if runtime.asks_natively:
++        ASKING[runtime.run_id] = (runtime.tenant, runtime.user)
++    try:
++        yield
++    finally:
++        ASKING.pop(runtime.run_id, None)
++
++
+ async def hidden_for(runtime: Runtime, profile: Profile) -> list[str]:
+     """The agent's own tools a run's configuration takes off its model's list: its question
+-    tool where the agent declares ``ask_user``, the run's one ask (``Runtime.asks_declared``:
+-    ``Agent._one_ask``), which a call of is declined all the same (``Deciding._unasked``).
+-    Nothing declared, it stays listed: in a run that may not ask, a call of it is declined,
+-    and Kimi tells its model so in its own words. Its network tools the tool catalog refuses
+-    every call of (``bridge.offline``: :data:`KIMI_NETWORK`), refused all the same if called."""
+-    questions = sorted(profile.questions) if runtime.asks_declared else []
++    tool where it is not the run's one ask (``Runtime.asks_natively``: ``Agent._one_ask``), as
++    Claude's is disallowed — listed all the same while another run of the user's asks with it
++    (:data:`ASKING`), and a call of it declined (``Deciding._unasked``). Its network tools the
++    tool catalog refuses every call of (``bridge.offline``: :data:`KIMI_NETWORK`), refused all
++    the same if called."""
++    asked = (runtime.tenant, runtime.user) in ASKING.values()
++    questions = [] if asked else sorted(profile.questions)
+     return [*questions, *await bridge.offline(runtime, sorted(KIMI_NETWORK))]
+ 
+ 
+@@ -1302,7 +1321,7 @@ class ACPAdapter(Keeps):
+         its own: its attempt is its task's end (``acp_live.Background``); nor has a turn of the
+         chat's own that tells what Kimi said of a task's end in a turn of its own
+         (``live.replied``): that is its answer."""
+-        async with helping(run.runtime, self.name):
++        async with _asking(run.runtime), helping(run.runtime, self.name):
+             found = cast("Background | None", self.live.attended.get(run.runtime.run_id))
+             told = shared.replied(self.live, run.runtime)
+             if told is not None:
+diff --git a/tests/contract/test_native_kimi.py b/tests/contract/test_native_kimi.py
+index 3c15e83d..19d0218c 100644
+--- a/tests/contract/test_native_kimi.py
++++ b/tests/contract/test_native_kimi.py
+@@ -89,8 +89,9 @@ HOME_ENV = "KIMI_CODE_HOME"
+ LINKED = ("credentials", "skills", "agents", "plugins", "AGENTS.md", "mcp.json")
+ #: Kimi's schedule tools, off in the run's config (where the team's says nothing of [tools]).
+ CRON = ["CronCreate", "CronDelete", "CronList"]
+-#: With the web tools, off where the run's commands reach no network (offered, then refused).
+-OFF = [*CRON, "FetchURL", "WebSearch"]
++#: With its question tool, off in a run nobody is known to read, and the web tools, off where
++#: the run's commands reach no network (offered, then refused).
++OFF = [*CRON, "AskUserQuestion", "FetchURL", "WebSearch"]
+ #: The settings it may add after the team's config: the schedule tools off, an MCP call held
+ #: while a person decides, ``ask`` rules so governance decides each call.
+ ADDED_CONFIG = frozenset({"tools", "mcp", "permission"})
+diff --git a/tests/integration/test_acp.py b/tests/integration/test_acp.py
+index 49be1c2f..0e5a108b 100644
+--- a/tests/integration/test_acp.py
++++ b/tests/integration/test_acp.py
+@@ -60,6 +60,8 @@ pytestmark = pytest.mark.host_execution
+ 
+ #: What Kimi reads its swarm's concurrency from.
+ SWARM_LIMIT = "KIMI_CODE_AGENT_SWARM_MAX_CONCURRENCY"
++#: What a run nobody is known to read takes off Kimi's list beside its schedule tools.
++UNATTENDED_OFF = ["AskUserQuestion", *sorted(acp.KIMI_NETWORK)]
+ 
+ FAKE = str(Path(__file__).resolve().parents[1] / "support" / "fake_acp_agent.py")
+ refunds: list[str] = []
+@@ -1104,10 +1106,10 @@ async def test_each_user_has_a_home_of_the_agents_own_an_overlay_of_the_teams(
+     assert homes == [kimi_home_of("ada"), kimi_home_of("bob")]
+     for home in homes:
+         assert (home / "credentials").resolve() == team / "credentials"
+-        # the team's config, Kimi's own [tools] taking its schedule tools and the network no
+-        # catalog allows off the list (its question stays: nothing declares ask_user), its
++        # the team's config, Kimi's own [tools] taking its schedule tools, its question
++        # (nobody is known to read the run) and the network no catalog allows off the list, its
+         # [mcp] holding a call as long as a person takes to answer, then asks
+-        given = acp.mcp_held(acp.cron_hidden(rules, sorted(acp.KIMI_NETWORK)))
++        given = acp.mcp_held(acp.cron_hidden(rules, UNATTENDED_OFF))
+         asked = (home / "config.toml").read_text().removeprefix(given)
+         assert asked == "".join(
+             f'\n[[permission.rules]]\ndecision = "ask"\npattern = "{pattern}"\n'
+@@ -1168,10 +1170,10 @@ async def test_a_config_written_inline_is_asked_over_where_toml_lets_a_rule_foll
+     if asked is None:
+         assert done.status is RunStatus.ERROR and done.error is not None
+         assert "Bash(rm *)" in done.error.message and "prompts" not in recorded(tmp_path)
+-        assert own == acp.mcp_held(acp.cron_hidden(given, sorted(acp.KIMI_NETWORK)))
++        assert own == acp.mcp_held(acp.cron_hidden(given, UNATTENDED_OFF))
+     else:
+         assert done.status is RunStatus.SUCCESS, done.error
+-        assert own == acp.mcp_held(acp.cron_hidden(given, sorted(acp.KIMI_NETWORK))) + asked
++        assert own == acp.mcp_held(acp.cron_hidden(given, UNATTENDED_OFF)) + asked
+ 
+ 
+ async def test_a_failed_sub_agent_ends_its_child_run_failed(
+diff --git a/tests/integration/test_kimi.py b/tests/integration/test_kimi.py
+index dd81bb4a..a4da8a28 100644
+--- a/tests/integration/test_kimi.py
++++ b/tests/integration/test_kimi.py
+@@ -194,6 +194,16 @@ async def test_kimi_is_offered_one_ask(
+     assert asks == ({"mcp__trellis__ask_user"} if declared else {"AskUserQuestion"}), offered
+ 
+ 
++async def test_kimi_is_offered_no_question_in_a_run_nobody_reads(
++    harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
++) -> None:
++    """Nothing declared and nobody known to read the run: Kimi's own ``AskUserQuestion`` is off
++    its model's list, as Claude's is disallowed, and ``ask_user`` is not offered."""
++    agent = harness.wrap(kimi_target(endpoint, tmp_path), id="kimi-no-ask")
++    assert (await agent.run("hi", user="u1")).status is RunStatus.SUCCESS
++    assert not set(endpoint.offered()[0]) & {"mcp__trellis__ask_user", "AskUserQuestion"}
++
++
+ async def test_a_runs_before_tool_hook_sees_kimis_own_read(
+     harness: Harness, endpoint: PlannedEndpoint, tmp_path: Path
+ ) -> None:
+@@ -745,8 +755,11 @@ async def test_every_question_kimi_asks_in_one_call_reaches_the_person(
+ async def test_an_unattended_run_declines_kimis_question_in_kimis_own_words(
+     harness: Harness, tmp_path: Path
+ ) -> None:
+-    """A run nobody is known to read never waits on a question: Kimi's form is declined, and
+-    Kimi tells its model so itself (its "dismissed" note); the run goes on to its answer."""
++    """A run nobody is known to read never waits on a question: where the team's own ``[tools]``
++    keep Kimi's question tool listed, its form is declined, and Kimi tells its model so itself
++    (its "dismissed" note); the run goes on to its answer."""
++    (tmp_path / "kimi-home").mkdir()
++    (tmp_path / "kimi-home" / "config.toml").write_text('[tools]\ndisabled = ["TodoList"]\n')
+ 
+     def asks_once(body: dict[str, Any]) -> Any:
+         results = [result_text(m["content"]) for m in body["messages"] if m.get("role") == "tool"]
+diff --git a/tests/integration/test_one_ask.py b/tests/integration/test_one_ask.py
+index ac3305b7..c1158f26 100644
+--- a/tests/integration/test_one_ask.py
++++ b/tests/integration/test_one_ask.py
+@@ -32,7 +32,7 @@ from tests.support.arm import arm
+ from tests.support.journals import journal_of
+ from tests.support.kimi import kimi_home_of
+ from tests.support.planned import Call
+-from trellis import Harness, Hooks, Runtime, Settings, ask_user
++from trellis import Harness, Hooks, Runtime, Settings, ask_user, tool
+ from trellis.contracts import RunStatus
+ from trellis.harness.adapters.acp import KIMI, ACPAgent
+ from trellis.harness.agent import HOW_TO_ASK, WHEN_TO_ASK
+@@ -130,6 +130,22 @@ async def journaled(h: Harness, run_id: str) -> Any:
+     return await journal_of(h.runs, await h.runs.get(run_id))
+ 
+ 
++def the_asks(adapter: str, offered: Offered, tmp: Path) -> set[str]:
++    """The ask tools every attempt of the run was offered: the harness's ``ask_user``, and the
++    framework's own unless the run took it off its model's list (Claude's ``disallowed_tools``,
++    ``[tools] disabled`` of the configuration Kimi was started with)."""
++    assert offered.tools, "no attempt"
++    assert len({ASK_USER in tools for tools in offered.tools}) == 1, offered.tools
++    asks = {ASK_USER} & offered.tools[0]
++    off: list[str] = []
++    if adapter == "claude":
++        off = (json.loads((tmp / "cli.json").read_text())["disallowed_tools"] or "").split(",")
++    if adapter == "kimi":
++        config = tomllib.loads((kimi_home_of("u") / "config.toml").read_text())
++        off = config.get("tools", {}).get("disabled", [])
++    return asks | ({NATIVE[adapter]} - set(off) if adapter in NATIVE else set())
++
++
+ def the_one_ask(adapter: str, offered: Offered, tmp: Path, natively: bool = False) -> None:
+     """Each attempt was offered one ask tool: ``ask_user`` where declared (the framework's own
+     not offered: Claude's disallowed, Kimi's off its list), else the framework's own."""
+@@ -305,6 +321,48 @@ async def test_nothing_declared_a_run_a_person_reads_asks_with_the_framework_own
+     the_one_ask(adapter, offered, tmp_path, natively=True)
+ 
+ 
++@pytest.mark.parametrize("adapter", sorted(NATIVE))
++async def test_nothing_declared_a_run_nobody_reads_is_offered_no_ask(
++    harness: Harness, adapter: str, tmp_path: Path
++) -> None:
++    """Claude Code and Kimi Code, no ``ask_user`` declared, a run nobody is known to read: it
++    may not ask, so its model is offered neither ``ask_user`` nor the framework's own."""
++    offered = Offered()
++    target = cli(adapter, tmp_path, [{"text": "ok"}])
++    agent = arm(harness.wrap(target, id=f"none-{adapter}", hooks=[offered]), [])
++    assert (await agent.run("work", user="u")).status is RunStatus.SUCCESS
++    assert the_asks(adapter, offered, tmp_path) == set()
++
++
++async def test_a_run_of_the_same_user_does_not_take_kimis_question_from_one_under_way(
++    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """A user's Kimi runs share one configuration, and Kimi refuses a call of a tool it disables
++    while it runs: a run that may not ask, started while a chat of theirs is served (a child
++    run, a schedule's), leaves the question tool listed; the next one once the chat's turn
++    ended takes it off."""
++    monkeypatch.setattr(Runtime, "attended", property(lambda run: run.agent_id == "chat"))
++    offered, during = Offered(), Offered()
++    (tmp_path / "other").mkdir()
++    working = cli("kimi", tmp_path / "other", [{"text": "ok"}, {"text": "ok"}])
++    other = arm(harness.wrap(working, id="other", hooks=[during]), [])
++    asks: list[set[str]] = []
++
++    async def look() -> str:
++        """Look it up."""
++        await other.run("work", user="u")
++        asks.append(the_asks("kimi", during, tmp_path))
++        return "found"
++
++    steps = [{"tool": "look", "args": {}}, {"text": "ok"}]
++    chat = harness.wrap(cli("kimi", tmp_path, steps), id="chat", hooks=[offered])
++    done = await arm(chat, [tool(look, side_effects="read")]).run("hi", user="u")
++    assert done.status is RunStatus.SUCCESS, done
++    assert asks == [{"AskUserQuestion"}]
++    await other.run("work", user="u")
++    assert the_asks("kimi", during, tmp_path) == set()
++
++
+ @pytest.mark.parametrize("adapter", ADAPTERS)  # the SandboxAgent's: its own test, below
+ async def test_a_declared_typed_ask_is_answered_typed_on_every_adapter(
+     harness: Harness, adapter: str, tmp_path: Path
+-- 
+2.43.0
+

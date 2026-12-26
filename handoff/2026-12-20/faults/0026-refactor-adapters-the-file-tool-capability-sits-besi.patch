@@ -1,0 +1,51 @@
+From 7e36796e6890182cc0333a66d0ff9587b38c75b2 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 21:40:48 +0000
+Subject: [PATCH 26/27] refactor(adapters): the file-tool capability sits
+ beside the question-tool one
+
+The protocol's new opens_files stub followed workdir, which made a run of five bare
+protocol bodies that the duplication budget counts as three copied blocks. It now
+follows asks, the other capability that says a framework has a tool of its own.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ src/trellis/harness/adapters/base.py | 14 +++++++-------
+ 1 file changed, 7 insertions(+), 7 deletions(-)
+
+diff --git a/src/trellis/harness/adapters/base.py b/src/trellis/harness/adapters/base.py
+index 39995379..0d9e2de4 100644
+--- a/src/trellis/harness/adapters/base.py
++++ b/src/trellis/harness/adapters/base.py
+@@ -376,6 +376,13 @@ class Adapter(Protocol):
+         (``Agent.tools_for``)."""
+         ...
+ 
++    def opens_files(self, target: Any, options: Mapping[str, Any]) -> bool:
++        """Whether ``target``, run with ``options``, gives its model a file tool of its
++        framework's own that opens a file of the folder it works in by its path: a kept result
++        is a file there, told to that tool; else ``read_file`` pages it
++        (``tools.results.opens_own``)."""
++        ...
++
+     def prepare_input(
+         self,
+         target: Any,
+@@ -416,13 +423,6 @@ class Adapter(Protocol):
+         for a framework with no such folder."""
+         ...
+ 
+-    def opens_files(self, target: Any, options: Mapping[str, Any]) -> bool:
+-        """Whether ``target``, run with ``options``, gives its model a file tool of its
+-        framework's own that opens a file of the folder it works in by its path: a kept result
+-        is a file there, told to that tool; else ``read_file`` pages it
+-        (``tools.results.opens_own``)."""
+-        ...
+-
+     async def outputs(self, runtime: Runtime) -> list[Left]:
+         """The files ``runtime``'s run left in ``outputs/`` of a sandbox its framework made
+         itself (an OpenAI ``SandboxAgent``'s), and those beside it its answer names
+-- 
+2.43.0
+
