@@ -1,0 +1,44 @@
+From 894cfb8ac29bf4f185b3f9ffc1dbdded318591e7 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 01:56:38 +0000
+Subject: [PATCH] test(live): a failed reader case shows what each call
+ returned
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/live/test_live_kept_readers.py | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/tests/live/test_live_kept_readers.py b/tests/live/test_live_kept_readers.py
+index 6b0a005f..2a1a3944 100644
+--- a/tests/live/test_live_kept_readers.py
++++ b/tests/live/test_live_kept_readers.py
+@@ -77,6 +77,15 @@ def _opened(agent: Made, *names: str) -> list[str]:
+     ]
+ 
+ 
++def _said(agent: Made, result: Any) -> str:
++    """What a failed case shows: each call, the ends of how it ended, and the answer."""
++    ends = [
++        (c.tool, dict(c.args), len(str(o)), str(o)[:400], str(o)[-400:])
++        for c, o in agent.seen.ended
++    ]
++    return f"{ends} answer={str(result.answer)[:600]}"
++
++
+ @pytest.mark.parametrize("engine", CLIS)
+ async def test_a_cli_opens_its_kept_result_itself_and_again_after_a_restart(
+     engine: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@@ -86,7 +95,7 @@ async def test_a_cli_opens_its_kept_result_itself_and_again_after_a_restart(
+         agent = await made(engine, h, Kit([get_log]), tmp_path, "own-read")
+         first = await agent.run(FIND, user="ada", thread="t1")
+         assert first.status is RunStatus.SUCCESS and WORD in str(first.answer), first
+-        assert _opened(agent, *OWN) and not _opened(agent, "read_file"), agent.seen.asked
++        assert _opened(agent, *OWN) and not _opened(agent, "read_file"), _said(agent, first)
+         before = len(agent.seen.asked)
+         await agent.agent.aclose()  # its live process gone: the next turn resumes the session
+         second = await agent.run(AGAIN, user="ada", thread="t1")
+-- 
+2.43.0
+
