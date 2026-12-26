@@ -1,0 +1,29 @@
+From 60a8e33d8cbf28f9b7d19caf2c51d12d761d23d7 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 02:05:17 +0000
+Subject: [PATCH] test(live): a failed reader case shows the calls asked for
+ too
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/live/test_live_kept_readers.py | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/tests/live/test_live_kept_readers.py b/tests/live/test_live_kept_readers.py
+index 2a1a3944..802909a9 100644
+--- a/tests/live/test_live_kept_readers.py
++++ b/tests/live/test_live_kept_readers.py
+@@ -83,7 +83,8 @@ def _said(agent: Made, result: Any) -> str:
+         (c.tool, dict(c.args), len(str(o)), str(o)[:400], str(o)[-400:])
+         for c, o in agent.seen.ended
+     ]
+-    return f"{ends} answer={str(result.answer)[:600]}"
++    asked = [(c.tool, dict(c.args)) for c in agent.seen.asked]
++    return f"asked={asked} ended={ends} answer={str(result.answer)[:600]}"
+ 
+ 
+ @pytest.mark.parametrize("engine", CLIS)
+-- 
+2.43.0
+

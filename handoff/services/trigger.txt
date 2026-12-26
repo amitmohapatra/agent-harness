@@ -3,4 +3,4 @@ k: test_a_cli_opens_its_kept_result_itself_and_again_after_a_restart and claude_
 code: faults
 shards: 1
 cap: 1
-# run t2: one failed reader case, what the model was given (Claude)
+# run t3: the same case, calls asked for and ended (Claude)
