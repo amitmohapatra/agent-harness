@@ -1,4 +1,4 @@
-From 3dcc8f6d3bcb78c1640e5de236f60fa4279bf7b5 Mon Sep 17 00:00:00 2001
+From 248d54f079bd730a4e360f842232a6dc71576bf8 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 13:42:13 +0000
 Subject: [PATCH 2/3] fix(engine): a run under way is refused on another
@@ -20,8 +20,8 @@ Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
  src/trellis/harness/journal.py          |  19 +
  src/trellis/harness/pipeline.py         |  32 +-
  src/trellis/harness/subagents.py        |  20 +-
- tests/integration/test_engine_change.py | 830 ++++++++++++++++++++++++
- 7 files changed, 913 insertions(+), 6 deletions(-)
+ tests/integration/test_engine_change.py | 835 ++++++++++++++++++++++++
+ 7 files changed, 918 insertions(+), 6 deletions(-)
  create mode 100644 tests/integration/test_engine_change.py
 
 diff --git a/src/trellis/harness/a2a/executor.py b/src/trellis/harness/a2a/executor.py
@@ -174,7 +174,7 @@ index 6bd7067..b8126d5 100644
              effects=list(self.effects),
              repeats=sorted(past | set(self.repeats)),
 diff --git a/src/trellis/harness/pipeline.py b/src/trellis/harness/pipeline.py
-index 8515b85..b98e2bb 100644
+index 8515b85..1542ae9 100644
 --- a/src/trellis/harness/pipeline.py
 +++ b/src/trellis/harness/pipeline.py
 @@ -119,6 +119,7 @@ from trellis.harness.history import SCHEDULE, Called, Said, Speaker, notificatio
@@ -237,14 +237,14 @@ index 8515b85..b98e2bb 100644
              _continue(journal, kept)
              return True
      except Exception as exc:
-@@ -2314,6 +2343,7 @@ def _session_only(journal: Journal) -> Journal:
-     assert session is not None
-     note = journal.session_note
-     return Journal(
-+        engine=journal.engine,
-         session=session,
-         transcripts={
-             name: list(entries)
+@@ -2258,6 +2287,7 @@ async def _history_kept(
+         kept = _redacted(journal)
+     elif not refused and _resumable(agent, identity, journal):
+         kept = _session_only(journal)
++        kept.engine = journal.engine
+         kept.result_refs = journal.result_refs
+     elif journal.result_refs or journal.cut_refs:  # what a screen reads its results by
+         kept = Journal(result_refs=journal.result_refs)
 diff --git a/src/trellis/harness/subagents.py b/src/trellis/harness/subagents.py
 index 5e0665f..a5e4f76 100644
 --- a/src/trellis/harness/subagents.py
@@ -298,10 +298,10 @@ index 5e0665f..a5e4f76 100644
      sub-agent), its agent, and which of the parent's runs of that agent it is — kept in the
 diff --git a/tests/integration/test_engine_change.py b/tests/integration/test_engine_change.py
 new file mode 100644
-index 0000000..14625ba
+index 0000000..0dd811e
 --- /dev/null
 +++ b/tests/integration/test_engine_change.py
-@@ -0,0 +1,830 @@
+@@ -0,0 +1,835 @@
 +"""An agent's engine changed between deployments (its adapter: ``function``, ``langgraph``,
 +``openai_agents``, ``claude_agent_sdk``, ``acp``): the same agent id wrapped over another target,
 +on another server of the same run store.
@@ -351,7 +351,7 @@ index 0000000..14625ba
 +from tests.support.models import ScriptedChat
 +from tests.support.openai_model import ScriptedModel
 +from tests.support.planned import Call
-+from trellis import Harness, ReAct, Runtime, Settings, mcp, openapi, stdio, tool
++from trellis import Harness, ReAct, Runtime, Settings, current, mcp, openapi, stdio, tool
 +from trellis.contracts import RunRecord, RunStatus, ScheduleSpec
 +from trellis.harness import background
 +from trellis.harness.adapters.function import FunctionAdapter
@@ -760,9 +760,9 @@ index 0000000..14625ba
 +    @tool(side_effects="read")
 +    async def which() -> str:
 +        """Ask which one."""
-+        from trellis import current
-+
-+        return str(await current().ask("Which one?"))
++        runtime = current()
++        assert runtime is not None
++        return str(await runtime.ask("Which one?"))
 +
 +    for calls in ([("pay", {"amount": 5}), ("pay", {"amount": 6})], [*PAY, ("which", {})]):
 +        model = ScriptedChat([calls, "all done"])
@@ -776,6 +776,7 @@ index 0000000..14625ba
 +        async with Harness(config=Settings(), runs=runs) as h:
 +            agent = arm(h.wrap(ReAct("You work.", model), id="desk"), [pay, which])
 +            while paused.status is RunStatus.PAUSED:
++                assert paused.interrupt is not None
 +                approval = paused.interrupt.tool_call is not None
 +                given = ("approve", None) if approval else ("answer", "this")
 +                paused = await agent.resume(
@@ -1069,12 +1070,16 @@ index 0000000..14625ba
 +        ("openai-sandbox", "openai_agents"),
 +        ("openai_agents", "session"),
 +        ("session", "openai_agents"),
++        ("openai_agents", "conversation"),
++        ("conversation", "openai_agents"),
 +    ],
 +)
 +async def test_another_shape_on_one_engine_is_no_engine_change(
 +    runs: LocalRuns, tmp_path: Path, before: str, after: str
 +) -> None:
 +    def shape(name: str) -> tuple[str, dict[str, Any]]:
++        if name == "conversation":
++            return "openai_agents", {"conversation_id": "conv_own"}
 +        own = {"session": SQLiteSession("own", tmp_path / "own.db")}
 +        return ("openai_agents", own) if name == "session" else (name, {})
 +
