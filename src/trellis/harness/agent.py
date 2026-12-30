@@ -1030,6 +1030,7 @@ class Agent:
         seeded = await rewind.rewound(self.target, journal, start.run_id, checkpoint_id, values)
         if seeded is None:
             raise ConfigurationError(f"no checkpoint {checkpoint_id} of run {run_id}")
+        seeded.engine = self.adapter.name  # a run of its own: it begins here
         kept = {key: record.metadata[key] for key in CHOICES if key in record.metadata}
         rewound = {
             "run_id": run_id,

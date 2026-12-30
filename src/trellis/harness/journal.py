@@ -805,7 +805,6 @@ class Journal(BaseModel):
         results its history names stay readable."""
         past = {key for step, key in self.effects if step is None or step >= checkpoint_id}
         return Journal(
-            engine=self.engine,
             graph=graph,
             effects=list(self.effects),
             repeats=sorted(past | set(self.repeats)),

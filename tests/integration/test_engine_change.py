@@ -44,6 +44,7 @@ from tests.integration.test_react_handoffs import team
 from tests.integration.test_results_across_turns import COUNT, PATH, SQL, stock_list
 from tests.support.adapters import ARMS, options_of
 from tests.support.arm import arm, native_tools
+from tests.support.memory import FakeMemoryService
 from tests.support.models import ScriptedChat
 from tests.support.openai_model import ScriptedModel
 from tests.support.planned import Call
@@ -115,10 +116,12 @@ async def on(
     heard: list[Any] | None = None,
     tools: list[Any] | None = None,
     options: dict[str, Any] | None = None,
+    memory: FakeMemoryService | None = None,
 ) -> AsyncIterator[Any]:
     """The agent ``desk`` on ``engine``, on a server of its own; ``heard``: what it was given."""
     heard, tools = [] if heard is None else heard, TOOLS if tools is None else tools
-    async with Harness(config=Settings(host_execution="allow"), runs=runs) as h:
+    client = None if memory is None else memory.client()
+    async with Harness(config=Settings(host_execution="allow"), runs=runs, memory=client) as h:
         if engine == "function":
             yield arm(h.wrap(_function(plan, heard), id="desk"), tools)
             return
@@ -204,6 +207,51 @@ async def test_the_next_turn_on_another_engine_sees_the_earlier_turn(
         second = await agent.run("And now?", user="ada", thread="t")
     assert second.status is RunStatus.SUCCESS, second.error
     assert ASKED in said(heard) and "Done. 140 units" in said(heard)
+
+
+@pytest.mark.parametrize(("before", "after"), PAIRS)
+async def test_with_memory_on_the_next_turn_on_another_engine_sees_the_earlier_turn(
+    runs: LocalRuns, tmp_path: Path, memory_service: FakeMemoryService, before: str, after: str
+) -> None:
+    async with on(before, runs, tmp_path, [("look", {})], memory=memory_service) as agent:
+        first = await agent.run(ASKED, user="ada", thread="t")
+        assert first.answer == "Done. 140 units", first.error
+        await agent.harness.writes.drain()
+    heard: list[Any] = []
+    async with on(after, runs, tmp_path, [], heard=heard, memory=memory_service) as agent:
+        second = await agent.run("And now?", user="ada", thread="t")
+    assert second.status is RunStatus.SUCCESS, second.error
+    assert ASKED in said(heard) and "Done. 140 units" in said(heard)
+
+
+@pytest.mark.parametrize("after", ["function", "react", "claude_agent_sdk", "kimi"])
+async def test_a_turn_that_ended_with_the_agent_handed_to_is_seen_on_another_engine(
+    runs: LocalRuns, tmp_path: Path, after: str
+) -> None:
+    async with Harness(config=Settings(), runs=runs) as h:
+        model = ScriptedModel([("transfer_to_billing", {}), "Billing here: order 77."])
+        billing = OpenAIAgent(name="billing", model=model)
+        desk = OpenAIAgent(name="desk", model=model, handoffs=[handoff(billing)])
+        first = await h.wrap(desk, id="desk").run(ASKED, user="ada", thread="t")
+        assert first.answer == "Billing here: order 77.", first.error
+    heard: list[Any] = []
+    async with on(after, runs, tmp_path, [], heard=heard) as agent:
+        second = await agent.run("And now?", user="ada", thread="t")
+    assert second.status is RunStatus.SUCCESS, second.error
+    assert ASKED in said(heard) and "Billing here: order 77." in said(heard)
+
+
+async def test_a_swarms_turn_that_ended_after_a_handoff_is_seen_on_another_engine(
+    runs: LocalRuns,
+) -> None:
+    async with Harness(config=Settings(), runs=runs) as h:
+        swarm, _, _ = team(h, [("transfer_to_billing", {})], ["Billing here."])
+        first = await swarm.run(ASKED, user="ada", thread="t")
+        assert first.answer == "Billing here.", first.error
+    heard: list[Any] = []
+    async with Harness(config=Settings(), runs=runs) as h:
+        await h.wrap(_function([], heard), id="support").run("And now?", user="ada", thread="t")
+    assert ASKED in said(heard) and "Billing here." in said(heard)
 
 
 async def test_three_changes_in_one_chat_lose_no_turn(runs: LocalRuns, tmp_path: Path) -> None:
@@ -726,7 +774,75 @@ async def test_a_schedules_paused_run_is_refused_and_its_next_runs_on_the_new_en
     assert paid == []
 
 
+@pytest.mark.usefixtures("writes_unasked")
+async def test_a_schedules_run_cut_by_a_crash_ends_refused_and_its_next_runs_on_the_new_engine(
+    runs: LocalRuns, tmp_path: Path
+) -> None:
+    crashes[:] = [Crash()]
+    async with on("react", runs, tmp_path, [("book", {"amount": 5}), ("look", {})]) as old:
+        spec = ScheduleSpec(
+            tenant_id="default", agent_id="desk", name="n", cadence="0 9 * * *",
+            on_behalf_of="ada", input="book it",
+        )  # fmt: skip
+        schedule = await runs.schedules.create(spec)
+        fired = await runs.schedules.fire(schedule.schedule_id)
+        claimed = await runs.claim("dying", ["desk"])
+        assert claimed is not None and claimed.run.run_id == fired.run_id
+        with contextlib.suppress(BaseException):  # the crash, as the engine passes it on
+            await old.execute(
+                Job(record=claimed.run, worker_id="dying", lease_seconds=60, store=runs)
+            )
+    crashes.clear()
+    runs._leases[fired.run_id] = ("dying", datetime.now(UTC) - timedelta(seconds=1))
+    async with on("function", runs, tmp_path, [("look", {})]) as new:
+        worker = new.harness.worker([new])
+        assert await worker.run_once() is True
+        ended = await record_of(runs, fired.run_id)
+        assert ended.status is RunStatus.ERROR and ended.error is not None, ended
+        assert ended.error.code == "ENGINE_CHANGED" and paid == [5]
+        after = await runs.schedules.fire(schedule.schedule_id)
+        assert await worker.run_once() is True
+    assert (await record_of(runs, after.run_id)).output == "Done. 140 units"
+
+
 # --------------------------------------------------------------------------- what is recorded
+async def test_a_rewound_run_begins_on_the_engine_that_rewinds_it(
+    runs: LocalRuns, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new run, though of a run no engine is recorded of (it began on an older release)."""
+    whole = Journal.dump
+    with monkeypatch.context() as older:
+        older.setattr(
+            Journal, "dump", lambda j: {k: v for k, v in whole(j).items() if k != "engine"}
+        )
+        run_id = await paused_on("react", runs, tmp_path)
+    async with on("react", runs, tmp_path, PAY) as agent:
+        states = [state async for state in agent.checkpoints(run_id, reader="ada")]
+        first = states[-1].config["configurable"]["checkpoint_id"]
+        rewound = await agent.rewind(run_id, first, reviewer="ada")
+        assert rewound.status is RunStatus.PAUSED, rewound.error
+    async with on("function", runs, tmp_path, PAY) as agent:
+        assert "on the engine langgraph," in await refused(agent, runs, rewound.run_id)
+
+
+@pytest.mark.parametrize(
+    ("engine", "options"),
+    [
+        ("react", {"recursion_limit": 77}),
+        ("openai_agents", {"max_turns": 7}),
+        ("claude_agent_sdk", {"max_turns": 7}),
+        ("kimi", {"env": {"KIMI_TWO": "2"}}),
+    ],
+)
+async def test_other_framework_options_are_no_engine_change(
+    runs: LocalRuns, tmp_path: Path, engine: str, options: dict[str, Any]
+) -> None:
+    run_id = await paused_on(engine, runs, tmp_path)
+    async with on(engine, runs, tmp_path, PAY, options=options) as agent:
+        done = await agent.resume(run_id, "approve", reviewer="ada")
+    assert done.answer == "Done. paid 5" and paid == [5], done.error
+
+
 @pytest.mark.parametrize("after", ["openai_agents", "function"])
 async def test_a_run_with_no_engine_recorded_goes_on_as_before(
     runs: LocalRuns, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, after: str
