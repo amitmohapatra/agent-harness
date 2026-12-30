@@ -119,6 +119,7 @@ from trellis.harness.history import SCHEDULE, Called, Said, Speaker, notificatio
 from trellis.harness.identity import Identity, queued_with, turn_user
 from trellis.harness.journal import (
     TRAIL,
+    EngineChanged,
     Journal,
     Pending,
     Replay,
@@ -209,6 +210,27 @@ class Budget:
             found.append(cls(left, _timed_out("run_deadline", message)))
         tightest = min(found, key=lambda b: b.seconds, default=None)
         return None if tightest is None else dataclasses.replace(tightest, deadline=deadline)
+
+
+def engine_changed(agent: Agent, run_id: str, journal: Journal) -> EngineChanged | None:
+    """Why the run ``run_id``, begun as ``journal`` says, does not go on: the engine of
+    ``agent`` — or of a sub-agent whose question it asks (``Journal.waiting``) — is not the one
+    it began on (:class:`EngineChanged`). ``None``: it goes on — the same engine, or none
+    recorded (it began on an older release)."""
+    began = [(agent, journal.engine)]
+    for engines in (journal.waiting or {}).values():
+        began += [(agent.harness.agents.get(name), engine) for name, engine in engines.items()]
+    for on, engine in began:
+        if on is None or engine is None or engine == on.adapter.name:
+            continue
+        return EngineChanged(
+            f"run {run_id} began with agent {on.id} on the engine {engine}, and {on.id} is on "
+            f"{on.adapter.name} now: a run under way does not go on on another engine. Finish or "
+            "cancel an agent's runs under way before you change its engine; one that is still "
+            f"paused goes on once {on.id} is on {engine} again, or is cancelled",
+            details={"agent_id": on.id, "began_on": engine, "engine": on.adapter.name},
+        )
+    return None
 
 
 def _budget(agent: Agent, record: RunRecord, remaining: float | None) -> Budget | None:
@@ -471,8 +493,13 @@ async def _attempt(
         remaining = job.remaining_seconds
     budget = _budget(agent, record, remaining)
     journal = journal or Journal()
+    if not journal.model_fields_set:  # nothing is recorded of the run: it begins here
+        journal.engine = agent.adapter.name
+    changed = engine_changed(agent, record.run_id, journal)
+    if changed is not None:  # the other engine's session: no turn on this one goes on in it
+        journal.session, journal.transcripts = None, {}
     continued = await _continued_session(agent, record, journal, parent)
-    unresumable = gone(record) or await _unheld(agent, identity, journal, resolution)
+    unresumable = changed or gone(record) or await _unheld(agent, identity, journal, resolution)
     pending = journal.pending
     events = _emitter(agent, identity, record.attempt, listener, job)
     runtime = Runtime(
@@ -701,6 +728,8 @@ async def _last_turns_session(
             kept = await Journal.read(turn.checkpoint, runs.artifacts, tenant=tenant)
             if kept.session is None or not kept.transcripts.get(kept.session):
                 return False
+            if kept.engine is not None and kept.engine != agent.adapter.name:
+                return False  # another engine's session: this turn is given the turns
             _continue(journal, kept)
             return True
     except Exception as exc:
@@ -2258,6 +2287,7 @@ async def _history_kept(
         kept = _redacted(journal)
     elif not refused and _resumable(agent, identity, journal):
         kept = _session_only(journal)
+        kept.engine = journal.engine
         kept.result_refs = journal.result_refs
     elif journal.result_refs or journal.cut_refs:  # what a screen reads its results by
         kept = Journal(result_refs=journal.result_refs)

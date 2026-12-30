@@ -80,6 +80,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from trellis.contracts import (
     ArtifactRef,
+    ConfigurationError,
     ErrorCategory,
     HarnessError,
     Interrupt,
@@ -183,6 +184,7 @@ def _spending(dumped: dict[str, Any], journal: Journal) -> dict[str, Any] | None
 def _spent_alone(journal: Journal) -> Journal:
     """A journal of ``journal``'s spending alone, its sub-agents' runs' included."""
     return Journal(
+        engine=journal.engine,
         spent=dict(journal.spent),
         children={run_id: _spent_alone(child) for run_id, child in journal.children.items()},
     )
@@ -486,6 +488,15 @@ class Seen:
 NO_STEPS: Final = Seen()
 
 
+class EngineChanged(ConfigurationError):
+    """A run that is paused, or was cut by a crash, on an agent whose engine is another one now
+    (its adapter's: ``function``, ``langgraph``, ...): what its framework keeps of it is that
+    engine's, and running it again from its input could make its calls twice. Refused: an
+    answer is not taken, no tool runs."""
+
+    code = "ENGINE_CHANGED"
+
+
 class Journal(BaseModel):
     """Answers and tool outputs recorded so far, plus the pause currently open.
 
@@ -495,6 +506,13 @@ class Journal(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
+    #: the engine the run began on (its adapter's ``Adapter.name``), on which alone it goes on
+    #: (``pipeline.engine_changed``); ``None``: not recorded (it began on an older release)
+    engine: str | None = None
+    #: per sub-agent's run that waits on a person (its question is asked through this run's),
+    #: the engine it and each run it waits on itself began on, by agent: this run's answer is
+    #: theirs (``subagents``); ``None``: none waits
+    waiting: dict[str, dict[str, str]] | None = None
     answers: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
     calls: dict[str, list[Any]] = Field(default_factory=dict)
     #: the tools the run has called (they stay offered to the model after a pause)
@@ -787,6 +805,7 @@ class Journal(BaseModel):
         results its history names stay readable."""
         past = {key for step, key in self.effects if step is None or step >= checkpoint_id}
         return Journal(
+            engine=self.engine,
             graph=graph,
             effects=list(self.effects),
             repeats=sorted(past | set(self.repeats)),

@@ -271,7 +271,9 @@ async def _continued(agent: Agent, parent: Runtime, record: RunRecord, branch: B
     crash (its journal is the copy the parent's progress saved)."""
     if record.status is RunStatus.PAUSED or record.final:
         return Result.of(record)
-    journal = parent.replay.journal.children.get(record.run_id) or Journal()
+    journal = parent.replay.journal.children.get(record.run_id)
+    if journal is None:
+        journal = Journal(engine=agent.adapter.name)
     return await _attempt(agent, parent, record, journal, None, branch=branch)
 
 
@@ -309,7 +311,7 @@ async def _attempt(
     journal.table_prefix = journal.table_prefix or _prefix(parent.replay.journal, agent, record)
     children[record.run_id] = journal
     try:
-        return await pipeline.attempt(
+        result = await pipeline.attempt(
             agent,
             record,
             record.input,
@@ -318,10 +320,24 @@ async def _attempt(
             remaining=_left(parent, record),
             parent=parent,
         )
+        _waiting(parent.replay.journal, agent, journal, result)
+        return result
     finally:
         del children[record.run_id]
         branch.spent = dict(journal.spent)
         _kept_up(parent.replay.journal, journal)
+
+
+def _waiting(parent: Journal, agent: Agent, child: Journal, result: Result) -> None:
+    """The engine the child began on, kept in its parent's journal while the child waits on a
+    person (``Journal.waiting``): the answer, which reaches the parent, is refused before it
+    is taken where the child could not go on with it (``pipeline.engine_changed``)."""
+    waiting = {k: v for k, v in (parent.waiting or {}).items() if k != result.run_id}
+    if result.status is RunStatus.PAUSED and child.engine is not None:
+        inside = (child.waiting or {}).values()
+        nested = {name: engine for engines in inside for name, engine in engines.items()}
+        waiting[result.run_id] = {agent.id: child.engine, **nested}
+    parent.waiting = waiting or None
 
 
 def _prefix(parent: Journal, agent: Agent, record: RunRecord) -> str:

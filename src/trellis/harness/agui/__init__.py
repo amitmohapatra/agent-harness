@@ -103,6 +103,7 @@ from trellis.harness.frontend import FRONTEND_TOOL, Frontend
 from trellis.harness.history import from_client
 from trellis.harness.identity import IDENTITY_HEADER, IdentityRefused, run_user, trusted_user
 from trellis.harness.identity import Identity as RunIdentity
+from trellis.harness.journal import EngineChanged
 from trellis.harness.result import Result
 from trellis.harness.runlog import event_log
 from trellis.harness.runtime import answers, run_of
@@ -753,6 +754,7 @@ class _Stream:
     async def guarded(
         self, execute: Callable[[Callable[[RunEvent], None]], Awaitable[Result]]
     ) -> None:
+        code = RUN_ABORTED
         try:
             result = await execute(self.listen)
             if (
@@ -762,6 +764,8 @@ class _Stream:
                 and await self.followed(self.answered)
             ):
                 return
+        except EngineChanged as exc:  # its answer was not taken: the run waits still
+            result, message, code = None, str(exc), exc.code
         except Exception as exc:
             log.exception("chat run %s failed", self.run_id)
             result = None
@@ -771,7 +775,7 @@ class _Stream:
         if self.ended:
             self.buffer.finish()
         else:
-            ending = _ending(result, self.thread_id, self.run_id, message)
+            ending = _ending(result, self.thread_id, self.run_id, message, code)
             self.buffer.publish(ending, self.buffer.last + 1, final=True)
 
 
@@ -1169,7 +1173,7 @@ def _decision(answer: Resume, awaiting: Interrupt) -> InterruptDecision:
     )
 
 
-def _ending(result: Any, thread_id: str, run_id: str, message: str) -> AGUIEvent:
+def _ending(result: Any, thread_id: str, run_id: str, message: str, code: str) -> AGUIEvent:
     """What a run that ended without announcing it (cancelled while paused, an error before
     its first event) tells its client."""
     if isinstance(result, Result) and result.status is RunStatus.CANCELLED:
@@ -1184,5 +1188,5 @@ def _ending(result: Any, thread_id: str, run_id: str, message: str) -> AGUIEvent
         thread_id=thread_id,
         run_id=run_id,
         message=message,
-        code=RUN_ABORTED,
+        code=code,
     )

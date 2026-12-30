@@ -46,6 +46,7 @@ from trellis.harness.a2a.translate import (
 from trellis.harness.conversation import Mode
 from trellis.harness.history import from_client
 from trellis.harness.identity import IdentityRefused, run_user
+from trellis.harness.journal import EngineChanged
 from trellis.harness.runtime import answers
 from trellis.runs import ConflictError, NotFoundError
 
@@ -222,6 +223,9 @@ class RunExecutor(AgentExecutor):
                         or update.state == TaskState.TASK_STATE_INPUT_REQUIRED
                     )
                     await self._apply(updater, task_id, update)
+        except EngineChanged as exc:  # its answer was not taken: the run waits still
+            await self._ask_again(event_queue, task_id, context_id, f"{exc.code}: {exc}")
+            return
         except Exception as exc:
             log.warning("A2A task %s failed: %s", task_id, exc)
         if not finished and self._settle(task_id):
