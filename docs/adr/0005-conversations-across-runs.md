@@ -149,7 +149,12 @@ could not resume it, and, a session being there, was given no earlier turns eith
 `Adapter.name`). A session another engine kept is not continued: the turn starts a session of its
 own and is given the turns by point 1, as where none was kept. One kept by a release that recorded
 no engine is continued as before. A run under way on another engine is refused
-(`pipeline.engine_changed`; [runs.md](../runs.md#continuing-where-a-run-stopped)).
+(`pipeline.engine_changed`; [runs.md](../runs.md#continuing-where-a-run-stopped)), and so is an
+answer that would go on to a sub-agent's or a background task's run on another engine. Those runs'
+journals say what they began on, and they are read only when an engine did change. To know that
+with no read, a run that goes on with others keeps the engines its harness's agents have been on
+meanwhile (`Journal.engines`), and a background task's record those as it began (beside the chat
+it came from: `trellis_background`).
 
 ## Consequences
 

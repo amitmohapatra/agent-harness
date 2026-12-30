@@ -330,6 +330,10 @@ class Harness:
         self.agents[wrapped.id] = wrapped
         return wrapped
 
+    def _engines(self) -> dict[str, str]:
+        """The engine each of its agents is on (its adapter's ``Adapter.name``), by id."""
+        return {agent_id: agent.adapter.name for agent_id, agent in self.agents.items()}
+
     def worker(self, agents: Sequence[Agent], *, concurrency: int | None = None) -> Worker:
         """A worker that claims these agents' queued runs and executes them, ``concurrency``
         at a time (else the CPU count, from 1 to 8)."""

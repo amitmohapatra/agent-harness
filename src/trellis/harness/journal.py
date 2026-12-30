@@ -509,10 +509,11 @@ class Journal(BaseModel):
     #: the engine the run began on (its adapter's ``Adapter.name``), on which alone it goes on
     #: (``pipeline.engine_changed``); ``None``: not recorded (it began on an older release)
     engine: str | None = None
-    #: per sub-agent's run that waits on a person (its question is asked through this run's),
-    #: the engine it and each run it waits on itself began on, by agent: this run's answer is
-    #: theirs (``subagents``); ``None``: none waits
-    waiting: dict[str, dict[str, str]] | None = None
+    #: the engines the harness's agents have been on while the run had runs of others to go on
+    #: with — sub-agents' runs, a background task whose question it asks — by agent
+    #: (``subagents.with_engines``): as they are now, none of those runs is on another engine,
+    #: and none is read to say so (``pipeline.engine_changed``); ``None``: it had none
+    engines: dict[str, list[str]] | None = None
     answers: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
     calls: dict[str, list[Any]] = Field(default_factory=dict)
     #: the tools the run has called (they stay offered to the model after a pause)

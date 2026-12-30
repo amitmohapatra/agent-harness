@@ -9,17 +9,25 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 An agent may be wrapped over another engine (a `ReAct` that becomes a Claude agent, a function
 that becomes an OpenAI Agents `Agent`) while its conversations go on: the next turn is given the
-earlier ones. From Claude to Kimi Code it was not: Kimi was handed Claude's session, and the turn
-knew none of the earlier turns.
+earlier ones, unless you gave the framework a store of its own (an OpenAI Agents `session` or
+`conversation_id`, a graph's checkpointer): it then has the turns that store holds, and a list of
+the user's earlier questions. From Claude to Kimi Code it was given that list alone: Kimi was
+handed Claude's session. A Claude conversation whose last turn ran on an earlier release still
+meets this once: no engine is recorded of that turn, so the first Kimi turn after the upgrade is
+given the list alone, and the turns after it are given everything. Let one turn run on the new
+release before you move such a conversation, if that matters.
 
 A run *under way* on the old engine is now refused with `ENGINE_CHANGED`
 (`trellis.harness.journal.EngineChanged`, a `ConfigurationError`) before its answer is taken and
 before any tool runs. It used to be taken up by the new engine: some pairs failed with an
 `AttributeError` once the answer was recorded, some asked again, and some made a write a second
-time after a crash. A paused run still waits: cancel it, or put the engine back and answer it; a
-run a crash cut ends `ERROR`, not retried. Finish or cancel an agent's runs under way before you
+time after a crash. So is an answer that would go on to another run on a changed engine: a
+sub-agent's, at any depth, waiting or still at work, or a background task's whose question the
+chat asks. A paused run still waits: cancel it, or put the engine back and answer it; a run a
+crash cut ends `ERROR`, not retried. Finish or cancel an agent's runs under way before you
 change its engine ([docs/runs.md](docs/runs.md#continuing-where-a-run-stopped)). The run's journal
-records the engine it began on; a run begun on an earlier release has none, and goes on as before.
+records the engine it began on, and a run with sub-agents or background tasks the engines of its
+harness's agents; a run begun on an earlier release has none, and goes on as before.
 
 ### Changed: a declared `ask_user` no longer replaces Claude Code's or Kimi Code's own question tool
 

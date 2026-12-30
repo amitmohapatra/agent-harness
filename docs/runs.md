@@ -281,12 +281,25 @@ on the old version before you deploy it.
   the earlier turns from the harness's own record; nothing an engine keeps for itself (a Claude
   session, a graph's checkpoint) crosses. A store you gave a framework yourself (a graph's
   checkpointer, an OpenAI Agents `session` or `conversation_id`) stays yours: it holds the turns
-  that framework ran, and the harness replays none over it.
+  that framework ran, and the harness replays none over it: of the turns another engine ran, such
+  a turn is given the user's questions, not the answers.
+  A Claude conversation whose last turn ran on a release that did not record the engine is the
+  other exception: moved to Kimi Code right after the upgrade, its first turn there is given the
+  user's earlier questions alone; the turns after it are given everything.
 * **A run under way is refused**, with `ENGINE_CHANGED`, before its answer is taken and before
   any tool runs. One paused on a person is still paused: it goes on once the engine is the one it
   began on again, or you cancel it. One a crash cut, or whose answer was queued, ends `ERROR`,
-  not retried, when a worker on the new engine claims it; what it did stands. A sub-agent's
-  question is refused where the sub-agent's engine changed too.
+  not retried, when a worker on the new engine claims it; what it did stands.
+* **An answer is refused if any run it would go on to began on another engine**: the run itself;
+  its sub-agents' runs that have not ended, at any depth, whether they wait or still work; and a
+  background task whose question the chat asks. Nothing is recorded, and each of them waits or
+  stays as it was. Each sub-agent is known by its id in the parent's harness. One that another
+  harness wrapped is not, so its run goes on on another engine as it did before. Wrap a
+  harness's own sub-agents as it starts, not first inside the parent's code: there a change of
+  engine is found only once the answer is recorded, and the parent fails with `ENGINE_CHANGED`. The same
+  happens in one crash: the parent's worker died after a sub-agent's run paused and before the
+  parent did, with nothing of that run saved in the parent's journal, and the engine changed
+  before another worker took the parent over.
 
 So let the runs under way finish, or cancel them, before you change an agent's engine. In a
 rolling deployment a worker still on the old engine finishes the runs it claims. Another target on

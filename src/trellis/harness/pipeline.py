@@ -94,7 +94,7 @@ from trellis.harness.adapters.langgraph import (
     is_hitl,
     own_thread_state,
 )
-from trellis.harness.asking import Question, RunCancelled
+from trellis.harness.asking import Question, RunCancelled, asked_by
 from trellis.harness.bridges.helpers import held
 from trellis.harness.bridges.resumed import resumed_call
 from trellis.harness.budget import BUDGET as KEPT_BUDGET
@@ -212,24 +212,43 @@ class Budget:
         return None if tightest is None else dataclasses.replace(tightest, deadline=deadline)
 
 
-def engine_changed(agent: Agent, run_id: str, journal: Journal) -> EngineChanged | None:
-    """Why the run ``run_id``, begun as ``journal`` says, does not go on: the engine of
-    ``agent`` — or of a sub-agent whose question it asks (``Journal.waiting``) — is not the one
-    it began on (:class:`EngineChanged`). ``None``: it goes on — the same engine, or none
-    recorded (it began on an older release)."""
-    began = [(agent, journal.engine)]
-    for engines in (journal.waiting or {}).values():
-        began += [(agent.harness.agents.get(name), engine) for name, engine in engines.items()]
-    for on, engine in began:
-        if on is None or engine is None or engine == on.adapter.name:
-            continue
+async def engine_changed(agent: Agent, record: RunRecord, journal: Journal) -> EngineChanged | None:
+    """Why the run ``record``, as ``journal`` holds it, does not go on, nor takes an answer: it,
+    or a run that goes on with it — each of its sub-agents' runs that has not ended, waiting or
+    at work, theirs, and the background task whose question it asks — began on another engine
+    than its agent is on now (:class:`EngineChanged`). ``None``: it goes on. The other runs are
+    read only when an agent's engine did change (``Journal.engines``). One with no engine
+    recorded (it began on an older release), or of no agent of this harness, stops nothing."""
+    engine, now = journal.engine, agent.harness._engines()
+    if engine is not None and engine != agent.adapter.name:
         return EngineChanged(
-            f"run {run_id} began with agent {on.id} on the engine {engine}, and {on.id} is on "
-            f"{on.adapter.name} now: a run under way does not go on on another engine. Finish or "
-            "cancel an agent's runs under way before you change its engine; one that is still "
-            f"paused goes on once {on.id} is on {engine} again, or is cancelled",
-            details={"agent_id": on.id, "began_on": engine, "engine": on.adapter.name},
+            f"run {record.run_id} began with agent {agent.id} on the engine {engine}, and "
+            f"{agent.id} is on {agent.adapter.name} now: a run under way does not go on on "
+            "another engine. Finish or cancel an agent's runs under way before you change its "
+            f"engine; one that is still paused goes on once {agent.id} is on {engine} again, or "
+            "is cancelled",
+            details={"agent_id": agent.id, "began_on": engine, "engine": agent.adapter.name},
         )
+    seen = (journal.engines or {}).items()
+    if not any(now.get(agent_id, name) != name for agent_id, names in seen for name in names):
+        return None
+    runs = agent.harness.runs
+    others = dict.fromkeys(journal.prefixes)
+    if journal.pending is not None and (asked := asked_by(journal.pending.interrupt)):
+        others[str(asked["run_id"])] = None
+    for run_id in others:
+        child = await runs.get(run_id, tenant=record.tenant_id)
+        if child is None or child.final or not background.of_this_harness(child):
+            continue
+        on = agent.harness.agents.get(child.agent_id)
+        if on is None:
+            continue
+        kept = journal.children.get(run_id)  # at work: it saves none of its own
+        if kept is None or child.checkpoint:
+            kept = await Journal.read(child.checkpoint, runs.artifacts, tenant=child.tenant_id)
+        changed = await engine_changed(on, child, kept)
+        if changed is not None:
+            return changed
     return None
 
 
@@ -495,7 +514,7 @@ async def _attempt(
     journal = journal or Journal()
     if not journal.model_fields_set:  # nothing is recorded of the run: it begins here
         journal.engine = agent.adapter.name
-    changed = engine_changed(agent, record.run_id, journal)
+    changed = await engine_changed(agent, record, journal)
     if changed is not None:  # the other engine's session: no turn on this one goes on in it
         journal.session, journal.transcripts = None, {}
     continued = await _continued_session(agent, record, journal, parent)

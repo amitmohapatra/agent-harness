@@ -1288,10 +1288,11 @@ class Agent:
             identity = helpers.helper_identity(identity, helper_run)
         # read before the resume: a journal that cannot be read leaves the run waiting
         journal = await Journal.read(record.checkpoint, runs.artifacts, tenant=record.tenant_id)
-        changed = pipeline.engine_changed(self, record.run_id, journal)
-        if changed is not None and resolution.decision is not InterruptDecision.CANCEL:
-            log.warning("run %s: its answer is not taken: %s", record.run_id, changed)
-            raise changed
+        if resolution.decision is not InterruptDecision.CANCEL:
+            changed = await pipeline.engine_changed(self, record, journal)
+            if changed is not None:
+                log.warning("run %s: its answer is not taken: %s", record.run_id, changed)
+                raise changed
         # The run store first: a decision is feedback only once it took effect. A resume
         # the store refuses (answered already, a stale interrupt) raises here, before
         # anything is sent, so approval patterns never learn from a decision that never was.

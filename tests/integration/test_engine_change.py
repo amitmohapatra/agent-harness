@@ -37,9 +37,6 @@ from tests.integration.test_a2a_server import (
     task_id_of,
 )
 from tests.integration.test_fired_runs_everywhere import _read
-from tests.integration.test_react_async_subagent import Model
-from tests.integration.test_react_background import PUBLISH, USER, _busy, _final, chatted, until
-from tests.integration.test_react_background_approval import Publisher, gated, started, waits
 from tests.integration.test_react_handoffs import team
 from tests.integration.test_results_across_turns import COUNT, PATH, SQL, stock_list
 from tests.support.adapters import ARMS, options_of
@@ -50,7 +47,6 @@ from tests.support.openai_model import ScriptedModel
 from tests.support.planned import Call
 from trellis import Harness, ReAct, Runtime, Settings, current, mcp, openapi, stdio, tool
 from trellis.contracts import RunRecord, RunStatus, ScheduleSpec
-from trellis.harness import background
 from trellis.harness.adapters.function import FunctionAdapter
 from trellis.harness.journal import EngineChanged, Journal
 from trellis.harness.runs import LocalRuns
@@ -89,6 +85,12 @@ def look() -> str:
     if crashes:
         raise crashes.pop()
     return "140 units"
+
+
+@tool(side_effects="read")
+def count(n: int) -> str:
+    """Count."""
+    return f"{n} counted"
 
 
 PAY: Final[list[Call]] = [("pay", {"amount": 5})]
@@ -207,6 +209,52 @@ async def test_the_next_turn_on_another_engine_sees_the_earlier_turn(
         second = await agent.run("And now?", user="ada", thread="t")
     assert second.status is RunStatus.SUCCESS, second.error
     assert ASKED in said(heard) and "Done. 140 units" in said(heard)
+
+
+@pytest.mark.parametrize("own", ["session", "conversation"])
+async def test_a_store_of_the_users_own_holds_its_engines_turns_and_no_others(
+    runs: LocalRuns, tmp_path: Path, own: str
+) -> None:
+    """An OpenAI Agents ``session`` or ``conversation_id`` is not replayed over: a turn in it is
+    given the other engine's questions, never its steps; the other engine is given it all."""
+    kept: dict[str, Any] = {"conversation_id": "conv_own"}
+    if own == "session":
+        kept = {"session": SQLiteSession("own", tmp_path / "own.db")}
+    given: list[str] = []
+    for n, engine in enumerate(["openai_agents", "function", "openai_agents"], 1):
+        heard: list[Any] = []
+        plan: list[Call] = [("count", {"n": n})]
+        options = kept if engine == "openai_agents" else None
+        async with on(
+            engine, runs, tmp_path, plan, heard=heard, tools=[count], options=options
+        ) as a:
+            done = await a.run(f"question {n}", user="ada", thread="t")
+        assert done.status is RunStatus.SUCCESS, done.error
+        given.append(said(heard))
+    assert "question 1" in given[1] and "1 counted" in given[1]
+    assert "question 1" in given[2] and "question 2" in given[2] and "2 counted" not in given[2]
+    assert ("1 counted" in given[2]) is (own == "session")  # the provider holds the other's
+
+
+async def test_a_claude_turn_no_engine_was_recorded_of_costs_the_first_kimi_turn_its_steps(
+    runs: LocalRuns, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kept by an older release, as that release would: the questions alone, for one turn."""
+    whole = Journal.dump
+    with monkeypatch.context() as older:
+        older.setattr(
+            Journal, "dump", lambda j: {k: v for k, v in whole(j).items() if k != "engine"}
+        )
+        async with on("claude_agent_sdk", runs, tmp_path, [("look", {})]) as agent:
+            await agent.run(ASKED, user="ada", thread="t")
+    seen = []
+    for question in ("second", "third"):
+        heard: list[Any] = []
+        async with on("kimi", runs, tmp_path, [], heard=heard) as agent:
+            assert (await agent.run(question, user="ada", thread="t")).status is RunStatus.SUCCESS
+        assert ASKED in said(heard)
+        seen.append("140 units" in said(heard))
+    assert seen == [False, True]
 
 
 @pytest.mark.parametrize(("before", "after"), PAIRS)
@@ -508,7 +556,9 @@ async def test_a_run_waiting_on_several_answers_is_refused_whole(
         assert runtime is not None
         return str(await runtime.ask("Which one?"))
 
-    for calls in ([("pay", {"amount": 5}), ("pay", {"amount": 6})], [*PAY, ("which", {})]):
+    two: list[Call] = [("pay", {"amount": 5}), ("pay", {"amount": 6})]
+    asks: list[Call] = [*PAY, ("which", {})]
+    for calls, both in ((two, [5, 6]), (asks, [5])):
         model = ScriptedChat([calls, "all done"])
         async with Harness(config=Settings(), runs=runs) as h:
             agent = arm(h.wrap(ReAct("You work.", model), id="desk"), [pay, which])
@@ -526,7 +576,7 @@ async def test_a_run_waiting_on_several_answers_is_refused_whole(
                 paused = await agent.resume(
                     paused.run_id, given[0], answer=given[1], reviewer="ada"
                 )
-        assert paused.answer == "all done" and sorted(paid) in ([5, 6], [5])
+        assert paused.answer == "all done" and sorted(paid) == both
         paid.clear()
 
 
@@ -588,46 +638,10 @@ async def test_a_question_asked_through_a_parent_is_refused_when_either_changed(
     assert done.answer == "Done. paid 5" and paid == [5]
 
 
-async def test_a_background_task_refused_for_its_engine_waits_still_and_the_turn_says_so(
-    harness: Harness, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """The task's question is asked through the chat, whose own engine did not change."""
-    monkeypatch.setattr(background, "idle", _busy)  # the user's turns ask it, none of its own
-    publisher = Publisher()
-    agent = gated(harness, Model(turns=[PUBLISH, "Started.", *["Noted."] * 6]), publisher)
-    task = await started(harness, agent)
-    await waits(harness, publisher, task)
-    asks = await chatted(agent, "How is it going?")
-    assert asks.interrupt is not None, asks
-    with monkeypatch.context() as changed:
-        changed.setattr(harness.agents["publisher"].adapter, "name", "another")
-        with caplog.at_level(logging.WARNING, logger="trellis"):
-            told = await agent.resume(asks.interrupt.interrupt_id, "approve", reviewer=USER)
-    assert told.error is not None and told.error.code == "ENGINE_CHANGED"
-    assert len([m for m in caplog.messages if m.startswith(f"run {task.run_id}: its answer")]) == 1
-    assert (await record_of(harness.runs, task.run_id)).status is RunStatus.PAUSED
-    again = await chatted(agent, "And now?")  # changed back: the next turn asks it again
-    assert again.interrupt is not None, again
-    done = await agent.resume(again.interrupt.interrupt_id, "approve", reviewer=USER)
-    assert done.status is RunStatus.SUCCESS, done.error
-    await until(lambda: _final(harness, task.run_id))
-    assert (await record_of(harness.runs, task.run_id)).output == "DONE: published tides"
-
-
-async def test_a_child_not_wrapped_here_says_nothing_of_its_engine(runs: LocalRuns) -> None:
-    async with Harness(config=Settings(), runs=runs) as h:
-        paused = await _family(h, None, _function(PAY, [])).run("go", user="ada")
-
-    async def alone(input: str, agent: Runtime) -> str:
-        return "alone"
-
-    async with Harness(config=Settings(), runs=runs) as h:  # the lead no longer calls it
-        done = await h.wrap(alone, id="lead").resume(paused.run_id, "approve", reviewer="ada")
-    assert done.answer == "alone" and paid == []
-
-
 @pytest.mark.usefixtures("writes_unasked")
-async def test_a_child_cut_by_a_crash_is_refused_on_its_new_engine(runs: LocalRuns) -> None:
+async def test_a_family_cut_by_a_crash_ends_refused_on_its_childs_new_engine(
+    runs: LocalRuns,
+) -> None:
     crashes[:] = [Crash()]
     plan: list[Call] = [("book", {"amount": 5}), ("look", {})]
     heard: list[Any] = []
@@ -653,6 +667,47 @@ async def test_a_child_cut_by_a_crash_is_refused_on_its_new_engine(runs: LocalRu
     async with Harness(config=Settings(), runs=runs) as h:
         model = ScriptedChat([("book", {"amount": 5}), "booked it"])
         assert await h.worker([lead(h, ReAct("You book.", model))]).run_once()
+    ended = await record_of(runs, handle.id)
+    assert ended.error is not None and ended.error.code == "ENGINE_CHANGED"
+    assert [s.status.final async for s in runs.iterate()] == [True, True]
+    assert paid == [5] and model.requests == []
+
+
+@pytest.mark.usefixtures("writes_unasked")
+async def test_a_child_whose_spending_alone_was_saved_is_refused_on_its_new_engine(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The last whole save of its parent's journal is from before it began."""
+
+    def lead(h: Harness, model: ScriptedChat) -> Any:
+        async def leads(input: str, agent: Runtime) -> str:
+            await agent.tools.call("book", amount=5)
+            result = await kid.run("look", user="ada")
+            return result.error.code if result.error is not None else str(result.answer)
+
+        kid = arm(h.wrap(ReAct("You look.", model), id="child"), TOOLS)
+        return arm(h.wrap(leads, id="lead"), TOOLS)
+
+    async with Harness(config=Settings(), runs=runs) as h:
+        agent = lead(h, ScriptedChat([("look", {}), "140"]))
+        handle = await agent.start("go", user="ada")
+        claimed = await runs.claim("dying", ["lead"])
+        assert claimed is not None
+        crashes[:] = [Crash()]
+        with contextlib.suppress(BaseException):
+            await agent.execute(
+                Job(record=claimed.run, worker_id="dying", lease_seconds=60, store=runs)
+            )
+    runs._leases[handle.id] = ("dying", datetime.now(UTC) - timedelta(seconds=1))
+    record = await record_of(runs, handle.id)
+    saved = await Journal.read(record.checkpoint, runs.artifacts, tenant=record.tenant_id)
+    [child] = saved.children.values()
+    assert child.spent and not child.trajectory and saved.engines is None
+    async with Harness(config=Settings(), runs=runs) as h:
+        model = ScriptedChat([("look", {}), "140"])
+        agent = lead(h, model)
+        monkeypatch.setattr(h.agents["child"].adapter, "name", "another")
+        assert await h.worker([agent]).run_once()
     assert (await record_of(runs, handle.id)).output == "ENGINE_CHANGED"
     assert paid == [5] and model.requests == []
 
@@ -673,10 +728,11 @@ async def test_a_run_cut_by_a_crash_ends_refused_on_another_engine_and_runs_noth
         assert ended.error.code == "ENGINE_CHANGED" and not ended.error.retryable
         assert await worker.run_once() is False and ended.attempt == 2  # not queued again
         assert paid == [5]
-        # the conversation goes on on the new engine, in no session of the old one's
+        # the conversation goes on on the new engine, in no session of the old one's: it is given
+        # what the turn did, which one in a session its engine keeps is not
         done = await agent.run("And now?", user="ada", thread="t")
         assert done.status is RunStatus.SUCCESS, done.error
-        assert "book it" in said(heard)
+        assert "book it" in said(heard) and 'returned "booked 5"' in said(heard).replace("\\", "")
 
 
 @pytest.mark.usefixtures("writes_unasked")
@@ -859,6 +915,26 @@ async def test_a_run_with_no_engine_recorded_goes_on_as_before(
     assert done.answer == "Done. paid 5" and paid == [5]
 
 
+async def test_a_run_with_no_engine_recorded_takes_its_later_answers_too(
+    runs: LocalRuns, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Begun on an older release, it asks again on this one: still none is recorded."""
+    two: list[Call] = [("pay", {"amount": 5}), ("pay", {"amount": 6})]
+    whole = Journal.dump
+    with monkeypatch.context() as older:
+        older.setattr(
+            Journal, "dump", lambda j: {k: v for k, v in whole(j).items() if k != "engine"}
+        )
+        async with on("function", runs, tmp_path, two) as agent:
+            run_id = (await agent.run("pay both", user="ada")).run_id
+    async with on("function", runs, tmp_path, two) as agent:
+        again = await agent.resume(run_id, "approve", reviewer="ada")
+        assert again.status is RunStatus.PAUSED and paid == [5], again
+    async with on("react", runs, tmp_path, two) as agent:
+        done = await agent.resume(run_id, "approve", reviewer="ada")
+    assert done.answer == "Done. paid 6" and paid == [5, 6], done.error
+
+
 async def test_a_run_of_an_engine_there_is_no_more_is_refused(
     runs: LocalRuns, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -871,6 +947,8 @@ async def test_a_run_of_an_engine_there_is_no_more_is_refused(
 
 
 GRAPHS: Final = ("react", "langgraph", "middleware", "graph", "deepagents", "react-deep")
+#: those of them the harness gives a checkpointer
+OWN_THREADS: Final = ("react", "middleware", "react-deep")
 
 
 @pytest.mark.usefixtures("writes_unasked")
@@ -895,18 +973,20 @@ async def test_another_shape_on_one_engine_is_no_engine_change(
         own = {"session": SQLiteSession("own", tmp_path / "own.db")}
         return ("openai_agents", own) if name == "session" else (name, {})
 
-    plan: list[Call] = [("pay", {"amount": 5})]
     engine, options = shape(before)
-    async with on(engine, runs, tmp_path, plan, options=options) as agent:
+    async with on(engine, runs, tmp_path, PAY, options=options) as agent:
         paused = await agent.run("pay it", user="ada", thread="t")
         assert paused.status is RunStatus.PAUSED, paused
     engine, options = shape(after)
-    async with on(engine, runs, tmp_path, plan, options=options) as agent:
-        # a graph with no checkpointer of its own holds no thread to go on in: main's own fault
-        with contextlib.suppress(ValueError):
-            done = await agent.resume(paused.run_id, "approve", reviewer="ada")
-            assert done.error is None or done.error.code != "ENGINE_CHANGED"
-    assert (await record_of(runs, paused.run_id)).last_resolution is not None
+    async with on(engine, runs, tmp_path, PAY, options=options) as agent:
+        if before in OWN_THREADS and after not in OWN_THREADS:
+            # a graph with no checkpointer of its own holds no thread to go on in: as ever
+            with pytest.raises(ValueError, match="No checkpointer set"):
+                await agent.resume(paused.run_id, "approve", reviewer="ada")
+            assert paid == []
+            return
+        done = await agent.resume(paused.run_id, "approve", reviewer="ada")
+    assert done.answer == "Done. paid 5" and paid == [5], done.error
 
 
 # --------------------------------------------------------------------------- the surfaces

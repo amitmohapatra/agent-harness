@@ -224,7 +224,10 @@ async def child_run(
             framework_options=framework_options,
             document_ids=document_ids,
         )
-        result = await _continued(agent, parent, await agent.harness.runs.start(start), branch)
+        record = await agent.harness.runs.start(start)
+        kept = parent.replay.journal.children.get(run_id)  # as a crash left it: what it began on
+        with_engines(parent, {agent.id: kept.engine} if kept and kept.engine else {})
+        result = await _continued(agent, parent, record, branch)
         while result.status is RunStatus.PAUSED:
             assert result.interrupt is not None
             asked = result.interrupt
@@ -232,6 +235,18 @@ async def child_run(
             result = await _answered(agent, parent, asked, answered, branch)
         branch.ended(result.status.value.lower(), error=_why(result))
         return result
+
+
+def with_engines(turn: Runtime, began: Mapping[str, str]) -> None:
+    """``turn``'s run goes on with another run from here: to the engines its journal knows its
+    harness's agents were on (``Journal.engines``) are added those of now, and what is known of
+    those that run ``began`` on."""
+    journal, now = turn.replay.journal, turn.agent.harness._engines()
+    seen = journal.engines = journal.engines or {}
+    for agent_id, engine in [*began.items(), *now.items()]:
+        names = seen.setdefault(agent_id, [])
+        if engine not in names:
+            names.append(engine)
 
 
 async def asked_through(
@@ -272,8 +287,9 @@ async def _continued(agent: Agent, parent: Runtime, record: RunRecord, branch: B
     if record.status is RunStatus.PAUSED or record.final:
         return Result.of(record)
     journal = parent.replay.journal.children.get(record.run_id)
-    if journal is None:
-        journal = Journal(engine=agent.adapter.name)
+    if journal is None:  # one of another harness's is not known here by its id: none recorded
+        ours = parent.root().agent.harness.agents.get(agent.id) is agent
+        journal = Journal(engine=agent.adapter.name if ours else None)
     return await _attempt(agent, parent, record, journal, None, branch=branch)
 
 
@@ -311,7 +327,7 @@ async def _attempt(
     journal.table_prefix = journal.table_prefix or _prefix(parent.replay.journal, agent, record)
     children[record.run_id] = journal
     try:
-        result = await pipeline.attempt(
+        return await pipeline.attempt(
             agent,
             record,
             record.input,
@@ -320,24 +336,10 @@ async def _attempt(
             remaining=_left(parent, record),
             parent=parent,
         )
-        _waiting(parent.replay.journal, agent, journal, result)
-        return result
     finally:
         del children[record.run_id]
         branch.spent = dict(journal.spent)
         _kept_up(parent.replay.journal, journal)
-
-
-def _waiting(parent: Journal, agent: Agent, child: Journal, result: Result) -> None:
-    """The engine the child began on, kept in its parent's journal while the child waits on a
-    person (``Journal.waiting``): the answer, which reaches the parent, is refused before it
-    is taken where the child could not go on with it (``pipeline.engine_changed``)."""
-    waiting = {k: v for k, v in (parent.waiting or {}).items() if k != result.run_id}
-    if result.status is RunStatus.PAUSED and child.engine is not None:
-        inside = (child.waiting or {}).values()
-        nested = {name: engine for engines in inside for name, engine in engines.items()}
-        waiting[result.run_id] = {agent.id: child.engine, **nested}
-    parent.waiting = waiting or None
 
 
 def _prefix(parent: Journal, agent: Agent, record: RunRecord) -> str:
