@@ -5,6 +5,22 @@ tested with are in [docs/versioning.md](docs/versioning.md).
 
 ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
 
+### Fixed: an agent's engine can be changed between deployments
+
+An agent may be wrapped over another engine (a `ReAct` that becomes a Claude agent, a function
+that becomes an OpenAI Agents `Agent`) while its conversations go on: the next turn is given the
+earlier ones. From Claude to Kimi Code it was not: Kimi was handed Claude's session, and the turn
+knew none of the earlier turns.
+
+A run *under way* on the old engine is now refused with `ENGINE_CHANGED`
+(`trellis.harness.journal.EngineChanged`, a `ConfigurationError`) before its answer is taken and
+before any tool runs. It used to be taken up by the new engine: some pairs failed with an
+`AttributeError` once the answer was recorded, some asked again, and some made a write a second
+time after a crash. A paused run still waits: cancel it, or put the engine back and answer it; a
+run a crash cut ends `ERROR`, not retried. Finish or cancel an agent's runs under way before you
+change its engine ([docs/runs.md](docs/runs.md#continuing-where-a-run-stopped)). The run's journal
+records the engine it began on; a run begun on an earlier release has none, and goes on as before.
+
 ### Changed: a declared `ask_user` no longer replaces Claude Code's or Kimi Code's own question tool
 
 If you declare `ask_user` on a Claude or Kimi agent, its model now asks with its own

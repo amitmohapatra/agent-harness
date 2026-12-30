@@ -3,7 +3,9 @@
 **Status:** Accepted (2026-10-30). Amends [ADR 0003](0003-automatic-features.md) point 6. The
 ownership it sets stays as it is; this ADR fills the case where no owner exists. Amended
 2026-11-29: point 1's replay is bounded by the model's window, not by a count of turns
-([below](#amendment-2026-11-29-the-replay-is-bounded-by-size-not-turns)).
+([below](#amendment-2026-11-29-the-replay-is-bounded-by-size-not-turns)). Amended 2026-12-30:
+a kept session continues on its own engine only
+([below](#amendment-2026-12-30-a-kept-session-continues-on-its-own-engine-only)).
 
 ## Context
 
@@ -136,6 +138,18 @@ bounded by size, never by a count of turns:
   where older ones are past the budget).
 * A framework that keeps its own thread (a checkpointer, an SDK session, a CLI session) is
   untouched: the harness still replays nothing over it. No setting was added.
+
+## Amendment 2026-12-30: a kept session continues on its own engine only
+
+**Before.** Point 4's kept session was handed to whichever engine ran the conversation's next
+turn. After an agent moved from Claude to an ACP agent, that agent was given Claude's session id,
+could not resume it, and, a session being there, was given no earlier turns either.
+
+**Now.** The run's journal records the engine it began on (`Journal.engine`, its adapter's
+`Adapter.name`). A session another engine kept is not continued: the turn starts a session of its
+own and is given the turns by point 1, as where none was kept. One kept by a release that recorded
+no engine is continued as before. A run under way on another engine is refused
+(`pipeline.engine_changed`; [runs.md](../runs.md#continuing-where-a-run-stopped)).
 
 ## Consequences
 

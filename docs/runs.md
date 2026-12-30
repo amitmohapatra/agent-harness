@@ -273,6 +273,27 @@ one that keeps it, the journal replaying its calls. A change the saved checkpoin
 (a renamed state field the graph reads) is the graph's to migrate: let the runs under way finish
 on the old version before you deploy it.
 
+**Another engine between deployments.** An agent's *engine* is the adapter that runs it:
+`function`, `langgraph` (`ReAct`, Deep Agents, any graph), `openai_agents`, `claude_agent_sdk` or
+`acp`. You may wrap the same agent id over a target of another engine:
+
+* **Between turns, a conversation goes on.** The next turn runs on the new engine and is given
+  the earlier turns from the harness's own record; nothing an engine keeps for itself (a Claude
+  session, a graph's checkpoint) crosses. A store you gave a framework yourself (a graph's
+  checkpointer, an OpenAI Agents `session` or `conversation_id`) stays yours: it holds the turns
+  that framework ran, and the harness replays none over it.
+* **A run under way is refused**, with `ENGINE_CHANGED`, before its answer is taken and before
+  any tool runs. One paused on a person is still paused: it goes on once the engine is the one it
+  began on again, or you cancel it. One a crash cut, or whose answer was queued, ends `ERROR`,
+  not retried, when a worker on the new engine claims it; what it did stands. A sub-agent's
+  question is refused where the sub-agent's engine changed too.
+
+So let the runs under way finish, or cancel them, before you change an agent's engine. In a
+rolling deployment a worker still on the old engine finishes the runs it claims. Another target on
+the *same* engine (a `ReAct` that was a graph) is no change of engine: the paragraph above
+applies. A run started on a release that did not record the engine is not refused: it continues as
+it did on that release.
+
 ## Queue order and busy conversations
 
 **What.** `agent.start(..., priority=0, concurrency_key=None)`: among the tenant's queued runs a

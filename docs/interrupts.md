@@ -578,6 +578,12 @@ is answered from the journal (a re-run, as without a checkpointer), and a graph'
 those need a shared checkpointer
 ([langgraph.md](frameworks/langgraph.md#approvals-and-pauses)).
 
+An answer to a run whose agent is on another engine now (it paused as a graph, the agent is an
+OpenAI Agents `Agent` since) is refused with `ENGINE_CHANGED`: nothing is recorded, and the run
+still waits, to be answered on the engine it began on, or cancelled
+([runs.md](runs.md#continuing-where-a-run-stopped)). Over AG-UI the stream ends in a `RUN_ERROR`
+of that code; an A2A task says so and still needs input.
+
 The journal is the run's checkpoint: the pause stores it with the run (`RunRecord.checkpoint`
 in agent-runs, cleared when the run ends), and whichever process or worker resumes the run
 reads it back with the resolution, so a resume elsewhere repeats no question and no tool
