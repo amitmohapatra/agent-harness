@@ -1,4 +1,4 @@
-From 9e8cfdeee6cc7742ed7853f57c5e6ebe3883046c Mon Sep 17 00:00:00 2001
+From 5ff23b8c1df12a9036b9bb4f09908da79c3f7493 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 20:10:46 +0000
 Subject: [PATCH 5/5] fix(engine): an answer is refused when any run it goes on
@@ -27,7 +27,7 @@ Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
  CHANGELOG.md                                  |  18 +-
  docs/adr/0005-conversations-across-runs.md    |   7 +-
  docs/interrupts.md                            |   4 +-
- docs/runs.md                                  |  16 +-
+ docs/runs.md                                  |  19 +-
  docs/troubleshooting.md                       |   2 +-
  src/trellis/harness/agent.py                  |   9 +-
  src/trellis/harness/background.py             |  29 +-
@@ -37,7 +37,7 @@ Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
  src/trellis/harness/subagents.py              |  38 +-
  tests/integration/test_engine_change.py       | 190 +++--
  .../test_engine_change_families.py            | 690 ++++++++++++++++++
- 13 files changed, 956 insertions(+), 115 deletions(-)
+ 13 files changed, 959 insertions(+), 115 deletions(-)
  create mode 100644 tests/integration/test_engine_change_families.py
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
@@ -109,10 +109,10 @@ index 7e89ae7..4b0b13f 100644
  The journal is the run's checkpoint: the pause stores it with the run (`RunRecord.checkpoint`
  in agent-runs, cleared when the run ends), and whichever process or worker resumes the run
 diff --git a/docs/runs.md b/docs/runs.md
-index ce1db94..339871c 100644
+index ce1db94..1aebed0 100644
 --- a/docs/runs.md
 +++ b/docs/runs.md
-@@ -281,12 +281,22 @@ on the old version before you deploy it.
+@@ -281,12 +281,25 @@ on the old version before you deploy it.
    the earlier turns from the harness's own record; nothing an engine keeps for itself (a Claude
    session, a graph's checkpoint) crosses. A store you gave a framework yourself (a graph's
    checkpointer, an OpenAI Agents `session` or `conversation_id`) stays yours: it holds the turns
@@ -134,7 +134,10 @@ index ce1db94..339871c 100644
 +  stays as it was. Each sub-agent is known by its id in the parent's harness. One that another
 +  harness wrapped is not, so its run goes on on another engine as it did before. Wrap a
 +  harness's own sub-agents as it starts, not first inside the parent's code: there a change of
-+  engine is found only once the answer is recorded, and the parent fails with `ENGINE_CHANGED`.
++  engine is found only once the answer is recorded, and the parent fails with `ENGINE_CHANGED`. The same
++  happens in one crash: the parent's worker died after a sub-agent's run paused and before the
++  parent did, with nothing of that run saved in the parent's journal, and the engine changed
++  before another worker took the parent over.
  
  So let the runs under way finish, or cancel them, before you change an agent's engine. In a
  rolling deployment a worker still on the old engine finishes the runs it claims. Another target on
