@@ -1,4 +1,4 @@
-From 3f764ee0e90078a700e2b1dacf6fa891ee086acd Mon Sep 17 00:00:00 2001
+From 9e8cfdeee6cc7742ed7853f57c5e6ebe3883046c Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 20:10:46 +0000
 Subject: [PATCH 5/5] fix(engine): an answer is refused when any run it goes on
@@ -13,8 +13,9 @@ known by its id alone, and one that had ended.
 One check decides, before the answer is recorded, from the runs themselves: those
 of the run's sub-agents that have not ended, at any depth, and the background task
 whose question it asks. They are read only when an engine did change, which the run
-knows from the engines its harness's agents have been on; a child's record says
-those as it began. The engines kept per waiting child are gone.
+knows from the engines its harness's agents have been on; a background task's
+record says those as it began. The engines kept per waiting child are gone. Of a
+run of another harness's agent no engine is recorded: it goes on as it did.
 
 Also: the tests of a refused run's next turn, of two answers, and of another shape
 on one engine say what is paid; the docs say what a store of the user's own and a
@@ -28,14 +29,15 @@ Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
  docs/interrupts.md                            |   4 +-
  docs/runs.md                                  |  16 +-
  docs/troubleshooting.md                       |   2 +-
- src/trellis/harness/agent.py                  |  13 +-
- src/trellis/harness/background.py             |   6 +-
- src/trellis/harness/journal.py                |  13 +-
- src/trellis/harness/pipeline.py               |  62 +-
- src/trellis/harness/subagents.py              |  33 +-
- tests/integration/test_engine_change.py       | 190 ++++--
- .../test_engine_change_families.py            | 615 ++++++++++++++++++
- 12 files changed, 868 insertions(+), 111 deletions(-)
+ src/trellis/harness/agent.py                  |   9 +-
+ src/trellis/harness/background.py             |  29 +-
+ src/trellis/harness/harness.py                |   4 +
+ src/trellis/harness/journal.py                |   9 +-
+ src/trellis/harness/pipeline.py               |  55 +-
+ src/trellis/harness/subagents.py              |  38 +-
+ tests/integration/test_engine_change.py       | 190 +++--
+ .../test_engine_change_families.py            | 690 ++++++++++++++++++
+ 13 files changed, 956 insertions(+), 115 deletions(-)
  create mode 100644 tests/integration/test_engine_change_families.py
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
@@ -74,7 +76,7 @@ index 9def85f..c6c3f3c 100644
  ### Changed: a declared `ask_user` no longer replaces Claude Code's or Kimi Code's own question tool
  
 diff --git a/docs/adr/0005-conversations-across-runs.md b/docs/adr/0005-conversations-across-runs.md
-index 81fff37..2887e51 100644
+index 81fff37..2102c03 100644
 --- a/docs/adr/0005-conversations-across-runs.md
 +++ b/docs/adr/0005-conversations-across-runs.md
 @@ -149,7 +149,12 @@ could not resume it, and, a session being there, was given no earlier turns eith
@@ -86,8 +88,8 @@ index 81fff37..2887e51 100644
 +answer that would go on to a sub-agent's or a background task's run on another engine. Those runs'
 +journals say what they began on, and they are read only when an engine did change. To know that
 +with no read, a run that goes on with others keeps the engines its harness's agents have been on
-+meanwhile (`Journal.engines`), and a child run's record those as it began (its metadata's
-+`trellis_engines`).
++meanwhile (`Journal.engines`), and a background task's record those as it began (beside the chat
++it came from: `trellis_background`).
  
  ## Consequences
  
@@ -107,7 +109,7 @@ index 7e89ae7..4b0b13f 100644
  The journal is the run's checkpoint: the pause stores it with the run (`RunRecord.checkpoint`
  in agent-runs, cleared when the run ends), and whichever process or worker resumes the run
 diff --git a/docs/runs.md b/docs/runs.md
-index ce1db94..4f2e601 100644
+index ce1db94..339871c 100644
 --- a/docs/runs.md
 +++ b/docs/runs.md
 @@ -281,12 +281,22 @@ on the old version before you deploy it.
@@ -129,10 +131,10 @@ index ce1db94..4f2e601 100644
 +* **An answer is refused if any run it would go on to began on another engine**: the run itself;
 +  its sub-agents' runs that have not ended, at any depth, whether they wait or still work; and a
 +  background task whose question the chat asks. Nothing is recorded, and each of them waits or
-+  stays as it was. Each sub-agent is known by its agent in the parent's harness. One wrapped by
-+  another harness, or first wrapped inside the parent's code, is not known there: a change of
-+  its engine is found only once the answer is recorded, and the parent then fails with
-+  `ENGINE_CHANGED`.
++  stays as it was. Each sub-agent is known by its id in the parent's harness. One that another
++  harness wrapped is not, so its run goes on on another engine as it did before. Wrap a
++  harness's own sub-agents as it starts, not first inside the parent's code: there a change of
++  engine is found only once the answer is recorded, and the parent fails with `ENGINE_CHANGED`.
  
  So let the runs under way finish, or cancel them, before you change an agent's engine. In a
  rolling deployment a worker still on the old engine finishes the runs it claims. Another target on
@@ -150,18 +152,9 @@ index 279b724..132079e 100644
  | `ConfigurationError: run ... is a sub-agent's run` | the question is answered through the parent | resume the parent run's interrupt ([subagents.md](subagents.md)) |
  | `ConfigurationError: only an approval is remembered for the run` | `remember="run"` on an answer, an edit or a reject | use it on an `approve` only ([interrupts.md](interrupts.md#comments-and-allowing-for-this-conversation)) |
 diff --git a/src/trellis/harness/agent.py b/src/trellis/harness/agent.py
-index 0b5bda3..a46d187 100644
+index 0b5bda3..4feec96 100644
 --- a/src/trellis/harness/agent.py
 +++ b/src/trellis/harness/agent.py
-@@ -123,7 +123,7 @@ from trellis.harness.identity import (
-     queued_with,
-     run_user,
- )
--from trellis.harness.journal import Journal, SessionNote, content_key
-+from trellis.harness.journal import ENGINES, Journal, SessionNote, content_key
- from trellis.harness.line import INTERRUPTS, Line
- from trellis.harness.own_runs import runs_tools
- from trellis.harness.result import Result
 @@ -1288,10 +1288,11 @@ class Agent:
              identity = helpers.helper_identity(identity, helper_run)
          # read before the resume: a journal that cannot be read leaves the run waiting
@@ -178,20 +171,54 @@ index 0b5bda3..a46d187 100644
          # The run store first: a decision is feedback only once it took effect. A resume
          # the store refuses (answered already, a stale interrupt) raises here, before
          # anything is sent, so approval patterns never learn from a decision that never was.
-@@ -2391,6 +2392,8 @@ class Agent:
-             metadata[FRONTEND] = app.kept()
-         if parent is not None:
-             metadata[AGENT_GROUP] = parent.identity.own_group
-+            if parent.agent.harness.agents.get(self.id) is self:  # not another harness's
-+                metadata[ENGINES] = pipeline.engines_of(self.harness)
-         given = {
-             "timeout_seconds": self.timeout if timeout is None else timeout,
-             "deadline": deadline,
 diff --git a/src/trellis/harness/background.py b/src/trellis/harness/background.py
-index c76bead..da682c7 100644
+index c76bead..34ccb98 100644
 --- a/src/trellis/harness/background.py
 +++ b/src/trellis/harness/background.py
-@@ -1105,13 +1105,17 @@ async def ask(runtime: Runtime, record: RunRecord) -> InterruptResolution | None
+@@ -95,6 +95,10 @@ log = logging.getLogger("trellis.harness")
+ #: The metadata key of a notification run (:func:`notify`): the ``TaskEvent`` it delivers, and
+ #: the server whose start made it (``by``: its holds' name), the one that runs it.
+ NOTIFIED: Final = "trellis_notified"
++#: The key of a task run's :data:`BACKGROUND` naming the engine each agent of its harness was on
++#: as it began: what the chat's turn that asks its question knows of it (``Journal.engines``),
++#: with no read of its journal.
++ENGINES: Final = "engines"
+ #: A task's status by its run's (Deep Agents' words: ``pending`` not started yet, ``waiting``
+ #: for a person).
+ STATUS: Final[Mapping[RunStatus, str]] = {
+@@ -659,6 +663,9 @@ async def _started(
+     own conversation (``thread``) and in its line (``line``: a follow-up queued behind the run
+     at work waits for it, in any process), its metadata naming where it came from."""
+     conversation = conversation_key(runtime.tenant, runtime.user, thread)
++    origin = {key: value for key, value in origin.items() if key != ENGINES}
++    if runtime.agent.harness.agents.get(agent.id) is agent:  # not another harness's
++        origin[ENGINES] = agent.harness.engines()
+     started = await agent._start(
+         input,
+         user=runtime.user,
+@@ -669,9 +676,7 @@ async def _started(
+         parent=runtime,
+         concurrency_key=queued_with(conversation),
+     )
+-    started = started.model_copy(
+-        update={"metadata": {**started.metadata, BACKGROUND: dict(origin)}}
+-    )
++    started = started.model_copy(update={"metadata": {**started.metadata, BACKGROUND: origin}})
+     return await agent.harness.runs.start(started)
+ 
+ 
+@@ -681,7 +686,9 @@ def _go(parent: Agent, agent: Agent, record: RunRecord, *, mode: Mode = Mode.QUE
+     async def then(found: RunRecord) -> None:
+         await delivered(parent, found)
+ 
+-    parent.harness.background.run(agent, record, then=then, mode=mode)
++    # of another harness's agent no engine is recorded: it is not known here by its id
++    journal = None if of_this_harness(record) else Journal(engine=None)
++    parent.harness.background.run(agent, record, then=then, mode=mode, journal=journal)
+ 
+ 
+ async def stop(runtime: Runtime, agent: Agent, task: Mapping[str, Any], latest: RunRecord) -> bool:
+@@ -1105,16 +1112,28 @@ async def ask(runtime: Runtime, record: RunRecord) -> InterruptResolution | None
      """The question ``record``'s task run waits on asked in ``runtime``'s turn — the chat's, as
      a sub-agent's question is asked through its parent: the turn pauses with it, and its
      answer, once given, is returned (``None``: the run waits on nothing now)."""
@@ -206,26 +233,41 @@ index c76bead..da682c7 100644
          return None
      origin = record.metadata.get(BACKGROUND) or {}
      name = str(origin.get("name") or record.agent_id)
-+    with_engines(runtime, record)
++    with_engines(runtime, origin.get(ENGINES, {}))
      return await asked_for_background(runtime, asked, agent_id=name, run_id=record.run_id)
  
  
++def of_this_harness(record: RunRecord) -> bool:
++    """Whether the agent of ``record``'s run is known by its id in the harness of the run that
++    started it: not that of a task whose sub-agent another harness wrapped (or of one an older
++    release started, which names no engine either)."""
++    origin = record.metadata.get(BACKGROUND)
++    return origin is None or ENGINES in origin
++
++
+ def _may_wait(task: Mapping[str, Any], *, every: bool, at_work: Callable[[str], bool]) -> bool:
+     """Whether ``task``'s run may wait on a question its record does not know of yet."""
+     status = task.get("status")
+diff --git a/src/trellis/harness/harness.py b/src/trellis/harness/harness.py
+index 7e31f35..90f646d 100644
+--- a/src/trellis/harness/harness.py
++++ b/src/trellis/harness/harness.py
+@@ -330,6 +330,10 @@ class Harness:
+         self.agents[wrapped.id] = wrapped
+         return wrapped
+ 
++    def engines(self) -> dict[str, str]:
++        """The engine each of its agents is on (its adapter's ``Adapter.name``), by id."""
++        return {agent_id: agent.adapter.name for agent_id, agent in self.agents.items()}
++
+     def worker(self, agents: Sequence[Agent], *, concurrency: int | None = None) -> Worker:
+         """A worker that claims these agents' queued runs and executes them, ``concurrency``
+         at a time (else the CPU count, from 1 to 8)."""
 diff --git a/src/trellis/harness/journal.py b/src/trellis/harness/journal.py
-index 3c8c750..49be4d7 100644
+index 3c8c750..bc2d60e 100644
 --- a/src/trellis/harness/journal.py
 +++ b/src/trellis/harness/journal.py
-@@ -118,6 +118,10 @@ MAX_SEGMENTS: Final = 16
- #: The checkpoint key of a run that keeps nothing past its end but what it did: ``{TRAIL: the
- #: artifact holding it}``, sent with its ending, no journal saved (``pipeline._history_kept``)
- TRAIL: Final = "trail"
-+#: The key of a child run's metadata naming the engine of each of its harness's agents as it
-+#: began (``Agent._start``): what the run that goes on with it adds to its own
-+#: (:attr:`Journal.engines`), with no read of the child's journal
-+ENGINES: Final = "trellis_engines"
- #: The key a call's record is filed under, whatever its outcome: ``{RECORD: {"status": ...,
- #: "output": ..., "metadata": ...}}`` (``tools.bridge.journal_record``; read back by its
- #: ``journal_outcome``) — an envelope around every output, so one a tool shapes like a record
-@@ -509,10 +513,11 @@ class Journal(BaseModel):
+@@ -509,10 +509,11 @@ class Journal(BaseModel):
      #: the engine the run began on (its adapter's ``Adapter.name``), on which alone it goes on
      #: (``pipeline.engine_changed``); ``None``: not recorded (it began on an older release)
      engine: str | None = None
@@ -242,7 +284,7 @@ index 3c8c750..49be4d7 100644
      calls: dict[str, list[Any]] = Field(default_factory=dict)
      #: the tools the run has called (they stay offered to the model after a pause)
 diff --git a/src/trellis/harness/pipeline.py b/src/trellis/harness/pipeline.py
-index 1542ae9..1609a46 100644
+index 1542ae9..0771f7f 100644
 --- a/src/trellis/harness/pipeline.py
 +++ b/src/trellis/harness/pipeline.py
 @@ -94,7 +94,7 @@ from trellis.harness.adapters.langgraph import (
@@ -254,23 +296,7 @@ index 1542ae9..1609a46 100644
  from trellis.harness.bridges.helpers import held
  from trellis.harness.bridges.resumed import resumed_call
  from trellis.harness.budget import BUDGET as KEPT_BUDGET
-@@ -118,6 +118,7 @@ from trellis.harness.frontend import Frontend
- from trellis.harness.history import SCHEDULE, Called, Said, Speaker, notification_in
- from trellis.harness.identity import Identity, queued_with, turn_user
- from trellis.harness.journal import (
-+    ENGINES,
-     TRAIL,
-     EngineChanged,
-     Journal,
-@@ -155,6 +156,7 @@ if TYPE_CHECKING:
- 
-     from trellis.contracts import ArtifactRef
-     from trellis.harness.agent import Agent
-+    from trellis.harness.harness import Harness
-     from trellis.harness.tools.base import Tool
-     from trellis.runs import RunSummary
- 
-@@ -212,24 +214,48 @@ class Budget:
+@@ -212,24 +212,43 @@ class Budget:
          return None if tightest is None else dataclasses.replace(tightest, deadline=deadline)
  
  
@@ -285,11 +311,6 @@ index 1542ae9..1609a46 100644
 -    for on, engine in began:
 -        if on is None or engine is None or engine == on.adapter.name:
 -            continue
-+def engines_of(harness: Harness) -> dict[str, str]:
-+    """The engine each of ``harness``'s agents is on now, by id."""
-+    return {agent_id: agent.adapter.name for agent_id, agent in harness.agents.items()}
-+
-+
 +async def engine_changed(agent: Agent, record: RunRecord, journal: Journal) -> EngineChanged | None:
 +    """Why the run ``record``, as ``journal`` holds it, does not go on, nor takes an answer: it,
 +    or a run that goes on with it — each of its sub-agents' runs that has not ended, waiting or
@@ -297,7 +318,7 @@ index 1542ae9..1609a46 100644
 +    than its agent is on now (:class:`EngineChanged`). ``None``: it goes on. The other runs are
 +    read only when an agent's engine did change (``Journal.engines``). One with no engine
 +    recorded (it began on an older release), or of no agent of this harness, stops nothing."""
-+    engine, now = journal.engine, engines_of(agent.harness)
++    engine, now = journal.engine, agent.harness.engines()
 +    if engine is not None and engine != agent.adapter.name:
          return EngineChanged(
 -            f"run {run_id} began with agent {on.id} on the engine {engine}, and {on.id} is on "
@@ -321,7 +342,7 @@ index 1542ae9..1609a46 100644
 +        others[str(asked["run_id"])] = None
 +    for run_id in others:
 +        child = await runs.get(run_id, tenant=record.tenant_id)
-+        if child is None or child.final or ENGINES not in child.metadata:
++        if child is None or child.final or not background.of_this_harness(child):
 +            continue
 +        on = agent.harness.agents.get(child.agent_id)
 +        if on is None:
@@ -335,7 +356,7 @@ index 1542ae9..1609a46 100644
      return None
  
  
-@@ -495,7 +521,7 @@ async def _attempt(
+@@ -495,7 +514,7 @@ async def _attempt(
      journal = journal or Journal()
      if not journal.model_fields_set:  # nothing is recorded of the run: it begins here
          journal.engine = agent.adapter.name
@@ -345,39 +366,32 @@ index 1542ae9..1609a46 100644
          journal.session, journal.transcripts = None, {}
      continued = await _continued_session(agent, record, journal, parent)
 diff --git a/src/trellis/harness/subagents.py b/src/trellis/harness/subagents.py
-index a5e4f76..ed4d577 100644
+index a5e4f76..0f65c8c 100644
 --- a/src/trellis/harness/subagents.py
 +++ b/src/trellis/harness/subagents.py
-@@ -56,7 +56,7 @@ from trellis.contracts import (
- from trellis.harness import admission, pipeline
- from trellis.harness.admission import Branch
- from trellis.harness.asking import SUBAGENT
--from trellis.harness.journal import Journal, content_key
-+from trellis.harness.journal import ENGINES, Journal, content_key
- from trellis.harness.result import Result
- from trellis.harness.runtime import Runtime, current
- from trellis.harness.tools.base import SideEffects, Tool
-@@ -224,7 +224,9 @@ async def child_run(
+@@ -224,7 +224,10 @@ async def child_run(
              framework_options=framework_options,
              document_ids=document_ids,
          )
 -        result = await _continued(agent, parent, await agent.harness.runs.start(start), branch)
 +        record = await agent.harness.runs.start(start)
-+        with_engines(parent, record)
++        kept = parent.replay.journal.children.get(run_id)  # as a crash left it: what it began on
++        with_engines(parent, {agent.id: kept.engine} if kept and kept.engine else {})
 +        result = await _continued(agent, parent, record, branch)
          while result.status is RunStatus.PAUSED:
              assert result.interrupt is not None
              asked = result.interrupt
-@@ -234,6 +236,17 @@ async def child_run(
+@@ -234,6 +237,18 @@ async def child_run(
          return result
  
  
-+def with_engines(turn: Runtime, record: RunRecord) -> None:
-+    """``turn``'s run goes on with the run ``record`` from here: the engines its journal knows
-+    of (``Journal.engines``) are added those as that run began, and those of now."""
-+    journal, now = turn.replay.journal, pipeline.engines_of(turn.agent.harness)
++def with_engines(turn: Runtime, began: Mapping[str, str]) -> None:
++    """``turn``'s run goes on with another run from here: to the engines its journal knows its
++    harness's agents were on (``Journal.engines``) are added those of now, and what is known of
++    those that run ``began`` on."""
++    journal, now = turn.replay.journal, turn.agent.harness.engines()
 +    seen = journal.engines = journal.engines or {}
-+    for agent_id, engine in [*record.metadata.get(ENGINES, {}).items(), *now.items()]:
++    for agent_id, engine in [*began.items(), *now.items()]:
 +        names = seen.setdefault(agent_id, [])
 +        if engine not in names:
 +            names.append(engine)
@@ -386,7 +400,19 @@ index a5e4f76..ed4d577 100644
  async def asked_through(
      turn: Runtime, asked: Interrupt, *, agent_id: str, run_id: str, background: bool = False
  ) -> InterruptResolution:
-@@ -311,7 +324,7 @@ async def _attempt(
+@@ -272,8 +287,9 @@ async def _continued(agent: Agent, parent: Runtime, record: RunRecord, branch: B
+     if record.status is RunStatus.PAUSED or record.final:
+         return Result.of(record)
+     journal = parent.replay.journal.children.get(record.run_id)
+-    if journal is None:
+-        journal = Journal(engine=agent.adapter.name)
++    if journal is None:  # one of another harness's is not known here by its id: none recorded
++        ours = parent.root().agent.harness.agents.get(agent.id) is agent
++        journal = Journal(engine=agent.adapter.name if ours else None)
+     return await _attempt(agent, parent, record, journal, None, branch=branch)
+ 
+ 
+@@ -311,7 +327,7 @@ async def _attempt(
      journal.table_prefix = journal.table_prefix or _prefix(parent.replay.journal, agent, record)
      children[record.run_id] = journal
      try:
@@ -395,7 +421,7 @@ index a5e4f76..ed4d577 100644
              agent,
              record,
              record.input,
-@@ -320,26 +333,12 @@ async def _attempt(
+@@ -320,26 +336,12 @@ async def _attempt(
              remaining=_left(parent, record),
              parent=parent,
          )
@@ -709,10 +735,10 @@ index a7f15a8..d4722f1 100644
  # --------------------------------------------------------------------------- the surfaces
 diff --git a/tests/integration/test_engine_change_families.py b/tests/integration/test_engine_change_families.py
 new file mode 100644
-index 0000000..c09aeb1
+index 0000000..3ad55c5
 --- /dev/null
 +++ b/tests/integration/test_engine_change_families.py
-@@ -0,0 +1,615 @@
+@@ -0,0 +1,690 @@
 +"""An answer is handed on: to a sub-agent's run its question came from, at any depth, to the
 +runs beside it that go on with it, and to a background task's. It is refused, before anything is
 +recorded of it, when any of them began on another engine than its agent is on now
@@ -737,7 +763,7 @@ index 0000000..c09aeb1
 +from trellis import Harness, ReAct, Runtime, Settings, tool
 +from trellis.contracts import RunRecord, RunStatus
 +from trellis.harness import background
-+from trellis.harness.journal import ENGINES, EngineChanged, Journal
++from trellis.harness.journal import EngineChanged, Journal
 +from trellis.harness.runs import LocalRuns
 +from trellis.runs import Job
 +
@@ -936,19 +962,17 @@ index 0000000..c09aeb1
 +    assert paid == []
 +
 +
-+@pytest.mark.parametrize("deployed", ["before the run is taken over", "after it asked again"])
 +@pytest.mark.parametrize(("after", "who"), [(1, "child"), (2, "child"), (2, "middle")])
 +async def test_a_worker_that_died_between_two_pauses_costs_no_answer(
-+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch, after: int, who: str, deployed: str
++    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch, after: int, who: str
 +) -> None:
 +    """``after`` of the three runs had paused as it died; the next worker finds them so."""
 +    async with deep(runs) as lead:
 +        run_id = await crashes(lead, runs, monkeypatch, after=after)
-+    changed = {who: react()}
-+    async with deep(runs, **(changed if deployed.startswith("before") else {})) as lead:
++    async with deep(runs) as lead:
 +        assert await lead.harness.worker([lead]).run_once()
 +    assert await open_runs(runs) == {"lead": "PAUSED", "middle": "PAUSED", "child": "PAUSED"}
-+    async with deep(runs, **changed) as lead:
++    async with deep(runs, **{who: react()}) as lead:
 +        await refused(lead, runs, run_id, who=who)
 +    async with deep(runs) as lead:
 +        assert (await lead.resume(run_id, "approve", reviewer="ada")).status is RunStatus.QUEUED
@@ -979,6 +1003,30 @@ index 0000000..c09aeb1
 +    saved = await Journal.read(record.checkpoint, runs.artifacts, tenant=record.tenant_id)
 +    assert [c.engines for c in saved.children.values()] == [None]
 +    async with family(react()) as lead:
++        await refused(lead, runs, run_id, who="child")
++
++
++async def test_a_change_before_the_dead_workers_run_is_taken_over_costs_no_answer(
++    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """The parent's journal holds what the child spent, and with it the engine it began on."""
++
++    @contextlib.asynccontextmanager
++    async def family(child: Any) -> AsyncIterator[Any]:
++        async with Harness(config=Settings(), runs=runs) as h:
++            kid = arm(h.wrap(child, id="child"), [pay])
++
++            async def steps_first(input: str, agent: Runtime) -> str:
++                await agent.tools.call("step", n=1)
++                return str((await kid.run("go", user="ada")).answer)
++
++            yield arm(h.wrap(steps_first, id="lead"), [step])
++
++    async with family(react()) as lead:
++        run_id = await crashes(lead, runs, monkeypatch, after=1)
++    async with family(pays()) as lead:
++        assert await lead.harness.worker([lead]).run_once()
++        assert await open_runs(runs) == {"lead": "PAUSED", "child": "PAUSED"}
 +        await refused(lead, runs, run_id, who="child")
 +
 +
@@ -1063,6 +1111,28 @@ index 0000000..c09aeb1
 +    async with two(ours[0]) as lead:
 +        paused = await lead.run("go", user="ada")
 +    async with two(ours[1]) as lead:
++        done = await lead.resume(paused.run_id, "approve", reviewer="ada")
++    assert done.status is RunStatus.SUCCESS and paid == [5], done.error
++
++
++async def test_a_child_of_another_harness_goes_on_on_another_engine_as_it_did(
++    runs: LocalRuns,
++) -> None:
++    """Nothing here says which agent it is before its parent calls it: no engine is recorded of
++    it, nor of a run of its own, and its answer is never taken and then refused."""
++
++    @contextlib.asynccontextmanager
++    async def two(child: Any) -> AsyncIterator[Any]:
++        async with (
++            Harness(config=Settings(), runs=runs) as h,
++            Harness(config=Settings(), runs=runs) as second,
++        ):
++            kid = arm(second.wrap(child, id="child"), [pay])
++            yield h.wrap(middle(second.wrap(middle(kid), id="middle")), id="lead")
++
++    async with two(pays()) as lead:
++        paused = await lead.run("go", user="ada")
++    async with two(react()) as lead:
 +        done = await lead.resume(paused.run_id, "approve", reviewer="ada")
 +    assert done.status is RunStatus.SUCCESS and paid == [5], done.error
 +
@@ -1160,9 +1230,6 @@ index 0000000..c09aeb1
 +        )
 +        async with deep(runs) as lead:
 +            paused = await lead.run("go", user="ada")
-+    for run_id, record in runs._runs.items():
-+        kept = {k: v for k, v in record.metadata.items() if k != ENGINES}
-+        runs._runs[run_id] = record.model_copy(update={"metadata": kept})
 +    async with deep(runs, child=react()) as lead:
 +        done = await lead.resume(paused.run_id, "approve", reviewer="ada")
 +    assert done.status is RunStatus.SUCCESS and paid == [5]
@@ -1173,8 +1240,10 @@ index 0000000..c09aeb1
 +async def test_an_answer_with_no_engine_changed_reads_nothing_more(
 +    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch, shape: Server
 +) -> None:
-+    """Before the answer is recorded the run store is asked for the run and its journal alone."""
++    """Before the answer is recorded the run store is asked for the run and its journal alone;
++    an agent there is no more changed none."""
 +    async with shape(runs) as lead:
++        lead.harness.wrap(pays(), id="aside")
 +        paused = await lead.run("go", user="ada")
 +    another_server()
 +    asked: list[str] = []
@@ -1200,6 +1269,7 @@ index 0000000..c09aeb1
 +def publisher(kid: Any = None) -> Any:
 +    async def follow(input: str, agent: Runtime) -> str:
 +        """Publish a report."""
++        await gate[-1].wait()  # until the turn that started it has ended (``started``)
 +        if kid is not None:
 +            return f"DONE: {(await kid.run(input, user=USER)).answer}"
 +        return f"DONE: {await agent.tools.call(publish, topic=input)}"
@@ -1233,7 +1303,8 @@ index 0000000..c09aeb1
 +
 +async def started(runs: LocalRuns, agent: Any) -> None:
 +    first = await chatted(agent, "publish the tides report")
-+    assert first.status in (RunStatus.SUCCESS, RunStatus.PAUSED), first.error
++    assert first.status is RunStatus.SUCCESS, first
++    gate[-1].set()
 +
 +    async def paused() -> bool:
 +        return (await task_of(runs)).status is RunStatus.PAUSED
@@ -1274,6 +1345,7 @@ index 0000000..c09aeb1
 +    who = "printer" if nested else "publisher"
 +    async with chat(runs, ["Noted."] * 6, nested=nested, changed=publishes()) as agent:
 +        if asked == "after the change":
++            assert "PAUSED" not in {s.status async for s in runs.iterate(agent_id="chat")}
 +            await chatted(agent, "How is it going?")
 +        turn = await asking(runs)
 +        await refused(agent, runs, turn, who=who)
@@ -1296,6 +1368,40 @@ index 0000000..c09aeb1
 +        await cancelled_whole(agent, runs, turn)
 +
 +
++@pytest.mark.parametrize(
++    ("changed", "nested"), [("here", False), ("theirs", False), ("here", True)]
++)
++async def test_a_task_of_another_harness_is_not_the_agent_of_its_id_here(
++    runs: LocalRuns, changed: str, nested: bool
++) -> None:
++    """Its answer is handed on whatever engine either is on, as it was before."""
++
++    @contextlib.asynccontextmanager
++    async def two(turns: list[Any], here: Any, theirs: Any) -> AsyncIterator[Any]:
++        async with (
++            Harness(config=Settings(), runs=runs) as h,
++            Harness(config=Settings(), runs=runs) as second,
++        ):
++            h.wrap(here, id="printer" if nested else "publisher")
++            if nested:
++                h.wrap(publisher(), id="publisher")
++                kid = arm(second.wrap(theirs, id="printer"), [publish])
++                task = second.wrap(publisher(kid), id="publisher")
++            else:
++                task = arm(second.wrap(theirs, id="publisher"), [publish])
++            yield h.wrap(ReAct("You help.", Model(turns=turns), subagents=[task]), id="chat")
++
++    async with two([PUBLISH, "Started.", *["Noted."] * 6], pays(), publisher()) as agent:
++        await started(runs, agent)
++        turn = await asking(runs)
++    now = (react(), publisher()) if changed == "here" else (pays(), publishes())
++    async with two(["Noted."] * 6, *now) as agent:
++        done = await agent.resume(turn, "approve", reviewer=USER)
++        assert done.status is RunStatus.SUCCESS, done.error
++        await until(lambda: ended(runs))
++    assert str((await task_of(runs)).output).startswith("DONE")
++
++
 +async def test_a_chats_other_question_is_answered_whatever_its_tasks_engine(
 +    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
 +) -> None:
@@ -1310,12 +1416,7 @@ index 0000000..c09aeb1
 +            model = Model(turns=turns)
 +            yield arm(h.wrap(ReAct("You help.", model, subagents=[worker]), id="chat"), [publish])
 +
-+    async def waits(input: str, agent: Runtime) -> str:
-+        """Publish a report."""
-+        await gate[-1].wait()  # until the chat asked its own question
-+        return str(await agent.tools.call(publish, topic=input))
-+
-+    async with own(turns, waits) as agent:
++    async with own(turns, publisher()) as agent:
 +        first = await chatted(agent, "publish the tides report, and your own")
 +        assert asked_about(first) == {"topic": "own"}
 +        gate[-1].set()
