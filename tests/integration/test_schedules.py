@@ -223,7 +223,8 @@ async def test_a_task_set_in_chat_is_the_users_in_its_thread_with_the_agents_lim
 
 #: A schedule's next runs, as the model and the user read them: the day, the date, the hour.
 NEXT_RUNS = re.compile(
-    r"every Monday at 09:00 \(Europe/Berlin\), next (?:today, |tomorrow, )?Mon \d{1,2} \w{3}, 09:00"
+    r"every Monday at 09:00 \(Europe/Berlin\), "
+    r"next (?:today, |tomorrow, )?Mon \d{1,2} \w{3}(?: \d{4})?, 09:00"
 )
 
 
@@ -1354,7 +1355,7 @@ async def test_a_vague_ask_is_choices_the_user_picks_one_of() -> None:
         labels = [str(o.label) for o in interrupt.options[:2]]
         assert not [label for label in labels if "* *" in label], labels
         assert all(
-            re.search(r"next (?:today, |tomorrow, )?\w{3} \d{1,2} \w{3}, 09:00", label)
+            re.search(r"next (?:today, |tomorrow, )?\w{3} \d{1,2} \w{3}(?: \d{4})?, 09:00", label)
             for label in labels
         )
         assert "Scheduled" in await picked(agent, interrupt, "1")
