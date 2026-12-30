@@ -1,0 +1,141 @@
+From ecf20be062abea6483b45f58d4933d87f5321f96 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 13:42:16 +0000
+Subject: [PATCH 3/3] docs(engine): what crosses a change of engine, what is
+ refused and what to do
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                               | 16 ++++++++++++++++
+ docs/adr/0005-conversations-across-runs.md | 16 +++++++++++++++-
+ docs/interrupts.md                         |  6 ++++++
+ docs/runs.md                               | 21 +++++++++++++++++++++
+ docs/troubleshooting.md                    |  1 +
+ 5 files changed, 59 insertions(+), 1 deletion(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index ccabb22..9def85f 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,22 @@ tested with are in [docs/versioning.md](docs/versioning.md).
+ 
+ ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
+ 
++### Fixed: an agent's engine can be changed between deployments
++
++An agent may be wrapped over another engine (a `ReAct` that becomes a Claude agent, a function
++that becomes an OpenAI Agents `Agent`) while its conversations go on: the next turn is given the
++earlier ones. From Claude to Kimi Code it was not: Kimi was handed Claude's session, and the turn
++knew none of the earlier turns.
++
++A run *under way* on the old engine is now refused with `ENGINE_CHANGED`
++(`trellis.harness.journal.EngineChanged`, a `ConfigurationError`) before its answer is taken and
++before any tool runs. It used to be taken up by the new engine: some pairs failed with an
++`AttributeError` once the answer was recorded, some asked again, and some made a write a second
++time after a crash. A paused run still waits: cancel it, or put the engine back and answer it; a
++run a crash cut ends `ERROR`, not retried. Finish or cancel an agent's runs under way before you
++change its engine ([docs/runs.md](docs/runs.md#continuing-where-a-run-stopped)). The run's journal
++records the engine it began on; a run begun on an earlier release has none, and goes on as before.
++
+ ### Changed: a declared `ask_user` no longer replaces Claude Code's or Kimi Code's own question tool
+ 
+ If you declare `ask_user` on a Claude or Kimi agent, its model now asks with its own
+diff --git a/docs/adr/0005-conversations-across-runs.md b/docs/adr/0005-conversations-across-runs.md
+index fdbf17f..81fff37 100644
+--- a/docs/adr/0005-conversations-across-runs.md
++++ b/docs/adr/0005-conversations-across-runs.md
+@@ -3,7 +3,9 @@
+ **Status:** Accepted (2026-10-30). Amends [ADR 0003](0003-automatic-features.md) point 6. The
+ ownership it sets stays as it is; this ADR fills the case where no owner exists. Amended
+ 2026-11-29: point 1's replay is bounded by the model's window, not by a count of turns
+-([below](#amendment-2026-11-29-the-replay-is-bounded-by-size-not-turns)).
++([below](#amendment-2026-11-29-the-replay-is-bounded-by-size-not-turns)). Amended 2026-12-30:
++a kept session continues on its own engine only
++([below](#amendment-2026-12-30-a-kept-session-continues-on-its-own-engine-only)).
+ 
+ ## Context
+ 
+@@ -137,6 +139,18 @@ bounded by size, never by a count of turns:
+ * A framework that keeps its own thread (a checkpointer, an SDK session, a CLI session) is
+   untouched: the harness still replays nothing over it. No setting was added.
+ 
++## Amendment 2026-12-30: a kept session continues on its own engine only
++
++**Before.** Point 4's kept session was handed to whichever engine ran the conversation's next
++turn. After an agent moved from Claude to an ACP agent, that agent was given Claude's session id,
++could not resume it, and, a session being there, was given no earlier turns either.
++
++**Now.** The run's journal records the engine it began on (`Journal.engine`, its adapter's
++`Adapter.name`). A session another engine kept is not continued: the turn starts a session of its
++own and is given the turns by point 1, as where none was kept. One kept by a release that recorded
++no engine is continued as before. A run under way on another engine is refused
++(`pipeline.engine_changed`; [runs.md](../runs.md#continuing-where-a-run-stopped)).
++
+ ## Consequences
+ 
+ * With memory off, a follow-up now has its conversation on every adapter. With memory on,
+diff --git a/docs/interrupts.md b/docs/interrupts.md
+index b63b5a1..7e89ae7 100644
+--- a/docs/interrupts.md
++++ b/docs/interrupts.md
+@@ -578,6 +578,12 @@ is answered from the journal (a re-run, as without a checkpointer), and a graph'
+ those need a shared checkpointer
+ ([langgraph.md](frameworks/langgraph.md#approvals-and-pauses)).
+ 
++An answer to a run whose agent is on another engine now (it paused as a graph, the agent is an
++OpenAI Agents `Agent` since) is refused with `ENGINE_CHANGED`: nothing is recorded, and the run
++still waits, to be answered on the engine it began on, or cancelled
++([runs.md](runs.md#continuing-where-a-run-stopped)). Over AG-UI the stream ends in a `RUN_ERROR`
++of that code; an A2A task says so and still needs input.
++
+ The journal is the run's checkpoint: the pause stores it with the run (`RunRecord.checkpoint`
+ in agent-runs, cleared when the run ends), and whichever process or worker resumes the run
+ reads it back with the resolution, so a resume elsewhere repeats no question and no tool
+diff --git a/docs/runs.md b/docs/runs.md
+index 9a278a2..ce1db94 100644
+--- a/docs/runs.md
++++ b/docs/runs.md
+@@ -273,6 +273,27 @@ one that keeps it, the journal replaying its calls. A change the saved checkpoin
+ (a renamed state field the graph reads) is the graph's to migrate: let the runs under way finish
+ on the old version before you deploy it.
+ 
++**Another engine between deployments.** An agent's *engine* is the adapter that runs it:
++`function`, `langgraph` (`ReAct`, Deep Agents, any graph), `openai_agents`, `claude_agent_sdk` or
++`acp`. You may wrap the same agent id over a target of another engine:
++
++* **Between turns, a conversation goes on.** The next turn runs on the new engine and is given
++  the earlier turns from the harness's own record; nothing an engine keeps for itself (a Claude
++  session, a graph's checkpoint) crosses. A store you gave a framework yourself (a graph's
++  checkpointer, an OpenAI Agents `session` or `conversation_id`) stays yours: it holds the turns
++  that framework ran, and the harness replays none over it.
++* **A run under way is refused**, with `ENGINE_CHANGED`, before its answer is taken and before
++  any tool runs. One paused on a person is still paused: it goes on once the engine is the one it
++  began on again, or you cancel it. One a crash cut, or whose answer was queued, ends `ERROR`,
++  not retried, when a worker on the new engine claims it; what it did stands. A sub-agent's
++  question is refused where the sub-agent's engine changed too.
++
++So let the runs under way finish, or cancel them, before you change an agent's engine. In a
++rolling deployment a worker still on the old engine finishes the runs it claims. Another target on
++the *same* engine (a `ReAct` that was a graph) is no change of engine: the paragraph above
++applies. A run started on a release that did not record the engine is not refused: it continues as
++it did on that release.
++
+ ## Queue order and busy conversations
+ 
+ **What.** `agent.start(..., priority=0, concurrency_key=None)`: among the tenant's queued runs a
+diff --git a/docs/troubleshooting.md b/docs/troubleshooting.md
+index 4aac653..279b724 100644
+--- a/docs/troubleshooting.md
++++ b/docs/troubleshooting.md
+@@ -28,6 +28,7 @@ section with the details; they are indexed [at the end](#on-failure-feature-by-f
+ | You see | Why | Do |
+ |---|---|---|
+ | `Result.status == PAUSED` and nothing happens | the run waits for a person | answer it: `agent.resume(result.interrupt.interrupt_id, ...)`; list what waits with `h.inbox(...)` ([interrupts.md](interrupts.md#an-inbox-of-your-own)) |
++| `EngineChanged`, or a run ended `ERROR` with `ENGINE_CHANGED` | the run began on another engine than its agent (or the sub-agent it asks for) is on now; the message names both | still paused: put the engine back and answer it, or `agent.cancel(run_id)`; ended: start a new run. Finish or cancel the runs under way before you change an engine ([runs.md](runs.md#continuing-where-a-run-stopped)) |
+ | `ConfigurationError: not an answer to ...` on `resume` | the answer does not fit the question (`expects`, `options`) or the edit does not fit the tool's schema; the run keeps waiting | send an answer that fits; the message says why ([interrupts.md](interrupts.md#answering)) |
+ | `ConfigurationError: run ... is a sub-agent's run` | the question is answered through the parent | resume the parent run's interrupt ([subagents.md](subagents.md)) |
+ | `ConfigurationError: only an approval is remembered for the run` | `remember="run"` on an answer, an edit or a reject | use it on an `approve` only ([interrupts.md](interrupts.md#comments-and-allowing-for-this-conversation)) |
+-- 
+2.43.0
+
