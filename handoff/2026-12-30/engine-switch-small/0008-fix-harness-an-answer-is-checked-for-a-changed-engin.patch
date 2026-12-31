@@ -1,7 +1,7 @@
 From 0b45342f6c6527ee07131c336dbbefcd1d8a92ce Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 31 Dec 2026 08:24:14 +0000
-Subject: [PATCH 08/11] fix(harness): an answer is checked for a changed engine
+Subject: [PATCH 08/12] fix(harness): an answer is checked for a changed engine
  once, before it is taken
 
 The runs an answer is handed on to do not look again, so what could not be known
