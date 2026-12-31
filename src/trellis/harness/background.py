@@ -1112,17 +1112,15 @@ async def ask(runtime: Runtime, record: RunRecord) -> InterruptResolution | None
     """The question ``record``'s task run waits on asked in ``runtime``'s turn — the chat's, as
     a sub-agent's question is asked through its parent: the turn pauses with it, and its
     answer, once given, is returned (``None``: the run waits on nothing now)."""
-    from trellis.harness.subagents import (  # noqa: PLC0415 - it imports this
-        asked_for_background,
-        with_engines,
-    )
+    from trellis.harness.subagents import asked_for_background  # noqa: PLC0415 - it imports this
 
     asked: Interrupt | None = record.awaiting
     if record.status is not RunStatus.PAUSED or asked is None:
         return None
     origin = record.metadata.get(BACKGROUND) or {}
     name = str(origin.get("name") or record.agent_id)
-    with_engines(runtime, origin.get(ENGINES, {}).items())
+    began = origin.get(ENGINES, {}).items()
+    runtime.replay.journal.goes_on_with(runtime.agent.harness._engines(), began)
     return await asked_for_background(runtime, asked, agent_id=name, run_id=record.run_id)
 
 

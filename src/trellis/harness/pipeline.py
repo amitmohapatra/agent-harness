@@ -254,6 +254,28 @@ async def engine_changed(agent: Agent, record: RunRecord, journal: Journal) -> E
     return None
 
 
+async def _engines_of_found(runtime: Runtime, journal: Journal) -> None:
+    """The engines (``Journal.began_on``) of the children ``runtime``'s run found paused that its
+    ``journal`` does not know as its own: a worker died after the child's pause and before the
+    parent's. Read as the parent pauses, its question chosen: no question waits on a read, nor
+    is another asked first for it. From the child's journal, unless the parent's holds a copy and
+    the child asks its own question. One that cannot be read stops no recovery: its engine is
+    unknown (``""``, on which no agent is), so the answer has the runs themselves read
+    (:func:`engine_changed`)."""
+    for agent, record in runtime.found_paused:
+        assert record.awaiting is not None
+        kept = journal.children.get(record.run_id)
+        if kept is None or asked_by(record.awaiting):
+            artifacts = agent.harness.runs.artifacts
+            try:
+                kept = await Journal.read(record.checkpoint, artifacts, tenant=record.tenant_id)
+            except Exception as exc:
+                log.warning("run %s: the engine it began on is not read: %s", record.run_id, exc)
+                kept = Journal(engine="")
+        journal.prefixes[record.run_id] = ""  # known now; its tables' is in its own journal
+        journal.goes_on_with({}, kept.began_on(agent.id))
+
+
 async def _on_its_engine(
     agent: Agent, record: RunRecord, journal: Journal, *, taken: bool
 ) -> EngineChanged | None:
@@ -2126,6 +2148,7 @@ async def _paused(
 ) -> Result:
     journal.pending = pending
     interrupt = pending.interrupt
+    await _engines_of_found(runtime, journal)
     checkpoint = await journal.checkpoint(
         agent.harness.runs.artifacts,
         runtime.run_id,

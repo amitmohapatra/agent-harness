@@ -63,6 +63,7 @@ from trellis.runs import LeaseLostError, ValidationError
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from trellis.contracts import RunRecord
     from trellis.harness.agent import Agent
     from trellis.harness.bridges.helpers import Helpers
     from trellis.harness.budget import Budget
@@ -455,6 +456,9 @@ class Runtime:
     #: whether this attempt goes on with a person's answer, its own or one of the run's it works
     #: for: taken once for all the runs it is handed on to (``pipeline.engine_changed``)
     answered: bool = False
+    #: its sub-agents' runs found paused that its journal does not know, each with its agent
+    #: (``subagents.child_run``): looked at once this run pauses (``pipeline._engines_of_found``)
+    found_paused: list[tuple[Agent, RunRecord]] = field(default_factory=list, repr=False)
     #: the background tasks this attempt started (``background.start``: their ids), counted
     #: with the conversation's unfinished ones before its task list says them
     tasks_started: set[str] = field(default_factory=set, repr=False)

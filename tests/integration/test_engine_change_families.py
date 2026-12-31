@@ -414,6 +414,96 @@ async def test_a_run_beside_an_answer_taken_on_an_older_releases_run_goes_on_as_
     assert done.answer == "paid 5 | done", done.error
 
 
+@pytest.mark.parametrize("in_a_chat", [False, True], ids=["code", "a chat with a task"])
+@pytest.mark.parametrize("calls", [2, 3])
+async def test_the_first_called_asks_first_after_a_crash(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch, calls: int, in_a_chat: bool
+) -> None:
+    """All of them waited as the worker died, and a background task of the chat with them; no
+    engine changed: the run that called them is run again, and asks in the order of its calls,
+    however long each one's journal takes to read."""
+    kids = [f"kid{n}" for n in range(calls)]
+    tasks = ["publisher"] if in_a_chat else []
+
+    @contextlib.asynccontextmanager
+    async def family() -> AsyncIterator[Any]:
+        async with Harness(config=Settings(), runs=runs) as h:
+            called = [arm(h.wrap(pays(n), id=kid), [pay]) for n, kid in enumerate(kids)]
+
+            async def at_once(input: str, agent: Runtime) -> str:
+                done = await asyncio.gather(*(kid.run("go", user="ada") for kid in called))
+                return " ".join(str(one.answer) for one in done)
+
+            if in_a_chat:
+                inner = h.wrap(at_once, id="inner", description="Pays what is due.")
+                task = arm(h.wrap(publisher(), id="publisher"), [publish])
+                turns = [PUBLISH, ("inner", {"message": "go"}), *["Done."] * 9]
+                yield h.wrap(ReAct("Lead.", Model(turns=turns), subagents=[inner, task]), id="lead")
+            else:
+                yield h.wrap(at_once, id="lead")
+
+    async def all_wait() -> bool:
+        waiting = await open_runs(runs)
+        return all(waiting.get(who) == "PAUSED" for who in [*kids, *tasks])
+
+    pause, read = LocalRuns.pause, Journal.read
+
+    async def dies(self: LocalRuns, interrupt: Any, **kwargs: Any) -> Any:
+        if (await record_of(runs, interrupt.run_id)).agent_id in ("lead", "inner"):
+            await until(all_wait)
+            raise Crash
+        return await pause(self, interrupt, **kwargs)
+
+    async def reads(checkpoint: Any, *args: Any, **kwargs: Any) -> Any:
+        whose = [r.agent_id for r in runs._runs.values() if checkpoint == r.checkpoint]
+        if checkpoint and whose[0] in kids:  # the first called takes longest
+            await asyncio.sleep(0.05 * (calls - kids.index(whose[0])))
+        return await read(checkpoint, *args, **kwargs)
+
+    gate[-1].set()
+    async with family() as lead:
+        run_id = (await lead.start("go", user="ada")).id
+        claimed = await runs.claim("dying", ["lead"])
+        assert claimed is not None
+        job = Job(record=claimed.run, worker_id="dying", lease_seconds=60, store=runs)
+        with monkeypatch.context() as died:
+            died.setattr(LocalRuns, "pause", dies)
+            with contextlib.suppress(BaseException):
+                await lead.execute(job)
+    runs._leases[run_id] = ("dying", datetime.now(UTC) - timedelta(seconds=1))
+    assert await all_wait() and (await record_of(runs, run_id)).status is RunStatus.RUNNING
+    monkeypatch.setattr(Journal, "read", reads)
+    async with family() as lead:
+        assert await lead.harness.worker([lead]).run_once()
+    asked = (await record_of(runs, run_id)).awaiting
+    assert asked is not None and asked.tool_call is not None
+    assert asked.tool_call.args == {"amount": 0}
+
+
+async def test_a_waiting_run_its_parent_knows_is_neither_read_nor_named_again(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The parent pauses again, on the other's question; no engine changed, and nobody died."""
+    read = Journal.read
+    whose: list[str] = []
+
+    async def reads(checkpoint: Any, *args: Any, **kwargs: Any) -> Any:
+        kept = runs._runs.values()
+        whose.extend(r.agent_id for r in kept if checkpoint and r.checkpoint == checkpoint)
+        return await read(checkpoint, *args, **kwargs)
+
+    async with beside(runs, all_of=True, other=pays(6)) as lead:
+        first = await lead.run("go", user="ada")
+        named = (await saved_of(runs, first.run_id)).prefixes
+        assert sorted(named.values()) == ["asks_1", "other_1"]
+        assert first.interrupt is not None and first.interrupt.payload is not None
+        asked = first.interrupt.payload["subagent"]["agent_id"]
+        monkeypatch.setattr(Journal, "read", reads)
+        second = await lead.resume(first.run_id, "approve", reviewer="ada")
+        assert second.status is RunStatus.PAUSED and whose == ["lead", asked]
+        assert (await saved_of(runs, first.run_id)).prefixes == named
+
+
 async def test_each_calls_rows_stay_its_own_after_a_crash(
     runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1110,6 +1200,22 @@ async def test_a_background_task_a_crash_cut_is_refused(
         assert await agent.harness.worker([agent.harness.agents["publisher"]]).run_once()
     ended = await task_of(runs)
     assert ended.error is not None and ended.error.code == "ENGINE_CHANGED"
+
+
+async def test_a_background_tasks_answer_is_refused_after_a_change_the_chat_has_seen(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``printer`` began on the second server, whose chat asks its question; the third is on the
+    first's engines again."""
+    monkeypatch.setattr(background, "idle", _busy)
+    async with drafts(runs, [PUBLISH, "Started."], react("DONE")) as agent:
+        await started(runs, agent)
+    async with drafts(runs, ["Noted."] * 6, publisher()) as agent:
+        await draft_approved(runs, agent)
+        turn = await asking(runs)
+    async with drafts(runs, ["Noted."] * 6, react("DONE")) as agent:
+        await refused(agent, runs, turn, who="printer")
+        assert await _paused(runs)
 
 
 async def test_a_background_task_begun_on_an_older_release_goes_on_as_it_did(

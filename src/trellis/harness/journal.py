@@ -69,7 +69,7 @@ import json
 import logging
 import time
 from collections import defaultdict
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -511,7 +511,7 @@ class Journal(BaseModel):
     engine: str | None = None
     #: the engines the harness's agents have been on while the run had runs of others to go on
     #: with — sub-agents' runs, a background task whose question it asks — by agent
-    #: (``subagents.with_engines``): as they are now, none of those runs is on another engine,
+    #: (:meth:`goes_on_with`): as they are now, none of those runs is on another engine,
     #: and none is read to say so (``pipeline.engine_changed``); ``None``: it had none
     engines: dict[str, list[str]] | None = None
     answers: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
@@ -820,14 +820,25 @@ class Journal(BaseModel):
         not recorded."""
         if self.engine is None:
             return []
-        others = (self.engines or {}).items()
-        return [(agent_id, self.engine), *((other, name) for other, on in others for name in on)]
+        return [(agent_id, self.engine), *self._engines_known()]
+
+    def _engines_known(self) -> list[tuple[str, str]]:
+        """Each engine of :attr:`engines`, with its agent."""
+        return [(agent_id, on) for agent_id, names in (self.engines or {}).items() for on in names]
+
+    def goes_on_with(self, now: Mapping[str, str], began: Iterable[tuple[str, str]] = ()) -> None:
+        """The run goes on with another from here: to the engines it knows its harness's agents
+        were on (:attr:`engines`) are added those of ``now``, and what is known of those that
+        run ``began`` on (:meth:`began_on`)."""
+        self.engines = self.engines or {}
+        for agent_id, engine in [*began, *now.items()]:
+            names = [*self.engines.get(agent_id, []), engine]
+            self.engines[agent_id] = list(dict.fromkeys(names))
 
     def engines_differ(self, now: Mapping[str, str]) -> bool:
         """Whether an agent the run knows the engines of (:attr:`engines`) was on another one
         than ``now``'s; one there is none of now says nothing."""
-        seen = (self.engines or {}).items()
-        return any(now.get(agent_id, name) != name for agent_id, names in seen for name in names)
+        return any(now.get(agent_id, on) != on for agent_id, on in self._engines_known())
 
     async def save(
         self, artifacts: RunArtifacts, run_id: str, *, worker_id: str | None, tenant: str

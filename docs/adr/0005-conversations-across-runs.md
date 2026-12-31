@@ -156,8 +156,9 @@ with no read, a run that goes on with others keeps the engines its harness's age
 meanwhile (`Journal.engines`), and a background task's record those as it began (beside the chat
 it came from: `trellis_background`). Nothing of it is in a question: a client, a webhook and the
 model read those. A parent that finds a sub-agent's run paused which its own journal does not
-know, after a crash between their two pauses, reads that run's journal once: the one read added
-where no engine changed.
+know, after a crash between their two pauses, reads that run's journal once, as it pauses itself:
+the question it asks is chosen by then, the same as before. That is the one read added where no
+engine changed.
 
 An answer is looked at once, before it is taken. The runs it is then handed on to do not look
 again: what could not be known before is not refused after, when the answer would be lost, but
