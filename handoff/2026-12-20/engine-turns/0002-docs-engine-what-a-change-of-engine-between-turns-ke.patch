@@ -1,0 +1,75 @@
+From 488c85c627ded89ec92e79f4a89ec226e883a7a2 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 31 Dec 2026 05:18:54 +0000
+Subject: [PATCH 2/4] docs(engine): what a change of engine between turns
+ keeps, and its limits
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md | 15 +++++++++++++++
+ docs/runs.md | 22 ++++++++++++++++++++++
+ 2 files changed, 37 insertions(+)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index ccabb225..823f0fd8 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,21 @@ tested with are in [docs/versioning.md](docs/versioning.md).
+ 
+ ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
+ 
++### Fixed: a conversation moved from Claude to an ACP agent keeps its earlier turns
++
++When an agent's engine changed from Claude to an ACP agent (Kimi) between two turns of a
++conversation, the next turn was handed Claude's session, could not resume it, and was not given
++the earlier answers. A kept Claude session now names the engine that kept it (`Journal.engine`),
++and another engine's turn is given the earlier turns instead. Nothing changes for an agent whose
++engine did not change. Limits
++([docs/runs.md](docs/runs.md#changing-an-agents-engine-between-turns)):
++
++* Runs under way are as before: finish or cancel an agent's runs before you change its engine.
++* A session an older release kept names no engine and is continued once more as before: the first
++  turn on the ACP agent after the upgrade may have only the list of earlier questions (with memory
++  on, only what memory's context says).
++* A `session` or `conversation_id` you gave an OpenAI Agents agent holds its own turns only.
++
+ ### Changed: a declared `ask_user` no longer replaces Claude Code's or Kimi Code's own question tool
+ 
+ If you declare `ask_user` on a Claude or Kimi agent, its model now asks with its own
+diff --git a/docs/runs.md b/docs/runs.md
+index 9a278a29..581f9ee1 100644
+--- a/docs/runs.md
++++ b/docs/runs.md
+@@ -463,6 +463,28 @@ follow-up another process runs resumes the Claude session the task's last turn e
+ process that kept the task's session from before a follow-up ran elsewhere does not continue
+ it.
+ 
++### Changing an agent's engine between turns
++
++An agent's *engine* is the adapter that runs it: `function`, `langgraph` (`ReAct`, Deep Agents,
++any graph), `openai_agents`, `claude_agent_sdk` or `acp`. You may wrap the same agent id over a
++target of another engine between two turns of a conversation. A Claude session kept in the run
++store names the engine that kept it (`Journal.engine`), and only that engine continues it: a turn
++on another one starts without it and is given the earlier turns, questions and answers, as above
++(the run store's with memory off, memory's window with memory on).
++
++* **Runs under way are not covered.** Finish or cancel an agent's paused and running runs
++  before you change its engine: nothing checks them, and one that goes on on another engine may
++  fail or make its calls again.
++* **A Claude session an older release kept** names no engine, and is continued as before. If that
++  conversation's next turn runs on an ACP agent (Kimi), the turn is not given the earlier answers:
++  with memory off it has the list of the user's earlier questions, with memory on only what
++  memory's context says. Once one turn has run there, the turns after it are given everything. To
++  avoid it, let the conversation take one turn on Claude on this release first.
++* **A store you gave the framework yourself** (an OpenAI Agents `session` or `conversation_id`, a
++  graph's checkpointer) holds the turns that framework ran, and the harness replays none over it.
++  With memory off, a turn in one has the user's questions to the other engine from the list of
++  earlier turns, not the answers.
++
+ ## Child runs at once, and the task tree
+ 
+ **What.** Every child run the harness starts — a sub-agent's call in any framework, `agent.run`
+-- 
+2.43.0
+
