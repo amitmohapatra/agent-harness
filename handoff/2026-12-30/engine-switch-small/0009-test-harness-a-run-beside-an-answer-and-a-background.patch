@@ -1,4 +1,4 @@
-From c4094078d2c5e072459bc01587202e5e64cde045 Mon Sep 17 00:00:00 2001
+From 9c78a7777f4aea03fa37641bced79a8f7c37fc18 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 31 Dec 2026 09:04:52 +0000
 Subject: [PATCH 9/9] test(harness): a run beside an answer, and a background
@@ -10,9 +10,9 @@ harness's agent, whatever an earlier run of the task said.
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
 ---
- src/trellis/harness/background.py             | 10 +--
- .../test_engine_change_families.py            | 73 ++++++++++++++++++-
- 2 files changed, 73 insertions(+), 10 deletions(-)
+ src/trellis/harness/background.py             | 10 +-
+ .../test_engine_change_families.py            | 93 ++++++++++++++++++-
+ 2 files changed, 93 insertions(+), 10 deletions(-)
 
 diff --git a/src/trellis/harness/background.py b/src/trellis/harness/background.py
 index e1cacd9..8e0f927 100644
@@ -50,7 +50,7 @@ index e1cacd9..8e0f927 100644
      parent.harness.background.run(agent, record, then=then, mode=mode, journal=journal)
  
 diff --git a/tests/integration/test_engine_change_families.py b/tests/integration/test_engine_change_families.py
-index e145726..d915817 100644
+index e145726..31b3767 100644
 --- a/tests/integration/test_engine_change_families.py
 +++ b/tests/integration/test_engine_change_families.py
 @@ -224,16 +224,25 @@ async def dies_at_work(
@@ -127,7 +127,34 @@ index e145726..d915817 100644
  async def test_each_calls_rows_stay_its_own_after_a_crash(
      runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
  ) -> None:
-@@ -1027,6 +1065,33 @@ async def test_a_background_task_first_run_between_two_changes_takes_its_answer(
+@@ -688,6 +726,26 @@ async def test_a_child_of_another_harness_goes_on_on_another_engine_as_it_did(
+     assert done.status is RunStatus.SUCCESS and paid == [5], done.error
+ 
+ 
++async def test_a_child_first_wrapped_in_its_parents_code_takes_its_answer(runs: LocalRuns) -> None:
++    """The server the answer reaches has no agent of its id yet."""
++
++    @contextlib.asynccontextmanager
++    async def server(child: Any) -> AsyncIterator[Any]:
++        async with Harness(config=Settings(), runs=runs) as h:
++
++            async def wraps(input: str, agent: Runtime) -> str:
++                kid = arm(h.wrap(child, id="child"), [pay])
++                return str((await kid.run("go", user="ada")).answer)
++
++            yield h.wrap(wraps, id="lead")
++
++    async with server(pays()) as lead:
++        paused = await lead.run("go", user="ada")
++    async with server(react()) as lead:
++        done = await lead.resume(paused.run_id, "approve", reviewer="ada")
++    assert done.answer == "paid it" and paid == [5], done.error
++
++
+ async def test_a_run_of_another_harness_at_work_as_the_worker_died_goes_on_as_it_did(
+     runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+ ) -> None:
+@@ -1027,6 +1085,33 @@ async def test_a_background_task_first_run_between_two_changes_takes_its_answer(
      assert (await task_of(runs)).output == "DONE"
  
  
