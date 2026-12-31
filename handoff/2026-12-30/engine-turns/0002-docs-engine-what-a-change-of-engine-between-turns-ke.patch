@@ -1,6 +1,6 @@
-From 60338174d07e7e83cb55ad970e688204bcac5d23 Mon Sep 17 00:00:00 2001
+From 5d1f154418ab6d9c88e1bb8987e63272d3cc11ee Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
-Date: Thu, 31 Dec 2026 05:18:38 +0000
+Date: Thu, 31 Dec 2026 05:18:54 +0000
 Subject: [PATCH 2/2] docs(engine): what a change of engine between turns
  keeps, and its limits
 
@@ -38,7 +38,7 @@ index ccabb22..823f0fd 100644
  
  If you declare `ask_user` on a Claude or Kimi agent, its model now asks with its own
 diff --git a/docs/runs.md b/docs/runs.md
-index 9a278a2..c969ff8 100644
+index 9a278a2..581f9ee 100644
 --- a/docs/runs.md
 +++ b/docs/runs.md
 @@ -463,6 +463,28 @@ follow-up another process runs resumes the Claude session the task's last turn e
@@ -54,7 +54,7 @@ index 9a278a2..c969ff8 100644
 +on another one starts without it and is given the earlier turns, questions and answers, as above
 +(the run store's with memory off, memory's window with memory on).
 +
-+* **Runs under way are not covered.** Finish or cancel an agent's paused, queued and running runs
++* **Runs under way are not covered.** Finish or cancel an agent's paused and running runs
 +  before you change its engine: nothing checks them, and one that goes on on another engine may
 +  fail or make its calls again.
 +* **A Claude session an older release kept** names no engine, and is continued as before. If that
