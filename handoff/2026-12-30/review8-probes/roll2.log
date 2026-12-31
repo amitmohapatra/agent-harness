@@ -1,0 +1,86 @@
+## shape=task trees=bhh changed=1
+P: open {'publisher': 'PAUSED'} task None
+P: turn PAUSED None None
+P: ANSWER TAKEN PAUSED None None
+P: open {'printer': 'PAUSED', 'chat': 'PAUSED', 'publisher': 'PAUSED'} task None
+P: ANSWER TAKEN ERROR None ENGINE_CHANGED
+P: open {'printer': 'PAUSED', 'publisher': 'PAUSED'} task None
+## shape=task trees=hhh changed=1
+P: open {'publisher': 'PAUSED'} task None
+P: turn PAUSED None None
+P: ANSWER TAKEN PAUSED None None
+P: open {'printer': 'PAUSED', 'chat': 'PAUSED', 'publisher': 'PAUSED'} task None
+P: answer refused: EngineChanged
+P: open {'printer': 'PAUSED', 'chat': 'PAUSED', 'publisher': 'PAUSED'} task None
+## shape=task trees=bhb changed=1
+P: open {'publisher': 'PAUSED'} task None
+P: turn PAUSED None None
+P: ANSWER TAKEN PAUSED None None
+P: open {'printer': 'PAUSED', 'chat': 'PAUSED', 'publisher': 'PAUSED'} task None
+P: ANSWER TAKEN SUCCESS Noted. None
+P: open {} task published draft, DONE
+## shape=task trees=bhh changed=0
+P: open {'publisher': 'PAUSED'} task None
+P: turn PAUSED None None
+P: ANSWER TAKEN PAUSED None None
+P: open {'printer': 'PAUSED', 'chat': 'PAUSED', 'publisher': 'PAUSED'} task None
+P: ANSWER TAKEN SUCCESS Noted. None
+P: open {} task published draft, DONE: published tides
+## shape=chat trees=hbh changed=1
+P: open {'publisher': 'PAUSED'} task None
+P: open {'chat': 'PAUSED', 'publisher': 'PAUSED'} task None
+P: ANSWER TAKEN ERROR None ENGINE_CHANGED
+P: open {'publisher': 'PAUSED'} task None
+## shape=chat trees=hhh changed=1
+P: open {'publisher': 'PAUSED'} task None
+P: open {'chat': 'PAUSED', 'publisher': 'PAUSED'} task None
+P: answer refused: EngineChanged
+P: open {'chat': 'PAUSED', 'publisher': 'PAUSED'} task None
+## shape=chat trees=hbh changed=0
+P: open {'publisher': 'PAUSED'} task None
+P: open {'chat': 'PAUSED', 'publisher': 'PAUSED'} task None
+P: ANSWER TAKEN SUCCESS Noted. None
+P: open {} task DONE: published tides
+## shape=chat trees=bhb changed=0
+P: open {'publisher': 'PAUSED'} task None
+P: open {'chat': 'PAUSED', 'publisher': 'PAUSED'} task None
+P: ANSWER TAKEN SUCCESS Noted. None
+P: open {} task DONE: published tides
+## shape=task trees=hbh changed=0
+P: open {'publisher': 'PAUSED'} task None
+P: turn PAUSED None None
+P: ANSWER TAKEN PAUSED None None
+P: open {'printer': 'PAUSED', 'chat': 'PAUSED', 'publisher': 'PAUSED'} task None
+P: ANSWER TAKEN SUCCESS Noted. None
+P: open {} task published draft, DONE: published tides
+## shape=mid trees=bhh changed=1
+P: PAUSED None None paid [] {'middle': 'PAUSED', 'lead': 'PAUSED'}
+P: ANSWER TAKEN QUEUED None None
+P: RUNNING None None paid [] {'child': 'PAUSED', 'middle': 'PAUSED', 'lead': 'RUNNING'}
+P: ANSWER TAKEN QUEUED None None
+P: ERROR None ENGINE_CHANGED paid [] {}
+## shape=mid trees=hhh changed=1
+P: PAUSED None None paid [] {'middle': 'PAUSED', 'lead': 'PAUSED'}
+P: ANSWER TAKEN QUEUED None None
+P: RUNNING None None paid [] {'child': 'PAUSED', 'middle': 'PAUSED', 'lead': 'RUNNING'}
+P: answer refused: ConfigurationError
+P: ERROR None ENGINE_CHANGED paid [] {}
+## shape=mid trees=bhh changed=0
+P: PAUSED None None paid [] {'middle': 'PAUSED', 'lead': 'PAUSED'}
+P: ANSWER TAKEN QUEUED None None
+P: RUNNING None None paid [] {'child': 'PAUSED', 'middle': 'PAUSED', 'lead': 'RUNNING'}
+P: ANSWER TAKEN QUEUED None None
+P: SUCCESS yes paid 5 None paid [5] {}
+## shape=mid trees=hbh changed=0
+P: PAUSED None None paid [] {'middle': 'PAUSED', 'lead': 'PAUSED'}
+P: ANSWER TAKEN QUEUED None None
+P: RUNNING None None paid [] {'child': 'PAUSED', 'middle': 'PAUSED', 'lead': 'RUNNING'}
+P: ANSWER TAKEN QUEUED None None
+P: SUCCESS yes paid 5 None paid [5] {}
+## shape=mid trees=hbb changed=0
+P: PAUSED None None paid [] {'middle': 'PAUSED', 'lead': 'PAUSED'}
+P: ANSWER TAKEN QUEUED None None
+P: RUNNING None None paid [] {'child': 'PAUSED', 'middle': 'PAUSED', 'lead': 'RUNNING'}
+P: ANSWER TAKEN QUEUED None None
+P: SUCCESS yes paid 5 None paid [5] {}
+DONE
