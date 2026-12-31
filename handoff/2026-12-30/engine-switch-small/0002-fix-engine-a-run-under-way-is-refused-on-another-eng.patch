@@ -1,7 +1,7 @@
 From 248d54f079bd730a4e360f842232a6dc71576bf8 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 13:42:13 +0000
-Subject: [PATCH 2/9] fix(engine): a run under way is refused on another
+Subject: [PATCH 02/10] fix(engine): a run under way is refused on another
  engine, a conversation goes on
 
 The journal records the engine a run began on. A paused run's answer, and a
@@ -25,7 +25,7 @@ Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
  create mode 100644 tests/integration/test_engine_change.py
 
 diff --git a/src/trellis/harness/a2a/executor.py b/src/trellis/harness/a2a/executor.py
-index 940eeae..b0b89bb 100644
+index 940eeae7..b0b89bbd 100644
 --- a/src/trellis/harness/a2a/executor.py
 +++ b/src/trellis/harness/a2a/executor.py
 @@ -46,6 +46,7 @@ from trellis.harness.a2a.translate import (
@@ -47,7 +47,7 @@ index 940eeae..b0b89bb 100644
              log.warning("A2A task %s failed: %s", task_id, exc)
          if not finished and self._settle(task_id):
 diff --git a/src/trellis/harness/agent.py b/src/trellis/harness/agent.py
-index ac891ef..82b6d58 100644
+index ac891efe..82b6d58d 100644
 --- a/src/trellis/harness/agent.py
 +++ b/src/trellis/harness/agent.py
 @@ -1287,6 +1287,10 @@ class Agent:
@@ -62,7 +62,7 @@ index ac891ef..82b6d58 100644
          # the store refuses (answered already, a stale interrupt) raises here, before
          # anything is sent, so approval patterns never learn from a decision that never was.
 diff --git a/src/trellis/harness/agui/__init__.py b/src/trellis/harness/agui/__init__.py
-index 77d974b..a81eb36 100644
+index 77d974b7..a81eb369 100644
 --- a/src/trellis/harness/agui/__init__.py
 +++ b/src/trellis/harness/agui/__init__.py
 @@ -103,6 +103,7 @@ from trellis.harness.frontend import FRONTEND_TOOL, Frontend
@@ -116,7 +116,7 @@ index 77d974b..a81eb36 100644
 +        code=code,
      )
 diff --git a/src/trellis/harness/journal.py b/src/trellis/harness/journal.py
-index 6bd7067..b8126d5 100644
+index 6bd70675..b8126d58 100644
 --- a/src/trellis/harness/journal.py
 +++ b/src/trellis/harness/journal.py
 @@ -80,6 +80,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
@@ -174,7 +174,7 @@ index 6bd7067..b8126d5 100644
              effects=list(self.effects),
              repeats=sorted(past | set(self.repeats)),
 diff --git a/src/trellis/harness/pipeline.py b/src/trellis/harness/pipeline.py
-index 8515b85..1542ae9 100644
+index 8515b857..1542ae92 100644
 --- a/src/trellis/harness/pipeline.py
 +++ b/src/trellis/harness/pipeline.py
 @@ -119,6 +119,7 @@ from trellis.harness.history import SCHEDULE, Called, Said, Speaker, notificatio
@@ -246,7 +246,7 @@ index 8515b85..1542ae9 100644
      elif journal.result_refs or journal.cut_refs:  # what a screen reads its results by
          kept = Journal(result_refs=journal.result_refs)
 diff --git a/src/trellis/harness/subagents.py b/src/trellis/harness/subagents.py
-index 5e0665f..a5e4f76 100644
+index 5e0665f9..a5e4f760 100644
 --- a/src/trellis/harness/subagents.py
 +++ b/src/trellis/harness/subagents.py
 @@ -271,7 +271,9 @@ async def _continued(agent: Agent, parent: Runtime, record: RunRecord, branch: B
@@ -298,7 +298,7 @@ index 5e0665f..a5e4f76 100644
      sub-agent), its agent, and which of the parent's runs of that agent it is — kept in the
 diff --git a/tests/integration/test_engine_change.py b/tests/integration/test_engine_change.py
 new file mode 100644
-index 0000000..0dd811e
+index 00000000..0dd811e8
 --- /dev/null
 +++ b/tests/integration/test_engine_change.py
 @@ -0,0 +1,835 @@

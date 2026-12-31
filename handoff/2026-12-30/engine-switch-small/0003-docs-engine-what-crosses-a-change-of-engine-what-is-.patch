@@ -1,7 +1,7 @@
 From 6a7d51f27228e2f750fadb7f437f4014bc6e7fe2 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 13:42:16 +0000
-Subject: [PATCH 3/9] docs(engine): what crosses a change of engine, what is
+Subject: [PATCH 03/10] docs(engine): what crosses a change of engine, what is
  refused and what to do
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
@@ -15,7 +15,7 @@ Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
  5 files changed, 59 insertions(+), 1 deletion(-)
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index ccabb22..9def85f 100644
+index ccabb225..9def85fc 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -5,6 +5,22 @@ tested with are in [docs/versioning.md](docs/versioning.md).
@@ -42,7 +42,7 @@ index ccabb22..9def85f 100644
  
  If you declare `ask_user` on a Claude or Kimi agent, its model now asks with its own
 diff --git a/docs/adr/0005-conversations-across-runs.md b/docs/adr/0005-conversations-across-runs.md
-index fdbf17f..81fff37 100644
+index fdbf17f0..81fff378 100644
 --- a/docs/adr/0005-conversations-across-runs.md
 +++ b/docs/adr/0005-conversations-across-runs.md
 @@ -3,7 +3,9 @@
@@ -76,7 +76,7 @@ index fdbf17f..81fff37 100644
  
  * With memory off, a follow-up now has its conversation on every adapter. With memory on,
 diff --git a/docs/interrupts.md b/docs/interrupts.md
-index b63b5a1..7e89ae7 100644
+index b63b5a14..7e89ae7e 100644
 --- a/docs/interrupts.md
 +++ b/docs/interrupts.md
 @@ -578,6 +578,12 @@ is answered from the journal (a re-run, as without a checkpointer), and a graph'
@@ -93,7 +93,7 @@ index b63b5a1..7e89ae7 100644
  in agent-runs, cleared when the run ends), and whichever process or worker resumes the run
  reads it back with the resolution, so a resume elsewhere repeats no question and no tool
 diff --git a/docs/runs.md b/docs/runs.md
-index 9a278a2..ce1db94 100644
+index 9a278a29..ce1db94b 100644
 --- a/docs/runs.md
 +++ b/docs/runs.md
 @@ -273,6 +273,27 @@ one that keeps it, the journal replaying its calls. A change the saved checkpoin
@@ -125,7 +125,7 @@ index 9a278a2..ce1db94 100644
  
  **What.** `agent.start(..., priority=0, concurrency_key=None)`: among the tenant's queued runs a
 diff --git a/docs/troubleshooting.md b/docs/troubleshooting.md
-index 4aac653..279b724 100644
+index 4aac653d..279b7245 100644
 --- a/docs/troubleshooting.md
 +++ b/docs/troubleshooting.md
 @@ -28,6 +28,7 @@ section with the details; they are indexed [at the end](#on-failure-feature-by-f

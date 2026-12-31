@@ -1,8 +1,8 @@
 From 8595eb602feaccdf194c835a8958df3f9002e45b Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 31 Dec 2026 01:21:48 +0000
-Subject: [PATCH 6/9] fix(engine): no answer is lost to a change of engine in a
- crash, or two deploys
+Subject: [PATCH 06/10] fix(engine): no answer is lost to a change of engine in
+ a crash, or two deploys
 
 A parent taken over after a crash can find a sub-agent's run paused that its own
 journal does not know: its engine was not known then, and one that had changed was
@@ -28,7 +28,7 @@ Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
  8 files changed, 295 insertions(+), 16 deletions(-)
 
 diff --git a/docs/adr/0005-conversations-across-runs.md b/docs/adr/0005-conversations-across-runs.md
-index 2102c03..91ef183 100644
+index 2102c03a..91ef1839 100644
 --- a/docs/adr/0005-conversations-across-runs.md
 +++ b/docs/adr/0005-conversations-across-runs.md
 @@ -154,7 +154,11 @@ answer that would go on to a sub-agent's or a background task's run on another e
@@ -45,7 +45,7 @@ index 2102c03..91ef183 100644
  ## Consequences
  
 diff --git a/docs/runs.md b/docs/runs.md
-index 1aebed0..339871c 100644
+index 1aebed05..339871c0 100644
 --- a/docs/runs.md
 +++ b/docs/runs.md
 @@ -296,10 +296,7 @@ on the old version before you deploy it.
@@ -61,7 +61,7 @@ index 1aebed0..339871c 100644
  So let the runs under way finish, or cancel them, before you change an agent's engine. In a
  rolling deployment a worker still on the old engine finishes the runs it claims. Another target on
 diff --git a/src/trellis/harness/background.py b/src/trellis/harness/background.py
-index e999ed0..b95a049 100644
+index e999ed0c..b95a0494 100644
 --- a/src/trellis/harness/background.py
 +++ b/src/trellis/harness/background.py
 @@ -99,6 +99,9 @@ NOTIFIED: Final = "trellis_notified"
@@ -105,7 +105,7 @@ index e999ed0..b95a049 100644
      """Whether the agent of ``record``'s run is known by its id in the harness of the run that
      started it: not that of a task whose sub-agent another harness wrapped (or of one an older
 diff --git a/src/trellis/harness/journal.py b/src/trellis/harness/journal.py
-index bc2d60e..b6f615c 100644
+index bc2d60e6..b6f615cc 100644
 --- a/src/trellis/harness/journal.py
 +++ b/src/trellis/harness/journal.py
 @@ -814,6 +814,15 @@ class Journal(BaseModel):
@@ -125,7 +125,7 @@ index bc2d60e..b6f615c 100644
          self, artifacts: RunArtifacts, run_id: str, *, worker_id: str | None, tenant: str
      ) -> Save | None:
 diff --git a/src/trellis/harness/pipeline.py b/src/trellis/harness/pipeline.py
-index 8a3cd89..670b342 100644
+index 8a3cd897..670b342d 100644
 --- a/src/trellis/harness/pipeline.py
 +++ b/src/trellis/harness/pipeline.py
 @@ -546,6 +546,7 @@ async def _attempt(
@@ -154,7 +154,7 @@ index 8a3cd89..670b342 100644
              lambda r: r.awaiting is not None and r.awaiting.interrupt_id == interrupt.interrupt_id,
          ),
 diff --git a/src/trellis/harness/runtime.py b/src/trellis/harness/runtime.py
-index 869a215..371a630 100644
+index 869a2152..371a630d 100644
 --- a/src/trellis/harness/runtime.py
 +++ b/src/trellis/harness/runtime.py
 @@ -452,6 +452,8 @@ class Runtime:
@@ -167,7 +167,7 @@ index 869a215..371a630 100644
      #: with the conversation's unfinished ones before its task list says them
      tasks_started: set[str] = field(default_factory=set, repr=False)
 diff --git a/src/trellis/harness/subagents.py b/src/trellis/harness/subagents.py
-index 5ad55e2..c8c8421 100644
+index 5ad55e2c..c8c84215 100644
 --- a/src/trellis/harness/subagents.py
 +++ b/src/trellis/harness/subagents.py
 @@ -40,7 +40,8 @@ id, its description the agent's (``h.wrap(description=)``, else its function's d
@@ -254,7 +254,7 @@ index 5ad55e2..c8c8421 100644
  
  def _prefix(parent: Journal, agent: Agent, record: RunRecord) -> str:
 diff --git a/tests/integration/test_engine_change_families.py b/tests/integration/test_engine_change_families.py
-index 3ad55c5..2a4786e 100644
+index 3ad55c52..2a4786e1 100644
 --- a/tests/integration/test_engine_change_families.py
 +++ b/tests/integration/test_engine_change_families.py
 @@ -20,7 +20,7 @@ from tests.integration.test_react_background import PUBLISH, USER, _busy, chatte

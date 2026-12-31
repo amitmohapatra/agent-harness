@@ -1,7 +1,7 @@
 From 5250f61d81442523cbcde4b5f63d7ca5bca27aff Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 16:36:22 +0000
-Subject: [PATCH 4/9] fix(engine): a rewound run records the engine that
+Subject: [PATCH 04/10] fix(engine): a rewound run records the engine that
  rewinds it
 
 A rewind starts a new run on a journal made of the old one's, so of a run begun on
@@ -18,7 +18,7 @@ Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
  3 files changed, 118 insertions(+), 2 deletions(-)
 
 diff --git a/src/trellis/harness/agent.py b/src/trellis/harness/agent.py
-index 82b6d58..0b5bda3 100644
+index 82b6d58d..0b5bda39 100644
 --- a/src/trellis/harness/agent.py
 +++ b/src/trellis/harness/agent.py
 @@ -1030,6 +1030,7 @@ class Agent:
@@ -30,7 +30,7 @@ index 82b6d58..0b5bda3 100644
          rewound = {
              "run_id": run_id,
 diff --git a/src/trellis/harness/journal.py b/src/trellis/harness/journal.py
-index b8126d5..3c8c750 100644
+index b8126d58..3c8c7501 100644
 --- a/src/trellis/harness/journal.py
 +++ b/src/trellis/harness/journal.py
 @@ -805,7 +805,6 @@ class Journal(BaseModel):
@@ -42,7 +42,7 @@ index b8126d5..3c8c750 100644
              effects=list(self.effects),
              repeats=sorted(past | set(self.repeats)),
 diff --git a/tests/integration/test_engine_change.py b/tests/integration/test_engine_change.py
-index 0dd811e..a7f15a8 100644
+index 0dd811e8..a7f15a8f 100644
 --- a/tests/integration/test_engine_change.py
 +++ b/tests/integration/test_engine_change.py
 @@ -44,6 +44,7 @@ from tests.integration.test_react_handoffs import team
