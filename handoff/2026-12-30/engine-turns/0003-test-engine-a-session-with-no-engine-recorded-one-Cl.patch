@@ -1,0 +1,134 @@
+From 298de3f07d527ac36855c2ccb287485ec3aa16fd Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 31 Dec 2026 12:01:08 +0000
+Subject: [PATCH 3/4] test(engine): a session with no engine recorded, one
+ Claude turn first, results alone
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ .../integration/test_engine_between_turns.py  | 64 +++++++++++++++----
+ 1 file changed, 53 insertions(+), 11 deletions(-)
+
+diff --git a/tests/integration/test_engine_between_turns.py b/tests/integration/test_engine_between_turns.py
+index d77d4788..f724d08a 100644
+--- a/tests/integration/test_engine_between_turns.py
++++ b/tests/integration/test_engine_between_turns.py
+@@ -18,6 +18,7 @@ import pytest
+ from agents import SQLiteSession
+ 
+ from tests.integration.test_fired_runs_everywhere import _read
++from tests.integration.test_results_across_turns import stock_list
+ from tests.support.adapters import ARMS, options_of
+ from tests.support.arm import arm
+ from tests.support.memory import FakeMemoryService
+@@ -40,6 +41,9 @@ def count(n: int) -> str:
+     return f"{n} counted"
+ 
+ 
++TOOLS: Final = [count, stock_list]
++
++
+ @pytest.fixture
+ def runs() -> LocalRuns:
+     return LocalRuns()
+@@ -70,9 +74,9 @@ async def on(
+     client = None if memory is None else memory.client()
+     async with Harness(config=Settings(host_execution="allow"), runs=runs, memory=client) as h:
+         if engine == "function":
+-            yield arm(h.wrap(_function(plan, heard), id="desk"), [count])
++            yield arm(h.wrap(_function(plan, heard), id="desk"), TOOLS)
+             return
+-        target, given = await ARMS[engine](h, [count], tmp, plan, seen=heard)
++        target, given = await ARMS[engine](h, TOOLS, tmp, plan, seen=heard)
+         framework = {**options_of(target), **(options or {})}
+         yield arm(h.wrap(target, id="desk", framework_options=framework), given)
+ 
+@@ -215,7 +219,7 @@ async def test_a_claude_session_is_continued_by_claude_on_another_server(
+ 
+ 
+ @pytest.mark.parametrize("memory_on", [False, True], ids=["memory-off", "memory-on"])
+-async def test_a_claude_session_with_no_engine_recorded_is_continued_once_by_kimi(
++async def test_a_claude_session_with_no_engine_recorded_costs_kimi_the_answers_while_it_is_held(
+     runs: LocalRuns,
+     tmp_path: Path,
+     memory_service: FakeMemoryService,
+@@ -223,29 +227,67 @@ async def test_a_claude_session_with_no_engine_recorded_is_continued_once_by_kim
+     memory_on: bool,
+ ) -> None:
+     """As on the release that kept it: the first Kimi turn is given the list of the earlier
+-    questions alone (with memory on, not even that), the next one everything."""
++    questions alone (with memory on, not even that), and so is every later one the same server
++    serves, which goes on in the session that turn left there. A turn on a server that does not
++    hold that session is given everything."""
+     memory = memory_service if memory_on else None
+     with monkeypatch.context() as patch:
+         as_an_older_release(patch)
+         async with on(CLAUDE, runs, tmp_path, [("count", {"n": 41})], memory=memory) as agent:
+             await turn(agent, ASKED)
+             await agent.harness.writes.drain()
+-    lost = []
+-    for question in ("second", "third"):
+-        heard: list[Any] = []
+-        async with on("kimi", runs, tmp_path, [], heard, memory=memory) as agent:
++    lost = [ASKED, "Done. 41 counted"] if memory_on else ["Done. 41 counted"]
++    heard: list[Any] = []
++    async with on("kimi", runs, tmp_path, [], heard, memory=memory) as agent:
++        for question in ("second", "third", "fourth"):
+             await turn(agent, question)
+             await agent.harness.writes.drain()
+-        lost.append(missing([ASKED, "Done. 41 counted"], heard))
+-    assert lost == [[ASKED, "Done. 41 counted"] if memory_on else ["Done. 41 counted"], []]
++            # all its model was sent so far, this turn's requests included
++            assert missing([ASKED, "Done. 41 counted", question], heard) == lost, question
++    elsewhere: list[Any] = []
++    async with on("kimi", runs, tmp_path, [], elsewhere, memory=memory) as agent:
++        await turn(agent, "fifth")
++    assert missing([ASKED, "Done. 41 counted", "second", "third", "fourth"], elsewhere) == []
++
++
++@pytest.mark.parametrize("memory_on", [False, True], ids=["memory-off", "memory-on"])
++async def test_one_claude_turn_on_this_release_first_loses_kimi_nothing(
++    runs: LocalRuns,
++    tmp_path: Path,
++    memory_service: FakeMemoryService,
++    monkeypatch: pytest.MonkeyPatch,
++    memory_on: bool,
++) -> None:
++    """The chat's older turn left a session with no engine recorded, its last one names its
++    own: Kimi continues neither (never the older one, past the last), and is given both."""
++    memory = memory_service if memory_on else None
++    with monkeypatch.context() as patch:
++        as_an_older_release(patch)
++        async with on(CLAUDE, runs, tmp_path, [("count", {"n": 41})], memory=memory) as agent:
++            first = await turn(agent, ASKED)
++            await agent.harness.writes.drain()
++    async with on(CLAUDE, runs, tmp_path, [("count", {"n": 42})], memory=memory) as agent:
++        last = await turn(agent, "And of SKU-23?")
++        await agent.harness.writes.drain()
++    engines = [(await kept_by(runs, t.run_id)).dump().get("engine") for t in (first, last)]
++    assert engines == [None, CLAUDE]
++    told = [ASKED, "Done. 41 counted", "And of SKU-23?", "Done. 42 counted"]
++    heard: list[Any] = []
++    async with on("kimi", runs, tmp_path, [], heard, memory=memory) as agent:
++        for question in ("third", "fourth"):  # the same server's next turn too
++            await turn(agent, question)
++            assert missing(told, heard) == [], question
+ 
+ 
+ @pytest.mark.parametrize("engine", FIVE)
+ async def test_the_engine_is_recorded_beside_a_kept_session_alone(
+     runs: LocalRuns, tmp_path: Path, engine: str
+ ) -> None:
+-    async with on(engine, runs, tmp_path, [("count", {"n": 41})]) as agent:
++    """Not on what another engine's turn keeps past its end: a journal of its large results
++    (a function's was given them whole, and keeps none)."""
++    async with on(engine, runs, tmp_path, [("stock_list", {})]) as agent:
+         kept = await kept_by(runs, (await turn(agent, ASKED)).run_id)
++    assert bool(kept.result_refs) is (engine != "function")
+     assert (kept.session is not None, kept.dump().get("engine")) == (
+         (True, CLAUDE) if engine == CLAUDE else (False, None)
+     )
+-- 
+2.43.0
+

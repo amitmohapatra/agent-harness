@@ -1,0 +1,62 @@
+From e2fe1749abb3d996080ae7729999f0715c191332 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 31 Dec 2026 12:01:08 +0000
+Subject: [PATCH 4/4] docs(engine): how long a session with no engine recorded
+ costs the answers
+
+The turns the same server serves after the first lack them too, and a server
+still on the older release does as it did.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md | 11 ++++++++---
+ docs/runs.md | 10 ++++++++--
+ 2 files changed, 16 insertions(+), 5 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 823f0fd8..5871e3fa 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -15,9 +15,14 @@ engine did not change. Limits
+ ([docs/runs.md](docs/runs.md#changing-an-agents-engine-between-turns)):
+ 
+ * Runs under way are as before: finish or cancel an agent's runs before you change its engine.
+-* A session an older release kept names no engine and is continued once more as before: the first
+-  turn on the ACP agent after the upgrade may have only the list of earlier questions (with memory
+-  on, only what memory's context says).
++* A session an older release kept names no engine and is continued as before: the ACP agent's
++  turns may have only the list of earlier questions (with memory on, only what memory's context
++  says) until a turn runs on a server that does not hold the session the first of them left
++  (another server, or after a restart). One Claude turn on this release before you change the
++  engine avoids it.
++* In a rolling deployment a server still on the older release does as it did: an ACP agent's turn
++  it runs after a Claude turn, a new server's too, is not given the earlier answers. Change the
++  engine once every server is on this release.
+ * A `session` or `conversation_id` you gave an OpenAI Agents agent holds its own turns only.
+ 
+ ### Changed: a declared `ask_user` no longer replaces Claude Code's or Kimi Code's own question tool
+diff --git a/docs/runs.md b/docs/runs.md
+index 581f9ee1..a933ec23 100644
+--- a/docs/runs.md
++++ b/docs/runs.md
+@@ -478,8 +478,14 @@ on another one starts without it and is given the earlier turns, questions and a
+ * **A Claude session an older release kept** names no engine, and is continued as before. If that
+   conversation's next turn runs on an ACP agent (Kimi), the turn is not given the earlier answers:
+   with memory off it has the list of the user's earlier questions, with memory on only what
+-  memory's context says. Once one turn has run there, the turns after it are given everything. To
+-  avoid it, let the conversation take one turn on Claude on this release first.
++  memory's context says. The later turns the same server serves lack them too, as they go on in
++  the session that turn left there, until a turn runs on a server that does not hold that session
++  (another server, or this one after a restart): that turn is given everything. To avoid it, let
++  the conversation take one turn on Claude on this release before you change the engine.
++* **In a rolling deployment a server still on the older release does as it did**, whatever the
++  kept session names: a turn it runs on the ACP agent after a Claude turn, a new server's too, is
++  not given the earlier answers. A Claude turn it runs keeps a session that names no engine (the
++  point above). Change the engine once every server is on this release.
+ * **A store you gave the framework yourself** (an OpenAI Agents `session` or `conversation_id`, a
+   graph's checkpointer) holds the turns that framework ran, and the harness replays none over it.
+   With memory off, a turn in one has the user's questions to the other engine from the list of
+-- 
+2.43.0
+

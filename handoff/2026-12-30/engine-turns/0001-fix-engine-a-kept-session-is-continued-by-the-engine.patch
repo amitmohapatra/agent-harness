@@ -1,7 +1,7 @@
 From 158377ebcf1154146b7a340d3cca487a79518d5b Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 31 Dec 2026 05:18:36 +0000
-Subject: [PATCH 1/2] fix(engine): a kept session is continued by the engine
+Subject: [PATCH 1/4] fix(engine): a kept session is continued by the engine
  that kept it only
 
 A turn on another engine was handed the session Claude kept, could not
@@ -19,7 +19,7 @@ Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
  create mode 100644 tests/integration/test_engine_between_turns.py
 
 diff --git a/src/trellis/harness/journal.py b/src/trellis/harness/journal.py
-index 6bd7067..6d2b467 100644
+index 6bd70675..6d2b4676 100644
 --- a/src/trellis/harness/journal.py
 +++ b/src/trellis/harness/journal.py
 @@ -592,6 +592,10 @@ class Journal(BaseModel):
@@ -34,7 +34,7 @@ index 6bd7067..6d2b467 100644
      #: session's: a part it holds is not given again
      session_note: SessionNote | None = None
 diff --git a/src/trellis/harness/pipeline.py b/src/trellis/harness/pipeline.py
-index 8515b85..9ec6a96 100644
+index 8515b857..9ec6a967 100644
 --- a/src/trellis/harness/pipeline.py
 +++ b/src/trellis/harness/pipeline.py
 @@ -682,9 +682,10 @@ async def _last_turns_session(
@@ -70,7 +70,7 @@ index 8515b85..9ec6a96 100644
          kept = Journal(result_refs=journal.result_refs)
 diff --git a/tests/integration/test_engine_between_turns.py b/tests/integration/test_engine_between_turns.py
 new file mode 100644
-index 0000000..d77d478
+index 00000000..d77d4788
 --- /dev/null
 +++ b/tests/integration/test_engine_between_turns.py
 @@ -0,0 +1,276 @@
