@@ -546,6 +546,7 @@ async def _attempt(
         continued=continued,
         frontend=Frontend.of(record.metadata),
         rewound_from=(record.metadata.get(REWOUND) or {}).get("run_id"),
+        task_engines=background.engines_began(record),
         scheduled=None if parent is not None else Fired.of(record.metadata),
         notification=(
             notification_in(input)
@@ -2115,6 +2116,7 @@ async def _paused(
         tenant=runtime.tenant,
     )
     events = runtime.events
+    kept = background.kept_question(runtime, interrupt)
 
     def last() -> None:
         events.emit(RunEventType.INTERRUPT, data=interrupt.awaiting())
@@ -2127,7 +2129,7 @@ async def _paused(
             runtime.run_id,
             runtime.tenant,
             lambda: agent.harness.runs.pause(
-                interrupt, checkpoint=checkpoint, worker_id=runtime.worker_id
+                kept, checkpoint=checkpoint, worker_id=runtime.worker_id
             ),
             lambda r: r.awaiting is not None and r.awaiting.interrupt_id == interrupt.interrupt_id,
         ),

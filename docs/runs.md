@@ -296,10 +296,7 @@ on the old version before you deploy it.
   stays as it was. Each sub-agent is known by its id in the parent's harness. One that another
   harness wrapped is not, so its run goes on on another engine as it did before. Wrap a
   harness's own sub-agents as it starts, not first inside the parent's code: there a change of
-  engine is found only once the answer is recorded, and the parent fails with `ENGINE_CHANGED`. The same
-  happens in one crash: the parent's worker died after a sub-agent's run paused and before the
-  parent did, with nothing of that run saved in the parent's journal, and the engine changed
-  before another worker took the parent over.
+  engine is found only once the answer is recorded, and the parent fails with `ENGINE_CHANGED`.
 
 So let the runs under way finish, or cancel them, before you change an agent's engine. In a
 rolling deployment a worker still on the old engine finishes the runs it claims. Another target on

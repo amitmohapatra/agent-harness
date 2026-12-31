@@ -40,7 +40,8 @@ id, its description the agent's (``h.wrap(description=)``, else its function's d
 from __future__ import annotations
 
 import inspect
-from collections.abc import Collection, Mapping, Sequence
+import logging
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final
 
@@ -55,7 +56,7 @@ from trellis.contracts import (
 )
 from trellis.harness import admission, pipeline
 from trellis.harness.admission import Branch
-from trellis.harness.asking import SUBAGENT
+from trellis.harness.asking import SUBAGENT, asked_by
 from trellis.harness.journal import Journal, content_key
 from trellis.harness.result import Result
 from trellis.harness.runtime import Runtime, current
@@ -68,6 +69,8 @@ from trellis.harness.tools.toolbox import listed
 if TYPE_CHECKING:
     from trellis.harness.agent import Agent
     from trellis.harness.budget import Budget
+
+log = logging.getLogger("trellis.run")
 
 #: What a nested run's id is derived from, besides where its parent is (``child_run``).
 CHILD: Final = "child"
@@ -225,8 +228,8 @@ async def child_run(
             document_ids=document_ids,
         )
         record = await agent.harness.runs.start(start)
-        kept = parent.replay.journal.children.get(run_id)  # as a crash left it: what it began on
-        with_engines(parent, {agent.id: kept.engine} if kept and kept.engine else {})
+        lost = record.status is RunStatus.PAUSED and run_id not in parent.replay.journal.prefixes
+        with_engines(parent, await _found_paused(agent, parent, record) if lost else [])
         result = await _continued(agent, parent, record, branch)
         while result.status is RunStatus.PAUSED:
             assert result.interrupt is not None
@@ -237,13 +240,33 @@ async def child_run(
         return result
 
 
-def with_engines(turn: Runtime, began: Mapping[str, str]) -> None:
+async def _found_paused(agent: Agent, parent: Runtime, record: RunRecord) -> list[tuple[str, str]]:
+    """The engines (``Journal.began_on``) of a child found paused that the parent's journal does
+    not know as its own: a worker died after the child's pause and before the parent's. Read from
+    the child's journal, unless the parent's holds a copy and the child asks its own question. One
+    that cannot be read stops no recovery: its engine is unknown (``""``, on which no agent is),
+    so the answer has the runs themselves read (``pipeline.engine_changed``)."""
+    assert record.awaiting is not None
+    journal = parent.replay.journal
+    _prefix(journal, agent, record)  # known from here
+    kept = journal.children.get(record.run_id)
+    if kept is None or asked_by(record.awaiting):
+        artifacts = agent.harness.runs.artifacts
+        try:
+            kept = await Journal.read(record.checkpoint, artifacts, tenant=record.tenant_id)
+        except Exception as exc:
+            log.warning("run %s: the engine it began on is not read: %s", record.run_id, exc)
+            return [(agent.id, "")]
+    return kept.began_on(agent.id)
+
+
+def with_engines(turn: Runtime, began: Iterable[tuple[str, str]]) -> None:
     """``turn``'s run goes on with another run from here: to the engines its journal knows its
     harness's agents were on (``Journal.engines``) are added those of now, and what is known of
     those that run ``began`` on."""
     journal, now = turn.replay.journal, turn.agent.harness._engines()
     seen = journal.engines = journal.engines or {}
-    for agent_id, engine in [*began.items(), *now.items()]:
+    for agent_id, engine in [*began, *now.items()]:
         names = seen.setdefault(agent_id, [])
         if engine not in names:
             names.append(engine)
@@ -340,6 +363,7 @@ async def _attempt(
         del children[record.run_id]
         branch.spent = dict(journal.spent)
         _kept_up(parent.replay.journal, journal)
+        with_engines(parent, journal.began_on(agent.id))  # it may have found a run of its own so
 
 
 def _prefix(parent: Journal, agent: Agent, record: RunRecord) -> str:

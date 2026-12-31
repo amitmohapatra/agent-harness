@@ -20,7 +20,7 @@ from tests.integration.test_react_background import PUBLISH, USER, _busy, chatte
 from tests.support.arm import arm
 from tests.support.models import ScriptedChat
 from trellis import Harness, ReAct, Runtime, Settings, tool
-from trellis.contracts import RunRecord, RunStatus
+from trellis.contracts import HarnessError, RunRecord, RunStatus
 from trellis.harness import background
 from trellis.harness.journal import EngineChanged, Journal
 from trellis.harness.runs import LocalRuns
@@ -221,20 +221,123 @@ async def test_a_family_refused_is_cancelled_whole(runs: LocalRuns, who: str) ->
     assert paid == []
 
 
+@pytest.mark.parametrize("deployed", ["before the run is taken over", "after it asked again"])
 @pytest.mark.parametrize(("after", "who"), [(1, "child"), (2, "child"), (2, "middle")])
 async def test_a_worker_that_died_between_two_pauses_costs_no_answer(
-    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch, after: int, who: str
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch, after: int, who: str, deployed: str
 ) -> None:
     """``after`` of the three runs had paused as it died; the next worker finds them so."""
     async with deep(runs) as lead:
         run_id = await crashes(lead, runs, monkeypatch, after=after)
-    async with deep(runs) as lead:
+    async with deep(runs, **({who: react()} if deployed.startswith("before") else {})) as lead:
         assert await lead.harness.worker([lead]).run_once()
     assert await open_runs(runs) == {"lead": "PAUSED", "middle": "PAUSED", "child": "PAUSED"}
     async with deep(runs, **{who: react()}) as lead:
         await refused(lead, runs, run_id, who=who)
     async with deep(runs) as lead:
         assert (await lead.resume(run_id, "approve", reviewer="ada")).status is RunStatus.QUEUED
+        assert await lead.harness.worker([lead]).run_once()
+    assert (await record_of(runs, run_id)).output == "paid 5" and paid == [5]
+
+
+async def test_each_of_two_runs_paused_as_the_worker_died_is_looked_at(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lead asks for one of them; the other waits too."""
+
+    @contextlib.asynccontextmanager
+    async def two(**changed: Any) -> AsyncIterator[Any]:
+        async with beside(runs, **{"other": pays(6), **changed}) as lead:
+            yield lead
+
+    async with two() as lead:
+        run_id = await crashes(lead, runs, monkeypatch, after=2)
+    async with two() as lead:
+        assert await lead.harness.worker([lead]).run_once()
+    assert await open_runs(runs) == {"lead": "PAUSED", "asks": "PAUSED", "other": "PAUSED"}
+    for who in ("asks", "other"):
+        async with two(**{who: react()}) as lead:
+            await refused(lead, runs, run_id, who=who)
+
+
+async def test_what_a_dead_worker_saved_of_the_spending_alone_costs_no_answer(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``lead``'s journal holds what ``middle`` spent, but not that it called ``child``, whose
+    engine changed before ``lead`` was taken over."""
+
+    @contextlib.asynccontextmanager
+    async def family(child: Any) -> AsyncIterator[Any]:
+        async with Harness(config=Settings(), runs=runs) as h:
+            kid = arm(h.wrap(child, id="child"), [pay])
+            thinks = h.wrap(ReAct("You think.", ScriptedChat(["Hm."])), id="thinks")
+
+            async def thinks_first(input: str, agent: Runtime) -> str:
+                await thinks.run("go", user="ada")
+                return str((await kid.run("go", user="ada")).answer)
+
+            mid = h.wrap(thinks_first, id="middle")
+
+            async def steps_first(input: str, agent: Runtime) -> str:
+                await agent.tools.call("step", n=1)
+                return str((await mid.run("go", user="ada")).answer)
+
+            yield arm(h.wrap(steps_first, id="lead"), [step])
+
+    async with family(pays()) as lead:
+        run_id = await crashes(lead, runs, monkeypatch, after=2)
+    record = await record_of(runs, run_id)
+    saved = await Journal.read(record.checkpoint, runs.artifacts, tenant=record.tenant_id)
+    assert not saved.prefixes and [c.engine for c in saved.children.values()] == ["function"]
+    async with family(react()) as lead:
+        assert await lead.harness.worker([lead]).run_once()
+        await refused(lead, runs, run_id, who="child")
+    async with family(pays()) as lead:
+        await lead.resume(run_id, "approve", reviewer="ada")
+        assert await lead.harness.worker([lead]).run_once()
+    assert (await record_of(runs, run_id)).output == "paid 5" and paid == [5]
+
+
+@pytest.mark.parametrize("changed", [False, True], ids=["no engine changed", "changed"])
+async def test_a_paused_child_that_cannot_be_read_stops_no_recovery(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch, changed: bool
+) -> None:
+    """The store fails as the parent is taken over: it asks again, as if nothing had, and what
+    the child began on is read as the answer comes."""
+    async with deep(runs) as lead:
+        run_id = await crashes(lead, runs, monkeypatch, after=1)
+    now = {"child": react()} if changed else {}
+    read = Journal.read
+    async with deep(runs, **now) as lead:
+        with monkeypatch.context() as failing:
+
+            async def fails(checkpoint: Any, *args: Any, **kwargs: Any) -> Any:
+                if checkpoint:
+                    raise HarnessError("the store is away")
+                return await read(checkpoint, *args, **kwargs)
+
+            failing.setattr(Journal, "read", fails)
+            assert await lead.harness.worker([lead]).run_once()
+        assert await open_runs(runs) == {"lead": "PAUSED", "middle": "PAUSED", "child": "PAUSED"}
+        if changed:
+            await refused(lead, runs, run_id, who="child")
+            return
+        await lead.resume(run_id, "approve", reviewer="ada")
+        assert await lead.harness.worker([lead]).run_once()
+    assert (await record_of(runs, run_id)).output == "paid 5" and paid == [5]
+
+
+async def test_a_paused_child_that_is_gone_stops_no_recovery(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It is begun again, by the parent that is taken over."""
+    async with deep(runs) as lead:
+        run_id = await crashes(lead, runs, monkeypatch, after=1)
+    [gone] = [s.run_id async for s in runs.iterate(agent_id="child")]
+    del runs._runs[gone]
+    async with deep(runs) as lead:
+        assert await lead.harness.worker([lead]).run_once()
+        await lead.resume(run_id, "approve", reviewer="ada")
         assert await lead.harness.worker([lead]).run_once()
     assert (await record_of(runs, run_id)).output == "paid 5" and paid == [5]
 
@@ -524,6 +627,53 @@ async def test_an_answer_with_no_engine_changed_reads_nothing_more(
     assert set(asked[: asked.index("answered")]) == {paused.run_id}
 
 
+@pytest.mark.parametrize("cut", ["no crash", "its copy kept", "its spending kept", "nothing kept"])
+async def test_only_a_run_found_paused_that_nothing_is_known_of_is_read(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch, cut: str
+) -> None:
+    """Whose journals are read, engines unchanged, to the end of the run."""
+
+    @contextlib.asynccontextmanager
+    async def family() -> AsyncIterator[Any]:
+        async with Harness(config=Settings(), runs=runs) as h:
+            targets = {"its copy kept": steps_then_pays, "its spending kept": react()}
+            kid = arm(h.wrap(targets.get(cut) or pays(), id="child"), [pay, step])
+
+            async def steps_first(input: str, agent: Runtime) -> str:
+                await agent.tools.call("step", n=1)
+                return str((await kid.run("go", user="ada")).answer)
+
+            leads = steps_first if cut == "its spending kept" else middle(kid)
+            yield arm(h.wrap(leads, id="lead"), [step])
+
+    async def steps_then_pays(input: Any, agent: Runtime) -> str:
+        await agent.tools.call("step", n=1)
+        return str(await agent.tools.call("pay", amount=5))
+
+    read = Journal.read
+    whose: list[str] = []
+
+    async def reads(checkpoint: Any, *args: Any, **kwargs: Any) -> Any:
+        kept = runs._runs.values()
+        whose.extend(r.agent_id for r in kept if checkpoint and r.checkpoint == checkpoint)
+        return await read(checkpoint, *args, **kwargs)
+
+    async with family() as lead:
+        if cut == "no crash":
+            run_id = (await lead.start("go", user="ada")).id
+        else:
+            run_id = await crashes(lead, runs, monkeypatch, after=1)
+        monkeypatch.setattr(Journal, "read", reads)
+        assert await lead.harness.worker([lead]).run_once()
+        kept = [] if cut in ("no crash", "nothing kept") else ["lead"]  # as it is taken over
+        found = [*kept, *(["child"] if cut == "nothing kept" else [])]
+        assert whose == found
+        await lead.resume(run_id, "approve", reviewer="ada")
+        assert await lead.harness.worker([lead]).run_once()
+    assert (await record_of(runs, run_id)).output in ("paid 5", "paid it") and paid == [5]
+    assert whose == [*found, "lead", "lead", "child"]  # the answer's, the worker's, its own
+
+
 # --------------------------------------------------------------------------- background tasks
 def publisher(kid: Any = None) -> Any:
     async def follow(input: str, agent: Runtime) -> str:
@@ -597,6 +747,8 @@ async def test_a_background_tasks_answer_is_refused_before_the_chat_takes_it(
         monkeypatch.setattr(background, "idle", _busy)
     async with chat(runs, [PUBLISH, "Started.", *["Noted."] * 6], nested=nested) as agent:
         await started(runs, agent)
+        waits = (await task_of(runs)).awaiting
+        assert waits is not None and "trellis_engines" not in (waits.payload or {})
         if asked == "by the user's turn":
             await chatted(agent, "How is it going?")
         if asked != "after the change":
@@ -614,6 +766,74 @@ async def test_a_background_tasks_answer_is_refused_before_the_chat_takes_it(
         assert done.status is RunStatus.SUCCESS, done.error
         await until(lambda: ended(runs))
     assert (await task_of(runs)).output == ("DONE: " * (1 + nested)) + "published tides"
+
+
+async def test_a_background_task_that_went_on_through_two_changes_is_refused(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its own question is answered on the second server, whose ``printer`` is on another
+    engine and asks; the third, on the first's engines, is the one that asks the chat."""
+    monkeypatch.setattr(background, "idle", _busy)
+
+    @contextlib.asynccontextmanager
+    async def server(turns: list[Any], printer: Any) -> AsyncIterator[Any]:
+        async with Harness(config=Settings(), runs=runs) as h:
+            kid = arm(h.wrap(printer, id="printer"), [publish])
+
+            async def twice(input: str, agent: Runtime) -> str:
+                """Publish a report."""
+                await gate[-1].wait()
+                first = await agent.tools.call(publish, topic="draft")
+                return f"{first}, {(await kid.run(input, user=USER)).answer}"
+
+            task = arm(h.wrap(twice, id="publisher"), [publish])
+            yield h.wrap(ReAct("You help.", Model(turns=turns), subagents=[task]), id="chat")
+
+    async with server([PUBLISH, "Started."], publisher()) as agent:
+        await started(runs, agent)
+    async with server(["Noted."] * 6, publishes()) as agent:
+        await chatted(agent, "How is it going?")
+        await agent.resume(await asking(runs), "approve", reviewer=USER)
+
+        async def printing() -> bool:
+            found = [s async for s in runs.iterate(agent_id="printer", status=RunStatus.PAUSED)]
+            return bool(found) and await _paused(runs)
+
+        await until(printing)
+        assert await open_runs(runs) == {"publisher": "PAUSED", "printer": "PAUSED"}
+    async with server(["Noted."] * 6, publisher()) as agent:
+        await chatted(agent, "And now?")
+        turn = await asking(runs)
+        asked = (await record_of(runs, turn)).awaiting
+        assert asked is not None and "trellis_engines" not in (asked.payload or {})
+        await refused(agent, runs, turn, who="printer")
+        assert await _paused(runs)
+    async with server(["Noted."] * 6, react("DONE")) as agent:  # goes on from its question
+        done = await agent.resume(turn, "approve", reviewer=USER)
+        assert done.status is RunStatus.SUCCESS, done.error
+        await until(lambda: ended(runs))
+    assert (await task_of(runs)).output == "published draft, DONE"
+
+
+async def test_a_background_task_first_run_after_a_change_is_refused_once_that_is_undone(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its server died before it ran; a worker of the next begins it, on another engine."""
+    monkeypatch.setattr(background, "idle", _busy)
+    async with chat(runs, [PUBLISH, "Started."]) as agent:
+        with monkeypatch.context() as died:
+            died.setattr(agent.harness.background, "run", lambda *_, **__: None)
+            assert (await chatted(agent, "publish the tides report")).status is RunStatus.SUCCESS
+    lapsed = datetime.now(UTC) - timedelta(seconds=1)
+    runs._leases[(await task_of(runs)).run_id] = ("died", lapsed)
+    async with chat(runs, [], changed=publishes()) as agent:
+        assert await agent.harness.worker([agent.harness.agents["publisher"]]).run_once()
+        assert await _paused(runs)
+    async with chat(runs, ["Noted."] * 6) as agent:
+        await chatted(agent, "How is it going?")
+        turn = await asking(runs)
+        await refused(agent, runs, turn, who="publisher")
+        await cancelled_whole(agent, runs, turn)
 
 
 async def test_a_background_task_refused_is_cancelled_with_the_turn_that_asks(

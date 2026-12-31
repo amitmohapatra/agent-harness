@@ -814,6 +814,15 @@ class Journal(BaseModel):
             stored=dict(self.stored),
         )
 
+    def began_on(self, agent_id: str) -> list[tuple[str, str]]:
+        """The engines the run, of the agent ``agent_id``, and those it went on with may have
+        begun on, each with its agent (:attr:`engine`, :attr:`engines`): none when its own is
+        not recorded."""
+        if self.engine is None:
+            return []
+        others = (self.engines or {}).items()
+        return [(agent_id, self.engine), *((other, name) for other, on in others for name in on)]
+
     async def save(
         self, artifacts: RunArtifacts, run_id: str, *, worker_id: str | None, tenant: str
     ) -> Save | None:

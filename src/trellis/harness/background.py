@@ -99,6 +99,9 @@ NOTIFIED: Final = "trellis_notified"
 #: as it began: what the chat's turn that asks its question knows of it (``Journal.engines``),
 #: with no read of its journal.
 ENGINES: Final = "engines"
+#: The key of a waiting task's question naming the engines, by agent, its run and its sub-agents'
+#: were on when they are not those it began with: it went on through a change of engine.
+WENT_ON: Final = "trellis_engines"
 #: A task's status by its run's (Deep Agents' words: ``pending`` not started yet, ``waiting``
 #: for a person).
 STATUS: Final[Mapping[RunStatus, str]] = {
@@ -1122,8 +1125,26 @@ async def ask(runtime: Runtime, record: RunRecord) -> InterruptResolution | None
         return None
     origin = record.metadata.get(BACKGROUND) or {}
     name = str(origin.get("name") or record.agent_id)
-    with_engines(runtime, origin.get(ENGINES, {}))
+    payload = dict(asked.payload or {})
+    since = payload.pop(WENT_ON, [])  # the harness's own note: no part of the question
+    asked = asked.model_copy(update={"payload": payload})
+    with_engines(runtime, [*origin.get(ENGINES, {}).items(), *since])
     return await asked_for_background(runtime, asked, agent_id=name, run_id=record.run_id)
+
+
+def kept_question(runtime: Runtime, asked: Interrupt) -> Interrupt:
+    """``asked`` as ``runtime``'s run waits on it: as it is, but a task's that went on through
+    a change of engine says so (:data:`WENT_ON`), for the turn that asks its question."""
+    engines = runtime.replay.journal.began_on(runtime.agent_id)
+    if runtime.task_engines is None or runtime.task_engines.items() >= set(engines):
+        return asked
+    return asked.model_copy(update={"payload": {**(asked.payload or {}), WENT_ON: engines}})
+
+
+def engines_began(record: RunRecord) -> dict[str, str] | None:
+    """The engines of its harness's agents as a task's run ``record`` began (:data:`ENGINES`)."""
+    engines: dict[str, str] | None = record.metadata.get(BACKGROUND, {}).get(ENGINES)
+    return engines
 
 
 def of_this_harness(record: RunRecord) -> bool:

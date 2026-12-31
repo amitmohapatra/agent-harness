@@ -154,7 +154,11 @@ answer that would go on to a sub-agent's or a background task's run on another e
 journals say what they began on, and they are read only when an engine did change. To know that
 with no read, a run that goes on with others keeps the engines its harness's agents have been on
 meanwhile (`Journal.engines`), and a background task's record those as it began (beside the chat
-it came from: `trellis_background`).
+it came from: `trellis_background`). A task that went on through a change says so beside the
+question it waits on (`trellis_engines` in its payload), for the chat's turn that asks it. A
+parent that finds a sub-agent's run paused which its own journal does not know, after a crash
+between their two pauses, reads that run's journal once: the one read added where no engine
+changed.
 
 ## Consequences
 
