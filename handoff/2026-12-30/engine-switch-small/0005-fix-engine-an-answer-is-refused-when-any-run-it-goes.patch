@@ -1,4 +1,4 @@
-From 5ff23b8c1df12a9036b9bb4f09908da79c3f7493 Mon Sep 17 00:00:00 2001
+From e62cac3d7a3235502243d26d80cbc72a23375988 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 20:10:46 +0000
 Subject: [PATCH 5/5] fix(engine): an answer is refused when any run it goes on
@@ -175,7 +175,7 @@ index 0b5bda3..4feec96 100644
          # the store refuses (answered already, a stale interrupt) raises here, before
          # anything is sent, so approval patterns never learn from a decision that never was.
 diff --git a/src/trellis/harness/background.py b/src/trellis/harness/background.py
-index c76bead..34ccb98 100644
+index c76bead..e999ed0 100644
 --- a/src/trellis/harness/background.py
 +++ b/src/trellis/harness/background.py
 @@ -95,6 +95,10 @@ log = logging.getLogger("trellis.harness")
@@ -195,7 +195,7 @@ index c76bead..34ccb98 100644
      conversation = conversation_key(runtime.tenant, runtime.user, thread)
 +    origin = {key: value for key, value in origin.items() if key != ENGINES}
 +    if runtime.agent.harness.agents.get(agent.id) is agent:  # not another harness's
-+        origin[ENGINES] = agent.harness.engines()
++        origin[ENGINES] = agent.harness._engines()
      started = await agent._start(
          input,
          user=runtime.user,
@@ -252,14 +252,14 @@ index c76bead..34ccb98 100644
      """Whether ``task``'s run may wait on a question its record does not know of yet."""
      status = task.get("status")
 diff --git a/src/trellis/harness/harness.py b/src/trellis/harness/harness.py
-index 7e31f35..90f646d 100644
+index 7e31f35..8a41bc9 100644
 --- a/src/trellis/harness/harness.py
 +++ b/src/trellis/harness/harness.py
 @@ -330,6 +330,10 @@ class Harness:
          self.agents[wrapped.id] = wrapped
          return wrapped
  
-+    def engines(self) -> dict[str, str]:
++    def _engines(self) -> dict[str, str]:
 +        """The engine each of its agents is on (its adapter's ``Adapter.name``), by id."""
 +        return {agent_id: agent.adapter.name for agent_id, agent in self.agents.items()}
 +
@@ -287,7 +287,7 @@ index 3c8c750..bc2d60e 100644
      calls: dict[str, list[Any]] = Field(default_factory=dict)
      #: the tools the run has called (they stay offered to the model after a pause)
 diff --git a/src/trellis/harness/pipeline.py b/src/trellis/harness/pipeline.py
-index 1542ae9..0771f7f 100644
+index 1542ae9..8a3cd89 100644
 --- a/src/trellis/harness/pipeline.py
 +++ b/src/trellis/harness/pipeline.py
 @@ -94,7 +94,7 @@ from trellis.harness.adapters.langgraph import (
@@ -321,7 +321,7 @@ index 1542ae9..0771f7f 100644
 +    than its agent is on now (:class:`EngineChanged`). ``None``: it goes on. The other runs are
 +    read only when an agent's engine did change (``Journal.engines``). One with no engine
 +    recorded (it began on an older release), or of no agent of this harness, stops nothing."""
-+    engine, now = journal.engine, agent.harness.engines()
++    engine, now = journal.engine, agent.harness._engines()
 +    if engine is not None and engine != agent.adapter.name:
          return EngineChanged(
 -            f"run {run_id} began with agent {on.id} on the engine {engine}, and {on.id} is on "
@@ -369,7 +369,7 @@ index 1542ae9..0771f7f 100644
          journal.session, journal.transcripts = None, {}
      continued = await _continued_session(agent, record, journal, parent)
 diff --git a/src/trellis/harness/subagents.py b/src/trellis/harness/subagents.py
-index a5e4f76..0f65c8c 100644
+index a5e4f76..5ad55e2 100644
 --- a/src/trellis/harness/subagents.py
 +++ b/src/trellis/harness/subagents.py
 @@ -224,7 +224,10 @@ async def child_run(
@@ -392,7 +392,7 @@ index a5e4f76..0f65c8c 100644
 +    """``turn``'s run goes on with another run from here: to the engines its journal knows its
 +    harness's agents were on (``Journal.engines``) are added those of now, and what is known of
 +    those that run ``began`` on."""
-+    journal, now = turn.replay.journal, turn.agent.harness.engines()
++    journal, now = turn.replay.journal, turn.agent.harness._engines()
 +    seen = journal.engines = journal.engines or {}
 +    for agent_id, engine in [*began.items(), *now.items()]:
 +        names = seen.setdefault(agent_id, [])
