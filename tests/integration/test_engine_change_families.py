@@ -224,16 +224,25 @@ async def dies_at_work(
 
 async def cut_at_work(agent: Any, runs: LocalRuns, monkeypatch: pytest.MonkeyPatch) -> str:
     """A run of ``agent`` whose worker died while a run of its family waited in its step 2."""
+    run_id = str((await agent.start("go", user="ada")).id)
+    await dies_in_step_2(agent, runs, monkeypatch, lambda saved: saved.children)
+    return run_id
+
+
+async def dies_in_step_2(
+    agent: Any, runs: LocalRuns, monkeypatch: pytest.MonkeyPatch, saved: Callable[[Journal], Any]
+) -> None:
+    """The next run of ``agent`` claimed by a worker that dies so, once that is ``saved``."""
 
     async def cut(*args: Any, **kwargs: Any) -> Any:
         raise Crash
 
     async def at_work() -> bool:
-        return 2 in steps and bool((await saved_of(runs, run_id)).children)
+        return 2 in steps and bool(saved(await saved_of(runs, run_id)))
 
-    run_id = str((await agent.start("go", user="ada")).id)
-    claimed = await runs.claim("dying", ["lead"])
+    claimed = await runs.claim("dying", [agent.id])
     assert claimed is not None
+    run_id = claimed.run.run_id
     job = Job(record=claimed.run, worker_id="dying", lease_seconds=60, store=runs)
     working = asyncio.ensure_future(agent.execute(job))
     await until(at_work)
@@ -244,7 +253,6 @@ async def cut_at_work(agent: Any, runs: LocalRuns, monkeypatch: pytest.MonkeyPat
         with contextlib.suppress(BaseException):
             await working
     runs._leases[run_id] = ("dying", datetime.now(UTC) - timedelta(seconds=1))
-    return run_id
 
 
 @contextlib.contextmanager
@@ -374,6 +382,36 @@ async def test_a_family_partly_begun_on_an_older_release_goes_on_as_it_did(
         await lead.resume(run_id, "approve", reviewer="ada")
         assert await lead.harness.worker([lead]).run_once()
     assert (await record_of(runs, run_id)).output == "yes paid it" and paid == [5]
+
+
+async def test_a_run_beside_an_answer_taken_on_an_older_releases_run_goes_on_as_it_did(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``other`` still worked as ``asks`` asked: it is on another engine as the answer is taken."""
+
+    @contextlib.asynccontextmanager
+    async def family(other: Any) -> AsyncIterator[Any]:
+        async with Harness(config=Settings(), runs=runs) as h:
+            first = arm(h.wrap(pays(), id="asks"), [pay])
+            second = arm(h.wrap(other, id="other"), [step])
+
+            async def asks_first(input: str, agent: Runtime) -> str:
+                await agent.ask("Go on?")
+                calls = first.run("go", user="ada"), second.run("go", user="ada")
+                return " | ".join(str(d.answer) for d in await asyncio.gather(*calls))
+
+            yield h.wrap(asks_first, id="lead")
+
+    with an_older_release(monkeypatch):
+        async with family(works()) as lead:
+            paused = await lead.run("go", user="ada")
+    async with family(works()) as lead:
+        await lead.resume(paused.run_id, "answer", answer="yes", reviewer="ada")
+    assert await open_runs(runs) == {"lead": "PAUSED", "asks": "PAUSED", "other": "RUNNING"}
+    another_server()
+    async with family(react("done")) as lead:
+        done = await lead.resume(paused.run_id, "approve", reviewer="ada")
+    assert done.answer == "paid 5 | done", done.error
 
 
 async def test_each_calls_rows_stay_its_own_after_a_crash(
@@ -686,6 +724,26 @@ async def test_a_child_of_another_harness_goes_on_on_another_engine_as_it_did(
     async with two(react()) as lead:
         done = await lead.resume(paused.run_id, "approve", reviewer="ada")
     assert done.status is RunStatus.SUCCESS and paid == [5], done.error
+
+
+async def test_a_child_first_wrapped_in_its_parents_code_takes_its_answer(runs: LocalRuns) -> None:
+    """The server the answer reaches has no agent of its id yet."""
+
+    @contextlib.asynccontextmanager
+    async def server(child: Any) -> AsyncIterator[Any]:
+        async with Harness(config=Settings(), runs=runs) as h:
+
+            async def wraps(input: str, agent: Runtime) -> str:
+                kid = arm(h.wrap(child, id="child"), [pay])
+                return str((await kid.run("go", user="ada")).answer)
+
+            yield h.wrap(wraps, id="lead")
+
+    async with server(pays()) as lead:
+        paused = await lead.run("go", user="ada")
+    async with server(react()) as lead:
+        done = await lead.resume(paused.run_id, "approve", reviewer="ada")
+    assert done.answer == "paid it" and paid == [5], done.error
 
 
 async def test_a_run_of_another_harness_at_work_as_the_worker_died_goes_on_as_it_did(
@@ -1025,6 +1083,33 @@ async def test_a_background_task_first_run_between_two_changes_takes_its_answer(
         assert done.status is RunStatus.SUCCESS, done.error
         assert await agent.harness.worker([agent.harness.agents["publisher"]]).run_once()
     assert (await task_of(runs)).output == "DONE"
+
+
+async def test_a_background_task_a_crash_cut_is_refused(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nobody answered it: no answer is lost."""
+
+    @contextlib.asynccontextmanager
+    async def server(task: Any) -> AsyncIterator[Any]:
+        async with Harness(config=Settings(), runs=runs) as h:
+            kid = arm(h.wrap(task, id="publisher", description="Publish a report."), [step])
+            model = Model(turns=[PUBLISH, "Started."])
+            yield h.wrap(ReAct("You help.", model, subagents=[kid]), id="chat")
+
+    async with server(works()) as agent:
+        with monkeypatch.context() as died:
+            died.setattr(agent.harness.background, "run", lambda *_, **__: None)
+            assert (await chatted(agent, "publish the tides report")).status is RunStatus.SUCCESS
+        lapsed = datetime.now(UTC) - timedelta(seconds=1)
+        runs._leases[(await task_of(runs)).run_id] = ("died", lapsed)
+        task = agent.harness.agents["publisher"]
+        await dies_in_step_2(task, runs, monkeypatch, lambda saved: saved.engine)
+    another_server()
+    async with server(react("done")) as agent:
+        assert await agent.harness.worker([agent.harness.agents["publisher"]]).run_once()
+    ended = await task_of(runs)
+    assert ended.error is not None and ended.error.code == "ENGINE_CHANGED"
 
 
 async def test_a_background_task_begun_on_an_older_release_goes_on_as_it_did(

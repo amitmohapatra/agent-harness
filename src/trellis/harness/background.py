@@ -97,7 +97,7 @@ log = logging.getLogger("trellis.harness")
 NOTIFIED: Final = "trellis_notified"
 #: The key of a task run's :data:`BACKGROUND` naming the engine each agent of its harness was on
 #: as it began: what the chat's turn that asks its question knows of it (``Journal.engines``),
-#: with no read of its journal.
+#: with no read of its journal. Empty: another harness's agent runs it.
 ENGINES: Final = "engines"
 #: A task's status by its run's (Deep Agents' words: ``pending`` not started yet, ``waiting``
 #: for a person).
@@ -663,10 +663,8 @@ async def _started(
     own conversation (``thread``) and in its line (``line``: a follow-up queued behind the run
     at work waits for it, in any process), its metadata naming where it came from."""
     conversation = conversation_key(runtime.tenant, runtime.user, thread)
-    origin = dict(origin)
-    origin.pop(ENGINES, None)  # as an earlier run of the task began
-    if runtime.agent.harness.agents.get(agent.id) is agent:  # not another harness's
-        origin[ENGINES] = agent.harness._engines()
+    ours = runtime.agent.harness.agents.get(agent.id) is agent  # not another harness's
+    origin = {**origin, ENGINES: agent.harness._engines() if ours else {}}
     started = await agent._start(
         input,
         user=runtime.user,
@@ -688,7 +686,7 @@ def _go(parent: Agent, agent: Agent, record: RunRecord, *, mode: Mode = Mode.QUE
         await delivered(parent, found)
 
     # of another harness's agent no engine is recorded: it is not known here by its id
-    ours = ENGINES in record.metadata[BACKGROUND]
+    ours = record.metadata[BACKGROUND].get(ENGINES)
     journal = None if ours else Journal(engine=None)
     parent.harness.background.run(agent, record, then=then, mode=mode, journal=journal)
 
