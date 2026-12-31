@@ -1,4 +1,4 @@
-From 86b979da48194ed9beadf54c12c624d8a8369f39 Mon Sep 17 00:00:00 2001
+From c4094078d2c5e072459bc01587202e5e64cde045 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 31 Dec 2026 09:04:52 +0000
 Subject: [PATCH 9/9] test(harness): a run beside an answer, and a background
@@ -11,8 +11,8 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
 ---
  src/trellis/harness/background.py             | 10 +--
- .../test_engine_change_families.py            | 74 +++++++++++++++++--
- 2 files changed, 73 insertions(+), 11 deletions(-)
+ .../test_engine_change_families.py            | 73 ++++++++++++++++++-
+ 2 files changed, 73 insertions(+), 10 deletions(-)
 
 diff --git a/src/trellis/harness/background.py b/src/trellis/harness/background.py
 index e1cacd9..8e0f927 100644
@@ -50,10 +50,10 @@ index e1cacd9..8e0f927 100644
      parent.harness.background.run(agent, record, then=then, mode=mode, journal=journal)
  
 diff --git a/tests/integration/test_engine_change_families.py b/tests/integration/test_engine_change_families.py
-index e145726..0cddbb2 100644
+index e145726..d915817 100644
 --- a/tests/integration/test_engine_change_families.py
 +++ b/tests/integration/test_engine_change_families.py
-@@ -224,15 +224,23 @@ async def dies_at_work(
+@@ -224,16 +224,25 @@ async def dies_at_work(
  
  async def cut_at_work(agent: Any, runs: LocalRuns, monkeypatch: pytest.MonkeyPatch) -> str:
      """A run of ``agent`` whose worker died while a run of its family waited in its step 2."""
@@ -72,25 +72,25 @@ index e145726..0cddbb2 100644
  
      async def at_work() -> bool:
 -        return 2 in steps and bool((await saved_of(runs, run_id)).children)
-+        return 2 in steps and bool(saved(await saved_of(runs, claimed.run.run_id)))
++        return 2 in steps and bool(saved(await saved_of(runs, run_id)))
  
 -    run_id = str((await agent.start("go", user="ada")).id)
 -    claimed = await runs.claim("dying", ["lead"])
 +    claimed = await runs.claim("dying", [agent.id])
      assert claimed is not None
++    run_id = claimed.run.run_id
      job = Job(record=claimed.run, worker_id="dying", lease_seconds=60, store=runs)
      working = asyncio.ensure_future(agent.execute(job))
-@@ -243,8 +251,7 @@ async def cut_at_work(agent: Any, runs: LocalRuns, monkeypatch: pytest.MonkeyPat
-         working.cancel()
+     await until(at_work)
+@@ -244,7 +253,6 @@ async def cut_at_work(agent: Any, runs: LocalRuns, monkeypatch: pytest.MonkeyPat
          with contextlib.suppress(BaseException):
              await working
--    runs._leases[run_id] = ("dying", datetime.now(UTC) - timedelta(seconds=1))
+     runs._leases[run_id] = ("dying", datetime.now(UTC) - timedelta(seconds=1))
 -    return run_id
-+    runs._leases[claimed.run.run_id] = ("dying", datetime.now(UTC) - timedelta(seconds=1))
  
  
  @contextlib.contextmanager
-@@ -376,6 +383,36 @@ async def test_a_family_partly_begun_on_an_older_release_goes_on_as_it_did(
+@@ -376,6 +384,36 @@ async def test_a_family_partly_begun_on_an_older_release_goes_on_as_it_did(
      assert (await record_of(runs, run_id)).output == "yes paid it" and paid == [5]
  
  
@@ -127,7 +127,7 @@ index e145726..0cddbb2 100644
  async def test_each_calls_rows_stay_its_own_after_a_crash(
      runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
  ) -> None:
-@@ -1027,6 +1064,33 @@ async def test_a_background_task_first_run_between_two_changes_takes_its_answer(
+@@ -1027,6 +1065,33 @@ async def test_a_background_task_first_run_between_two_changes_takes_its_answer(
      assert (await task_of(runs)).output == "DONE"
  
  
