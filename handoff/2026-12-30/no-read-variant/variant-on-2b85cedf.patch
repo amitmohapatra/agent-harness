@@ -1,0 +1,81 @@
+diff --git a/src/trellis/harness/pipeline.py b/src/trellis/harness/pipeline.py
+index a3174b41..31dc08c9 100644
+--- a/src/trellis/harness/pipeline.py
++++ b/src/trellis/harness/pipeline.py
+@@ -251,31 +251,10 @@ async def engine_changed(agent: Agent, record: RunRecord, journal: Journal) -> E
+         changed = await engine_changed(on, child, kept)
+         if changed is not None:
+             return changed
++    journal.engines = {agent_id: [on] for agent_id, on in now.items()}  # as they were seen to be
+     return None
+ 
+ 
+-async def _engines_of_found(runtime: Runtime, journal: Journal) -> None:
+-    """The engines (``Journal.began_on``) of the children ``runtime``'s run found paused that its
+-    ``journal`` does not know as its own: a worker died after the child's pause and before the
+-    parent's. Read as the parent pauses, its question chosen: no question waits on a read, nor
+-    is another asked first for it. From the child's journal, unless the parent's holds a copy and
+-    the child asks its own question. One that cannot be read stops no recovery: its engine is
+-    unknown (``""``, on which no agent is), so the answer has the runs themselves read
+-    (:func:`engine_changed`)."""
+-    for agent, record in runtime.found_paused:
+-        assert record.awaiting is not None
+-        kept = journal.children.get(record.run_id)
+-        if kept is None or asked_by(record.awaiting):
+-            artifacts = agent.harness.runs.artifacts
+-            try:
+-                kept = await Journal.read(record.checkpoint, artifacts, tenant=record.tenant_id)
+-            except Exception as exc:
+-                log.warning("run %s: the engine it began on is not read: %s", record.run_id, exc)
+-                kept = Journal(engine="")
+-        journal.prefixes[record.run_id] = ""  # known now; its tables' is in its own journal
+-        journal.goes_on_with({}, kept.began_on(agent.id))
+-
+-
+ async def _on_its_engine(
+     agent: Agent, record: RunRecord, journal: Journal, *, taken: bool
+ ) -> EngineChanged | None:
+@@ -2148,7 +2127,6 @@ async def _paused(
+ ) -> Result:
+     journal.pending = pending
+     interrupt = pending.interrupt
+-    await _engines_of_found(runtime, journal)
+     checkpoint = await journal.checkpoint(
+         agent.harness.runs.artifacts,
+         runtime.run_id,
+diff --git a/src/trellis/harness/runtime.py b/src/trellis/harness/runtime.py
+index e421ebba..8f3d86b4 100644
+--- a/src/trellis/harness/runtime.py
++++ b/src/trellis/harness/runtime.py
+@@ -63,7 +63,6 @@ from trellis.runs import LeaseLostError, ValidationError
+ if TYPE_CHECKING:
+     from pathlib import Path
+ 
+-    from trellis.contracts import RunRecord
+     from trellis.harness.agent import Agent
+     from trellis.harness.bridges.helpers import Helpers
+     from trellis.harness.budget import Budget
+@@ -456,9 +455,6 @@ class Runtime:
+     #: whether this attempt goes on with a person's answer, its own or one of the run's it works
+     #: for: taken once for all the runs it is handed on to (``pipeline.engine_changed``)
+     answered: bool = False
+-    #: its sub-agents' runs found paused that its journal does not know, each with its agent
+-    #: (``subagents.child_run``): looked at once this run pauses (``pipeline._engines_of_found``)
+-    found_paused: list[tuple[Agent, RunRecord]] = field(default_factory=list, repr=False)
+     #: the background tasks this attempt started (``background.start``: their ids), counted
+     #: with the conversation's unfinished ones before its task list says them
+     tasks_started: set[str] = field(default_factory=set, repr=False)
+diff --git a/src/trellis/harness/subagents.py b/src/trellis/harness/subagents.py
+index 05b1d3ae..fc98cc24 100644
+--- a/src/trellis/harness/subagents.py
++++ b/src/trellis/harness/subagents.py
+@@ -227,7 +227,8 @@ async def child_run(
+         record = await agent.harness.runs.start(start)
+         journal = parent.replay.journal
+         if record.status is RunStatus.PAUSED and run_id not in journal.prefixes:
+-            parent.found_paused.append((agent, record))
++            journal.prefixes[run_id] = ""
++            journal.goes_on_with({agent.id: ""})
+         journal.goes_on_with(parent.agent.harness._engines())
+         result = await _continued(agent, parent, record, branch)
+         while result.status is RunStatus.PAUSED:
