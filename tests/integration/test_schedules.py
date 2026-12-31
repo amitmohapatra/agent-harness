@@ -11,7 +11,7 @@ import json
 import re
 from collections import deque
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from types import SimpleNamespace
 from typing import Any, Final
 from zoneinfo import ZoneInfo
@@ -1611,28 +1611,37 @@ async def test_failures_before_a_pause_and_days_before_asking_are_settings() -> 
 
 
 async def test_a_schedule_ends_on_the_day_the_user_said_in_their_zone() -> None:
-    """ "Every day at 9 until 31 December": end_at is the user's last day, in their zone, kept
-    as the instant that day ends; its runs that day still happen, none after. "Extend it to
-    March" moves it, "remove the end date" clears it; a past day is said back."""
+    """ "Every day at 9 until a day to come": end_at is the user's last day, in their zone, kept
+    as the instant that day ends; its runs that day still happen, none after. "Extend it by
+    three months" moves it, "remove the end date" clears it; a past day is said back."""
     chat = Chat()
+    zone = ZoneInfo("Asia/Kolkata")
+    last = datetime.now(zone).date() + timedelta(days=30)  # days to come, whenever this runs
+    later = last + timedelta(days=90)
+
+    def ends(day: date) -> datetime:  # the instant the day ends in the user's zone
+        return datetime.combine(day + timedelta(days=1), time(), zone).astimezone(UTC)
+
     async with Harness(config=Settings()) as h:
         agent = h.wrap(chat, id="desk")
         args = {
             "task": "stock of A-1",
             "when": "0 9 * * *",
             "timezone": "Asia/Kolkata",
-            "end_at": "2026-12-31",
+            "end_at": last.isoformat(),
         }
         made = await said(agent, chat, "ada", ("schedule_task", args))
         schedule = only(h)
-        assert schedule.end_at == datetime(2026, 12, 31, 18, 30, tzinfo=UTC), (
-            made
-        )  # 1 Jan 00:00 IST
+        assert schedule.end_at == ends(last), made
+        assert schedule.end_at.astimezone(UTC).strftime("%H:%M") == "18:30"  # 00:00 IST
         listed = await said(agent, chat, "ada", ("list_schedules", {}))
-        assert '"ends": "after Thu 31 Dec 2026 (Asia/Kolkata)"' in listed, listed
+        said_day = f"{last:%a} {last.day} {last:%b} {last.year}"
+        assert f'"ends": "after {said_day} (Asia/Kolkata)"' in listed, listed
         sid = schedule.schedule_id
-        await said(agent, chat, "ada", ("update_schedule", {"id": sid, "end_at": "2027-03-31"}))
-        assert local(h)._schedules[sid].end_at == datetime(2027, 3, 31, 18, 30, tzinfo=UTC)
+        await said(
+            agent, chat, "ada", ("update_schedule", {"id": sid, "end_at": later.isoformat()})
+        )
+        assert local(h)._schedules[sid].end_at == ends(later)
         await said(agent, chat, "ada", ("update_schedule", {"id": sid, "end_at": ""}))
         assert local(h)._schedules[sid].end_at is None
         assert "ends" not in await said(agent, chat, "ada", ("list_schedules", {}))
