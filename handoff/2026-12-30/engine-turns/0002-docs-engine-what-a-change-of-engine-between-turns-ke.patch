@@ -1,4 +1,4 @@
-From 5d1f154418ab6d9c88e1bb8987e63272d3cc11ee Mon Sep 17 00:00:00 2001
+From 488c85c627ded89ec92e79f4a89ec226e883a7a2 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 31 Dec 2026 05:18:54 +0000
 Subject: [PATCH 2/2] docs(engine): what a change of engine between turns

@@ -1,4 +1,4 @@
-From 9cc6cb777198ff1c0835ccb892d8be920f74a6ff Mon Sep 17 00:00:00 2001
+From 158377ebcf1154146b7a340d3cca487a79518d5b Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 31 Dec 2026 05:18:36 +0000
 Subject: [PATCH 1/2] fix(engine): a kept session is continued by the engine
@@ -34,7 +34,7 @@ index 6bd7067..6d2b467 100644
      #: session's: a part it holds is not given again
      session_note: SessionNote | None = None
 diff --git a/src/trellis/harness/pipeline.py b/src/trellis/harness/pipeline.py
-index 8515b85..40705cb 100644
+index 8515b85..9ec6a96 100644
 --- a/src/trellis/harness/pipeline.py
 +++ b/src/trellis/harness/pipeline.py
 @@ -682,9 +682,10 @@ async def _last_turns_session(
@@ -55,7 +55,7 @@ index 8515b85..40705cb 100644
              kept = await Journal.read(turn.checkpoint, runs.artifacts, tenant=tenant)
              if kept.session is None or not kept.transcripts.get(kept.session):
                  return False
-+            if kept.engine not in (None, agent.adapter.name):
++            if kept.engine is not None and kept.engine != agent.adapter.name:
 +                return False  # another engine's session: this turn is given the turns
              _continue(journal, kept)
              return True
