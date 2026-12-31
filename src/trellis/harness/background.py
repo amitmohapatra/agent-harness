@@ -685,9 +685,9 @@ def _go(parent: Agent, agent: Agent, record: RunRecord, *, mode: Mode = Mode.QUE
     async def then(found: RunRecord) -> None:
         await delivered(parent, found)
 
-    # of another harness's agent no engine is recorded: it is not known here by its id
-    ours = record.metadata[BACKGROUND].get(ENGINES)
-    journal = None if ours else Journal(engine=None)
+    # its engine as it was started, which a chat run again after a crash may find it was before;
+    # of another harness's agent none is recorded: it is not known here by its id
+    journal = Journal(engine=record.metadata[BACKGROUND].get(ENGINES, {}).get(agent.id))
     parent.harness.background.run(agent, record, then=then, mode=mode, journal=journal)
 
 

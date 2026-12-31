@@ -331,8 +331,7 @@ async def _attempt(
         branch.spent = dict(journal.spent)
         _kept_up(parent.replay.journal, journal)
         # it may have found a run of its own so
-        now = parent.agent.harness._engines()
-        parent.replay.journal.goes_on_with(now, journal.began_on(agent.id))
+        parent.replay.journal.goes_on_with({}, journal.began_on(agent.id))
 
 
 def _prefix(parent: Journal, agent: Agent, record: RunRecord) -> str:

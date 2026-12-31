@@ -36,6 +36,7 @@ from tests.integration.test_a2a_server import (
     status_texts,
     task_id_of,
 )
+from tests.integration.test_acp import fake, recorded
 from tests.integration.test_fired_runs_everywhere import _read
 from tests.integration.test_react_handoffs import team
 from tests.integration.test_results_across_turns import COUNT, PATH, SQL, stock_list
@@ -209,6 +210,52 @@ async def test_the_next_turn_on_another_engine_sees_the_earlier_turn(
         second = await agent.run("And now?", user="ada", thread="t")
     assert second.status is RunStatus.SUCCESS, second.error
     assert ASKED in said(heard) and "Done. 140 units" in said(heard)
+
+
+@pytest.mark.host_execution
+@pytest.mark.usefixtures("writes_unasked")
+@pytest.mark.parametrize("crashed", [False, True], ids=["ended", "cut by a crash"])
+async def test_an_engine_that_keeps_sessions_is_not_given_anothers(
+    runs: LocalRuns, tmp_path: Path, crashed: bool
+) -> None:
+    """Claude's session is not the ACP agent's to go on in, nor after it refused the turn that
+    a crash cut: its next turn is one of its own, given what was said before."""
+    if crashed:
+        await crashed_on("claude_agent_sdk", runs, tmp_path)
+    else:
+        async with on("claude_agent_sdk", runs, tmp_path, [("look", {})]) as agent:
+            await agent.run(ASKED, user="ada", thread="t")
+    async with Harness(config=Settings(host_execution="allow"), runs=runs) as h:
+        agent = h.wrap(fake(tmp_path, [{"text": "It is."}]), id="desk")
+        if crashed:
+            assert await h.worker([agent]).run_once()
+        done = await agent.run("And now?", user="ada", thread="t")
+        assert done.answer == "It is.", done.error
+    record = recorded(tmp_path)
+    assert [session["how"] for session in record["sessions"]] == ["new"]
+    [prompt] = record["prompts"]
+    assert ("book it" if crashed else ASKED) in prompt
+    assert ("booked 5" if crashed else "140 units") in prompt
+
+
+@pytest.mark.host_execution
+async def test_a_session_no_engine_was_recorded_of_is_handed_on_as_it_was(
+    runs: LocalRuns, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kept by an older release: the next turn is given the questions, not what was answered."""
+    whole = Journal.dump
+    with monkeypatch.context() as older:
+        older.setattr(
+            Journal, "dump", lambda j: {k: v for k, v in whole(j).items() if k != "engine"}
+        )
+        async with on("claude_agent_sdk", runs, tmp_path, [("look", {})]) as agent:
+            await agent.run(ASKED, user="ada", thread="t")
+    async with Harness(config=Settings(host_execution="allow"), runs=runs) as h:
+        agent = h.wrap(fake(tmp_path, [{"text": "It is."}]), id="desk")
+        done = await agent.run("And now?", user="ada", thread="t")
+        assert done.answer == "It is.", done.error
+    [prompt] = recorded(tmp_path)["prompts"]
+    assert ASKED in prompt and "140 units" not in prompt
 
 
 @pytest.mark.parametrize("own", ["session", "conversation"])

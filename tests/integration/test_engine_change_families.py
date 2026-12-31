@@ -538,6 +538,167 @@ async def test_each_calls_rows_stay_its_own_after_a_crash(
     assert told[1:] == ["n\n2", "n\n3"]
 
 
+def unreadable(failing: pytest.MonkeyPatch, saved: Any) -> None:
+    """The journal the checkpoint ``saved`` lists is gone from the run store."""
+    read = Journal.read
+
+    async def unread(checkpoint: Any, *args: Any, **kwargs: Any) -> Any:
+        if checkpoint == saved:
+            raise HarnessError("the run's journal is gone")
+        return await read(checkpoint, *args, **kwargs)
+
+    failing.setattr(Journal, "read", unread)
+
+
+async def dies_handing_on(agent: Any, runs: LocalRuns, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The next run of ``agent`` claimed by a worker that dies as a child has its answer."""
+    resume = LocalRuns.resume
+
+    async def dies(self: LocalRuns, *args: Any, **kwargs: Any) -> Any:
+        await resume(self, *args, **kwargs)
+        raise Crash
+
+    with monkeypatch.context() as died:
+        died.setattr(LocalRuns, "resume", dies)
+        await dies_at_work(agent, runs, monkeypatch, after=9)
+    assert await open_runs(runs) == {"lead": "RUNNING", "child": "RUNNING"}
+
+
+@pytest.mark.parametrize("read", [True, False], ids=["read", "its journal away"])
+async def test_a_waiting_childs_table_keeps_its_name_when_the_next_worker_dies_too(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch, read: bool
+) -> None:
+    """No engine changed. A worker died between the child's pause and its parent's; the next asked
+    again, and died as it had handed the answer on: the child, begun once more, is told its rows'
+    table by the name the parent has for it."""
+    named: list[str] = []
+    models: list[ScriptedChat] = []
+
+    @contextlib.asynccontextmanager
+    async def server() -> AsyncIterator[Any]:
+        turns: list[Any] = [("pay", {"amount": 1}), ("rows", {"n": 1}), "looked"]
+        models.append(ScriptedChat(turns))
+        async with Harness(config=Settings(), runs=runs) as h:
+            kid = arm(h.wrap(ReAct("You look.", models[-1]), id="child"), [rows, pay])
+
+            async def looks(input: str, agent: Runtime) -> str:
+                done = await kid.run("go", user="ada")
+                named[:] = agent.replay.journal.named.values()
+                return str(done.answer)
+
+            yield h.wrap(looks, id="lead")
+
+    async with server() as lead:
+        run_id = await crashes(lead, runs, monkeypatch, after=1)
+    [child] = [s.run_id async for s in runs.iterate(agent_id="child")]
+    async with server() as lead:
+        with monkeypatch.context() as failing:
+            if not read:
+                unreadable(failing, (await record_of(runs, child)).checkpoint)
+            assert await lead.harness.worker([lead]).run_once()
+        await lead.resume(run_id, "approve", reviewer="ada")
+        await dies_handing_on(lead, runs, monkeypatch)
+    async with server() as lead:
+        assert await lead.harness.worker([lead]).run_once()
+        await lead.resume(run_id, "approve", reviewer="ada")
+        assert await lead.harness.worker([lead]).run_once()
+    assert (await record_of(runs, run_id)).output == "looked" and paid == [1]
+    told = [str(m["content"]) for m in models[-1].requests[-1]["messages"] if m["role"] == "tool"]
+    assert named == ["child_1_rows"] and "FROM child_1_rows" in told[-1]
+
+
+async def test_what_a_waiting_child_spent_stays_known_as_its_parent_asks_again(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """All the parent's last save knew of it, as their worker died; no engine changed."""
+
+    async def spent() -> list[dict[str, Any]]:
+        return [dict(kept.spent) for kept in (await saved_of(runs, run_id)).children.values()]
+
+    async with Harness(config=Settings(), runs=runs) as h:
+        kid = arm(h.wrap(react(), id="child"), [pay])
+
+        async def steps_first(input: str, agent: Runtime) -> str:
+            await agent.tools.call("step", n=1)
+            return str((await kid.run("go", user="ada")).answer)
+
+        lead = arm(h.wrap(steps_first, id="lead"), [step])
+        run_id = await crashes(lead, runs, monkeypatch, after=1)
+        before = await spent()
+        assert await h.worker([lead]).run_once()
+        assert before and all(before) and await spent() == before
+
+
+@pytest.mark.parametrize("read", [True, False], ids=["read", "its journal away"])
+async def test_a_waiting_child_begun_once_more_is_refused_on_another_engine_still(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch, read: bool
+) -> None:
+    """Two workers died, as it paused and as it had its answer; it asks again, and then its
+    engine changes."""
+
+    @contextlib.asynccontextmanager
+    async def server(child: Any) -> AsyncIterator[Any]:
+        async with Harness(config=Settings(), runs=runs) as h:
+            yield h.wrap(middle(arm(h.wrap(child, id="child"), [pay])), id="lead")
+
+    async with server(pays()) as lead:
+        run_id = await crashes(lead, runs, monkeypatch, after=1)
+        [child] = [s.run_id async for s in runs.iterate(agent_id="child")]
+        with monkeypatch.context() as failing:
+            if not read:
+                unreadable(failing, (await record_of(runs, child)).checkpoint)
+            assert await lead.harness.worker([lead]).run_once()
+        await lead.resume(run_id, "approve", reviewer="ada")
+        await dies_handing_on(lead, runs, monkeypatch)
+        assert await lead.harness.worker([lead]).run_once()
+    async with server(react()) as lead:
+        await refused(lead, runs, run_id, who="child")
+
+
+async def test_a_child_that_cannot_be_read_hides_no_change_of_another(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with beside(runs, all_of=True, other=pays(6)) as lead:
+        run_id = await crashes(lead, runs, monkeypatch, after=2)
+        assert await lead.harness.worker([lead]).run_once()
+    for away, changed in (("asks", "other"), ("other", "asks")):  # whichever is looked at first
+        [gone] = [s.run_id async for s in runs.iterate(agent_id=away)]
+        saved = (await record_of(runs, gone)).checkpoint
+        with monkeypatch.context() as failing:
+            unreadable(failing, saved)
+            async with beside(runs, all_of=True, **{"other": pays(6), changed: react()}) as lead:
+                await refused(lead, runs, run_id, who=changed)
+
+
+@pytest.mark.parametrize("away", ["its journal", "its record"])
+@pytest.mark.parametrize("changed", [False, True], ids=["no engine changed", "changed"])
+async def test_a_child_that_stays_unreadable_stops_no_answer(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch, changed: bool, away: str
+) -> None:
+    """Nor as the parent is taken over, nor at the answer: what it began on is not known, which
+    refuses nothing and fails nobody's answer."""
+    async with deep(runs) as lead:
+        run_id = await crashes(lead, runs, monkeypatch, after=1)
+    [child] = [s.run_id async for s in runs.iterate(agent_id="child")]
+    get = LocalRuns.get
+
+    async def ungot(self: LocalRuns, wanted: str, **kwargs: Any) -> Any:
+        if wanted == child:
+            raise HarnessError("the store is away")
+        return await get(self, wanted, **kwargs)
+
+    async with deep(runs, **({"child": react()} if changed else {})) as lead:
+        with monkeypatch.context() as failing:
+            unreadable(failing, (await record_of(runs, child)).checkpoint)
+            assert await lead.harness.worker([lead]).run_once()
+            if away == "its record":
+                failing.setattr(LocalRuns, "get", ungot)
+            answered = await lead.resume(run_id, "approve", reviewer="ada")
+            assert answered.status is RunStatus.QUEUED
+            assert await lead.harness.worker([lead]).run_once()
+    assert (await record_of(runs, run_id)).status is not RunStatus.PAUSED
+
+
 async def test_what_a_dead_worker_saved_of_the_spending_alone_costs_no_answer(
     runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -633,8 +794,11 @@ async def test_a_paused_child_that_cannot_be_read_stops_no_recovery(
     assert (await record_of(runs, run_id)).output == "paid 5" and paid == [5]
 
 
-async def test_a_waiting_child_that_is_gone_stops_no_answer(runs: LocalRuns) -> None:
-    """Deleted from the store: it is not refused for, whatever engine it began on."""
+async def test_a_waiting_child_that_is_gone_stops_no_answer(
+    runs: LocalRuns, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Deleted from the store: it is not refused for, whatever engine it began on, and the log
+    says nothing of an engine not known."""
     async with deep(runs) as lead:
         paused = await lead.run("go", user="ada")
     [gone] = [s.run_id async for s in runs.iterate(agent_id="child")]
@@ -642,6 +806,7 @@ async def test_a_waiting_child_that_is_gone_stops_no_answer(runs: LocalRuns) -> 
     async with deep(runs, child=react()) as lead:
         asked = await lead.resume(paused.run_id, "approve", reviewer="ada")
         assert asked.status is RunStatus.SUCCESS, asked.error
+    assert "is not known" not in caplog.text
 
 
 async def test_a_paused_child_that_is_gone_stops_no_recovery(
@@ -911,7 +1076,9 @@ async def test_a_child_that_ended_before_a_crash_says_nothing_of_the_parents_que
     assert (await record_of(runs, run_id)).output == "step 1 step 2 step 3 yes"
 
 
-async def test_a_parent_without_the_child_now_takes_its_answer(runs: LocalRuns) -> None:
+async def test_a_parent_without_the_child_now_takes_its_answer(
+    runs: LocalRuns, caplog: pytest.LogCaptureFixture
+) -> None:
     """Whatever engine another agent of the harness, none of its runs', is on now."""
     async with deep(runs) as lead:
         lead.harness.wrap(pays(), id="aside")
@@ -923,7 +1090,7 @@ async def test_a_parent_without_the_child_now_takes_its_answer(runs: LocalRuns) 
     async with Harness(config=Settings(), runs=runs) as h:
         h.wrap(react(), id="aside")
         done = await h.wrap(alone, id="lead").resume(paused.run_id, "approve", reviewer="ada")
-    assert done.answer == "alone" and paid == []
+    assert done.answer == "alone" and paid == [] and "is not known" not in caplog.text
 
 
 async def test_a_child_of_an_engine_there_is_no_more_is_refused(
@@ -1200,6 +1367,37 @@ async def test_a_background_task_a_crash_cut_is_refused(
         assert await agent.harness.worker([agent.harness.agents["publisher"]]).run_once()
     ended = await task_of(runs)
     assert ended.error is not None and ended.error.code == "ENGINE_CHANGED"
+
+
+async def test_a_background_task_its_chat_starts_again_after_a_crash_is_refused(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Their worker died once the task's run was started, before the chat's call that started it
+    was recorded: the chat, run again, finds that run, begun on the old engine."""
+    monkeypatch.setattr(background, "idle", _busy)
+
+    @contextlib.asynccontextmanager
+    async def server(task: Any) -> AsyncIterator[Any]:
+        async with Harness(config=Settings(), runs=runs) as h:
+            kid = arm(h.wrap(task, id="publisher", description="Publish a report."), [step])
+            model = Model(turns=[PUBLISH, "Started."])
+            yield h.wrap(ReAct("You help.", model, subagents=[kid]), id="lead")
+
+    def dies(*args: Any, **kwargs: Any) -> None:
+        raise Crash
+
+    async with server(works()) as lead:
+        run_id = (await lead.start("go", user=USER, thread="t")).id
+        with monkeypatch.context() as died:
+            died.setattr(lead.harness.background, "run", dies)
+            await dies_at_work(lead, runs, monkeypatch, after=0)
+    assert await open_runs(runs) == {"lead": "RUNNING", "publisher": "RUNNING"}
+    async with server(react(("step", {"n": 1}), "done")) as lead:
+        assert await lead.harness.worker([lead]).run_once()
+        await until(lambda: ended(runs))
+    task = await task_of(runs)
+    assert task.error is not None and task.error.code == "ENGINE_CHANGED", task
+    assert steps == [] and (await record_of(runs, run_id)).output == "Started."
 
 
 async def test_a_background_tasks_answer_is_refused_after_a_change_the_chat_has_seen(

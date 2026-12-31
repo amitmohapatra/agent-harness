@@ -301,12 +301,16 @@ on the old version before you deploy it.
   inside the parent's code (wrap a harness's own as it starts); and for a background task, or
   its sub-agent, whose run began after the task did, on an engine that is changed back since. An
   answer the chat took for a background task is honoured too when the engine changes after that,
-  while the task waits for a worker or was cut by a crash.
+  while the task waits for a worker or was cut by a crash. And that is so for a sub-agent whose
+  journal the run store cannot give as the answer comes.
 * **A sub-agent at work when a crash cut its parent** is refused alone where the parent's journal
   does not yet know of its engine (it had saved what it spent, and nothing else): the sub-agent's
   run ends `ERROR` with `ENGINE_CHANGED`, and the parent, run again, is given that as the
   sub-agent's failure: its code or model decides, and it may well end `SUCCESS`. No answer is
   involved.
+* **After a crash that cut a parent whose sub-agent had paused**, whatever the engines, the parent
+  reads that sub-agent's journal before it pauses itself: another sub-agent at work beside it works
+  on for that read longer than it would have, and nothing it did is lost.
 
 So let the runs under way finish, or cancel them, before you change an agent's engine. In a
 rolling deployment a worker still on the old engine finishes the runs it claims. Another target on

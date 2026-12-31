@@ -218,8 +218,8 @@ async def engine_changed(agent: Agent, record: RunRecord, journal: Journal) -> E
     at work, theirs, and the background task whose question it asks — began on another engine
     than its agent is on now (:class:`EngineChanged`). ``None``: it goes on. The other runs are
     read only when an agent's engine did change (``Journal.engines``). One with no engine
-    recorded (it began on an older release, or its agent is another harness's) stops nothing, nor
-    do the runs it goes on with, and nor does one of no agent here."""
+    recorded (it began on an older release, or its agent is another harness's), or that cannot be
+    read now, stops nothing, nor do the runs it goes on with, and nor does one of no agent here."""
     engine, now = journal.engine, agent.harness._engines()
     if engine is None:
         return None
@@ -234,24 +234,36 @@ async def engine_changed(agent: Agent, record: RunRecord, journal: Journal) -> E
         )
     if not journal.engines_differ(now):
         return None
-    runs = agent.harness.runs
-    others = dict.fromkeys(journal.prefixes)
+    others = dict.fromkeys([*journal.prefixes, *journal.children])
     if journal.pending is not None and (asked := asked_by(journal.pending.interrupt)):
         others[str(asked["run_id"])] = None
     for run_id in others:
-        child = await runs.get(run_id, tenant=record.tenant_id)
-        if child is None or child.final:
+        try:
+            changed = await _child_changed(agent, record.tenant_id, run_id, journal)
+        except Exception as exc:  # the engine it began on is not known now
+            log.warning("run %s: whether its engine changed is not known: %s", run_id, exc)
             continue
-        on = agent.harness.agents.get(child.agent_id)
-        if on is None:
-            continue
-        kept = journal.children.get(run_id)  # at work: it saves none of its own
-        if kept is None or child.checkpoint:
-            kept = await Journal.read(child.checkpoint, runs.artifacts, tenant=child.tenant_id)
-        changed = await engine_changed(on, child, kept)
         if changed is not None:
             return changed
     return None
+
+
+async def _child_changed(
+    agent: Agent, tenant: str, run_id: str, journal: Journal
+) -> EngineChanged | None:
+    """:func:`engine_changed` of the run ``run_id`` that a run of ``agent``'s, as ``journal``
+    holds it, goes on with."""
+    runs = agent.harness.runs
+    child = await runs.get(run_id, tenant=tenant)
+    if child is None or child.final:
+        return None
+    on = agent.harness.agents.get(child.agent_id)
+    if on is None:
+        return None
+    kept = journal.children.get(run_id)  # at work: it saves none of its own
+    if kept is None or child.checkpoint:
+        kept = await Journal.read(child.checkpoint, runs.artifacts, tenant=tenant)
+    return await engine_changed(on, child, kept)
 
 
 async def _engines_of_found(runtime: Runtime, journal: Journal) -> None:
@@ -261,7 +273,8 @@ async def _engines_of_found(runtime: Runtime, journal: Journal) -> None:
     is another asked first for it. From the child's journal, unless the parent's holds a copy and
     the child asks its own question. One that cannot be read stops no recovery: its engine is
     unknown (``""``, on which no agent is), so the answer has the runs themselves read
-    (:func:`engine_changed`)."""
+    (:func:`engine_changed`). The parent's journal knows it from then by a copy that says its
+    engine alone: begun once more after another crash, it is the new run it would be with none."""
     for agent, record in runtime.found_paused:
         assert record.awaiting is not None
         kept = journal.children.get(record.run_id)
@@ -272,8 +285,8 @@ async def _engines_of_found(runtime: Runtime, journal: Journal) -> None:
             except Exception as exc:
                 log.warning("run %s: the engine it began on is not read: %s", record.run_id, exc)
                 kept = Journal(engine="")
-        journal.prefixes[record.run_id] = ""  # known now; its tables' is in its own journal
         journal.goes_on_with({}, kept.began_on(agent.id))
+        journal.children.setdefault(record.run_id, Journal(engine=kept.engine))
 
 
 async def _on_its_engine(
