@@ -1,0 +1,166 @@
+From 86b979da48194ed9beadf54c12c624d8a8369f39 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 31 Dec 2026 09:04:52 +0000
+Subject: [PATCH 9/9] test(harness): a run beside an answer, and a background
+ task a crash cut
+
+A background task's record always says which engines it knows: none for another
+harness's agent, whatever an earlier run of the task said.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ src/trellis/harness/background.py             | 10 +--
+ .../test_engine_change_families.py            | 74 +++++++++++++++++--
+ 2 files changed, 73 insertions(+), 11 deletions(-)
+
+diff --git a/src/trellis/harness/background.py b/src/trellis/harness/background.py
+index e1cacd9..8e0f927 100644
+--- a/src/trellis/harness/background.py
++++ b/src/trellis/harness/background.py
+@@ -97,7 +97,7 @@ log = logging.getLogger("trellis.harness")
+ NOTIFIED: Final = "trellis_notified"
+ #: The key of a task run's :data:`BACKGROUND` naming the engine each agent of its harness was on
+ #: as it began: what the chat's turn that asks its question knows of it (``Journal.engines``),
+-#: with no read of its journal.
++#: with no read of its journal. Empty: another harness's agent runs it.
+ ENGINES: Final = "engines"
+ #: A task's status by its run's (Deep Agents' words: ``pending`` not started yet, ``waiting``
+ #: for a person).
+@@ -663,10 +663,8 @@ async def _started(
+     own conversation (``thread``) and in its line (``line``: a follow-up queued behind the run
+     at work waits for it, in any process), its metadata naming where it came from."""
+     conversation = conversation_key(runtime.tenant, runtime.user, thread)
+-    origin = dict(origin)
+-    origin.pop(ENGINES, None)  # as an earlier run of the task began
+-    if runtime.agent.harness.agents.get(agent.id) is agent:  # not another harness's
+-        origin[ENGINES] = agent.harness._engines()
++    ours = runtime.agent.harness.agents.get(agent.id) is agent  # not another harness's
++    origin = {**origin, ENGINES: agent.harness._engines() if ours else {}}
+     started = await agent._start(
+         input,
+         user=runtime.user,
+@@ -688,7 +686,7 @@ def _go(parent: Agent, agent: Agent, record: RunRecord, *, mode: Mode = Mode.QUE
+         await delivered(parent, found)
+ 
+     # of another harness's agent no engine is recorded: it is not known here by its id
+-    ours = ENGINES in record.metadata[BACKGROUND]
++    ours = record.metadata[BACKGROUND].get(ENGINES)
+     journal = None if ours else Journal(engine=None)
+     parent.harness.background.run(agent, record, then=then, mode=mode, journal=journal)
+ 
+diff --git a/tests/integration/test_engine_change_families.py b/tests/integration/test_engine_change_families.py
+index e145726..0cddbb2 100644
+--- a/tests/integration/test_engine_change_families.py
++++ b/tests/integration/test_engine_change_families.py
+@@ -224,15 +224,23 @@ async def dies_at_work(
+ 
+ async def cut_at_work(agent: Any, runs: LocalRuns, monkeypatch: pytest.MonkeyPatch) -> str:
+     """A run of ``agent`` whose worker died while a run of its family waited in its step 2."""
++    run_id = str((await agent.start("go", user="ada")).id)
++    await dies_in_step_2(agent, runs, monkeypatch, lambda saved: saved.children)
++    return run_id
++
++
++async def dies_in_step_2(
++    agent: Any, runs: LocalRuns, monkeypatch: pytest.MonkeyPatch, saved: Callable[[Journal], Any]
++) -> None:
++    """The next run of ``agent`` claimed by a worker that dies so, once that is ``saved``."""
+ 
+     async def cut(*args: Any, **kwargs: Any) -> Any:
+         raise Crash
+ 
+     async def at_work() -> bool:
+-        return 2 in steps and bool((await saved_of(runs, run_id)).children)
++        return 2 in steps and bool(saved(await saved_of(runs, claimed.run.run_id)))
+ 
+-    run_id = str((await agent.start("go", user="ada")).id)
+-    claimed = await runs.claim("dying", ["lead"])
++    claimed = await runs.claim("dying", [agent.id])
+     assert claimed is not None
+     job = Job(record=claimed.run, worker_id="dying", lease_seconds=60, store=runs)
+     working = asyncio.ensure_future(agent.execute(job))
+@@ -243,8 +251,7 @@ async def cut_at_work(agent: Any, runs: LocalRuns, monkeypatch: pytest.MonkeyPat
+         working.cancel()
+         with contextlib.suppress(BaseException):
+             await working
+-    runs._leases[run_id] = ("dying", datetime.now(UTC) - timedelta(seconds=1))
+-    return run_id
++    runs._leases[claimed.run.run_id] = ("dying", datetime.now(UTC) - timedelta(seconds=1))
+ 
+ 
+ @contextlib.contextmanager
+@@ -376,6 +383,36 @@ async def test_a_family_partly_begun_on_an_older_release_goes_on_as_it_did(
+     assert (await record_of(runs, run_id)).output == "yes paid it" and paid == [5]
+ 
+ 
++async def test_a_run_beside_an_answer_taken_on_an_older_releases_run_goes_on_as_it_did(
++    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """``other`` still worked as ``asks`` asked: it is on another engine as the answer is taken."""
++
++    @contextlib.asynccontextmanager
++    async def family(other: Any) -> AsyncIterator[Any]:
++        async with Harness(config=Settings(), runs=runs) as h:
++            first = arm(h.wrap(pays(), id="asks"), [pay])
++            second = arm(h.wrap(other, id="other"), [step])
++
++            async def asks_first(input: str, agent: Runtime) -> str:
++                await agent.ask("Go on?")
++                calls = first.run("go", user="ada"), second.run("go", user="ada")
++                return " | ".join(str(d.answer) for d in await asyncio.gather(*calls))
++
++            yield h.wrap(asks_first, id="lead")
++
++    with an_older_release(monkeypatch):
++        async with family(works()) as lead:
++            paused = await lead.run("go", user="ada")
++    async with family(works()) as lead:
++        await lead.resume(paused.run_id, "answer", answer="yes", reviewer="ada")
++    assert await open_runs(runs) == {"lead": "PAUSED", "asks": "PAUSED", "other": "RUNNING"}
++    another_server()
++    async with family(react("done")) as lead:
++        done = await lead.resume(paused.run_id, "approve", reviewer="ada")
++    assert done.answer == "paid 5 | done", done.error
++
++
+ async def test_each_calls_rows_stay_its_own_after_a_crash(
+     runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+ ) -> None:
+@@ -1027,6 +1064,33 @@ async def test_a_background_task_first_run_between_two_changes_takes_its_answer(
+     assert (await task_of(runs)).output == "DONE"
+ 
+ 
++async def test_a_background_task_a_crash_cut_is_refused(
++    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """Nobody answered it: no answer is lost."""
++
++    @contextlib.asynccontextmanager
++    async def server(task: Any) -> AsyncIterator[Any]:
++        async with Harness(config=Settings(), runs=runs) as h:
++            kid = arm(h.wrap(task, id="publisher", description="Publish a report."), [step])
++            model = Model(turns=[PUBLISH, "Started."])
++            yield h.wrap(ReAct("You help.", model, subagents=[kid]), id="chat")
++
++    async with server(works()) as agent:
++        with monkeypatch.context() as died:
++            died.setattr(agent.harness.background, "run", lambda *_, **__: None)
++            assert (await chatted(agent, "publish the tides report")).status is RunStatus.SUCCESS
++        lapsed = datetime.now(UTC) - timedelta(seconds=1)
++        runs._leases[(await task_of(runs)).run_id] = ("died", lapsed)
++        task = agent.harness.agents["publisher"]
++        await dies_in_step_2(task, runs, monkeypatch, lambda saved: saved.engine)
++    another_server()
++    async with server(react("done")) as agent:
++        assert await agent.harness.worker([agent.harness.agents["publisher"]]).run_once()
++    ended = await task_of(runs)
++    assert ended.error is not None and ended.error.code == "ENGINE_CHANGED"
++
++
+ async def test_a_background_task_begun_on_an_older_release_goes_on_as_it_did(
+     runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+ ) -> None:
+-- 
+2.43.0
+
