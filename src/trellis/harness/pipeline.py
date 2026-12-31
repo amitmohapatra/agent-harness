@@ -275,7 +275,7 @@ async def _engines_of_found(runtime: Runtime, journal: Journal) -> None:
     unknown (``""``, on which no agent is), so the answer has the runs themselves read
     (:func:`engine_changed`). The parent's journal knows it from then by a copy that says its
     engine alone: begun once more after another crash, it is the new run it would be with none."""
-    for agent, record in runtime.found_paused:
+    for agent, record in runtime.found_paused.values():
         assert record.awaiting is not None
         kept = journal.children.get(record.run_id)
         if kept is None or asked_by(record.awaiting):

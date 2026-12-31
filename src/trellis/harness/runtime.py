@@ -458,7 +458,7 @@ class Runtime:
     answered: bool = False
     #: its sub-agents' runs found paused that its journal does not know, each with its agent
     #: (``subagents.child_run``): looked at once this run pauses (``pipeline._engines_of_found``)
-    found_paused: list[tuple[Agent, RunRecord]] = field(default_factory=list, repr=False)
+    found_paused: dict[str, tuple[Agent, RunRecord]] = field(default_factory=dict, repr=False)
     #: the background tasks this attempt started (``background.start``: their ids), counted
     #: with the conversation's unfinished ones before its task list says them
     tasks_started: set[str] = field(default_factory=set, repr=False)

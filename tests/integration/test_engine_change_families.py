@@ -501,7 +501,8 @@ async def test_a_waiting_run_its_parent_knows_is_neither_read_nor_named_again(
         monkeypatch.setattr(Journal, "read", reads)
         second = await lead.resume(first.run_id, "approve", reviewer="ada")
         assert second.status is RunStatus.PAUSED and whose == ["lead", asked]
-        assert (await saved_of(runs, first.run_id)).prefixes == named
+        saved = await saved_of(runs, first.run_id)
+        assert saved.prefixes == named and saved.children == {}
 
 
 async def test_each_calls_rows_stay_its_own_after_a_crash(
@@ -607,6 +608,80 @@ async def test_a_waiting_childs_table_keeps_its_name_when_the_next_worker_dies_t
     assert named == ["child_1_rows"] and "FROM child_1_rows" in told[-1]
 
 
+async def test_each_run_found_paused_is_read_once_and_known_while_it_waits(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``asks`` pays twice, ``other`` once; their worker died as both waited. Beside what an
+    answer reads, each one's journal is read as the parent asks again and no more, and either is
+    looked at at every answer."""
+
+    async def pays_twice(input: Any, agent: Runtime) -> str:
+        return (
+            f"{await agent.tools.call('pay', amount=5)} {await agent.tools.call('pay', amount=7)}"
+        )
+
+    @contextlib.asynccontextmanager
+    async def server(**changed: Any) -> AsyncIterator[Any]:
+        targets = {"asks": pays_twice, "other": pays(6), **changed}
+        async with beside(runs, all_of=True, **targets) as lead:
+            yield lead
+
+    read = Journal.read
+    journals: list[Any] = []
+
+    async def reads(checkpoint: Any, *args: Any, **kwargs: Any) -> Any:
+        journals.extend([checkpoint] if checkpoint else [])
+        return await read(checkpoint, *args, **kwargs)
+
+    async with server() as lead:
+        run_id = await crashes(lead, runs, monkeypatch, after=2)
+    answers = 0
+    while (await record_of(runs, run_id)).status is not RunStatus.SUCCESS:
+        journals.clear()
+        with monkeypatch.context() as counted:
+            counted.setattr(Journal, "read", reads)
+            async with server() as lead:
+                assert await lead.harness.worker([lead]).run_once()
+        assert len(journals) == 2, answers  # the two found; then its own, and the answered one's
+        waiting = await open_runs(runs)
+        for who in sorted(waiting.keys() - {"lead"}):
+            assert waiting[who] == "PAUSED"
+            async with server(**{who: react()}) as lead:
+                await refused(lead, runs, run_id, who=who)
+        if waiting:
+            async with server() as lead:
+                await lead.resume(run_id, "approve", reviewer="ada")
+            answers += 1
+    assert answers == 3 and sorted(paid) == [5, 6, 7]
+
+
+async def test_a_run_found_paused_is_not_read_again_as_the_answer_it_was_handed_brings_another(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``child``, two down, asks again: an answer reads the three journals it goes on with."""
+
+    async def pays_twice(input: Any, agent: Runtime) -> str:
+        return (
+            f"{await agent.tools.call('pay', amount=5)} {await agent.tools.call('pay', amount=6)}"
+        )
+
+    read = Journal.read
+    journals: list[Any] = []
+
+    async def reads(checkpoint: Any, *args: Any, **kwargs: Any) -> Any:
+        journals.extend([checkpoint] if checkpoint else [])
+        return await read(checkpoint, *args, **kwargs)
+
+    async with deep(runs, child=pays_twice) as lead:
+        run_id = await crashes(lead, runs, monkeypatch, after=2)
+        assert await lead.harness.worker([lead]).run_once()
+        await lead.resume(run_id, "approve", reviewer="ada")
+        monkeypatch.setattr(Journal, "read", reads)
+        assert await lead.harness.worker([lead]).run_once()
+    assert await open_runs(runs) == {"lead": "PAUSED", "middle": "PAUSED", "child": "PAUSED"}
+    assert len(journals) == 3 and paid == [5]
+
+
 async def test_what_a_waiting_child_spent_stays_known_as_its_parent_asks_again(
     runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -629,24 +704,32 @@ async def test_what_a_waiting_child_spent_stays_known_as_its_parent_asks_again(
         assert before and all(before) and await spent() == before
 
 
-@pytest.mark.parametrize("read", [True, False], ids=["read", "its journal away"])
+@pytest.mark.parametrize("found", ["read", "its journal away", "answered once"])
 async def test_a_waiting_child_begun_once_more_is_refused_on_another_engine_still(
-    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch, read: bool
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch, found: str
 ) -> None:
-    """Two workers died, as it paused and as it had its answer; it asks again, and then its
-    engine changes."""
+    """Two workers died, as it paused and as it had its answer (``answered once``: its second);
+    it asks again, and then its engine changes."""
+
+    async def pays_twice(input: Any, agent: Runtime) -> str:
+        return (
+            f"{await agent.tools.call('pay', amount=5)} {await agent.tools.call('pay', amount=6)}"
+        )
 
     @contextlib.asynccontextmanager
     async def server(child: Any) -> AsyncIterator[Any]:
         async with Harness(config=Settings(), runs=runs) as h:
             yield h.wrap(middle(arm(h.wrap(child, id="child"), [pay])), id="lead")
 
-    async with server(pays()) as lead:
+    async with server(pays_twice) as lead:
         run_id = await crashes(lead, runs, monkeypatch, after=1)
         [child] = [s.run_id async for s in runs.iterate(agent_id="child")]
         with monkeypatch.context() as failing:
-            if not read:
+            if found == "its journal away":
                 unreadable(failing, (await record_of(runs, child)).checkpoint)
+            assert await lead.harness.worker([lead]).run_once()
+        if found == "answered once":
+            await lead.resume(run_id, "approve", reviewer="ada")
             assert await lead.harness.worker([lead]).run_once()
         await lead.resume(run_id, "approve", reviewer="ada")
         await dies_handing_on(lead, runs, monkeypatch)
