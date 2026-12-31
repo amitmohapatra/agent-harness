@@ -218,9 +218,12 @@ async def engine_changed(agent: Agent, record: RunRecord, journal: Journal) -> E
     at work, theirs, and the background task whose question it asks — began on another engine
     than its agent is on now (:class:`EngineChanged`). ``None``: it goes on. The other runs are
     read only when an agent's engine did change (``Journal.engines``). One with no engine
-    recorded (it began on an older release), or of no agent of this harness, stops nothing."""
+    recorded (it began on an older release, or its agent is another harness's) stops nothing, nor
+    do the runs it goes on with, and nor does one of no agent here."""
     engine, now = journal.engine, agent.harness._engines()
-    if engine is not None and engine != agent.adapter.name:
+    if engine is None:
+        return None
+    if engine != agent.adapter.name:
         return EngineChanged(
             f"run {record.run_id} began with agent {agent.id} on the engine {engine}, and "
             f"{agent.id} is on {agent.adapter.name} now: a run under way does not go on on "
@@ -229,8 +232,7 @@ async def engine_changed(agent: Agent, record: RunRecord, journal: Journal) -> E
             "is cancelled",
             details={"agent_id": agent.id, "began_on": engine, "engine": agent.adapter.name},
         )
-    seen = (journal.engines or {}).items()
-    if not any(now.get(agent_id, name) != name for agent_id, names in seen for name in names):
+    if not journal.engines_differ(now):
         return None
     runs = agent.harness.runs
     others = dict.fromkeys(journal.prefixes)
@@ -238,7 +240,7 @@ async def engine_changed(agent: Agent, record: RunRecord, journal: Journal) -> E
         others[str(asked["run_id"])] = None
     for run_id in others:
         child = await runs.get(run_id, tenant=record.tenant_id)
-        if child is None or child.final or not background.of_this_harness(child):
+        if child is None or child.final:
             continue
         on = agent.harness.agents.get(child.agent_id)
         if on is None:
@@ -250,6 +252,24 @@ async def engine_changed(agent: Agent, record: RunRecord, journal: Journal) -> E
         if changed is not None:
             return changed
     return None
+
+
+async def _on_its_engine(
+    agent: Agent, record: RunRecord, journal: Journal, *, taken: bool
+) -> EngineChanged | None:
+    """Why the attempt that begins does not go on (:func:`engine_changed`); else the engine it
+    goes on on is recorded. An answer that is under way is honoured, whatever nobody could know
+    as it was taken: one ``taken`` in this process, and one a chat's turn took for its background
+    task (which may have to wait for a worker)."""
+    if not journal.model_fields_set:  # nothing is recorded of the run: it begins here
+        journal.engine = agent.adapter.name
+    taken = taken or background.handed_on(record)
+    changed = None if taken else await engine_changed(agent, record, journal)
+    if changed is not None:  # the other engine's session: no turn on this one goes on in it
+        journal.session, journal.transcripts = None, {}
+    elif journal.engine is not None:
+        journal.engine = agent.adapter.name
+    return changed
 
 
 def _budget(agent: Agent, record: RunRecord, remaining: float | None) -> Budget | None:
@@ -512,11 +532,8 @@ async def _attempt(
         remaining = job.remaining_seconds
     budget = _budget(agent, record, remaining)
     journal = journal or Journal()
-    if not journal.model_fields_set:  # nothing is recorded of the run: it begins here
-        journal.engine = agent.adapter.name
-    changed = await engine_changed(agent, record, journal)
-    if changed is not None:  # the other engine's session: no turn on this one goes on in it
-        journal.session, journal.transcripts = None, {}
+    answered = resolution is not None or (parent is not None and parent.answered)
+    changed = await _on_its_engine(agent, record, journal, taken=answered and job is None)
     continued = await _continued_session(agent, record, journal, parent)
     unresumable = changed or gone(record) or await _unheld(agent, identity, journal, resolution)
     pending = journal.pending
@@ -546,7 +563,7 @@ async def _attempt(
         continued=continued,
         frontend=Frontend.of(record.metadata),
         rewound_from=(record.metadata.get(REWOUND) or {}).get("run_id"),
-        task_engines=background.engines_began(record),
+        answered=answered,
         scheduled=None if parent is not None else Fired.of(record.metadata),
         notification=(
             notification_in(input)
@@ -2116,7 +2133,6 @@ async def _paused(
         tenant=runtime.tenant,
     )
     events = runtime.events
-    kept = background.kept_question(runtime, interrupt)
 
     def last() -> None:
         events.emit(RunEventType.INTERRUPT, data=interrupt.awaiting())
@@ -2129,7 +2145,7 @@ async def _paused(
             runtime.run_id,
             runtime.tenant,
             lambda: agent.harness.runs.pause(
-                kept, checkpoint=checkpoint, worker_id=runtime.worker_id
+                interrupt, checkpoint=checkpoint, worker_id=runtime.worker_id
             ),
             lambda r: r.awaiting is not None and r.awaiting.interrupt_id == interrupt.interrupt_id,
         ),

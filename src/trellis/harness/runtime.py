@@ -452,8 +452,9 @@ class Runtime:
     #: the run this one was rewound from (``Agent.rewind``): its question is that run's,
     #: recorded under that run's id — one question in memory, not a new turn
     rewound_from: str | None = None
-    #: a background task's: its harness's engines as it began (``background.ENGINES``)
-    task_engines: Mapping[str, str] | None = None
+    #: whether this attempt goes on with a person's answer, its own or one of the run's it works
+    #: for: taken once for all the runs it is handed on to (``pipeline.engine_changed``)
+    answered: bool = False
     #: the background tasks this attempt started (``background.start``: their ids), counted
     #: with the conversation's unfinished ones before its task list says them
     tasks_started: set[str] = field(default_factory=set, repr=False)

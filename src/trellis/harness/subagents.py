@@ -248,7 +248,6 @@ async def _found_paused(agent: Agent, parent: Runtime, record: RunRecord) -> lis
     so the answer has the runs themselves read (``pipeline.engine_changed``)."""
     assert record.awaiting is not None
     journal = parent.replay.journal
-    _prefix(journal, agent, record)  # known from here
     kept = journal.children.get(record.run_id)
     if kept is None or asked_by(record.awaiting):
         artifacts = agent.harness.runs.artifacts
@@ -256,7 +255,8 @@ async def _found_paused(agent: Agent, parent: Runtime, record: RunRecord) -> lis
             kept = await Journal.read(record.checkpoint, artifacts, tenant=record.tenant_id)
         except Exception as exc:
             log.warning("run %s: the engine it began on is not read: %s", record.run_id, exc)
-            return [(agent.id, "")]
+            kept = Journal(engine="")
+    journal.prefixes[record.run_id] = ""  # known now; its tables' is in its own journal
     return kept.began_on(agent.id)
 
 
@@ -267,9 +267,7 @@ def with_engines(turn: Runtime, began: Iterable[tuple[str, str]]) -> None:
     journal, now = turn.replay.journal, turn.agent.harness._engines()
     seen = journal.engines = journal.engines or {}
     for agent_id, engine in [*began, *now.items()]:
-        names = seen.setdefault(agent_id, [])
-        if engine not in names:
-            names.append(engine)
+        seen[agent_id] = list(dict.fromkeys([*seen.get(agent_id, []), engine]))
 
 
 async def asked_through(
@@ -331,7 +329,7 @@ async def _answered(
     resolution = answer.model_copy(
         update={"interrupt_id": asked.interrupt_id, "run_id": asked.run_id}
     )
-    journal, resumed = await agent._resumed(record, resolution)
+    journal, resumed = await agent._resumed(record, resolution, handed_on=True)
     return await _attempt(agent, parent, resumed, journal, resolution, branch=branch)
 
 

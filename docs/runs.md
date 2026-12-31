@@ -292,17 +292,27 @@ on the old version before you deploy it.
   not retried, when a worker on the new engine claims it; what it did stands.
 * **An answer is refused if any run it would go on to began on another engine**: the run itself;
   its sub-agents' runs that have not ended, at any depth, whether they wait or still work; and a
-  background task whose question the chat asks. Nothing is recorded, and each of them waits or
-  stays as it was. Each sub-agent is known by its id in the parent's harness. One that another
-  harness wrapped is not, so its run goes on on another engine as it did before. Wrap a
-  harness's own sub-agents as it starts, not first inside the parent's code: there a change of
-  engine is found only once the answer is recorded, and the parent fails with `ENGINE_CHANGED`.
+  background task whose question the chat asks. The answer is not recorded, and each of them
+  waits or stays as it was.
+* **What cannot be known before the answer is taken is not refused after**: the answer is
+  honoured, and the run it is for goes on on its new engine as it did before engines were
+  recorded (it is run again from its input with what its journal kept, and some pairs of engines
+  cannot: it ends `ERROR`). That is so for a sub-agent another harness wrapped, or first wrapped
+  inside the parent's code (wrap a harness's own as it starts); and for a background task, or
+  its sub-agent, whose run began after the task did, on an engine that is changed back since. An
+  answer the chat took for a background task is honoured too when the engine changes after that,
+  while the task waits for a worker or was cut by a crash.
+* **A sub-agent at work when a crash cut its parent** is refused alone where the parent's journal
+  does not yet know of its engine (it had saved what it spent, and nothing else): the sub-agent's
+  run ends `ERROR` with `ENGINE_CHANGED`, and the parent, run again, is given that as the
+  sub-agent's failure: its code or model decides, and it may well end `SUCCESS`. No answer is
+  involved.
 
 So let the runs under way finish, or cancel them, before you change an agent's engine. In a
 rolling deployment a worker still on the old engine finishes the runs it claims. Another target on
 the *same* engine (a `ReAct` that was a graph) is no change of engine: the paragraph above
-applies. A run started on a release that did not record the engine is not refused: it continues as
-it did on that release.
+applies. A run started on a release that did not record the engine is not refused, whatever engine
+its sub-agents' runs began on: it continues as it did on that release.
 
 ## Queue order and busy conversations
 

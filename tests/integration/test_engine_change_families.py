@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -40,6 +41,12 @@ def pay(amount: int) -> str:
     """Pay an invoice."""
     paid.append(amount)
     return f"paid {amount}"
+
+
+@tool(side_effects="read")
+def rows(n: int) -> str:
+    """More rows than a model is shown."""
+    return json.dumps([{"sku": f"S{i}", "n": n} for i in range(6000)])
 
 
 @tool(side_effects="read")
@@ -116,16 +123,22 @@ async def deep(runs: LocalRuns, **changed: Any) -> AsyncIterator[Any]:
 
 @contextlib.asynccontextmanager
 async def beside(
-    runs: LocalRuns, *, inside: bool = False, other: Any = None, **changed: Any
+    runs: LocalRuns,
+    *,
+    inside: bool = False,
+    all_of: bool = False,
+    other: Any = None,
+    **changed: Any,
 ) -> AsyncIterator[Any]:
     """``lead`` calls ``asks``, which pays, and ``other`` at once; ``inside``: one run further
-    down, ``middle`` does."""
+    down, ``middle`` does; ``all_of``: a question of one does not cut the other's call."""
     async with Harness(config=Settings(), runs=runs) as h:
         first = arm(h.wrap(changed.get("asks") or pays(), id="asks"), [pay])
         second = arm(h.wrap(changed.get("other") or other or works(), id="other"), [pay, step])
 
         async def both(input: str, agent: Runtime) -> str:
-            done = await asyncio.gather(first.run("go", user="ada"), second.run("go", user="ada"))
+            calls = first.run("go", user="ada"), second.run("go", user="ada")
+            done: Any = await asyncio.gather(*calls, return_exceptions=all_of)
             return " | ".join(str(d.answer) for d in done)
 
         if inside:
@@ -139,6 +152,11 @@ async def record_of(runs: LocalRuns, run_id: str) -> RunRecord:
     record = await runs.get(run_id)
     assert record is not None
     return record
+
+
+async def saved_of(runs: LocalRuns, run_id: str) -> Journal:
+    record = await record_of(runs, run_id)
+    return await Journal.read(record.checkpoint, runs.artifacts, tenant=record.tenant_id)
 
 
 def everything(runs: LocalRuns) -> tuple[Any, ...]:
@@ -176,6 +194,16 @@ async def crashes(
     agent: Any, runs: LocalRuns, monkeypatch: pytest.MonkeyPatch, *, after: int
 ) -> str:
     """A run of ``agent`` whose worker died once ``after`` runs of its family had paused."""
+    handle = await agent.start("go", user="ada")
+    await dies_at_work(agent, runs, monkeypatch, after=after)
+    assert (await record_of(runs, handle.id)).status is RunStatus.RUNNING
+    return str(handle.id)
+
+
+async def dies_at_work(
+    agent: Any, runs: LocalRuns, monkeypatch: pytest.MonkeyPatch, *, after: int
+) -> None:
+    """The next run of ``agent`` claimed by a worker that dies so."""
     pause, count = LocalRuns.pause, iter(range(100))
 
     async def dies(self: LocalRuns, *args: Any, **kwargs: Any) -> Any:
@@ -183,7 +211,6 @@ async def crashes(
             raise Crash
         return await pause(self, *args, **kwargs)
 
-    handle = await agent.start("go", user="ada")
     claimed = await runs.claim("dying", ["lead"])
     assert claimed is not None
     with monkeypatch.context() as died:
@@ -192,9 +219,51 @@ async def crashes(
             await agent.execute(
                 Job(record=claimed.run, worker_id="dying", lease_seconds=60, store=runs)
             )
-    runs._leases[handle.id] = ("dying", datetime.now(UTC) - timedelta(seconds=1))
-    assert (await record_of(runs, handle.id)).status is RunStatus.RUNNING
-    return str(handle.id)
+    runs._leases[claimed.run.run_id] = ("dying", datetime.now(UTC) - timedelta(seconds=1))
+
+
+async def cut_at_work(agent: Any, runs: LocalRuns, monkeypatch: pytest.MonkeyPatch) -> str:
+    """A run of ``agent`` whose worker died while a run of its family waited in its step 2."""
+
+    async def cut(*args: Any, **kwargs: Any) -> Any:
+        raise Crash
+
+    async def at_work() -> bool:
+        return 2 in steps and bool((await saved_of(runs, run_id)).children)
+
+    run_id = str((await agent.start("go", user="ada")).id)
+    claimed = await runs.claim("dying", ["lead"])
+    assert claimed is not None
+    job = Job(record=claimed.run, worker_id="dying", lease_seconds=60, store=runs)
+    working = asyncio.ensure_future(agent.execute(job))
+    await until(at_work)
+    with monkeypatch.context() as died:
+        for write in ("heartbeat", "finish", "pause"):
+            died.setattr(LocalRuns, write, cut)
+        working.cancel()
+        with contextlib.suppress(BaseException):
+            await working
+    runs._leases[run_id] = ("dying", datetime.now(UTC) - timedelta(seconds=1))
+    return run_id
+
+
+@contextlib.contextmanager
+def an_older_release(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """What is saved meanwhile names no engine."""
+    whole, begun = Journal.dump, background._started
+
+    async def started_(*args: Any, **kwargs: Any) -> RunRecord:
+        record = await begun(*args, **kwargs)
+        record.metadata[background.BACKGROUND].pop(background.ENGINES)
+        return record
+
+    with monkeypatch.context() as older:
+        kept = ("engine", "engines")
+        older.setattr(
+            Journal, "dump", lambda j: {k: v for k, v in whole(j).items() if k not in kept}
+        )
+        older.setattr(background, "_started", started_)
+        yield
 
 
 # --------------------------------------------------------------------------- paused, in a line
@@ -247,7 +316,7 @@ async def test_each_of_two_runs_paused_as_the_worker_died_is_looked_at(
 
     @contextlib.asynccontextmanager
     async def two(**changed: Any) -> AsyncIterator[Any]:
-        async with beside(runs, **{"other": pays(6), **changed}) as lead:
+        async with beside(runs, all_of=True, **{"other": pays(6), **changed}) as lead:
             yield lead
 
     async with two() as lead:
@@ -258,6 +327,87 @@ async def test_each_of_two_runs_paused_as_the_worker_died_is_looked_at(
     for who in ("asks", "other"):
         async with two(**{who: react()}) as lead:
             await refused(lead, runs, run_id, who=who)
+
+
+@pytest.mark.parametrize("who", ["asks", "other"])
+async def test_one_of_two_runs_changed_before_the_dead_workers_is_taken_over(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch, who: str
+) -> None:
+    async with beside(runs, all_of=True, other=pays(6)) as lead:
+        run_id = await crashes(lead, runs, monkeypatch, after=2)
+    async with beside(runs, all_of=True, **{"other": pays(6), who: react()}) as lead:
+        assert await lead.harness.worker([lead]).run_once()
+        await refused(lead, runs, run_id, who=who)
+        saved = await saved_of(runs, run_id)
+        now = {"asks": ["function"], "other": ["function"], "lead": ["function"]}
+        assert saved.engines is not None
+        found = {agent_id: sorted(names) for agent_id, names in saved.engines.items()}
+        assert found == {**now, who: ["function", "langgraph"]}  # each once
+
+
+async def test_a_family_partly_begun_on_an_older_release_goes_on_as_it_did(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``middle`` began on it, ``child`` here, whose engine changes as the worker dies: nobody
+    can say so before the answer is taken, so nobody refuses it after."""
+
+    @contextlib.asynccontextmanager
+    async def family(child: Any) -> AsyncIterator[Any]:
+        async with Harness(config=Settings(), runs=runs) as h:
+            kid = arm(h.wrap(child, id="child"), [pay])
+
+            async def asks_first(input: str, agent: Runtime) -> str:
+                return f"{await agent.ask('Go on?')} {(await kid.run('go', user='ada')).answer}"
+
+            yield h.wrap(middle(h.wrap(asks_first, id="middle")), id="lead")
+
+    with an_older_release(monkeypatch):
+        async with family(pays()) as lead:
+            run_id = (await lead.start("go", user="ada")).id
+            assert await lead.harness.worker([lead]).run_once()
+    async with family(pays()) as lead:
+        await lead.resume(run_id, "answer", answer="yes", reviewer="ada")
+        await dies_at_work(lead, runs, monkeypatch, after=2)
+        assert await open_runs(runs) == {"lead": "RUNNING", "middle": "PAUSED", "child": "PAUSED"}
+    async with family(react()) as lead:
+        assert await lead.harness.worker([lead]).run_once()
+        await lead.resume(run_id, "approve", reviewer="ada")
+        assert await lead.harness.worker([lead]).run_once()
+    assert (await record_of(runs, run_id)).output == "yes paid it" and paid == [5]
+
+
+async def test_each_calls_rows_stay_its_own_after_a_crash(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second of three calls had paused as the worker died: the third's rows are kept in a
+    table of their own, no engine changed."""
+    turns: list[Any] = [("rows", {"n": 1}), "1", ("rows", {"n": 2}), ("pay", {"amount": 5}), "2"]
+    asks = ScriptedChat([("inner", {"message": "go"})])
+    named: dict[str, str] = {}
+
+    async def inner(input: str, agent: Runtime) -> str:
+        for n in range(1, 4):
+            await kid.run(str(n), user="ada")
+        named.update(agent.replay.journal.named)
+        sql = "SELECT DISTINCT n FROM {}"
+        read = [{"file_path": p, "sql": sql.format(t)} for p, t in named.items()]
+        asks.turns[:] = [*(("query_result", args) for args in read), "done"]
+        return "looked"
+
+    async with Harness(config=Settings(), runs=runs) as h:
+        model = ScriptedChat([*turns, ("rows", {"n": 3}), "3"])
+        kid = arm(h.wrap(ReAct("You look.", model), id="child"), [rows, pay])
+        lead = h.wrap(ReAct("You lead.", asks, subagents=[h.wrap(inner, id="inner")]), id="lead")
+        run_id = await crashes(lead, runs, monkeypatch, after=1)
+        assert await h.worker([lead]).run_once()
+        await lead.resume(run_id, "approve", reviewer="ada")
+        assert await h.worker([lead]).run_once()
+    ended = await record_of(runs, run_id)
+    assert ended.output == "done", ended.error
+    # the names they always had: the parent's record of the first call went with the worker
+    assert list(named.values()) == ["inner_1_child_2_rows", "inner_1_child_1_rows"]
+    told = [str(m["content"]) for m in asks.requests[-1]["messages"] if m["role"] == "tool"]
+    assert told[1:] == ["n\n2", "n\n3"]
 
 
 async def test_what_a_dead_worker_saved_of_the_spending_alone_costs_no_answer(
@@ -298,6 +448,34 @@ async def test_what_a_dead_worker_saved_of_the_spending_alone_costs_no_answer(
     assert (await record_of(runs, run_id)).output == "paid 5" and paid == [5]
 
 
+async def test_a_run_at_work_as_the_worker_died_is_refused_alone_when_only_its_spending_is_known(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its parent is run again, and given that as its failure. No answer is involved."""
+
+    @contextlib.asynccontextmanager
+    async def family(child: Any) -> AsyncIterator[Any]:
+        async with Harness(config=Settings(), runs=runs) as h:
+            kid = arm(h.wrap(child, id="child"), [pay, step])
+
+            async def steps_first(input: str, agent: Runtime) -> str:
+                await agent.tools.call("step", n=1)
+                done = await kid.run("go", user="ada")
+                return f"{done.status.value} {done.error and done.error.code}"
+
+            yield arm(h.wrap(steps_first, id="lead"), [step])
+
+    async with family(react(("step", {"n": 2}), "done")) as lead:
+        run_id = await cut_at_work(lead, runs, monkeypatch)
+    assert (await saved_of(runs, run_id)).engines is None
+    another_server()
+    async with family(works()) as lead:
+        assert await lead.harness.worker([lead]).run_once()
+    ended = await record_of(runs, run_id)
+    assert (ended.status, ended.output) == (RunStatus.SUCCESS, "ERROR ENGINE_CHANGED")
+    assert steps == [1, 2]
+
+
 @pytest.mark.parametrize("changed", [False, True], ids=["no engine changed", "changed"])
 async def test_a_paused_child_that_cannot_be_read_stops_no_recovery(
     runs: LocalRuns, monkeypatch: pytest.MonkeyPatch, changed: bool
@@ -325,6 +503,17 @@ async def test_a_paused_child_that_cannot_be_read_stops_no_recovery(
         await lead.resume(run_id, "approve", reviewer="ada")
         assert await lead.harness.worker([lead]).run_once()
     assert (await record_of(runs, run_id)).output == "paid 5" and paid == [5]
+
+
+async def test_a_waiting_child_that_is_gone_stops_no_answer(runs: LocalRuns) -> None:
+    """Deleted from the store: it is not refused for, whatever engine it began on."""
+    async with deep(runs) as lead:
+        paused = await lead.run("go", user="ada")
+    [gone] = [s.run_id async for s in runs.iterate(agent_id="child")]
+    del runs._runs[gone]
+    async with deep(runs, child=react()) as lead:
+        asked = await lead.resume(paused.run_id, "approve", reviewer="ada")
+        assert asked.status is RunStatus.SUCCESS, asked.error
 
 
 async def test_a_paused_child_that_is_gone_stops_no_recovery(
@@ -499,6 +688,28 @@ async def test_a_child_of_another_harness_goes_on_on_another_engine_as_it_did(
     assert done.status is RunStatus.SUCCESS and paid == [5], done.error
 
 
+async def test_a_run_of_another_harness_at_work_as_the_worker_died_goes_on_as_it_did(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nor is an engine recorded of a run its own harness's agent called."""
+
+    @contextlib.asynccontextmanager
+    async def two(child: Any) -> AsyncIterator[Any]:
+        async with (
+            Harness(config=Settings(), runs=runs) as h,
+            Harness(config=Settings(), runs=runs) as second,
+        ):
+            kid = arm(second.wrap(child, id="child"), [step])
+            yield h.wrap(middle(second.wrap(middle(kid), id="middle")), id="lead")
+
+    async with two(works()) as lead:
+        run_id = await cut_at_work(lead, runs, monkeypatch)
+    another_server()
+    async with two(react("done")) as lead:
+        assert await lead.harness.worker([lead]).run_once()
+    assert (await record_of(runs, run_id)).output == "done"
+
+
 async def test_a_child_that_ended_says_nothing_of_the_parents_own_question(
     runs: LocalRuns,
 ) -> None:
@@ -583,13 +794,7 @@ async def test_children_begun_on_an_older_release_are_answered_as_it_did(
     runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Nothing is recorded of their engines: the journal answers, the payment is made once."""
-    whole = Journal.dump
-    with monkeypatch.context() as older:
-        older.setattr(
-            Journal,
-            "dump",
-            lambda j: {k: v for k, v in whole(j).items() if k not in ("engine", "engines")},
-        )
+    with an_older_release(monkeypatch):
         async with deep(runs) as lead:
             paused = await lead.run("go", user="ada")
     async with deep(runs, child=react()) as lead:
@@ -768,72 +973,123 @@ async def test_a_background_tasks_answer_is_refused_before_the_chat_takes_it(
     assert (await task_of(runs)).output == ("DONE: " * (1 + nested)) + "published tides"
 
 
-async def test_a_background_task_that_went_on_through_two_changes_is_refused(
+@contextlib.asynccontextmanager
+async def drafts(runs: LocalRuns, turns: list[Any], printer: Any) -> AsyncIterator[Any]:
+    """A chat whose sub-agent asks to publish a draft in the background, then has ``printer``
+    publish."""
+    async with Harness(config=Settings(), runs=runs) as h:
+        kid = arm(h.wrap(printer, id="printer"), [publish])
+
+        async def twice(input: str, agent: Runtime) -> str:
+            """Publish a report."""
+            await gate[-1].wait()
+            first = await agent.tools.call(publish, topic="draft")
+            return f"{first}, {(await kid.run(input, user=USER)).answer}"
+
+        task = arm(h.wrap(twice, id="publisher"), [publish])
+        yield h.wrap(ReAct("You help.", Model(turns=turns), subagents=[task]), id="chat")
+
+
+async def draft_approved(runs: LocalRuns, agent: Any) -> None:
+    """The draft approved in the chat: the task goes on, and ``printer`` asks."""
+    await chatted(agent, "How is it going?")
+    await agent.resume(await asking(runs), "approve", reviewer=USER)
+
+    async def printing() -> bool:
+        found = [s async for s in runs.iterate(agent_id="printer", status=RunStatus.PAUSED)]
+        return bool(found) and await _paused(runs)
+
+    await until(printing)
+
+
+async def test_a_background_task_first_run_between_two_changes_takes_its_answer(
     runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Its own question is answered on the second server, whose ``printer`` is on another
-    engine and asks; the third, on the first's engines, is the one that asks the chat."""
+    """Its server died before it ran; a worker of the next begins it, on another engine, and the
+    third is on the first's again: nobody there knows. Its answer is taken, and honoured."""
     monkeypatch.setattr(background, "idle", _busy)
-
-    @contextlib.asynccontextmanager
-    async def server(turns: list[Any], printer: Any) -> AsyncIterator[Any]:
-        async with Harness(config=Settings(), runs=runs) as h:
-            kid = arm(h.wrap(printer, id="printer"), [publish])
-
-            async def twice(input: str, agent: Runtime) -> str:
-                """Publish a report."""
-                await gate[-1].wait()
-                first = await agent.tools.call(publish, topic="draft")
-                return f"{first}, {(await kid.run(input, user=USER)).answer}"
-
-            task = arm(h.wrap(twice, id="publisher"), [publish])
-            yield h.wrap(ReAct("You help.", Model(turns=turns), subagents=[task]), id="chat")
-
-    async with server([PUBLISH, "Started."], publisher()) as agent:
-        await started(runs, agent)
-    async with server(["Noted."] * 6, publishes()) as agent:
+    again = react("DONE")
+    async with chat(runs, [PUBLISH, "Started."], changed=again) as agent:
+        with monkeypatch.context() as died:
+            died.setattr(agent.harness.background, "run", lambda *_, **__: None)
+            assert (await chatted(agent, "publish the tides report")).status is RunStatus.SUCCESS
+    lapsed = datetime.now(UTC) - timedelta(seconds=1)
+    runs._leases[(await task_of(runs)).run_id] = ("died", lapsed)
+    async with chat(runs, []) as agent:
+        gate[-1].set()
+        assert await agent.harness.worker([agent.harness.agents["publisher"]]).run_once()
+        assert await _paused(runs)
+    async with chat(runs, ["Noted."] * 6, changed=again) as agent:
         await chatted(agent, "How is it going?")
-        await agent.resume(await asking(runs), "approve", reviewer=USER)
+        done = await agent.resume(await asking(runs), "approve", reviewer=USER)
+        assert done.status is RunStatus.SUCCESS, done.error
+        assert await agent.harness.worker([agent.harness.agents["publisher"]]).run_once()
+    assert (await task_of(runs)).output == "DONE"
 
-        async def printing() -> bool:
-            found = [s async for s in runs.iterate(agent_id="printer", status=RunStatus.PAUSED)]
-            return bool(found) and await _paused(runs)
 
-        await until(printing)
-        assert await open_runs(runs) == {"publisher": "PAUSED", "printer": "PAUSED"}
-    async with server(["Noted."] * 6, publisher()) as agent:
+async def test_a_background_task_begun_on_an_older_release_goes_on_as_it_did(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its own sub-agent began here, and changed since."""
+    monkeypatch.setattr(background, "idle", _busy)
+    with an_older_release(monkeypatch):
+        async with drafts(runs, [PUBLISH, "Started."], react("DONE")) as agent:
+            await started(runs, agent)
+    async with drafts(runs, ["Noted."] * 6, publisher()) as agent:
+        await draft_approved(runs, agent)
+    async with drafts(runs, ["Noted."] * 6, react("DONE")) as agent:
         await chatted(agent, "And now?")
         turn = await asking(runs)
-        asked = (await record_of(runs, turn)).awaiting
-        assert asked is not None and "trellis_engines" not in (asked.payload or {})
-        await refused(agent, runs, turn, who="printer")
-        assert await _paused(runs)
-    async with server(["Noted."] * 6, react("DONE")) as agent:  # goes on from its question
         done = await agent.resume(turn, "approve", reviewer=USER)
         assert done.status is RunStatus.SUCCESS, done.error
         await until(lambda: ended(runs))
     assert (await task_of(runs)).output == "published draft, DONE"
 
 
-async def test_a_background_task_first_run_after_a_change_is_refused_once_that_is_undone(
+async def test_a_task_asked_about_on_an_older_release_goes_on_on_its_new_engine(
     runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Its server died before it ran; a worker of the next begins it, on another engine."""
+    """The chat's turn that holds its question knows no engine: the answer is honoured, and the
+    next one too, on the engine the task went on on."""
     monkeypatch.setattr(background, "idle", _busy)
     async with chat(runs, [PUBLISH, "Started."]) as agent:
-        with monkeypatch.context() as died:
-            died.setattr(agent.harness.background, "run", lambda *_, **__: None)
-            assert (await chatted(agent, "publish the tides report")).status is RunStatus.SUCCESS
-    lapsed = datetime.now(UTC) - timedelta(seconds=1)
-    runs._leases[(await task_of(runs)).run_id] = ("died", lapsed)
-    async with chat(runs, [], changed=publishes()) as agent:
-        assert await agent.harness.worker([agent.harness.agents["publisher"]]).run_once()
-        assert await _paused(runs)
-    async with chat(runs, ["Noted."] * 6) as agent:
-        await chatted(agent, "How is it going?")
-        turn = await asking(runs)
-        await refused(agent, runs, turn, who="publisher")
-        await cancelled_whole(agent, runs, turn)
+        await started(runs, agent)
+    with an_older_release(monkeypatch):
+        async with chat(runs, ["Noted."] * 6) as agent:
+            await chatted(agent, "How is it going?")
+            turn = await asking(runs)
+    twice = react(("publish", {"topic": "tides"}), ("publish", {"topic": "errata"}), "DONE")
+    async with chat(runs, ["Noted."] * 6, changed=twice) as agent:
+        done = await agent.resume(turn, "approve", reviewer=USER)
+        assert done.status is RunStatus.SUCCESS, done.error
+        await until(lambda: _paused(runs))
+        await chatted(agent, "And now?")
+        done = await agent.resume(await asking(runs), "approve", reviewer=USER)
+        assert done.status is RunStatus.SUCCESS, done.error
+        await until(lambda: ended(runs))
+    assert (await task_of(runs)).output == "DONE"
+
+
+async def test_a_question_says_nothing_of_the_engines(runs: LocalRuns) -> None:
+    """Of a task that wraps its sub-agent in its own code, no engine changed."""
+    async with Harness(config=Settings(), runs=runs) as h:
+
+        async def wraps(input: str, agent: Runtime) -> str:
+            """Publish a report."""
+            await gate[-1].wait()
+            kid = arm(h.wrap(publisher(), id="late"), [publish])
+            return str((await kid.run(input, user=USER)).answer)
+
+        model = Model(turns=[PUBLISH, "Started.", *["Noted."] * 6])
+        task = h.wrap(wraps, id="publisher")
+        agent = h.wrap(ReAct("You help.", model, subagents=[task]), id="chat")
+        await started(runs, agent)
+        await asking(runs)
+        waiting = [s async for s in runs.iterate(status=RunStatus.PAUSED)]
+        assert {s.agent_id for s in waiting} >= {"publisher", "chat"}
+        for found in waiting:
+            awaiting = (await record_of(runs, found.run_id)).awaiting
+            assert awaiting is not None and "engine" not in awaiting.model_dump_json()
 
 
 async def test_a_background_task_refused_is_cancelled_with_the_turn_that_asks(

@@ -23,11 +23,13 @@ before any tool runs. It used to be taken up by the new engine: some pairs faile
 `AttributeError` once the answer was recorded, some asked again, and some made a write a second
 time after a crash. So is an answer that would go on to another run on a changed engine: a
 sub-agent's, at any depth, waiting or still at work, or a background task's whose question the
-chat asks. A paused run still waits: cancel it, or put the engine back and answer it; a run a
-crash cut ends `ERROR`, not retried. Finish or cancel an agent's runs under way before you
+chat asks, wherever that change can be known before the answer is taken; where it cannot, the
+answer is honoured, as it was. A paused run still waits: cancel it, or put the engine back and
+answer it; a run a crash cut ends `ERROR`, not retried. Finish or cancel an agent's runs under way before you
 change its engine ([docs/runs.md](docs/runs.md#continuing-where-a-run-stopped)). The run's journal
 records the engine it began on, and a run with sub-agents or background tasks the engines of its
-harness's agents; a run begun on an earlier release has none, and goes on as before.
+harness's agents. A run begun on an earlier release has no engine recorded: it is not refused, nor
+are its sub-agents' runs with it, and its answers are taken up by the new engine as they were.
 
 ### Changed: a declared `ask_user` no longer replaces Claude Code's or Kimi Code's own question tool
 

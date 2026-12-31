@@ -584,7 +584,7 @@ still waits, to be answered on the engine it began on, or cancelled
 ([runs.md](runs.md#continuing-where-a-run-stopped)). Over AG-UI the stream ends in a `RUN_ERROR`
 of that code; an A2A task says so and still needs input. The same holds when the engine of a
 sub-agent changed whose run would go on with the answer, or of a background task whose question
-the chat asks.
+the chat asks, except where that cannot be known: the answer is then taken, and honoured.
 
 The journal is the run's checkpoint: the pause stores it with the run (`RunRecord.checkpoint`
 in agent-runs, cleared when the run ends), and whichever process or worker resumes the run

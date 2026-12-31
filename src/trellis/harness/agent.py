@@ -1266,13 +1266,15 @@ class Agent:
         )
 
     async def _resumed(
-        self, record: RunRecord, resolution: InterruptResolution
+        self, record: RunRecord, resolution: InterruptResolution, *, handed_on: bool = False
     ) -> tuple[Journal, RunRecord]:
         """The paused run answered in the run store, with the journal its next attempt reads;
         a decision about a tool call becomes feedback (a sub-agent's question is fed back
         where it was asked: on the sub-agent's run; a decision on a call a helper the
         framework spawned made, on the helper's run, which recorded the call: the memory
-        service counts an approval only where the call it approves was recorded)."""
+        service counts an approval only where the call it approves was recorded). Refused for a
+        change of engine, unless another run took the answer and hands it on (``handed_on``):
+        it is never lost on the way."""
         runs = self.harness.runs
         assert record.awaiting is not None
         identity = Identity.of(record)
@@ -1288,7 +1290,7 @@ class Agent:
             identity = helpers.helper_identity(identity, helper_run)
         # read before the resume: a journal that cannot be read leaves the run waiting
         journal = await Journal.read(record.checkpoint, runs.artifacts, tenant=record.tenant_id)
-        if resolution.decision is not InterruptDecision.CANCEL:
+        if not handed_on and resolution.decision is not InterruptDecision.CANCEL:
             changed = await pipeline.engine_changed(self, record, journal)
             if changed is not None:
                 log.warning("run %s: its answer is not taken: %s", record.run_id, changed)

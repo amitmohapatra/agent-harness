@@ -823,6 +823,12 @@ class Journal(BaseModel):
         others = (self.engines or {}).items()
         return [(agent_id, self.engine), *((other, name) for other, on in others for name in on)]
 
+    def engines_differ(self, now: Mapping[str, str]) -> bool:
+        """Whether an agent the run knows the engines of (:attr:`engines`) was on another one
+        than ``now``'s; one there is none of now says nothing."""
+        seen = (self.engines or {}).items()
+        return any(now.get(agent_id, name) != name for agent_id, names in seen for name in names)
+
     async def save(
         self, artifacts: RunArtifacts, run_id: str, *, worker_id: str | None, tenant: str
     ) -> Save | None:
