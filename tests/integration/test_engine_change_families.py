@@ -23,6 +23,7 @@ from tests.support.models import ScriptedChat
 from trellis import Harness, ReAct, Runtime, Settings, tool
 from trellis.contracts import HarnessError, RunRecord, RunStatus
 from trellis.harness import background
+from trellis.harness import runtime as runtime_module
 from trellis.harness.journal import EngineChanged, Journal
 from trellis.harness.runs import LocalRuns
 from trellis.runs import Job
@@ -41,6 +42,13 @@ def pay(amount: int) -> str:
     """Pay an invoice."""
     paid.append(amount)
     return f"paid {amount}"
+
+
+@tool(side_effects="write")
+def book(amount: int) -> str:
+    """Book an amount."""
+    paid.append(amount)
+    return f"booked {amount}"
 
 
 @tool(side_effects="read")
@@ -260,16 +268,19 @@ def an_older_release(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """What is saved meanwhile names no engine."""
     whole, begun = Journal.dump, background._started
 
+    def unnamed(dumped: dict[str, Any]) -> dict[str, Any]:  # nor do its copies of its sub-agents'
+        kept = {k: v for k, v in dumped.items() if k not in ("engine", "engines")}
+        if "children" in kept:
+            kept["children"] = {run: unnamed(child) for run, child in kept["children"].items()}
+        return kept
+
     async def started_(*args: Any, **kwargs: Any) -> RunRecord:
         record = await begun(*args, **kwargs)
         record.metadata[background.BACKGROUND].pop(background.ENGINES)
         return record
 
     with monkeypatch.context() as older:
-        kept = ("engine", "engines")
-        older.setattr(
-            Journal, "dump", lambda j: {k: v for k, v in whole(j).items() if k not in kept}
-        )
+        older.setattr(Journal, "dump", lambda journal: unnamed(whole(journal)))
         older.setattr(background, "_started", started_)
         yield
 
@@ -1231,6 +1242,35 @@ async def test_children_begun_on_an_older_release_are_answered_as_it_did(
     async with deep(runs, child=react()) as lead:
         done = await lead.resume(paused.run_id, "approve", reviewer="ada")
     assert done.status is RunStatus.SUCCESS and paid == [5]
+
+
+@contextlib.asynccontextmanager
+async def once_booked(runs: LocalRuns, child: Any) -> AsyncIterator[Any]:
+    """``lead`` books, which is saved at once, and then calls ``child``."""
+    async with Harness(config=Settings(), runs=runs) as h:
+        kid = arm(h.wrap(child, id="child"), [step])
+
+        async def books_first(input: str, agent: Runtime) -> str:
+            booked = await agent.tools.call("book", amount=5)
+            done = await kid.run("go", user="ada")
+            return f"{booked}, {done.status.value} {done.error.code if done.error else done.answer}"
+
+        yield arm(h.wrap(books_first, id="lead"), [book])
+
+
+@pytest.mark.usefixtures("writes_unasked")
+async def test_a_family_cut_at_work_on_an_older_release_goes_on_as_it_did(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``lead``'s copy of ``child``'s journal names no engine either: nobody refuses it."""
+    monkeypatch.setattr(runtime_module, "PROGRESS_SECONDS", 0.0)
+    with an_older_release(monkeypatch):
+        async with once_booked(runs, works()) as lead:
+            run_id = await cut_at_work(lead, runs, monkeypatch)
+    another_server()
+    async with once_booked(runs, react("done")) as lead:
+        assert await lead.harness.worker([lead]).run_once()
+    assert (await record_of(runs, run_id)).output == "booked 5, SUCCESS done" and paid == [5]
 
 
 # --------------------------------------------------------------------------- what it costs
