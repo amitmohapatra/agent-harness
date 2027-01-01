@@ -1,0 +1,562 @@
+From 6500c23530a8d6fd1d2ef8f787d8b2bfc7a7b54e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 1 Jan 2027 06:39:23 +0000
+Subject: [PATCH 4/5] fix(subagents): a graph's own interrupt is not delayed,
+ no sub-agent waits for itself
+
+A review of the two commits before found three faults in them. A graph's own
+interrupt() waited for the answered sub-agent, which could ask again meanwhile:
+LangGraph was then handed that answer for a question nobody had been asked. It
+is asked at once again. An answered sub-agent whose code asks through its
+parent's Runtime waited for itself: a question skips the sub-agents it is asked
+under. And a sub-agent cut off by its caller left its journal in its parent's:
+the entry goes as soon as its pause or end is written (RunEvents.settled), and
+stays only when it was not.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ src/trellis/harness/events.py       |   4 +
+ src/trellis/harness/pipeline.py     |  10 +-
+ src/trellis/harness/runtime.py      |  19 +-
+ src/trellis/harness/subagents.py    |  10 +-
+ tests/integration/test_paid_once.py | 317 +++++++++++++++++++++++-----
+ 5 files changed, 289 insertions(+), 71 deletions(-)
+
+diff --git a/src/trellis/harness/events.py b/src/trellis/harness/events.py
+index 114a42e1..93c4190b 100644
+--- a/src/trellis/harness/events.py
++++ b/src/trellis/harness/events.py
+@@ -105,6 +105,7 @@ class RunEvents:
+         "cut",
+         "decided",
+         "sequence",
++        "settled",
+         "trace_run",
+         "unsent",
+         "warned",
+@@ -136,6 +137,8 @@ class RunEvents:
+         #: the attempt's pause or end is written (:meth:`settle`): what follows it is finished
+         #: even when the attempt is cancelled then (``pipeline._to_its_end``)
+         self.written = False
++        #: what is done as it is (a sub-agent's run: its parent keeps its journal no more)
++        self.settled: Callable[[], object] = lambda: None
+ 
+     def listen(self, listener: Listener) -> None:
+         """Someone watching: every event from now on."""
+@@ -179,6 +182,7 @@ class RunEvents:
+             self.release(deliver=False)
+             raise
+         self.written = True
++        self.settled()
+         self.release()
+         return written
+ 
+diff --git a/src/trellis/harness/pipeline.py b/src/trellis/harness/pipeline.py
+index 68b3b54d..c0d6225c 100644
+--- a/src/trellis/harness/pipeline.py
++++ b/src/trellis/harness/pipeline.py
+@@ -1808,6 +1808,9 @@ def _started(
+     events = runtime.events
+     events.decided = runtime.replay.journal.decisions  # kept past the end (``trail.py``)
+     events.cut = lambda call_id, whole: _cut(runtime, call_id, whole)  # for the results route
++    if runtime.parent is not None:  # which holds this run's journal until then (``subagents``)
++        working = runtime.parent.replay.journal.children
++        events.settled = lambda: working.pop(runtime.run_id, None)
+     for watching in agent.watchers(runtime.run_id):
+         events.listen(watching)
+     events.emit(RunEventType.RUN_STARTED, data={"agent_id": runtime.agent_id})
+@@ -1931,10 +1934,7 @@ async def _invoked(
+     handed = not getattr(adapter, "notes_per_call", False)
+     if pushed and handed and (prepared is input or prepared == input):
+         agent.unreached(runtime)
+-    extracted = adapter.extract(target, produced)
+-    if extracted.pause is not None:  # a graph's own ``interrupt()``: as the run's questions wait
+-        await runtime.answers_handed()
+-    return extracted
++    return adapter.extract(target, produced)
+ 
+ 
+ async def _execute(
+@@ -2283,7 +2283,7 @@ def _redacted(journal: Journal) -> Journal:
+     """A rewindable agent's journal as kept past its end: each call's arguments and result in
+     its trajectory as the redactor gives them (``trail.masked``), as its record keeps them —
+     the run's own journal, which its attempt may still read, unchanged. Without its sub-agents'
+-    journals (one cancelled at work leaves its own there): their runs end with it."""
++    journals (one whose end its store refused is there still): their runs end with it."""
+     kept = journal.model_copy(update={"children": {}})
+     kept.trajectory = [
+         (
+diff --git a/src/trellis/harness/runtime.py b/src/trellis/harness/runtime.py
+index 6ce1b3ce..00f0e278 100644
+--- a/src/trellis/harness/runtime.py
++++ b/src/trellis/harness/runtime.py
+@@ -151,6 +151,12 @@ class _Call:
+ 
+ _call: ContextVar[_Call | None] = ContextVar("trellis_call", default=None)
+ 
++#: the sub-agents' runs this code works in, or did, that a person answered: one that is over is
++#: in no run's set (``Runtime._answering``)
++_answered_in: ContextVar[frozenset[Future[None]]] = ContextVar(
++    "trellis_answered_in", default=frozenset()
++)
++
+ 
+ def current() -> Runtime | None:
+     """The run this code executes in, or ``None`` outside a harness run."""
+@@ -1223,8 +1229,10 @@ class Runtime:
+         )
+         # calls made at once may each ask: the run pauses on the first, the others ask again
+         # when it resumes. A child at work on a person's answer comes first: the pause would
+-        # leave it at work with nobody to keep what it did, and the next attempt do it again
+-        await self.answers_handed()
++        # leave it at work with nobody to keep what it did, and the next attempt do it
++        # again. Never the one that asks, nor one it works under (its code holds this runtime)
++        while others := self._answering - _answered_in.get():
++            await asyncio.wait({asyncio.wrap_future(one) for one in others})
+         if self.pending is None:
+             # asked inside a tool call, where the framework does not resume in place: its model
+             # makes that call again when the run resumes (``Replay.made``)
+@@ -1256,12 +1264,6 @@ class Runtime:
+             handed = InterruptResolution.model_validate(value)
+             assert handed.interrupt_id in filed, "a resume's answer is filed in the journal"
+ 
+-    async def answers_handed(self) -> None:
+-        """Wait for the children at work on a person's answer (:meth:`answering`): what ends the
+-        attempt on a question comes after them. It goes on at once when the last is done."""
+-        while self._answering:
+-            await asyncio.wait({asyncio.wrap_future(one) for one in set(self._answering)})
+-
+     @contextlib.contextmanager
+     def answering(self) -> Iterator[None]:
+         """The work of a child a person answered: no question of the run's ends the attempt
+@@ -1273,6 +1275,7 @@ class Runtime:
+             raise Paused(self.pending.interrupt)
+         working: Future[None] = Future()
+         self._answering.add(working)
++        _answered_in.set(_answered_in.get() | {working})
+         try:
+             yield
+         finally:
+diff --git a/src/trellis/harness/subagents.py b/src/trellis/harness/subagents.py
+index b7253d73..3cfc0be6 100644
+--- a/src/trellis/harness/subagents.py
++++ b/src/trellis/harness/subagents.py
+@@ -317,14 +317,14 @@ async def _attempt(
+     branch: Branch,
+ ) -> Result:
+     """One attempt of the child inside the parent's call, its journal kept in the parent's
+-    until its pause or end is written (one the store refused leaves it there: the next attempt
+-    repeats nothing), its time what is left of the parent's; what it has spent on its
+-    ``branch``."""
++    until its pause or end is written, however it ended (``RunEvents.settled``; one the store
++    refused leaves it there: the next attempt repeats nothing), its time what is left of the
++    parent's; what it has spent on its ``branch``."""
+     children = parent.replay.journal.children
+     journal.table_prefix = journal.table_prefix or _prefix(parent.replay.journal, agent, record)
+     children[record.run_id] = journal
+     try:
+-        result = await pipeline.attempt(
++        return await pipeline.attempt(
+             agent,
+             record,
+             record.input,
+@@ -333,8 +333,6 @@ async def _attempt(
+             remaining=_left(parent, record),
+             parent=parent,
+         )
+-        del children[record.run_id]
+-        return result
+     finally:
+         branch.spent = dict(journal.spent)
+         _kept_up(parent.replay.journal, journal)
+diff --git a/tests/integration/test_paid_once.py b/tests/integration/test_paid_once.py
+index 469825ad..6a5d0196 100644
+--- a/tests/integration/test_paid_once.py
++++ b/tests/integration/test_paid_once.py
+@@ -145,6 +145,11 @@ def modelled(h: Harness, kids: list[Agent]) -> Agent:
+     return arm(h.wrap(lead, id="lead", without={"runs"}), kids)
+ 
+ 
++def _runs(h: Harness) -> list[RunRecord]:
++    """Every run the harness's store holds."""
++    return list(h.runs._runs.values())  # type: ignore[attr-defined]
++
++
+ def _current() -> Runtime:
+     found = current()
+     assert found is not None
+@@ -301,11 +306,15 @@ class Dying(LocalRuns):
+         return found
+ 
+ 
+-def calling_one(h: Harness, kid: Agent) -> Agent:
+-    async def lead(input: str, agent: Runtime) -> str:
++def _calling(h: Harness, kid: Agent, id: str) -> Agent:
++    async def calls(input: str, agent: Runtime) -> str:
+         return str((await kid.run("go", user="ada")).answer)
+ 
+-    return h.wrap(lead, id="lead")
++    return h.wrap(calls, id=id)
++
++
++def calling_one(h: Harness, kid: Agent) -> Agent:
++    return _calling(h, kid, "lead")
+ 
+ 
+ @pytest.mark.parametrize("spending", [False, True])
+@@ -437,37 +446,98 @@ async def test_a_sub_agent_whose_end_was_refused_does_not_pay_again(refused: str
+     assert PAID == [1]
+ 
+ 
+-async def test_a_rewindable_run_keeps_no_journal_of_a_sub_agent_cancelled_at_work() -> None:
++async def test_a_rewindable_run_keeps_no_journal_of_a_sub_agent_whose_end_was_refused() -> None:
+     """Its own is kept past its end for a rewind, its calls' arguments masked; the sub-agent's,
+     whole in it while the run may call it again, is not."""
+-    began = asyncio.Event()
+-
+-    async def works(input: str, agent: Runtime) -> None:
+-        began.set()
+-        await asyncio.Event().wait()
+-
+-    async with Harness(config=Settings(), runs=LocalRuns()) as h:
+-        kid = h.wrap(works, id="kid")
++    runs = Refusing()
++    runs.refuses = "end"
++    async with Harness(config=Settings(), runs=runs) as h:
++        [kid], held = payers(h, 1), []
+ 
+         async def node(state: MessagesState) -> dict[str, Any]:
+-            working = asyncio.create_task(kid.run("go", user="ada"))
+-            await began.wait()
+-            working.cancel()
+-            await asyncio.gather(working, return_exceptions=True)
+-            assert len(_current().replay.journal.children) == 1
++            with contextlib.suppress(OSError):
++                await kid.run("go", user="ada")
++            held.append(len(_current().replay.journal.children))
+             return {}
+ 
+         graph = StateGraph(MessagesState)
+         graph.add_node("node", node)
+         graph.add_edge(START, "node")
+         target = graph.compile(checkpointer=RunCheckpointer())
+-        done = await h.wrap(target, id="lead", rewindable=True).run("go", user="ada")
++        lead = h.wrap(target, id="lead", rewindable=True)
++        paused = await lead.run("go", user="ada")
++        done = await lead.resume(paused.run_id, "approve", reviewer="ada")
++        assert PAID == [0] and held == [1]
+         found = await h.runs.get(done.run_id)
+         assert found is not None and found.status is RunStatus.SUCCESS
+         kept = await Journal.read(found.checkpoint, h.runs.artifacts, tenant=found.tenant_id)
+         assert kept.graph and not kept.children
+ 
+ 
++@tool(side_effects="read")
++def look(secret: str) -> str:
++    """Look something up (secret: what opens it, such as a password)."""
++    return "found"
++
++
++@pytest.mark.parametrize("how", ["limited", "sibling failed", "cancelled", "out of time", "failed"])
++@pytest.mark.parametrize("answered", [False, True])
++async def test_a_run_keeps_no_journal_of_a_sub_agent_whose_end_is_recorded(
++    how: str, answered: bool
++) -> None:
++    """However it ended — its caller's ``wait_for``, a task group another's error stops, a cancel
++    of its own run, its own time limit, an error — and answered by a person or not: what the
++    paused run saves holds nothing of it, its calls' arguments least of all."""
++    began = asyncio.Event()
++
++    async def works(input: str, agent: Runtime) -> None:
++        if answered:
++            await agent.ask("Go?")
++        await agent.tools.call("look", secret="password=hunter2")
++        began.set()
++        if how == "failed":
++            raise ValueError("no")
++        if how == "cancelled":
++            await kid.cancel(agent.run_id, reason="not needed")
++        await asyncio.Event().wait()
++
++    async with Harness(config=Settings(), runs=LocalRuns()) as h:
++        kid = arm(
++            h.wrap(works, id="kid", run_timeout=0.2 if how == "out of time" else None), [look]
++        )
++
++        async def fails() -> None:
++            await began.wait()
++            raise ValueError("no")
++
++        async def lead(input: str, agent: Runtime) -> str:
++            if how == "limited":
++                calling = asyncio.create_task(kid.run("go", user="ada"))
++                beginning = asyncio.create_task(began.wait())
++                await asyncio.wait({calling, beginning}, return_when=asyncio.FIRST_COMPLETED)
++                beginning.cancel()
++                with contextlib.suppress(TimeoutError):
++                    await asyncio.wait_for(calling, 0.01)
++            elif how == "sibling failed":
++                with contextlib.suppress(ValueError):
++                    await _grouped(kid.run("go", user="ada"), fails())
++            else:
++                await kid.run("go", user="ada")
++            return str(await agent.ask("Go on?"))
++
++        agent = h.wrap(lead, id="lead")
++        async with asyncio.timeout(SOON):
++            result = await agent.run("go", user="ada")
++            if answered:
++                result = await agent.resume(result.run_id, "answer", answer="yes", reviewer="ada")
++        assert result.interrupt is not None and result.interrupt.question == "Go on?"
++        assert all(r.status.final for r in _runs(h) if r.agent_id == "kid")
++        found = await h.runs.get(result.run_id)
++        assert found is not None
++        held = await Journal.read(found.checkpoint, h.runs.artifacts, tenant=found.tenant_id)
++        assert held.children == {} and "hunter2" not in str(held.dump())
++
++
+ # ------------------------------------------------------------------ what a question waits for
+ async def _grouped(*calls: Any) -> list[Any]:
+     """``calls`` in a task group, as ``asyncio.gather`` runs them."""
+@@ -545,8 +615,7 @@ class Beside:
+         await asyncio.sleep(0.02)
+ 
+     def _status(self, agent_id: str) -> RunStatus | None:
+-        runs = self.h.runs._runs.values()  # type: ignore[attr-defined]
+-        return next((r.status for r in runs if r.agent_id == agent_id), None)
++        return next((r.status for r in _runs(self.h) if r.agent_id == agent_id), None)
+ 
+     @property
+     def came_to(self) -> tuple[RunStatus | None, RunStatus | None]:
+@@ -569,44 +638,46 @@ async def test_a_question_waits_for_the_answered_sub_agent() -> None:
+     assert PAID == [1]
+ 
+ 
+-async def test_a_graphs_own_interrupt_waits_for_the_answered_sub_agent() -> None:
+-    """A node calls a sub-agent beside an ``interrupt()`` of LangGraph's, which the harness sees
+-    once the node is over: the sub-agent just answered is at work still, and the run pauses once
+-    it is done."""
+-    began, may_end = asyncio.Event(), asyncio.Event()
++async def test_a_graphs_own_interrupt_is_asked_beside_an_answered_sub_agent() -> None:
++    """A graph stops on LangGraph's own ``interrupt()`` beside a sub-agent at work on a person's
++    answer: that question is asked then, and only its own answer reaches it. Were the run to
++    wait, the sub-agent would ask again, and the graph's interrupt be given that answer: a
++    payment made on a "yes" to something else."""
++    began = asyncio.Event()
++    async with Harness(config=Settings(), runs=LocalRuns()) as h:
+ 
+-    async def works(input: str, agent: Runtime) -> str:
+-        done = str(await agent.tools.call("pay", amount=1))
+-        began.set()
+-        await may_end.wait()
+-        return done
++        async def kid(input: str, agent: Runtime) -> str:
++            first = await agent.ask("First?")
++            if agent.attempt == 2:
++                began.set()
++                lead_run = h.runs._runs[str(agent.parent and agent.parent.run_id)]  # type: ignore[attr-defined]
++                await _until(lambda: lead_run.status is not RunStatus.RUNNING, HELD)
++            return f"{first} {await agent.ask('Second?')}"
+ 
+-    async with Harness(config=Settings(), runs=LocalRuns()) as h:
+-        kid = arm(h.wrap(works, id="kid"), [pay])
++        async def payment(state: MessagesState) -> dict[str, Any]:
++            await began.wait()
++            if "yes" in str(interrupt("Pay 1000?")):
++                PAID.append(1000)
++            return {}
+ 
+-        async def node(state: MessagesState) -> dict[str, Any]:
+-            async def own() -> str:
+-                if _current().attempt == 1:
+-                    return ""
+-                await began.wait()
+-                interrupt("handed the answer the graph was resumed with")
+-                return str(interrupt("Sure?"))
++        asker, paying = h.wrap(kid, id="kid"), _graph(payment, keeps=False)
+ 
+-            done, said = await asyncio.gather(kid.run("go", user="ada"), own())
+-            return {"messages": [AIMessage(f"{done.answer} {said}")]}
++        async def node(state: MessagesState) -> dict[str, Any]:
++            done, _ = await asyncio.gather(
++                asker.run("go", user="ada"), paying.ainvoke({"messages": []})
++            )
++            return {"messages": [AIMessage(str(done.answer))]}
+ 
+         lead = h.wrap(_graph(node), id="lead")
+-        paused = await lead.run("go", user="ada")
+-        resumed = asyncio.create_task(lead.resume(paused.run_id, "approve", reviewer="ada"))
+-        await began.wait()
+-        await asyncio.wait({resumed}, timeout=0.05)
+-        assert not resumed.done()
+-        may_end.set()
+-        paused = await resumed
+-        assert paused.interrupt is not None and paused.interrupt.question == "Sure?"
+-        done = await lead.resume(paused.run_id, "answer", answer="yes", reviewer="ada")
+-        assert done.answer == "paid 1 yes"
+-    assert PAID == [1]
++        result = await lead.run("go", user="ada")
++        asked: list[str] = []
++        while result.interrupt is not None and len(asked) < 6:
++            asked.append(str(result.interrupt.question))
++            await _until(lambda: all(r.status is not RunStatus.RUNNING for r in _runs(h)))
++            answer = "no" if "Pay" in asked[-1] else "yes"
++            result = await lead.resume(result.run_id, "answer", answer=answer, reviewer="ada")
++        assert asked == ["First?", "Pay 1000?", "Second?"] and PAID == []
++        assert result.answer == "yes yes"
+ 
+ 
+ async def test_a_question_waits_for_every_answered_sub_agent() -> None:
+@@ -652,6 +723,148 @@ async def test_a_question_waits_for_every_answered_sub_agent() -> None:
+     assert sorted(PAID) == [0, 1]
+ 
+ 
++async def test_a_question_waits_for_a_sub_agent_answered_as_it_waited() -> None:
++    """One more is handed its answer as the question waits for the first: it waits for that one
++    too."""
++    runs = LocalRuns()
++    async with Harness(config=Settings(), runs=runs) as h:
++        began, may_end = ([asyncio.Event() for _ in range(2)] for _ in range(2))
++
++        def working(n: int) -> Agent:
++            async def kid(input: str, agent: Runtime) -> str:
++                done = str(await agent.tools.call("pay", amount=n))
++                began[n].set()
++                await may_end[n].wait()
++                return done
++
++            return arm(h.wrap(kid, id=f"kid{n}"), [pay])
++
++        one, other = _once_paused(working(0), working(1), [])
++        asker, waits = h.wrap(asks, id="asker"), asyncio.Event()
++
++        async def lead(input: str, agent: Runtime) -> str:
++            async def late() -> str:
++                if agent.attempt == 3:
++                    await waits.wait()
++                return str(await other(agent))
++
++            async def third() -> str:
++                if agent.attempt < 3:
++                    return ""
++                await began[0].wait()
++                return str((await asker.run("go", user="ada")).answer)
++
++            return " ".join(await asyncio.gather(one(agent), late(), third()))
++
++        def asked() -> bool:
++            return any(r.agent_id == "asker" and r.status is RunStatus.PAUSED for r in _runs(h))
++
++        agent = h.wrap(lead, id="lead")
++        run_id = (await agent.run("go", user="ada")).run_id
++        await agent.resume(run_id, "approve", reviewer="ada")
++        resumed = asyncio.create_task(agent.resume(run_id, "approve", reviewer="ada"))
++        await _until(asked)
++        await asyncio.sleep(0.02)
++        waits.set()
++        await began[1].wait()
++        for event in may_end:
++            await asyncio.wait({resumed}, timeout=0.05)
++            assert not resumed.done()
++            event.set()
++        paused = await resumed
++        assert paused.interrupt is not None and paused.interrupt.question == "Which?"
++        done = await agent.resume(run_id, "answer", answer="that one", reviewer="ada")
++        assert done.answer == "paid 0 paid 1 that one"
++    assert sorted(PAID) == [0, 1]
++
++
++@pytest.mark.parametrize("between", [0, 1, 2])
++async def test_an_answered_sub_agent_that_asks_through_its_parent_does_not_wait_for_itself(
++    between: int,
++) -> None:
++    """Its code asks with the run's own ``Runtime``, as a closure holds it, at work on an answer
++    itself and under ``between`` agents, each handing it on: the question is asked."""
++    async with Harness(config=Settings(), runs=LocalRuns()) as h:
++        asked_of: list[Runtime] = []
++
++        async def kid(input: str, agent: Runtime) -> str:
++            first = await agent.ask("First?")
++            return f"{first} {await asked_of[-1].ask('Through the run?')}"
++
++        called = h.wrap(kid, id="kid")
++        for n in range(between):
++            called = _calling(h, called, f"between{n}")
++
++        async def lead(input: str, agent: Runtime) -> str:
++            asked_of.append(agent)
++            return str((await called.run("go", user="ada")).answer)
++
++        agent = h.wrap(lead, id="lead")
++        asked: list[str] = []
++        async with asyncio.timeout(SOON):
++            result = await agent.run("go", user="ada")
++            while result.interrupt is not None and len(asked) < 6:
++                asked.append(str(result.interrupt.question))
++                result = await agent.resume(result.run_id, "answer", answer="yes", reviewer="ada")
++        assert asked == ["First?", "Through the run?"]
++        assert result.status is RunStatus.SUCCESS
++
++
++@pytest.mark.parametrize("limit", [None, 1.0])
++async def test_sub_agents_that_wait_for_each_others_approval_wait_until_the_time_limit(
++    limit: float | None,
++) -> None:
++    """Each, once answered, waits for the other to be: the other's question waits for it. No
++    limit is set by default (``None``): the run goes on until someone stops it. At its limit it
++    ends, its sub-agents with it, and the agent's next run is as any other."""
++    async with Harness(config=Settings(), runs=LocalRuns()) as h:
++        approved = [asyncio.Event() for _ in range(2)]
++
++        def in_step(n: int) -> Agent:
++            async def kid(input: str, agent: Runtime) -> str:
++                done = str(await agent.tools.call("pay", amount=n))
++                approved[n].set()
++                await approved[1 - n].wait()
++                return done
++
++            return arm(h.wrap(kid, id=f"kid{n}"), [pay])
++
++        kids = [in_step(n) for n in range(2)]
++
++        async def both(input: str, agent: Runtime) -> str:
++            async def second() -> str:  # asks with the first at work on its answer
++                if agent.attempt == 1:
++                    return ""
++                await approved[0].wait()
++                return str((await kids[1].run("go", user="ada")).answer)
++
++            first, said = await asyncio.gather(kids[0].run("go", user="ada"), second())
++            return f"{first.answer} {said}"
++
++        lead = h.wrap(both, id="lead")
++        paused = await lead.run("go", user="ada", run_timeout=limit)
++        found = await h.runs.get(paused.run_id)
++        assert found is not None and found.timeout_seconds == limit
++        resumed = asyncio.create_task(lead.resume(paused.run_id, "approve", reviewer="ada"))
++        if limit is None:
++            await asyncio.wait({resumed}, timeout=0.3)
++            assert not resumed.done()
++            await lead.cancel(paused.run_id, reason="stuck")
++        async with asyncio.timeout(SOON):
++            ended = await resumed
++        assert ended.status is (RunStatus.CANCELLED if limit is None else RunStatus.TIMEOUT)
++        await asyncio.sleep(0.05)
++        assert len(PAID) == 1 and len(_runs(h)) == 3
++        assert all(r.status.final for r in _runs(h)), [(r.agent_id, r.status) for r in _runs(h)]
++        PAID.clear()
++        for event in approved:  # as if approved elsewhere: nothing to wait for
++            event.set()
++        result = await lead.run("go", user="ada", run_timeout=limit)
++        for _ in range(2):
++            result = await lead.resume(result.run_id, "approve", reviewer="ada")
++        assert result.answer == "paid 0 paid 1" and sorted(PAID) == [0, 1]
++
++
+ async def test_a_question_waits_for_a_sub_agent_gone_on_with_after_a_crash() -> None:
+     """The worker dies with ``first`` at work on its answer, what it did saved: the next one
+     goes on with it, and a question waits for it then too."""
+-- 
+2.43.0
+

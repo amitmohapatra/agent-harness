@@ -1,0 +1,92 @@
+From 2d0c0afc4fbbe2d66ff49736003d114c141d970e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 1 Jan 2027 06:39:23 +0000
+Subject: [PATCH 5/5] docs(subagents): what a question's wait does not do, and
+ its limit
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md      | 19 +++++++++++--------
+ docs/subagents.md | 17 ++++++++++++++---
+ 2 files changed, 25 insertions(+), 11 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 77ae4975..ae82a29a 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -11,18 +11,21 @@ A run that calls sub-agents at once (`asyncio.gather` or a `TaskGroup` in its co
+ node, several calls in one reply of an OpenAI Agents model) paused on the next question while the
+ sub-agent just answered was still at work. Nothing kept what it did then: the next attempt asked
+ its question again, and an approved payment could be made twice, or its sub-agent end cancelled. A
+-question now waits, where it is asked, until the sub-agents at work on a person's answer end or
+-ask again; one nobody answered yet delays nothing. What you may notice: the next question appears
+-only then; the wait is the run's working time, so a time limit reached in it, or an in-process
+-caller leaving, ends the run (`TIMEOUT`, `CANCELLED`) as it does while a run waits for one
+-sub-agent, where it used to pause; no limit is added for a sub-agent that never ends; your own
++question now waits, where it is asked, until the sub-agents at work on a person's answer end or ask
++again; one nobody answered yet delays nothing. What you may notice: the next question appears only
++then; a sub-agent that, once answered, waits on a sibling's approval waits until the run's time
++limit, and a run given none (the default) until someone cancels it; the wait is the run's working
++time, so a time limit reached in it, or an in-process caller leaving, ends the run (`TIMEOUT`,
++`CANCELLED`) as it does while a run waits for one sub-agent, where it used to pause; your own
+ `asyncio.wait_for` around a sub-agent's run includes the wait; and when the run store refuses the
+-answered sub-agent's end, your code gets that error, as with one sub-agent.
++answered sub-agent's end, your code gets that error, as with one sub-agent. Not fixed: a LangGraph
++graph's own `interrupt()` beside an answered sub-agent still pauses the run with it at work.
+ 
+ Two faults of a single sub-agent are fixed with it. A worker that died after a sub-agent's answer
+ and before the next save of the run made the sub-agent start over: asked again, its payments made
+-again. It goes on from its own last pause, with the answer. And a sub-agent whose end the run store
+-refused started over when the run called it again; it goes on from what it did
++again. It goes on from its own last pause, with the answer; if its journal cannot be read then, the
++run ends `ERROR`, where it asked again before. And a sub-agent whose end the run store refused
++started over when the run called it again; it goes on from what it did
+ ([docs/subagents.md](docs/subagents.md)).
+ 
+ ### Changed: a declared `ask_user` no longer replaces Claude Code's or Kimi Code's own question tool
+diff --git a/docs/subagents.md b/docs/subagents.md
+index 3166323a..7953bef3 100644
+--- a/docs/subagents.md
++++ b/docs/subagents.md
+@@ -133,8 +133,12 @@ in the parent's journal before the next question. Only an answered child is wait
+ at its first work, waiting for its slot or not called yet delays nothing. What this means for you:
+ 
+ * The next question appears only once the answered child has ended or asked again. A child that
+-  never does keeps it from appearing: the harness adds no limit of its own, so give a run that
+-  calls such code a time limit (`timeout=`).
++  never does keeps it from appearing.
++* **Limit:** a child that, once answered, waits on a sibling's approval waits until the run's time
++  limit: the sibling's question waits for that child in turn. The run then ends `TIMEOUT`, with its
++  children. A run has no time limit unless you give it one (`run_timeout=` or `deadline=`) or its
++  worker's agent-runs sets a maximum: without any it waits until someone cancels it. Ask for both
++  approvals before either child's work depends on them, or set a limit.
+ * The wait is the parent's working time. A time limit reached in it, a cancel, or the caller of an
+   in-process run going away ends the run (`TIMEOUT`, `CANCELLED`) with its children, as it does
+   while a parent waits for one child; the question is not asked.
+@@ -145,6 +149,11 @@ at its first work, waiting for its slot or not called yet delays nothing. What t
+   the run fails with it; if it does not (`asyncio.gather`), the waiting question is asked. An
+   attempt after that goes on from what the child did, and does none of it again.
+ 
++A graph's own `interrupt()` (LangGraph's, not `ask`) does not wait for an answered child at work
++in the same node: the harness sees it only once the graph has stopped. The run pauses then, the
++child still at work, and the next attempt may do that child's work again. Ask with
++`current().ask(...)` there.
++
+ An answer whose child cannot start because the run has paused on another question already is kept:
+ the next attempt hands it on.
+ 
+@@ -164,7 +173,9 @@ call of the child, the parent's checkpoint holds it. When the worker dies, the p
+ attempt continues the child from there — the calls it completed are replayed, a write that was
+ in flight is of [unknown effect](reliability.md#unknown-outcomes) — so no side effect of the
+ child is repeated. When it dies between a person's answer to the child and the next save, the
+-child goes on from its own last pause with that answer: the person is not asked again. The tool itself is *resumable*: the bridge runs it again after a crash
++child goes on from its own last pause with that answer: the person is not asked again. If its
++journal as of that pause cannot be read then, the run ends `ERROR` rather than start the child
++over: nothing it did is done twice. The tool itself is *resumable*: the bridge runs it again after a crash
+ instead of reporting it of unknown effect.
+ 
+ **Cancel.** Cancelling the parent cancels its children that have not ended: a running child
+-- 
+2.43.0
+
