@@ -322,8 +322,12 @@ on the old version before you deploy it.
 So let the runs under way finish, or cancel them, before you change an agent's engine. In a
 rolling deployment a worker still on the old engine finishes the runs it claims. Another target on
 the *same* engine (a `ReAct` that was a graph) is no change of engine: the paragraph above
-applies. A run started on a release that did not record the engine is not refused, whatever engine
-its sub-agents' runs began on: it continues as it did on that release.
+applies. A run started on a release that did not record the engine is not refused itself, and its
+sub-agents' runs are not looked at for it: it continues as it did on that release. A sub-agent's
+run that this release started for it does have its engine recorded: if a crash cuts it at work and
+the sub-agent's engine has changed when the parent is run again, it ends `ERROR` with
+`ENGINE_CHANGED`, and the parent is given that as the sub-agent's failure (not where a
+person had answered the parent: the answer is honoured, and the sub-agent goes on).
 
 ## Queue order and busy conversations
 

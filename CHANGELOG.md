@@ -29,8 +29,11 @@ has no record of: it is continued as before this release. A paused run still wai
 answer it; a run a crash cut ends `ERROR`, not retried. Finish or cancel an agent's runs under way before you
 change its engine ([docs/runs.md](docs/runs.md#continuing-where-a-run-stopped)). The run's journal
 records the engine it began on, and a run with sub-agents or background tasks the engines of its
-harness's agents. A run begun on an earlier release has no engine recorded: it is not refused, nor
-are its sub-agents' runs with it, and its answers are taken up by the new engine as they were.
+harness's agents. A run begun on an earlier release has no engine recorded: it is not refused
+itself, and its answers are taken up by the new engine as they were. A sub-agent's run that this
+release started for it has its engine recorded: cut at work by a crash, and its engine changed by
+the time its parent is run again with no answer to go on with, it ends `ERROR` with
+`ENGINE_CHANGED`, which the parent is given as the sub-agent's failure.
 
 ### Changed: a declared `ask_user` no longer replaces Claude Code's or Kimi Code's own question tool
 

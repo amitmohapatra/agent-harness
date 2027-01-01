@@ -219,7 +219,8 @@ async def engine_changed(agent: Agent, record: RunRecord, journal: Journal) -> E
     than its agent is on now (:class:`EngineChanged`). ``None``: it goes on. The other runs are
     read only when an agent's engine did change (``Journal.engines``). One with no engine
     recorded (it began on an older release, or its agent is another harness's), or that cannot be
-    read now, stops nothing, nor do the runs it goes on with, and nor does one of no agent here."""
+    read now, stops nothing, nor does one of no agent here; the runs it goes on with are not
+    looked at for it: one cut at work, its own engine recorded, is as its next attempt begins."""
     engine, now = journal.engine, agent.harness._engines()
     if engine is None:
         return None

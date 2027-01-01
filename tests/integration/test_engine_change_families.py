@@ -1273,6 +1273,56 @@ async def test_a_family_cut_at_work_on_an_older_release_goes_on_as_it_did(
     assert (await record_of(runs, run_id)).output == "booked 5, SUCCESS done" and paid == [5]
 
 
+@pytest.mark.parametrize("answered", [False, True], ids=["cut by a crash", "answered"])
+async def test_a_child_begun_here_for_a_run_of_an_older_release_is_refused_when_cut_at_work(
+    runs: LocalRuns,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    answered: bool,
+) -> None:
+    """``lead`` began there, and is refused nothing; ``child``'s engine is recorded: cut at work,
+    it ends ``ENGINE_CHANGED``, and ``lead`` is given that as its failure. Where ``lead`` goes on
+    with a person's answer, that is honoured: ``child`` goes on too."""
+    monkeypatch.setattr(runtime_module, "PROGRESS_SECONDS", 0.0)
+    if not answered:  # else a person approves the booking
+        request.getfixturevalue("writes_unasked")
+
+    async def dies(*args: Any, **kwargs: Any) -> Any:
+        raise Crash
+
+    with an_older_release(monkeypatch):
+        async with once_booked(runs, works()) as lead:
+            run_id = (await lead.start("go", user="ada")).id
+            with monkeypatch.context() as died, contextlib.suppress(Crash):
+                died.setattr(LocalRuns, "start", dies)  # booked, as it calls ``child``
+                claimed = await runs.claim("old", ["lead"])
+                assert claimed is not None
+                await lead.execute(
+                    Job(record=claimed.run, worker_id="old", lease_seconds=60, store=runs)
+                )
+    if not answered:
+        runs._leases[run_id] = ("old", datetime.now(UTC) - timedelta(seconds=1))
+    async with once_booked(runs, works()) as lead:
+        if answered:
+            await lead.resume(run_id, "approve", reviewer="ada")
+        await dies_in_step_2(lead, runs, monkeypatch, lambda saved: saved.children)
+    saved = await saved_of(runs, run_id)
+    assert (saved.engine, [c.engine for c in saved.children.values()]) == (None, ["function"])
+    another_server()
+    model = ScriptedChat([("step", {"n": 1}), "done"])
+    async with once_booked(runs, ReAct("You work.", model)) as lead:
+        assert await lead.harness.worker([lead]).run_once()
+    ended = await record_of(runs, run_id)
+    [child] = [await record_of(runs, s.run_id) async for s in runs.iterate(agent_id="child")]
+    assert ended.status is RunStatus.SUCCESS and paid == [5] and steps == [1, 2]
+    if answered:
+        assert ended.output == "booked 5, SUCCESS done" and child.status is RunStatus.SUCCESS
+    else:
+        assert ended.output == "booked 5, ERROR ENGINE_CHANGED" and model.requests == []
+        assert child.status is RunStatus.ERROR and child.error is not None
+        assert child.error.code == "ENGINE_CHANGED"
+
+
 # --------------------------------------------------------------------------- what it costs
 @pytest.mark.parametrize("shape", [deep, beside])
 async def test_an_answer_with_no_engine_changed_reads_nothing_more(

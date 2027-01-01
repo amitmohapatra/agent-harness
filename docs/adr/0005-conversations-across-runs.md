@@ -166,8 +166,11 @@ sub-agents are at work, and faults in it cost answers of runs whose engine had n
 
 An answer is looked at once, before it is taken. The runs it is then handed on to do not look
 again: what could not be known before is not refused after, when the answer would be lost, but
-goes on as it did before this amendment. So does the whole family of a run that has no engine
-recorded.
+goes on as it did before this amendment. So does a run that has no engine recorded: its
+sub-agents' runs are not looked at for it. One of those that began since has its own engine
+recorded: if a crash cuts it at work and its engine has changed when its parent is run again
+with no answer to go on with, it ends `ENGINE_CHANGED`, and its parent is given that as its
+failure.
 
 ## Consequences
 
