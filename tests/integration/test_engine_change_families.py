@@ -397,11 +397,13 @@ async def test_runs_at_work_beside_one_found_paused_end_as_ever_while_journals_a
 
     async with server() as lead:
         run_id = await crashes(lead, runs, monkeypatch, after=2)
-    taken_over = True
     monkeypatch.setattr(Journal, "read", slowly)
     async with server() as lead:
+        taken_over = True
         assert await lead.harness.worker([lead]).run_once()
-        while (await record_of(runs, run_id)).status is RunStatus.PAUSED:
+        taken_over = False
+        for _ in range(2):
+            assert (await record_of(runs, run_id)).status is RunStatus.PAUSED
             await lead.resume(run_id, "approve", reviewer="ada")
             assert await lead.harness.worker([lead]).run_once()
     assert (await record_of(runs, run_id)).output == "paid 5 | paid 6" and sorted(paid) == [5, 6]
