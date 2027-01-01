@@ -1,7 +1,7 @@
 From 5250f61d81442523cbcde4b5f63d7ca5bca27aff Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 30 Dec 2026 16:36:22 +0000
-Subject: [PATCH 04/12] fix(engine): a rewound run records the engine that
+Subject: [PATCH 04/14] fix(engine): a rewound run records the engine that
  rewinds it
 
 A rewind starts a new run on a journal made of the old one's, so of a run begun on

@@ -1,7 +1,7 @@
 From 2b85cedf6628edc44d091e3f9a1eac8b78e6978e Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 31 Dec 2026 14:21:52 +0000
-Subject: [PATCH 10/12] fix(harness): after a crash, the first sub-agent called
+Subject: [PATCH 10/14] fix(harness): after a crash, the first sub-agent called
  asks first again
 
 A parent that found several of its sub-agents' runs paused read each one's journal
