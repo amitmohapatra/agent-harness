@@ -224,12 +224,8 @@ async def child_run(
             framework_options=framework_options,
             document_ids=document_ids,
         )
-        record = await agent.harness.runs.start(start)
-        journal = parent.replay.journal
-        if record.status is RunStatus.PAUSED and run_id not in journal.prefixes:
-            parent.found_paused[run_id] = agent, record
-        journal.goes_on_with(parent.agent.harness._engines())
-        result = await _continued(agent, parent, record, branch)
+        parent.replay.journal.goes_on_with(parent.agent.harness._engines())
+        result = await _continued(agent, parent, await agent.harness.runs.start(start), branch)
         while result.status is RunStatus.PAUSED:
             assert result.interrupt is not None
             asked = result.interrupt
@@ -299,11 +295,7 @@ async def _answered(
         update={"interrupt_id": asked.interrupt_id, "run_id": asked.run_id}
     )
     journal, resumed = await agent._resumed(record, resolution, handed_on=True)
-    found = parent.found_paused.pop(asked.run_id, None)  # not read again: this is its journal
-    result = await _attempt(agent, parent, resumed, journal, resolution, branch=branch)
-    if found:  # known by it, should it ask again
-        parent.replay.journal.children[asked.run_id] = Journal(engine=journal.engine)
-    return result
+    return await _attempt(agent, parent, resumed, journal, resolution, branch=branch)
 
 
 async def _attempt(
@@ -334,8 +326,6 @@ async def _attempt(
         del children[record.run_id]
         branch.spent = dict(journal.spent)
         _kept_up(parent.replay.journal, journal)
-        # it may have found a run of its own so
-        parent.replay.journal.goes_on_with({}, journal.began_on(agent.id))
 
 
 def _prefix(parent: Journal, agent: Agent, record: RunRecord) -> str:

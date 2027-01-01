@@ -234,59 +234,28 @@ async def engine_changed(agent: Agent, record: RunRecord, journal: Journal) -> E
         )
     if not journal.engines_differ(now):
         return None
-    others = dict.fromkeys([*journal.prefixes, *journal.children])
+    runs = agent.harness.runs
+    others = dict.fromkeys(journal.prefixes)
     if journal.pending is not None and (asked := asked_by(journal.pending.interrupt)):
         others[str(asked["run_id"])] = None
     for run_id in others:
         try:
-            changed = await _child_changed(agent, record.tenant_id, run_id, journal)
+            child = await runs.get(run_id, tenant=record.tenant_id)
+            if child is None or child.final:
+                continue
+            on = agent.harness.agents.get(child.agent_id)
+            if on is None:
+                continue
+            kept = journal.children.get(run_id)  # at work: it saves none of its own
+            if kept is None or child.checkpoint:
+                kept = await Journal.read(child.checkpoint, runs.artifacts, tenant=child.tenant_id)
+            changed = await engine_changed(on, child, kept)
         except Exception as exc:  # the engine it began on is not known now
             log.warning("run %s: whether its engine changed is not known: %s", run_id, exc)
             continue
         if changed is not None:
             return changed
     return None
-
-
-async def _child_changed(
-    agent: Agent, tenant: str, run_id: str, journal: Journal
-) -> EngineChanged | None:
-    """:func:`engine_changed` of the run ``run_id`` that a run of ``agent``'s, as ``journal``
-    holds it, goes on with."""
-    runs = agent.harness.runs
-    child = await runs.get(run_id, tenant=tenant)
-    if child is None or child.final:
-        return None
-    on = agent.harness.agents.get(child.agent_id)
-    if on is None:
-        return None
-    kept = journal.children.get(run_id)  # at work: it saves none of its own
-    if kept is None or child.checkpoint:
-        kept = await Journal.read(child.checkpoint, runs.artifacts, tenant=tenant)
-    return await engine_changed(on, child, kept)
-
-
-async def _engines_of_found(runtime: Runtime, journal: Journal) -> None:
-    """The engines (``Journal.began_on``) of the children ``runtime``'s run found paused that its
-    ``journal`` does not know as its own: a worker died after the child's pause and before the
-    parent's. Read as the parent pauses, its question chosen: no question waits on a read, nor
-    is another asked first for it. From the child's journal, unless the parent's holds a copy and
-    the child asks its own question. One that cannot be read stops no recovery: its engine is
-    unknown (``""``, on which no agent is), so the answer has the runs themselves read
-    (:func:`engine_changed`). The parent's journal knows it from then by a copy that says its
-    engine alone: begun once more after another crash, it is the new run it would be with none."""
-    for agent, record in runtime.found_paused.values():
-        assert record.awaiting is not None
-        kept = journal.children.get(record.run_id)
-        if kept is None or asked_by(record.awaiting):
-            artifacts = agent.harness.runs.artifacts
-            try:
-                kept = await Journal.read(record.checkpoint, artifacts, tenant=record.tenant_id)
-            except Exception as exc:
-                log.warning("run %s: the engine it began on is not read: %s", record.run_id, exc)
-                kept = Journal(engine="")
-        journal.goes_on_with({}, kept.began_on(agent.id))
-        journal.children.setdefault(record.run_id, Journal(engine=kept.engine))
 
 
 async def _on_its_engine(
@@ -2161,7 +2130,6 @@ async def _paused(
 ) -> Result:
     journal.pending = pending
     interrupt = pending.interrupt
-    await _engines_of_found(runtime, journal)
     checkpoint = await journal.checkpoint(
         agent.harness.runs.artifacts,
         runtime.run_id,

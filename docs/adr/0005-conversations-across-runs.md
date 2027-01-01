@@ -155,12 +155,14 @@ journals say what they began on, and they are read only when an engine did chang
 with no read, a run that goes on with others keeps the engines its harness's agents have been on
 meanwhile (`Journal.engines`), and a background task's record those as it began (beside the chat
 it came from: `trellis_background`). Nothing of it is in a question: a client, a webhook and the
-model read those. A parent that finds sub-agents' runs paused which its own journal does not
-know, after a crash between their pauses and its own, reads the journal of each as it pauses
-itself: the question it asks is chosen by then, the same as before. These are the reads added
-where no engine changed: one for each run found so, and one more each later time the parent pauses
-while a run found so still waits on a question of a sub-agent of its own. A journal that cannot be
-read says nothing: it refuses no answer and fails none.
+model read those. Where no engine changed, no run is read that was not read before.
+
+A parent that is run again after a crash may find a sub-agent's run paused that its own journal
+does not know. Nothing is read or recorded of it then: that run goes on as it did before this
+amendment, on another engine too, unless its engine changes after its question was asked again
+([runs.md](../runs.md#continuing-where-a-run-stopped)). Reading its journal as the parent pauses
+was tried and taken out: it is a wait between choosing a question and storing it, while other
+sub-agents are at work, and faults in it cost answers of runs whose engine had not changed.
 
 An answer is looked at once, before it is taken. The runs it is then handed on to do not look
 again: what could not be known before is not refused after, when the answer would be lost, but

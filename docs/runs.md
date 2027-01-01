@@ -291,9 +291,10 @@ on the old version before you deploy it.
   began on again, or you cancel it. One a crash cut, or whose answer was queued, ends `ERROR`,
   not retried, when a worker on the new engine claims it; what it did stands.
 * **An answer is refused if any run it would go on to began on another engine**: the run itself;
-  its sub-agents' runs that have not ended, at any depth, whether they wait or still work; and a
-  background task whose question the chat asks. The answer is not recorded, and each of them
-  waits or stays as it was.
+  its sub-agents' runs that have not ended, and theirs, whether they wait or still work, as far
+  as the runs' journals know of them (after a crash they may not: below); and a background task
+  whose question the chat asks. The answer is not recorded, and each of them waits or stays as it
+  was.
 * **What cannot be known before the answer is taken is not refused after**: the answer is
   honoured, and the run it is for goes on on its new engine as it did before engines were
   recorded (it is run again from its input with what its journal kept, and some pairs of engines
@@ -308,9 +309,15 @@ on the old version before you deploy it.
   run ends `ERROR` with `ENGINE_CHANGED`, and the parent, run again, is given that as the
   sub-agent's failure: its code or model decides, and it may well end `SUCCESS`. No answer is
   involved.
-* **After a crash that cut a parent whose sub-agent had paused**, whatever the engines, the parent
-  reads that sub-agent's journal before it pauses itself: another sub-agent at work beside it works
-  on for that read longer than it would have, and nothing it did is lost.
+* **A sub-agent's run found paused after a crash** is one its parent may have nothing recorded of:
+  the worker died after the sub-agent paused, and before the parent saved that it had called it.
+  The parent, run again, asks the question again. If the sub-agent's engine had changed by then,
+  nobody knows it: the answer is taken, and the sub-agent continues on the new engine as it did
+  before this release, with the same limits: some pairs of engines cannot, and then the run ends
+  `ERROR` with its answer taken and what it approved not done. If the engine changes after that,
+  the answer to that sub-agent's own question is refused, and it waits; until that question is the
+  one asked, an answer to another sub-agent's is taken. If the parent had recorded the call, its
+  run ends `ERROR` with `ENGINE_CHANGED`, and nobody is asked.
 
 So let the runs under way finish, or cancel them, before you change an agent's engine. In a
 rolling deployment a worker still on the old engine finishes the runs it claims. Another target on

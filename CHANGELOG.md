@@ -22,9 +22,10 @@ A run *under way* on the old engine is now refused with `ENGINE_CHANGED`
 before any tool runs. It used to be taken up by the new engine: some pairs failed with an
 `AttributeError` once the answer was recorded, some asked again, and some made a write a second
 time after a crash. So is an answer that would go on to another run on a changed engine: a
-sub-agent's, at any depth, waiting or still at work, or a background task's whose question the
-chat asks, wherever that change can be known before the answer is taken; where it cannot, the
-answer is honoured, as it was. A paused run still waits: cancel it, or put the engine back and
+sub-agent's, waiting or still at work, or a background task's whose question the chat asks,
+wherever that change is recorded before the answer is taken; where it is not, the answer is
+honoured, as it was. That is so for a sub-agent's run found paused after a crash that its parent
+has no record of: it is continued as before this release. A paused run still waits: cancel it, or put the engine back and
 answer it; a run a crash cut ends `ERROR`, not retried. Finish or cancel an agent's runs under way before you
 change its engine ([docs/runs.md](docs/runs.md#continuing-where-a-run-stopped)). The run's journal
 records the engine it began on, and a run with sub-agents or background tasks the engines of its

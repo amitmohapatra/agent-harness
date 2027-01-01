@@ -814,22 +814,10 @@ class Journal(BaseModel):
             stored=dict(self.stored),
         )
 
-    def began_on(self, agent_id: str) -> list[tuple[str, str]]:
-        """The engines the run, of the agent ``agent_id``, and those it went on with may have
-        begun on, each with its agent (:attr:`engine`, :attr:`engines`): none when its own is
-        not recorded."""
-        if self.engine is None:
-            return []
-        return [(agent_id, self.engine), *self._engines_known()]
-
-    def _engines_known(self) -> list[tuple[str, str]]:
-        """Each engine of :attr:`engines`, with its agent."""
-        return [(agent_id, on) for agent_id, names in (self.engines or {}).items() for on in names]
-
     def goes_on_with(self, now: Mapping[str, str], began: Iterable[tuple[str, str]] = ()) -> None:
         """The run goes on with another from here: to the engines it knows its harness's agents
-        were on (:attr:`engines`) are added those of ``now``, and what is known of those that
-        run ``began`` on (:meth:`began_on`)."""
+        were on (:attr:`engines`) are added those of ``now``, and those of a background task as
+        it ``began``."""
         self.engines = self.engines or {}
         for agent_id, engine in [*began, *now.items()]:
             names = [*self.engines.get(agent_id, []), engine]
@@ -838,7 +826,8 @@ class Journal(BaseModel):
     def engines_differ(self, now: Mapping[str, str]) -> bool:
         """Whether an agent the run knows the engines of (:attr:`engines`) was on another one
         than ``now``'s; one there is none of now says nothing."""
-        return any(now.get(agent_id, on) != on for agent_id, on in self._engines_known())
+        seen = (self.engines or {}).items()
+        return any(now.get(agent_id, name) != name for agent_id, names in seen for name in names)
 
     async def save(
         self, artifacts: RunArtifacts, run_id: str, *, worker_id: str | None, tenant: str
