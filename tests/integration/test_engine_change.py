@@ -476,7 +476,7 @@ async def test_a_long_chat_is_replayed_as_far_as_the_window_holds(
     assert 0 < len(kept) < 30 and kept == list(range(30 - len(kept), 30))  # the newest, no gap
 
 
-@pytest.mark.parametrize(("before", "after"), itertools.permutations(FIVE[1:], 2))
+@pytest.mark.parametrize(("before", "after"), list(itertools.permutations(FIVE[1:], 2)))
 async def test_a_large_kept_result_is_read_by_the_next_turn_on_another_engine(
     runs: LocalRuns, tmp_path: Path, before: str, after: str
 ) -> None:
