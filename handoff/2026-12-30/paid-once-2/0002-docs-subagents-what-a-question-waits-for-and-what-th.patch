@@ -1,0 +1,115 @@
+From f5e87a9f8461b117308c36f4c5141ea5004c52da Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 1 Jan 2027 02:30:42 +0000
+Subject: [PATCH 2/3] docs(subagents): what a question waits for, and what that
+ changes
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md      | 20 ++++++++++++++++++++
+ docs/subagents.md | 37 +++++++++++++++++++++++++++++++------
+ 2 files changed, 51 insertions(+), 6 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index ccabb225..77ae4975 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,26 @@ tested with are in [docs/versioning.md](docs/versioning.md).
+ 
+ ## 0.7.0 — any provider: one route strategy, an auth strategy, a model's profile (unreleased)
+ 
++### Fixed: sub-agents called at once are each asked, and do what was approved, once
++
++A run that calls sub-agents at once (`asyncio.gather` or a `TaskGroup` in its code or a graph's
++node, several calls in one reply of an OpenAI Agents model) paused on the next question while the
++sub-agent just answered was still at work. Nothing kept what it did then: the next attempt asked
++its question again, and an approved payment could be made twice, or its sub-agent end cancelled. A
++question now waits, where it is asked, until the sub-agents at work on a person's answer end or
++ask again; one nobody answered yet delays nothing. What you may notice: the next question appears
++only then; the wait is the run's working time, so a time limit reached in it, or an in-process
++caller leaving, ends the run (`TIMEOUT`, `CANCELLED`) as it does while a run waits for one
++sub-agent, where it used to pause; no limit is added for a sub-agent that never ends; your own
++`asyncio.wait_for` around a sub-agent's run includes the wait; and when the run store refuses the
++answered sub-agent's end, your code gets that error, as with one sub-agent.
++
++Two faults of a single sub-agent are fixed with it. A worker that died after a sub-agent's answer
++and before the next save of the run made the sub-agent start over: asked again, its payments made
++again. It goes on from its own last pause, with the answer. And a sub-agent whose end the run store
++refused started over when the run called it again; it goes on from what it did
++([docs/subagents.md](docs/subagents.md)).
++
+ ### Changed: a declared `ask_user` no longer replaces Claude Code's or Kimi Code's own question tool
+ 
+ If you declare `ask_user` on a Claude or Kimi agent, its model now asks with its own
+diff --git a/docs/subagents.md b/docs/subagents.md
+index c9fef07f..3166323a 100644
+--- a/docs/subagents.md
++++ b/docs/subagents.md
+@@ -121,10 +121,33 @@ entry), its fields the child's (`question`, `options`, `expects`, `tool_call`, `
+ `interrupt_id`). `parent.resume(interrupt_id, ...)` answers it: the parent's next attempt hands
+ the answer to the child, which continues, and then the parent. A decision about a tool call is
+ fed back on the child's run, where the call was made. Two children paused at once are asked one
+-after the other. The child's run is paused too (it keeps its journal there), but `h.inbox`
++after the other, each once. The child's run is paused too (it keeps its journal there), but `h.inbox`
+ lists the question once, on the parent, and answering the child's run directly is refused
+ (`ConfigurationError` naming its parent).
+ 
++**Children called at once** (`asyncio.gather` or a `TaskGroup` in the parent's code or a graph's
++node, several calls in one reply of its model). While a child works on a person's answer, no
++question pauses the parent: another child's question, or the parent's own, waits where it is asked
++until that child ends or asks again. So what the person approved is done once, and its result is
++in the parent's journal before the next question. Only an answered child is waited for: one still
++at its first work, waiting for its slot or not called yet delays nothing. What this means for you:
++
++* The next question appears only once the answered child has ended or asked again. A child that
++  never does keeps it from appearing: the harness adds no limit of its own, so give a run that
++  calls such code a time limit (`timeout=`).
++* The wait is the parent's working time. A time limit reached in it, a cancel, or the caller of an
++  in-process run going away ends the run (`TIMEOUT`, `CANCELLED`) with its children, as it does
++  while a parent waits for one child; the question is not asked.
++* A limit of your own around a child's call (`asyncio.wait_for(child.run(...), 30)`) includes the
++  time its question waits.
++* When the run store refuses to record how the answered child ended, your code gets that error
++  from the child's call, as with one child. If the error stops the other calls (a `TaskGroup`)
++  the run fails with it; if it does not (`asyncio.gather`), the waiting question is asked. An
++  attempt after that goes on from what the child did, and does none of it again.
++
++An answer whose child cannot start because the run has paused on another question already is kept:
++the next attempt hands it on.
++
+ **Re-runs.** When the parent runs again — after a pause, or a crash — its call finds the child by
+ its id:
+ 
+@@ -133,14 +156,15 @@ its id:
+ | finished | returns its output, from its record (nothing runs) |
+ | failed, timed out, cancelled | is an error the parent's model reads |
+ | paused | pauses the parent with its question — or, answered, continues it |
+-| running (its worker died inside it) | continues it where it was |
++| running (its worker died inside it) | continues it where it was: from the copy saved with the parent's progress, else from its own last pause and the answer given to it |
+ 
+ **Crashes.** While a child works, its journal is kept in the parent's journal
+ (`Journal.children`) and its progress is saved with the parent's: after every side-effecting
+ call of the child, the parent's checkpoint holds it. When the worker dies, the parent's next
+ attempt continues the child from there — the calls it completed are replayed, a write that was
+ in flight is of [unknown effect](reliability.md#unknown-outcomes) — so no side effect of the
+-child is repeated. The tool itself is *resumable*: the bridge runs it again after a crash
++child is repeated. When it dies between a person's answer to the child and the next save, the
++child goes on from its own last pause with that answer: the person is not asked again. The tool itself is *resumable*: the bridge runs it again after a crash
+ instead of reporting it of unknown effect.
+ 
+ **Cancel.** Cancelling the parent cancels its children that have not ended: a running child
+@@ -243,6 +267,7 @@ announced writes; a check and the list read), and the mechanism is the harness's
+ 
+ * [`examples/06_scenarios/parallel_subagents_mixed_frameworks.py`](../examples/06_scenarios/parallel_subagents_mixed_frameworks.py)
+   — a planner delegating to three agents at once, one of which asks a person.
+-* Tests: `tests/integration/test_subagents.py` (every adapter as a child, two at once, a child
+-  that asks, a worker killed inside a child, cancel, time), and against the real services
+-  `tests/live/test_live_subagents.py`.
++* Tests: `tests/integration/test_paid_once.py` (children called at once: each asked and done
++  once, and what a question waits for), `tests/integration/test_subagents.py` (every adapter as a
++  child, two at once, a child that asks, a worker killed inside a child, cancel, time), and
++  against the real services `tests/live/test_live_subagents.py`.
+-- 
+2.43.0
+

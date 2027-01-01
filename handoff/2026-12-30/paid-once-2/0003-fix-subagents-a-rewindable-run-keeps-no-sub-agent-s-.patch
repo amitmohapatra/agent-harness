@@ -1,0 +1,86 @@
+From 90dc095603e101e431d15206715dcd630ebfff7b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 1 Jan 2027 02:38:58 +0000
+Subject: [PATCH 3/3] fix(subagents): a rewindable run keeps no sub-agent's
+ journal past its end
+
+A sub-agent cancelled at work leaves its journal in the run's, for the next
+attempt; the journal kept for a rewind would hold it with its calls' arguments
+unmasked. A rewind reads none of it.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ src/trellis/harness/pipeline.py     |  5 +++--
+ tests/integration/test_paid_once.py | 32 +++++++++++++++++++++++++++++
+ 2 files changed, 35 insertions(+), 2 deletions(-)
+
+diff --git a/src/trellis/harness/pipeline.py b/src/trellis/harness/pipeline.py
+index 440a78a5..68b3b54d 100644
+--- a/src/trellis/harness/pipeline.py
++++ b/src/trellis/harness/pipeline.py
+@@ -2282,8 +2282,9 @@ async def _history_kept(
+ def _redacted(journal: Journal) -> Journal:
+     """A rewindable agent's journal as kept past its end: each call's arguments and result in
+     its trajectory as the redactor gives them (``trail.masked``), as its record keeps them —
+-    the run's own journal, which its attempt may still read, unchanged."""
+-    kept = journal.model_copy()
++    the run's own journal, which its attempt may still read, unchanged. Without its sub-agents'
++    journals (one cancelled at work leaves its own there): their runs end with it."""
++    kept = journal.model_copy(update={"children": {}})
+     kept.trajectory = [
+         (
+             call.model_copy(update={"args": trail.masked(call.args)}),
+diff --git a/tests/integration/test_paid_once.py b/tests/integration/test_paid_once.py
+index 58cd99da..469825ad 100644
+--- a/tests/integration/test_paid_once.py
++++ b/tests/integration/test_paid_once.py
+@@ -27,6 +27,7 @@ from trellis import Agent, Harness, Runtime, Settings, current, tool
+ from trellis.contracts import InterruptResolution, RunRecord, RunStatus
+ from trellis.harness import admission, budget
+ from trellis.harness.journal import Journal
++from trellis.harness.middleware import RunCheckpointer
+ from trellis.harness.runs import LocalRuns
+ from trellis.runs import Job
+ 
+@@ -436,6 +437,37 @@ async def test_a_sub_agent_whose_end_was_refused_does_not_pay_again(refused: str
+     assert PAID == [1]
+ 
+ 
++async def test_a_rewindable_run_keeps_no_journal_of_a_sub_agent_cancelled_at_work() -> None:
++    """Its own is kept past its end for a rewind, its calls' arguments masked; the sub-agent's,
++    whole in it while the run may call it again, is not."""
++    began = asyncio.Event()
++
++    async def works(input: str, agent: Runtime) -> None:
++        began.set()
++        await asyncio.Event().wait()
++
++    async with Harness(config=Settings(), runs=LocalRuns()) as h:
++        kid = h.wrap(works, id="kid")
++
++        async def node(state: MessagesState) -> dict[str, Any]:
++            working = asyncio.create_task(kid.run("go", user="ada"))
++            await began.wait()
++            working.cancel()
++            await asyncio.gather(working, return_exceptions=True)
++            assert len(_current().replay.journal.children) == 1
++            return {}
++
++        graph = StateGraph(MessagesState)
++        graph.add_node("node", node)
++        graph.add_edge(START, "node")
++        target = graph.compile(checkpointer=RunCheckpointer())
++        done = await h.wrap(target, id="lead", rewindable=True).run("go", user="ada")
++        found = await h.runs.get(done.run_id)
++        assert found is not None and found.status is RunStatus.SUCCESS
++        kept = await Journal.read(found.checkpoint, h.runs.artifacts, tenant=found.tenant_id)
++        assert kept.graph and not kept.children
++
++
+ # ------------------------------------------------------------------ what a question waits for
+ async def _grouped(*calls: Any) -> list[Any]:
+     """``calls`` in a task group, as ``asyncio.gather`` runs them."""
+-- 
+2.43.0
+
