@@ -1,7 +1,7 @@
 From 6500c23530a8d6fd1d2ef8f787d8b2bfc7a7b54e Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 1 Jan 2027 06:39:23 +0000
-Subject: [PATCH 4/5] fix(subagents): a graph's own interrupt is not delayed,
+Subject: [PATCH 4/7] fix(subagents): a graph's own interrupt is not delayed,
  no sub-agent waits for itself
 
 A review of the two commits before found three faults in them. A graph's own

@@ -1,0 +1,47 @@
+From 3f1b2c02c014f685cdf1b5b1a0e9910c1ee683b0 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 1 Jan 2027 09:42:35 +0000
+Subject: [PATCH 7/7] docs(subagents): where a question's wait, or a graph's
+ own interrupt, goes wrong
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ docs/subagents.md | 14 +++++++++++---
+ 1 file changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/docs/subagents.md b/docs/subagents.md
+index 7953bef3..7fcb6206 100644
+--- a/docs/subagents.md
++++ b/docs/subagents.md
+@@ -143,7 +143,12 @@ at its first work, waiting for its slot or not called yet delays nothing. What t
+   in-process run going away ends the run (`TIMEOUT`, `CANCELLED`) with its children, as it does
+   while a parent waits for one child; the question is not asked.
+ * A limit of your own around a child's call (`asyncio.wait_for(child.run(...), 30)`) includes the
+-  time its question waits.
++  time its question waits. So does a tool's time limit (`@tool(call_timeout=)`, 600 s by default;
++  an MCP server's, 120 s) where the tool asks a person while it runs: when the limit is reached in
++  the wait, the question is not asked, and the call ends timed out.
++* **Limit:** a task of the parent's code, started before the child was called, that asks on the
++  child's behalf while the child waits for it waits until the run's time limit: its question waits
++  for that child. Ask from the child, or from a task it starts.
+ * When the run store refuses to record how the answered child ended, your code gets that error
+   from the child's call, as with one child. If the error stops the other calls (a `TaskGroup`)
+   the run fails with it; if it does not (`asyncio.gather`), the waiting question is asked. An
+@@ -151,8 +156,11 @@ at its first work, waiting for its slot or not called yet delays nothing. What t
+ 
+ A graph's own `interrupt()` (LangGraph's, not `ask`) does not wait for an answered child at work
+ in the same node: the harness sees it only once the graph has stopped. The run pauses then, the
+-child still at work, and the next attempt may do that child's work again. Ask with
+-`current().ask(...)` there.
++child still at work, and the next attempt may do that child's work again. And LangGraph hands a
++node's answers back by position: where the node reaches its own `interrupt()` without having asked
++the question the person answered (a limit cut it, or another call asked it), `interrupt()` returns
++that answer, to something the person was never shown. Ask with `current().ask(...)` there: its
++answers are matched to their questions.
+ 
+ An answer whose child cannot start because the run has paused on another question already is kept:
+ the next attempt hands it on.
+-- 
+2.43.0
+

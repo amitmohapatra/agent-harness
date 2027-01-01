@@ -1,7 +1,7 @@
 From 2d0c0afc4fbbe2d66ff49736003d114c141d970e Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 1 Jan 2027 06:39:23 +0000
-Subject: [PATCH 5/5] docs(subagents): what a question's wait does not do, and
+Subject: [PATCH 5/7] docs(subagents): what a question's wait does not do, and
  its limit
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>

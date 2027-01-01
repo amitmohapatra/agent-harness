@@ -1,0 +1,54 @@
+diff --git a/src/trellis/harness/admission.py b/src/trellis/harness/admission.py
+index a34c7d7d..290021e1 100644
+--- a/src/trellis/harness/admission.py
++++ b/src/trellis/harness/admission.py
+@@ -26,6 +26,8 @@ task tree its stream shows of them.
+ from __future__ import annotations
+ 
+ import asyncio
++import threading
++from concurrent.futures import Future
+ import contextlib
+ import logging
+ import os
+@@ -303,23 +305,31 @@ class Gate:
+         self.taken: set[int] = set()
+         #: the most that ever worked at once
+         self.peak = 0
+-        self._changed = asyncio.Condition()
++        self._lock = threading.Lock()
++        self._waiting: list[Future[None]] = []
+ 
+     async def enter(self, admission: Admission, within: float | None) -> int:
+         """A slot, once fewer than the limit work (at most ``within`` seconds: past it
+         ``TimeoutError``)."""
+         admission.admitting()
+-        async with asyncio.timeout(within), self._changed:
+-            await self._changed.wait_for(lambda: len(self.taken) < admission.limit)
+-            slot = min(set(range(len(self.taken) + 1)) - self.taken)
+-            self.taken.add(slot)
+-            self.peak = max(self.peak, len(self.taken))
+-            return slot
++        async with asyncio.timeout(within):
++            while True:
++                with self._lock:
++                    if len(self.taken) < admission.limit:
++                        slot = min(set(range(len(self.taken) + 1)) - self.taken)
++                        self.taken.add(slot)
++                        self.peak = max(self.peak, len(self.taken))
++                        return slot
++                    freed: Future[None] = Future()
++                    self._waiting.append(freed)
++                await asyncio.wait({asyncio.wrap_future(freed)})
+ 
+     async def leave(self, slot: int) -> None:
+-        async with self._changed:
++        with self._lock:
+             self.taken.discard(slot)
+-            self._changed.notify_all()
++            waiting, self._waiting = self._waiting, []
++        for freed in waiting:
++            freed.set_result(None)
+ 
+ 
+ #: Each parent's gate, kept while its runtime is.

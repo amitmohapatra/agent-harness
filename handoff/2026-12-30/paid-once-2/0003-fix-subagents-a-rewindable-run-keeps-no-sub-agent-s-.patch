@@ -1,7 +1,7 @@
 From 90dc095603e101e431d15206715dcd630ebfff7b Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 1 Jan 2027 02:38:58 +0000
-Subject: [PATCH 3/5] fix(subagents): a rewindable run keeps no sub-agent's
+Subject: [PATCH 3/7] fix(subagents): a rewindable run keeps no sub-agent's
  journal past its end
 
 A sub-agent cancelled at work leaves its journal in the run's, for the next

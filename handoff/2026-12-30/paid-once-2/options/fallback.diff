@@ -1,0 +1,16 @@
+diff --git a/src/trellis/harness/runtime.py b/src/trellis/harness/runtime.py
+index c20057ba..d0ac4ccd 100644
+--- a/src/trellis/harness/runtime.py
++++ b/src/trellis/harness/runtime.py
+@@ -1233,7 +1233,10 @@ class Runtime:
+         # leave it at work with nobody to keep what it did, and the next attempt do it
+         # again. Never the one that asks, nor one it works under (its code holds this runtime)
+         while others := self._answering - _answered_in.get():
+-            await asyncio.wait({asyncio.wrap_future(one) for one in others})
++            try:
++                await asyncio.wait({asyncio.wrap_future(one) for one in others})
++            except asyncio.CancelledError:
++                break
+         if self.pending is None:
+             # asked inside a tool call, where the framework does not resume in place: its model
+             # makes that call again when the run resumes (``Replay.made``)

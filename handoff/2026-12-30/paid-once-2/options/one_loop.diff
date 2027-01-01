@@ -1,0 +1,32 @@
+diff --git a/src/trellis/harness/subagents.py b/src/trellis/harness/subagents.py
+index 3cfc0be6..4c3c1991 100644
+--- a/src/trellis/harness/subagents.py
++++ b/src/trellis/harness/subagents.py
+@@ -39,6 +39,7 @@ id, its description the agent's (``h.wrap(description=)``, else its function's d
+ 
+ from __future__ import annotations
+ 
++import asyncio
+ import contextlib
+ import inspect
+ from collections.abc import Collection, Mapping, Sequence
+@@ -174,7 +175,18 @@ def _watched(runtime: Runtime) -> Runtime:
+     return runtime
+ 
+ 
+-async def child_run(
++async def child_run(agent: Agent, parent: Runtime, input: Any, **options: Any) -> Result:
++    """:func:`_child_run`, in the event loop of the parent's run wherever it is called: a graph's
++    sync node calls from a thread, in a loop of its own."""
++    assert parent.running_in is not None
++    loop = parent.running_in.get_loop()
++    run = _child_run(agent, parent, input, **options)
++    if loop is asyncio.get_running_loop():
++        return await run
++    return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(run, loop))
++
++
++async def _child_run(
+     agent: Agent,
+     parent: Runtime,
+     input: Any,
