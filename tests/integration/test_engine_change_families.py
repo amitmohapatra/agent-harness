@@ -422,6 +422,8 @@ async def test_of_two_runs_paused_as_the_worker_died_each_is_refused_as_its_own_
         assert await lead.harness.worker([lead]).run_once()
         assert paid == [5]
         await refused(lead, runs, run_id, who="other")
+    each = {"asks": ["function"], "other": ["function", "langgraph"], "lead": ["function"]}
+    assert (await saved_of(runs, run_id)).engines == each  # once, however often it was called
     async with beside(runs, all_of=True, other=pays(6)) as lead:
         await lead.resume(run_id, "approve", reviewer="ada")
         assert await lead.harness.worker([lead]).run_once()
