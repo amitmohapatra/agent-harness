@@ -369,9 +369,9 @@ async def test_a_graphs_child_found_paused_on_an_engine_that_cannot_go_on_ends_i
 async def test_runs_at_work_beside_one_found_paused_end_as_ever_while_journals_are_read(
     runs: LocalRuns, monkeypatch: pytest.MonkeyPatch, delay: float
 ) -> None:
-    """No engine changed. Two runs had paused as the worker died; the next calls the second a
-    moment after the first, and every journal takes ``delay`` to read."""
-    taken_over = False
+    """No engine changed. Two runs had paused as the worker died; the next calls the second as the
+    first has asked again and the lead pauses, and every journal takes ``delay`` to read."""
+    step, at_work = "dies", list[asyncio.Future[Any]]()
 
     @contextlib.asynccontextmanager
     async def server() -> AsyncIterator[Any]:
@@ -379,13 +379,19 @@ async def test_runs_at_work_beside_one_found_paused_end_as_ever_while_journals_a
             first, second = (arm(h.wrap(pays(n), id=f"kid{n}"), [pay]) for n in (5, 6))
 
             async def both(input: str, agent: Runtime) -> str:
+                if step == "answered":  # one after the other: nothing here is a race
+                    done = [await kid.run("go", user="ada") for kid in (first, second)]
+                    return " | ".join(str(one.answer) for one in done)
+                one = asyncio.ensure_future(first.run("go", user="ada"))
+
                 async def later() -> Any:
-                    await asyncio.sleep(0.01 if taken_over else 0)
+                    if step == "taken over":
+                        await asyncio.wait({one})
                     return await second.run("go", user="ada")
 
-                calls = first.run("go", user="ada"), later()
-                done: Any = await asyncio.gather(*calls, return_exceptions=not taken_over)
-                return " | ".join(str(one.answer) for one in done)
+                at_work[:] = one, asyncio.ensure_future(later())
+                await asyncio.gather(*at_work, return_exceptions=step == "dies")
+                raise AssertionError("both had a question")
 
             yield h.wrap(both, id="lead")
 
@@ -399,9 +405,10 @@ async def test_runs_at_work_beside_one_found_paused_end_as_ever_while_journals_a
         run_id = await crashes(lead, runs, monkeypatch, after=2)
     monkeypatch.setattr(Journal, "read", slowly)
     async with server() as lead:
-        taken_over = True
+        step = "taken over"
         assert await lead.harness.worker([lead]).run_once()
-        taken_over = False
+        await asyncio.wait(at_work)
+        step = "answered"
         for _ in range(2):
             assert (await record_of(runs, run_id)).status is RunStatus.PAUSED
             await lead.resume(run_id, "approve", reviewer="ada")
