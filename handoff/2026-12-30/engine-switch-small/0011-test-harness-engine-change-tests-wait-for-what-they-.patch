@@ -1,0 +1,78 @@
+From 45f5fc3d1a0ec858aa909cde539be801fbcb969a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 1 Jan 2027 00:10:13 +0000
+Subject: [PATCH 11/21] test(harness): engine-change tests wait for what they
+ assert
+
+Two asserted a state another task was still reaching, and two named mutations
+of the source passed them by.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ .../test_engine_change_families.py            | 24 +++++++++++++++++--
+ 1 file changed, 22 insertions(+), 2 deletions(-)
+
+diff --git a/tests/integration/test_engine_change_families.py b/tests/integration/test_engine_change_families.py
+index a08134bb..59f30143 100644
+--- a/tests/integration/test_engine_change_families.py
++++ b/tests/integration/test_engine_change_families.py
+@@ -583,11 +583,12 @@ async def test_a_waiting_childs_table_keeps_its_name_when_the_next_worker_dies_t
+             kid = arm(h.wrap(ReAct("You look.", models[-1]), id="child"), [rows, pay])
+ 
+             async def looks(input: str, agent: Runtime) -> str:
++                await agent.tools.call("step", n=1)  # its last save, which knows no child
+                 done = await kid.run("go", user="ada")
+                 named[:] = agent.replay.journal.named.values()
+                 return str(done.answer)
+ 
+-            yield h.wrap(looks, id="lead")
++            yield arm(h.wrap(looks, id="lead"), [step])
+ 
+     async with server() as lead:
+         run_id = await crashes(lead, runs, monkeypatch, after=1)
+@@ -989,6 +990,19 @@ async def test_an_answer_is_refused_when_a_run_still_working_beside_it_changed(
+     assert steps == [1, 2, 2, 3]  # the step it was cut in, again: as ever
+ 
+ 
++@pytest.mark.parametrize("who", ["asks", "other"])
++async def test_an_answer_is_refused_for_either_of_two_runs_paused_as_their_parent_did(
++    runs: LocalRuns, who: str
++) -> None:
++    """The parent asked once both waited: it holds neither one's journal."""
++    async with beside(runs, all_of=True, other=pays(6)) as lead:
++        paused = await lead.run("go", user="ada")
++    assert await open_runs(runs) == {"lead": "PAUSED", "asks": "PAUSED", "other": "PAUSED"}
++    assert (await saved_of(runs, paused.run_id)).children == {}
++    async with beside(runs, all_of=True, **{"other": pays(6), who: react()}) as lead:
++        await refused(lead, runs, paused.run_id, who=who)
++
++
+ async def test_a_run_refused_for_one_beside_it_is_cancelled_whole(runs: LocalRuns) -> None:
+     async with beside(runs) as lead:
+         paused = await lead.run("go", user="ada")
+@@ -1004,7 +1018,11 @@ async def test_an_answer_is_refused_when_a_run_paused_beside_it_changed(runs: Lo
+         first = await lead.run("go", user="ada")
+     [one] = [who for who in amounts if asked_about(first) == {"amount": amounts[who]}]
+     [two] = amounts.keys() - {one}
+-    assert await open_runs(runs) == {"lead": "PAUSED", "asks": "PAUSED", "other": "PAUSED"}
++
++    async def all_wait() -> bool:
++        return set((await open_runs(runs)).values()) == {"PAUSED"}
++
++    await until(all_wait)
+     for who in (one, two):
+         async with beside(runs, **{"other": pays(6), who: react()}) as lead:
+             await refused(lead, runs, first.run_id, who=who)
+@@ -1493,6 +1511,8 @@ async def test_a_background_tasks_answer_is_refused_after_a_change_the_chat_has_
+         await started(runs, agent)
+     async with drafts(runs, ["Noted."] * 6, publisher()) as agent:
+         await draft_approved(runs, agent)
++        if "chat" not in await open_runs(runs):  # the turn had ended as the task asked again
++            await chatted(agent, "And now?")
+         turn = await asking(runs)
+     async with drafts(runs, ["Noted."] * 6, react("DONE")) as agent:
+         await refused(agent, runs, turn, who="printer")
+-- 
+2.43.0
+

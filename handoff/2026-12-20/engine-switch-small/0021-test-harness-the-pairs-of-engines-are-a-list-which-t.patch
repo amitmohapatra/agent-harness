@@ -1,0 +1,28 @@
+From 88efadfbcaeab0f1eeab651bc64cd43f5f853291 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 1 Jan 2027 16:25:34 +0000
+Subject: [PATCH 21/21] test(harness): the pairs of engines are a list, which
+ the shards check can count
+
+Co-Authored-By: Claude Opus <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/integration/test_engine_change.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/tests/integration/test_engine_change.py b/tests/integration/test_engine_change.py
+index 83ac49f7..dc7f6914 100644
+--- a/tests/integration/test_engine_change.py
++++ b/tests/integration/test_engine_change.py
+@@ -476,7 +476,7 @@ async def test_a_long_chat_is_replayed_as_far_as_the_window_holds(
+     assert 0 < len(kept) < 30 and kept == list(range(30 - len(kept), 30))  # the newest, no gap
+ 
+ 
+-@pytest.mark.parametrize(("before", "after"), itertools.permutations(FIVE[1:], 2))
++@pytest.mark.parametrize(("before", "after"), list(itertools.permutations(FIVE[1:], 2)))
+ async def test_a_large_kept_result_is_read_by_the_next_turn_on_another_engine(
+     runs: LocalRuns, tmp_path: Path, before: str, after: str
+ ) -> None:
+-- 
+2.43.0
+

@@ -1,0 +1,28 @@
+From d8c09cc220f7724d3c686e43225bb499e0678de5 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 1 Jan 2027 00:26:53 +0000
+Subject: [PATCH 12/21] test(harness): a chat told of a refusal within its turn
+ may say so again
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/integration/test_engine_change_families.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/tests/integration/test_engine_change_families.py b/tests/integration/test_engine_change_families.py
+index 59f30143..cfecdca3 100644
+--- a/tests/integration/test_engine_change_families.py
++++ b/tests/integration/test_engine_change_families.py
+@@ -1481,7 +1481,7 @@ async def test_a_background_task_its_chat_starts_again_after_a_crash_is_refused(
+     async def server(task: Any) -> AsyncIterator[Any]:
+         async with Harness(config=Settings(), runs=runs) as h:
+             kid = arm(h.wrap(task, id="publisher", description="Publish a report."), [step])
+-            model = Model(turns=[PUBLISH, "Started."])
++            model = Model(turns=[PUBLISH, *["Started."] * 3])  # told at once, it says so again
+             yield h.wrap(ReAct("You help.", model, subagents=[kid]), id="lead")
+ 
+     def dies(*args: Any, **kwargs: Any) -> None:
+-- 
+2.43.0
+

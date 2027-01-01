@@ -1,0 +1,64 @@
+From 5056ce6d3b55aa2c9930d68b5a01e4f79c735fbe Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 1 Jan 2027 16:19:35 +0000
+Subject: [PATCH 20/21] test(harness): a family's runs are read in their tenant
+
+Co-Authored-By: Claude Opus <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ .../test_engine_change_families.py            | 32 ++++++++++++++++++-
+ 1 file changed, 31 insertions(+), 1 deletion(-)
+
+diff --git a/tests/integration/test_engine_change_families.py b/tests/integration/test_engine_change_families.py
+index 204ed897..bedc6f32 100644
+--- a/tests/integration/test_engine_change_families.py
++++ b/tests/integration/test_engine_change_families.py
+@@ -25,7 +25,8 @@ from trellis.contracts import HarnessError, RunRecord, RunStatus
+ from trellis.harness import background
+ from trellis.harness import runtime as runtime_module
+ from trellis.harness.journal import EngineChanged, Journal
+-from trellis.harness.runs import LocalRuns
++from trellis.harness.runs import LocalArtifacts, LocalRuns
++from trellis.memory import KeyInfo
+ from trellis.runs import Job
+ 
+ paid: list[int] = []
+@@ -1232,6 +1233,35 @@ async def test_a_child_of_an_engine_there_is_no_more_is_refused(
+         await cancelled_whole(lead, runs, paused.run_id)
+ 
+ 
++async def test_a_familys_runs_are_read_in_their_tenant(
++    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    """With a platform key, which agent-runs refuses a read that names no tenant."""
++
++    def named(read: Any) -> Any:
++        async def asked(self: Any, wanted: Any, *, tenant: str | None = None) -> Any:
++            if tenant is None:
++                raise HarnessError("a platform key names the tenant")
++            return await read(self, wanted, tenant=tenant)
++
++        return asked
++
++    async def platform(self: Harness) -> KeyInfo:
++        return KeyInfo(key_id="p", tenant_id=None, principal="p", role="platform")
++
++    monkeypatch.setattr(Harness, "_whoami", platform)
++    monkeypatch.setattr(LocalRuns, "get", named(LocalRuns.get))
++    monkeypatch.setattr(LocalArtifacts, "get_payloads", named(LocalArtifacts.get_payloads))
++    async with deep(runs) as lead:
++        paused = await lead.run("go", user="ada", tenant="acme")
++    async with deep(runs, child=react()) as lead:
++        with pytest.raises(EngineChanged, match="with agent child on the engine"):
++            await lead.resume(paused.run_id, "approve", reviewer="ada", tenant="acme")
++    async with deep(runs) as lead:
++        done = await lead.resume(paused.run_id, "approve", reviewer="ada", tenant="acme")
++    assert done.answer == "paid 5" and paid == [5]
++
++
+ async def test_children_begun_on_an_older_release_are_answered_as_it_did(
+     runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+ ) -> None:
+-- 
+2.43.0
+

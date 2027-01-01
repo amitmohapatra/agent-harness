@@ -1,7 +1,7 @@
-From 8797fe1b633bd4e163f3fb7d98bc3e844bde8c15 Mon Sep 17 00:00:00 2001
+From 766e6ec506421e6e166505f983af27e33ee80fc2 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 1 Jan 2027 11:03:08 +0000
-Subject: [PATCH 18/18] test(harness): a run beside one found paused is called
+Subject: [PATCH 16/21] test(harness): a run beside one found paused is called
  as that one has ended, not a moment later
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>

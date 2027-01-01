@@ -1,0 +1,63 @@
+From 1f053168362a5bceaf5d31c9814ce25280bfd63d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 1 Jan 2027 16:18:27 +0000
+Subject: [PATCH 19/21] docs(engine): a run cut before its first save starts
+ again on the new engine
+
+Co-Authored-By: Claude Opus <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ docs/runs.md                            |  4 +++-
+ tests/integration/test_engine_change.py | 21 +++++++++++++++++++++
+ 2 files changed, 24 insertions(+), 1 deletion(-)
+
+diff --git a/docs/runs.md b/docs/runs.md
+index 54ab1f29..7ab8cd25 100644
+--- a/docs/runs.md
++++ b/docs/runs.md
+@@ -289,7 +289,9 @@ on the old version before you deploy it.
+ * **A run under way is refused**, with `ENGINE_CHANGED`, before its answer is taken and before
+   any tool runs. One paused on a person is still paused: it goes on once the engine is the one it
+   began on again, or you cancel it. One a crash cut, or whose answer was queued, ends `ERROR`,
+-  not retried, when a worker on the new engine claims it; what it did stands.
++  not retried, when a worker on the new engine claims it; what it did stands. One whose worker
++  died before the run's first save starts again on the new engine and may end `SUCCESS`: nothing
++  is recorded of it, and no call that does more than read had begun.
+ * **An answer is refused if any run it would go on to began on another engine**: the run itself;
+   its sub-agents' runs that have not ended, and theirs, whether they wait or still work, as far
+   as the runs' journals know of them (after a crash they may not: below); and a background task
+diff --git a/tests/integration/test_engine_change.py b/tests/integration/test_engine_change.py
+index 6413e108..83ac49f7 100644
+--- a/tests/integration/test_engine_change.py
++++ b/tests/integration/test_engine_change.py
+@@ -848,6 +848,27 @@ async def test_a_run_whose_worker_died_inside_its_first_write_is_refused(
+     assert paid == [5]
+ 
+ 
++async def test_a_run_whose_worker_died_before_its_first_save_starts_again_on_the_new_engine(
++    runs: LocalRuns, tmp_path: Path
++) -> None:
++    """Nothing is recorded of it, its engine neither: it was in its first read."""
++    crashes[:] = [Crash()]
++    async with on("function", runs, tmp_path, [("look", {})]) as old:
++        handle = await old.start("go", user="ada")
++        claimed = await runs.claim("dying", ["desk"])
++        assert claimed is not None
++        with pytest.raises(Crash):
++            await old.execute(
++                Job(record=claimed.run, worker_id="dying", lease_seconds=60, store=runs)
++            )
++    runs._leases[handle.id] = ("dying", datetime.now(UTC) - timedelta(seconds=1))
++    assert not (await record_of(runs, handle.id)).checkpoint
++    async with on("react", runs, tmp_path, [("look", {})]) as new:
++        assert await new.harness.worker([new]).run_once()
++    ended = await record_of(runs, handle.id)
++    assert (ended.status, ended.output, ended.attempt) == (RunStatus.SUCCESS, "Done. 140 units", 2)
++
++
+ async def test_a_queued_run_not_begun_runs_on_the_new_engine(
+     runs: LocalRuns, tmp_path: Path
+ ) -> None:
+-- 
+2.43.0
+

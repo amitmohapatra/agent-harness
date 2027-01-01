@@ -1,0 +1,149 @@
+From 3daf1ec510cffcd69a0453b6bb9234c5d251546b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 1 Jan 2027 16:18:05 +0000
+Subject: [PATCH 18/21] docs(engine): a sub-agent begun here for an older
+ release's run may still be refused
+
+Co-Authored-By: Claude Opus <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md                                  |  7 ++-
+ docs/adr/0005-conversations-across-runs.md    |  7 ++-
+ docs/runs.md                                  |  8 ++-
+ src/trellis/harness/pipeline.py               |  3 +-
+ .../test_engine_change_families.py            | 50 +++++++++++++++++++
+ 5 files changed, 68 insertions(+), 7 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 4a80d692..f09ec8a5 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -29,8 +29,11 @@ has no record of: it is continued as before this release. A paused run still wai
+ answer it; a run a crash cut ends `ERROR`, not retried. Finish or cancel an agent's runs under way before you
+ change its engine ([docs/runs.md](docs/runs.md#continuing-where-a-run-stopped)). The run's journal
+ records the engine it began on, and a run with sub-agents or background tasks the engines of its
+-harness's agents. A run begun on an earlier release has no engine recorded: it is not refused, nor
+-are its sub-agents' runs with it, and its answers are taken up by the new engine as they were.
++harness's agents. A run begun on an earlier release has no engine recorded: it is not refused
++itself, and its answers are taken up by the new engine as they were. A sub-agent's run that this
++release started for it has its engine recorded: cut at work by a crash, and its engine changed by
++the time its parent is run again with no answer to go on with, it ends `ERROR` with
++`ENGINE_CHANGED`, which the parent is given as the sub-agent's failure.
+ 
+ ### Changed: a declared `ask_user` no longer replaces Claude Code's or Kimi Code's own question tool
+ 
+diff --git a/docs/adr/0005-conversations-across-runs.md b/docs/adr/0005-conversations-across-runs.md
+index d24a7261..1eaa4864 100644
+--- a/docs/adr/0005-conversations-across-runs.md
++++ b/docs/adr/0005-conversations-across-runs.md
+@@ -166,8 +166,11 @@ sub-agents are at work, and faults in it cost answers of runs whose engine had n
+ 
+ An answer is looked at once, before it is taken. The runs it is then handed on to do not look
+ again: what could not be known before is not refused after, when the answer would be lost, but
+-goes on as it did before this amendment. So does the whole family of a run that has no engine
+-recorded.
++goes on as it did before this amendment. So does a run that has no engine recorded: its
++sub-agents' runs are not looked at for it. One of those that began since has its own engine
++recorded: if a crash cuts it at work and its engine has changed when its parent is run again
++with no answer to go on with, it ends `ENGINE_CHANGED`, and its parent is given that as its
++failure.
+ 
+ ## Consequences
+ 
+diff --git a/docs/runs.md b/docs/runs.md
+index 4e1dab79..54ab1f29 100644
+--- a/docs/runs.md
++++ b/docs/runs.md
+@@ -322,8 +322,12 @@ on the old version before you deploy it.
+ So let the runs under way finish, or cancel them, before you change an agent's engine. In a
+ rolling deployment a worker still on the old engine finishes the runs it claims. Another target on
+ the *same* engine (a `ReAct` that was a graph) is no change of engine: the paragraph above
+-applies. A run started on a release that did not record the engine is not refused, whatever engine
+-its sub-agents' runs began on: it continues as it did on that release.
++applies. A run started on a release that did not record the engine is not refused itself, and its
++sub-agents' runs are not looked at for it: it continues as it did on that release. A sub-agent's
++run that this release started for it does have its engine recorded: if a crash cuts it at work and
++the sub-agent's engine has changed when the parent is run again, it ends `ERROR` with
++`ENGINE_CHANGED`, and the parent is given that as the sub-agent's failure (not where a
++person had answered the parent: the answer is honoured, and the sub-agent goes on).
+ 
+ ## Queue order and busy conversations
+ 
+diff --git a/src/trellis/harness/pipeline.py b/src/trellis/harness/pipeline.py
+index 5389bbc0..0b3aa77e 100644
+--- a/src/trellis/harness/pipeline.py
++++ b/src/trellis/harness/pipeline.py
+@@ -219,7 +219,8 @@ async def engine_changed(agent: Agent, record: RunRecord, journal: Journal) -> E
+     than its agent is on now (:class:`EngineChanged`). ``None``: it goes on. The other runs are
+     read only when an agent's engine did change (``Journal.engines``). One with no engine
+     recorded (it began on an older release, or its agent is another harness's), or that cannot be
+-    read now, stops nothing, nor do the runs it goes on with, and nor does one of no agent here."""
++    read now, stops nothing, nor does one of no agent here; the runs it goes on with are not
++    looked at for it: one cut at work, its own engine recorded, is as its next attempt begins."""
+     engine, now = journal.engine, agent.harness._engines()
+     if engine is None:
+         return None
+diff --git a/tests/integration/test_engine_change_families.py b/tests/integration/test_engine_change_families.py
+index ea375809..204ed897 100644
+--- a/tests/integration/test_engine_change_families.py
++++ b/tests/integration/test_engine_change_families.py
+@@ -1273,6 +1273,56 @@ async def test_a_family_cut_at_work_on_an_older_release_goes_on_as_it_did(
+     assert (await record_of(runs, run_id)).output == "booked 5, SUCCESS done" and paid == [5]
+ 
+ 
++@pytest.mark.parametrize("answered", [False, True], ids=["cut by a crash", "answered"])
++async def test_a_child_begun_here_for_a_run_of_an_older_release_is_refused_when_cut_at_work(
++    runs: LocalRuns,
++    monkeypatch: pytest.MonkeyPatch,
++    request: pytest.FixtureRequest,
++    answered: bool,
++) -> None:
++    """``lead`` began there, and is refused nothing; ``child``'s engine is recorded: cut at work,
++    it ends ``ENGINE_CHANGED``, and ``lead`` is given that as its failure. Where ``lead`` goes on
++    with a person's answer, that is honoured: ``child`` goes on too."""
++    monkeypatch.setattr(runtime_module, "PROGRESS_SECONDS", 0.0)
++    if not answered:  # else a person approves the booking
++        request.getfixturevalue("writes_unasked")
++
++    async def dies(*args: Any, **kwargs: Any) -> Any:
++        raise Crash
++
++    with an_older_release(monkeypatch):
++        async with once_booked(runs, works()) as lead:
++            run_id = (await lead.start("go", user="ada")).id
++            with monkeypatch.context() as died, contextlib.suppress(Crash):
++                died.setattr(LocalRuns, "start", dies)  # booked, as it calls ``child``
++                claimed = await runs.claim("old", ["lead"])
++                assert claimed is not None
++                await lead.execute(
++                    Job(record=claimed.run, worker_id="old", lease_seconds=60, store=runs)
++                )
++    if not answered:
++        runs._leases[run_id] = ("old", datetime.now(UTC) - timedelta(seconds=1))
++    async with once_booked(runs, works()) as lead:
++        if answered:
++            await lead.resume(run_id, "approve", reviewer="ada")
++        await dies_in_step_2(lead, runs, monkeypatch, lambda saved: saved.children)
++    saved = await saved_of(runs, run_id)
++    assert (saved.engine, [c.engine for c in saved.children.values()]) == (None, ["function"])
++    another_server()
++    model = ScriptedChat([("step", {"n": 1}), "done"])
++    async with once_booked(runs, ReAct("You work.", model)) as lead:
++        assert await lead.harness.worker([lead]).run_once()
++    ended = await record_of(runs, run_id)
++    [child] = [await record_of(runs, s.run_id) async for s in runs.iterate(agent_id="child")]
++    assert ended.status is RunStatus.SUCCESS and paid == [5] and steps == [1, 2]
++    if answered:
++        assert ended.output == "booked 5, SUCCESS done" and child.status is RunStatus.SUCCESS
++    else:
++        assert ended.output == "booked 5, ERROR ENGINE_CHANGED" and model.requests == []
++        assert child.status is RunStatus.ERROR and child.error is not None
++        assert child.error.code == "ENGINE_CHANGED"
++
++
+ # --------------------------------------------------------------------------- what it costs
+ @pytest.mark.parametrize("shape", [deep, beside])
+ async def test_an_answer_with_no_engine_changed_reads_nothing_more(
+-- 
+2.43.0
+

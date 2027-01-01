@@ -1,0 +1,27 @@
+From 2cea4299a79c4e8be529cc9a7caa54e761cd0e92 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 1 Jan 2027 04:21:39 +0000
+Subject: [PATCH 14/21] test(harness): a run keeps each engine it knows once
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/integration/test_engine_change_families.py | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/tests/integration/test_engine_change_families.py b/tests/integration/test_engine_change_families.py
+index 286d616f..fbc957ef 100644
+--- a/tests/integration/test_engine_change_families.py
++++ b/tests/integration/test_engine_change_families.py
+@@ -422,6 +422,8 @@ async def test_of_two_runs_paused_as_the_worker_died_each_is_refused_as_its_own_
+         assert await lead.harness.worker([lead]).run_once()
+         assert paid == [5]
+         await refused(lead, runs, run_id, who="other")
++    each = {"asks": ["function"], "other": ["function", "langgraph"], "lead": ["function"]}
++    assert (await saved_of(runs, run_id)).engines == each  # once, however often it was called
+     async with beside(runs, all_of=True, other=pays(6)) as lead:
+         await lead.resume(run_id, "approve", reviewer="ada")
+         assert await lead.harness.worker([lead]).run_once()
+-- 
+2.43.0
+
