@@ -1,7 +1,7 @@
 From 9da68c8124eb99d79c2a2a3d1a87a6fcf8c033f1 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 1 Jan 2027 00:10:13 +0000
-Subject: [PATCH 13/14] test(harness): engine-change tests wait for what they
+Subject: [PATCH 13/15] test(harness): engine-change tests wait for what they
  assert
 
 Two asserted a state another task was still reaching, and two named mutations
