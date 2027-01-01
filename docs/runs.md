@@ -289,7 +289,9 @@ on the old version before you deploy it.
 * **A run under way is refused**, with `ENGINE_CHANGED`, before its answer is taken and before
   any tool runs. One paused on a person is still paused: it goes on once the engine is the one it
   began on again, or you cancel it. One a crash cut, or whose answer was queued, ends `ERROR`,
-  not retried, when a worker on the new engine claims it; what it did stands.
+  not retried, when a worker on the new engine claims it; what it did stands. One whose worker
+  died before the run's first save starts again on the new engine and may end `SUCCESS`: nothing
+  is recorded of it, and no call that does more than read had begun.
 * **An answer is refused if any run it would go on to began on another engine**: the run itself;
   its sub-agents' runs that have not ended, and theirs, whether they wait or still work, as far
   as the runs' journals know of them (after a crash they may not: below); and a background task

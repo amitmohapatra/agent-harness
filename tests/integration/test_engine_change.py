@@ -848,6 +848,27 @@ async def test_a_run_whose_worker_died_inside_its_first_write_is_refused(
     assert paid == [5]
 
 
+async def test_a_run_whose_worker_died_before_its_first_save_starts_again_on_the_new_engine(
+    runs: LocalRuns, tmp_path: Path
+) -> None:
+    """Nothing is recorded of it, its engine neither: it was in its first read."""
+    crashes[:] = [Crash()]
+    async with on("function", runs, tmp_path, [("look", {})]) as old:
+        handle = await old.start("go", user="ada")
+        claimed = await runs.claim("dying", ["desk"])
+        assert claimed is not None
+        with pytest.raises(Crash):
+            await old.execute(
+                Job(record=claimed.run, worker_id="dying", lease_seconds=60, store=runs)
+            )
+    runs._leases[handle.id] = ("dying", datetime.now(UTC) - timedelta(seconds=1))
+    assert not (await record_of(runs, handle.id)).checkpoint
+    async with on("react", runs, tmp_path, [("look", {})]) as new:
+        assert await new.harness.worker([new]).run_once()
+    ended = await record_of(runs, handle.id)
+    assert (ended.status, ended.output, ended.attempt) == (RunStatus.SUCCESS, "Done. 140 units", 2)
+
+
 async def test_a_queued_run_not_begun_runs_on_the_new_engine(
     runs: LocalRuns, tmp_path: Path
 ) -> None:
