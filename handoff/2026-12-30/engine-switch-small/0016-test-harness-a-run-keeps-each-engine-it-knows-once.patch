@@ -1,7 +1,7 @@
 From b2dddaabe81673e2ebded81002383380747d93f5 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 1 Jan 2027 04:21:39 +0000
-Subject: [PATCH 16/16] test(harness): a run keeps each engine it knows once
+Subject: [PATCH 16/17] test(harness): a run keeps each engine it knows once
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM

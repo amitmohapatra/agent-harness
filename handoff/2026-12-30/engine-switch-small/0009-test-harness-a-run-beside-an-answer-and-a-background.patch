@@ -1,7 +1,7 @@
 From 9c78a7777f4aea03fa37641bced79a8f7c37fc18 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 31 Dec 2026 09:04:52 +0000
-Subject: [PATCH 09/16] test(harness): a run beside an answer, and a background
+Subject: [PATCH 09/17] test(harness): a run beside an answer, and a background
  task a crash cut
 
 A background task's record always says which engines it knows: none for another

@@ -1,0 +1,35 @@
+From 12fab0d6335774ef1d7a2c0ab75ed24b9086bc32 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 1 Jan 2027 06:31:54 +0000
+Subject: [PATCH 17/17] test(harness): runs beside one found paused meet only
+ as the dead worker's is taken over
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ tests/integration/test_engine_change_families.py | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/tests/integration/test_engine_change_families.py b/tests/integration/test_engine_change_families.py
+index fbc957ef..9d7b74e7 100644
+--- a/tests/integration/test_engine_change_families.py
++++ b/tests/integration/test_engine_change_families.py
+@@ -397,11 +397,13 @@ async def test_runs_at_work_beside_one_found_paused_end_as_ever_while_journals_a
+ 
+     async with server() as lead:
+         run_id = await crashes(lead, runs, monkeypatch, after=2)
+-    taken_over = True
+     monkeypatch.setattr(Journal, "read", slowly)
+     async with server() as lead:
++        taken_over = True
+         assert await lead.harness.worker([lead]).run_once()
+-        while (await record_of(runs, run_id)).status is RunStatus.PAUSED:
++        taken_over = False
++        for _ in range(2):
++            assert (await record_of(runs, run_id)).status is RunStatus.PAUSED
+             await lead.resume(run_id, "approve", reviewer="ada")
+             assert await lead.harness.worker([lead]).run_once()
+     assert (await record_of(runs, run_id)).output == "paid 5 | paid 6" and sorted(paid) == [5, 6]
+-- 
+2.43.0
+

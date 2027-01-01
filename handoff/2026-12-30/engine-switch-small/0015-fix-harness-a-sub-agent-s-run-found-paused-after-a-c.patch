@@ -1,7 +1,7 @@
 From 53d24ffe1d53a76bdc478f7cae6b5d7384c39bef Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 1 Jan 2027 01:27:58 +0000
-Subject: [PATCH 15/16] fix(harness): a sub-agent's run found paused after a
+Subject: [PATCH 15/17] fix(harness): a sub-agent's run found paused after a
  crash goes on as it did
 
 What was read and kept of it as its parent paused is taken out: it could end a run

@@ -1,7 +1,7 @@
 From 4cc31bdd7c7337e57fe02d6eb30f09d8760a3842 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 1 Jan 2027 00:26:53 +0000
-Subject: [PATCH 14/16] test(harness): a chat told of a refusal within its turn
+Subject: [PATCH 14/17] test(harness): a chat told of a refusal within its turn
  may say so again
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
