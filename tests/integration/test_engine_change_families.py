@@ -25,7 +25,8 @@ from trellis.contracts import HarnessError, RunRecord, RunStatus
 from trellis.harness import background
 from trellis.harness import runtime as runtime_module
 from trellis.harness.journal import EngineChanged, Journal
-from trellis.harness.runs import LocalRuns
+from trellis.harness.runs import LocalArtifacts, LocalRuns
+from trellis.memory import KeyInfo
 from trellis.runs import Job
 
 paid: list[int] = []
@@ -1230,6 +1231,35 @@ async def test_a_child_of_an_engine_there_is_no_more_is_refused(
     async with deep(runs) as lead:
         await refused(lead, runs, paused.run_id, who="child")
         await cancelled_whole(lead, runs, paused.run_id)
+
+
+async def test_a_familys_runs_are_read_in_their_tenant(
+    runs: LocalRuns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a platform key, which agent-runs refuses a read that names no tenant."""
+
+    def named(read: Any) -> Any:
+        async def asked(self: Any, wanted: Any, *, tenant: str | None = None) -> Any:
+            if tenant is None:
+                raise HarnessError("a platform key names the tenant")
+            return await read(self, wanted, tenant=tenant)
+
+        return asked
+
+    async def platform(self: Harness) -> KeyInfo:
+        return KeyInfo(key_id="p", tenant_id=None, principal="p", role="platform")
+
+    monkeypatch.setattr(Harness, "_whoami", platform)
+    monkeypatch.setattr(LocalRuns, "get", named(LocalRuns.get))
+    monkeypatch.setattr(LocalArtifacts, "get_payloads", named(LocalArtifacts.get_payloads))
+    async with deep(runs) as lead:
+        paused = await lead.run("go", user="ada", tenant="acme")
+    async with deep(runs, child=react()) as lead:
+        with pytest.raises(EngineChanged, match="with agent child on the engine"):
+            await lead.resume(paused.run_id, "approve", reviewer="ada", tenant="acme")
+    async with deep(runs) as lead:
+        done = await lead.resume(paused.run_id, "approve", reviewer="ada", tenant="acme")
+    assert done.answer == "paid 5" and paid == [5]
 
 
 async def test_children_begun_on_an_older_release_are_answered_as_it_did(
