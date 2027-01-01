@@ -1,7 +1,7 @@
 From 4c992ab71699fdf3c59b81a8879ad3e72a9605d0 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 31 Dec 2026 19:35:44 +0000
-Subject: [PATCH 11/15] fix(harness): what is not known of a waiting sub-agent
+Subject: [PATCH 11/16] fix(harness): what is not known of a waiting sub-agent
  changes nothing
 
 After a crash, a sub-agent's run found paused was noted in the parent's table
