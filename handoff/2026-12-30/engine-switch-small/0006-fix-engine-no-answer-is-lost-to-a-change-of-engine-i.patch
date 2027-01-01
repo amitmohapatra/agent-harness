@@ -1,7 +1,7 @@
 From 8595eb602feaccdf194c835a8958df3f9002e45b Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 31 Dec 2026 01:21:48 +0000
-Subject: [PATCH 06/17] fix(engine): no answer is lost to a change of engine in
+Subject: [PATCH 06/18] fix(engine): no answer is lost to a change of engine in
  a crash, or two deploys
 
 A parent taken over after a crash can find a sub-agent's run paused that its own

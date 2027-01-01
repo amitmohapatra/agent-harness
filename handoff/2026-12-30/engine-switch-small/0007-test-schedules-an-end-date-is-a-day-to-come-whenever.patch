@@ -1,7 +1,7 @@
 From b0db384c3e79ba024a208406238d0ac7a9eb4c26 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 31 Dec 2026 05:04:59 +0000
-Subject: [PATCH 07/17] test(schedules): an end date is a day to come whenever
+Subject: [PATCH 07/18] test(schedules): an end date is a day to come whenever
  the test runs
 
 The test named 31 December 2026 as the last day: from that morning in the
