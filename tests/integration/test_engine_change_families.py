@@ -1481,7 +1481,7 @@ async def test_a_background_task_its_chat_starts_again_after_a_crash_is_refused(
     async def server(task: Any) -> AsyncIterator[Any]:
         async with Harness(config=Settings(), runs=runs) as h:
             kid = arm(h.wrap(task, id="publisher", description="Publish a report."), [step])
-            model = Model(turns=[PUBLISH, "Started."])
+            model = Model(turns=[PUBLISH, *["Started."] * 3])  # told at once, it says so again
             yield h.wrap(ReAct("You help.", model, subagents=[kid]), id="lead")
 
     def dies(*args: Any, **kwargs: Any) -> None:
