@@ -1,0 +1,9 @@
+1 failed, 2051 passed, 66 skipped, 29342 deselected, 3 xfailed, 33 warnings in 694.42s (0:11:34)
+FAILED tests/integration/test_engine_change_families.py::test_an_answer_is_refused_when_a_run_paused_beside_it_changed
+1967 passed, 65 skipped, 29426 deselected, 5 xfailed, 24 warnings in 837.54s (0:13:57)
+2001 passed, 67 skipped, 29392 deselected, 3 xfailed, 24 warnings in 913.25s (0:15:13)
+2060 passed, 67 skipped, 29328 deselected, 8 xfailed, 31 warnings in 951.38s (0:15:51)
+2063 passed, 54 skipped, 29345 deselected, 1 xfailed, 29 warnings in 1087.68s (0:18:07)
+2057 passed, 60 skipped, 29341 deselected, 5 xfailed, 38 warnings in 1017.81s (0:16:57)
+
+[exited with code 0]
