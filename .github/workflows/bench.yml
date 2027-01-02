@@ -31,18 +31,22 @@ jobs:
         with:
           repository: amitmohapatra/agent-contracts
           path: agent-contracts
+          token: ${{ secrets.REPOS_TOKEN }}
       - uses: actions/checkout@v4
         with:
           repository: amitmohapatra/bifrost-sdk
           path: bifrost-sdk
+          token: ${{ secrets.REPOS_TOKEN }}
       - uses: actions/checkout@v4
         with:
           repository: amitmohapatra/agent-memory-service
           path: agent-memory-service
+          token: ${{ secrets.REPOS_TOKEN }}
       - uses: actions/checkout@v4
         with:
           repository: amitmohapatra/agent-runs
           path: agent-runs
+          token: ${{ secrets.REPOS_TOKEN }}
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"

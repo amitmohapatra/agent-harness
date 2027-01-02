@@ -14,6 +14,11 @@ inputs:
       'true' also installs Kimi Code, ripgrep, and bubblewrap and socat (Claude Code's
       sandbox): the tests and the matrix run them
     default: "false"
+  token:
+    description: >-
+      what reads the siblings, which are private: a token with read access to their contents
+      (the job's own token reaches agent-harness alone)
+    required: true
 runs:
   using: composite
   steps:
@@ -25,14 +30,17 @@ runs:
       with:
         repository: amitmohapatra/agent-contracts
         path: agent-contracts
+        token: ${{ inputs.token }}
     - uses: actions/checkout@v4
       with:
         repository: amitmohapatra/bifrost-sdk
         path: bifrost-sdk
+        token: ${{ inputs.token }}
     - uses: actions/checkout@v4
       with:
         repository: amitmohapatra/agent-memory-service
         path: agent-memory-service
+        token: ${{ inputs.token }}
     # trellis-runs (sdk/python) is a dependency, and its committed docs/openapi.json is what
     # tests/contract checks the harness's run store against (as
     # agent-memory-service/docs/openapi.json is for the memory fake)
@@ -40,6 +48,7 @@ runs:
       with:
         repository: amitmohapatra/agent-runs
         path: agent-runs
+        token: ${{ inputs.token }}
     - uses: astral-sh/setup-uv@v6
       with:
         python-version: ${{ inputs.python-version }}

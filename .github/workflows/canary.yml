@@ -34,6 +34,7 @@ jobs:
       # Kimi Code, and Claude Code's sandbox ready): make test runs the same tests here
       - uses: ./agent-harness/.github/actions/setup
         with:
+          token: ${{ secrets.REPOS_TOKEN }}
           python-version: ${{ matrix.python-version }}
           kimi: "true"
       - name: Install, then the latest frameworks over the lock

@@ -48,6 +48,7 @@ jobs:
           path: agent-harness
       - uses: ./agent-harness/.github/actions/setup
         with:
+          token: ${{ secrets.REPOS_TOKEN }}
           python-version: ${{ matrix.python-version }}
           node: "true"
       - name: Lint
@@ -104,6 +105,7 @@ jobs:
           path: agent-harness
       - uses: ./agent-harness/.github/actions/setup
         with:
+          token: ${{ secrets.REPOS_TOKEN }}
           python-version: ${{ matrix.python-version }}
           kimi: "true"
       - name: Tests
@@ -144,6 +146,7 @@ jobs:
           path: agent-harness
       - uses: ./agent-harness/.github/actions/setup
         with:
+          token: ${{ secrets.REPOS_TOKEN }}
           python-version: ${{ matrix.python-version }}
       - uses: actions/download-artifact@v4
         with:
@@ -176,6 +179,7 @@ jobs:
           path: agent-harness
       - uses: ./agent-harness/.github/actions/setup
         with:
+          token: ${{ secrets.REPOS_TOKEN }}
           python-version: ${{ matrix.python-version }}
       - name: Examples
         # every example and the README walkthrough, offline (scripted model, memory service
@@ -255,6 +259,7 @@ jobs:
           path: agent-harness
       - uses: ./agent-harness/.github/actions/setup
         with:
+          token: ${{ secrets.REPOS_TOKEN }}
           python-version: ${{ matrix.python-version }}
           kimi: "true"
       - name: Feature matrix
