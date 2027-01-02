@@ -1,3 +1,5 @@
-suite: stack
-cap: 1
-# run t7: the stack and its smoke alone (one model call of up to 16 tokens): does the model still answer the key
+suite: all
+code: engine-switch-small
+shards: 6
+cap: 2
+# run t8: the whole paid suite on the engine change (main 88efadfb = 2a985664 + these patches), spend capped at 2 USD
