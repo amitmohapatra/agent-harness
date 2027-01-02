@@ -1,0 +1,85 @@
+src of 52182ee1 (= e63a45df: the last change is one test)
+== g_tip_func_inproc_0.txt
+== g_tip_func_inproc_1.txt
+gather       resumed    next     askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [SUCCESS paid B err=None] | [ERROR None err=holder_lost]
+gather       resumed    late     askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [SUCCESS paid B err=None] | [ERROR None err=holder_lost]
+gather       resumed    never    askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [ERROR None err=holder_lost] | [SUCCESS paid B err=None]
+== g_tip_func_worker_0.txt
+== g_tip_func_worker_1.txt
+gather       resumed    next     askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [SUCCESS paid B err=None] | [ERROR None err=holder_lost]
+gather       resumed    late     askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [SUCCESS paid B err=None] | [ERROR None err=holder_lost]
+gather       resumed    never    askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [ERROR None err=holder_lost] | [SUCCESS paid B err=None]
+== g_tip_graph_inproc_0.txt
+== g_tip_graph_inproc_1.txt
+gather       resumed    next     askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [SUCCESS paid B err=None] | [ERROR None err=holder_lost]
+gather       resumed    late     askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [ERROR None err=holder_lost] | [SUCCESS paid B err=None]
+gather       resumed    never    askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [ERROR None err=holder_lost] | [SUCCESS paid B err=None]
+== g_tip_graph_worker_0.txt
+== g_tip_graph_worker_1.txt
+gather       resumed    next     askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [SUCCESS paid B err=None] | [ERROR None err=holder_lost]
+gather       resumed    late     askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [ERROR None err=holder_lost] | [SUCCESS paid B err=None]
+gather       resumed    never    askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [ERROR None err=holder_lost] | [SUCCESS paid B err=None]
+== g_tip_graphck_inproc_0.txt
+== g_tip_graphck_inproc_1.txt
+gather       resumed    next     askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [SUCCESS paid B err=None] | [ERROR None err=holder_lost]
+gather       resumed    late     askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [SUCCESS paid B err=None] | [ERROR None err=holder_lost]
+gather       resumed    never    askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [SUCCESS paid B err=None] | [ERROR None err=holder_lost]
+== g_tip_graphck_worker_0.txt
+== g_tip_graphck_worker_1.txt
+gather       resumed    next     askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [SUCCESS paid B err=None] | [ERROR None err=holder_lost]
+gather       resumed    late     askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [SUCCESS paid B err=None] | [ERROR None err=holder_lost]
+gather       resumed    never    askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [SUCCESS paid B err=None] | [ERROR None err=holder_lost]
+== g_tip_graphsync_inproc_0.txt
+== g_tip_graphsync_inproc_1.txt
+gather       resumed    next     askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [ERROR None err=holder_lost] | [SUCCESS paid B err=None]
+gather       resumed    late     askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [SUCCESS paid B err=None] | [ERROR None err=holder_lost]
+gather       resumed    never    askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [SUCCESS paid B err=None] | [ERROR None err=holder_lost]
+== g_tip_graphsync_worker_0.txt
+== g_tip_graphsync_worker_1.txt
+gather       resumed    next     askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [ERROR None err=holder_lost] | [SUCCESS paid B err=None]
+gather       resumed    late     askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [SUCCESS paid B err=None] | [ERROR None err=holder_lost]
+gather       resumed    never    askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [ERROR None err=holder_lost] | [SUCCESS paid B err=None]
+== g_tip_openai_inproc_0.txt
+== g_tip_openai_inproc_1.txt
+gather       resumed    next     askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [SUCCESS paid B err=None] | [ERROR None err=holder_lost]
+gather       resumed    late     askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [ERROR None err=holder_lost] | [SUCCESS paid B err=None]
+gather       resumed    never    askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [SUCCESS paid B err=None] | [ERROR None err=holder_lost]
+== g_tip_openai_worker_0.txt
+== g_tip_openai_worker_1.txt
+gather       resumed    next     askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [SUCCESS paid B err=None] | [ERROR None err=holder_lost]
+gather       resumed    late     askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [ERROR None err=holder_lost] | [SUCCESS paid B err=None]
+gather       resumed    never    askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [SUCCESS paid B err=None] | [ERROR None err=holder_lost]
+== g_tip_react_inproc_0.txt
+== g_tip_react_inproc_1.txt
+gather       resumed    next     askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [ERROR None err=holder_lost] | [SUCCESS paid B err=None]
+gather       resumed    late     askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [SUCCESS paid B err=None] | [ERROR None err=holder_lost]
+gather       resumed    never    askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [ERROR None err=holder_lost] | [SUCCESS paid B err=None]
+== g_tip_react_worker_0.txt
+== g_tip_react_worker_1.txt
+gather       resumed    next     askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [SUCCESS paid B err=None] | [ERROR None err=holder_lost]
+gather       resumed    late     askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [ERROR None err=holder_lost] | [SUCCESS paid B err=None]
+gather       resumed    never    askA=1 paidA=0 askB=1 paidB=1 SUCCESS NOT-PAID :: [SUCCESS paid B err=None] | [ERROR None err=holder_lost]
+== w3_tip_bg.txt bg cases 44 {'LOST notice': 6}
+== w3_tip_gather.txt gather cases 66 {'asked twice': 14, 'LOST notice': 2}
+== w3_tip_graph.txt graph cases 65 {'asked twice': 14, 'LOST notice': 2}
+== w3_tip_group.txt group cases 71 {'asked twice': 22, 'LOST notice': 3}
+== w3_tip_nest.txt nest cases 110 {'asked twice': 42, 'LOST notice': 2}
+== w3_tip_openai.txt openai cases 104 {'asked twice': 12, 'LOST notice': 2}
+== w3_tip_sync.txt sync cases 64 {'asked twice': 13, 'LOST notice': 2}
+== w3_tip_synckid.txt synckid cases 69 {'asked twice': 18, 'LOST notice': 2}
+shard 1 2056 passed, 66 skipped, 29370 deselected, 3 xfailed, 33 warnings in 800.07s (0:13:20)
+shard 2 1971 passed, 65 skipped, 29454 deselected, 5 xfailed, 23 warnings in 978.70s (0:16:18)
+shard 3 2007 passed, 67 skipped, 29418 deselected, 3 xfailed, 25 warnings in 978.53s (0:16:18)
+shard 4 2066 passed, 67 skipped, 29354 deselected, 8 xfailed, 31 warnings in 993.74s (0:16:33)
+shard 5 2068 passed, 54 skipped, 29372 deselected, 1 xfailed, 31 warnings in 1102.77s (0:18:22)
+shard 6 2064 passed, 60 skipped, 29366 deselected, 5 xfailed, 38 warnings in 1064.70s (0:17:44)
+== main d73aa890
+main gather gather cases 69 {'asked twice': 69, 'PAID TWICE': 32, 'LOST notice': 13}
+main openai openai cases 157 {'LOST child-CANCELLED-text': 90, 'asked twice': 12, 'PAID TWICE': 2, 'LOST notice': 1}
+main nest nest cases 112 {'asked twice': 107, 'PAID TWICE': 37, 'LOST notice': 12}
+main graph graph cases 69 {'asked twice': 65, 'PAID TWICE': 30, 'LOST notice': 11}
+main sync sync cases 64 {'asked twice': 12, 'PAID TWICE': 4, 'LOST notice': 2}
+main bg bg cases 43 {'LOST notice': 2}
+main synckid synckid cases 67 {'asked twice': 67, 'PAID TWICE': 1, 'LOST notice': 6}
+
+[exited with code 0]

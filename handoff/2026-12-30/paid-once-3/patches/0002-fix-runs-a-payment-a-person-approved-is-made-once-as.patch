@@ -1,7 +1,7 @@
-From e329faf92725d88cf8e5b4c2232931ef0f069391 Mon Sep 17 00:00:00 2001
+From 9e871e667af3b6776acec116eb3695ef762ead5d Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
-Date: Sat, 2 Jan 2027 12:04:17 +0000
-Subject: [PATCH 2/2] fix(runs): a payment a person approved is made once as
+Date: Sat, 2 Jan 2027 16:24:07 +0000
+Subject: [PATCH 2/3] fix(runs): a payment a person approved is made once as
  another sub-agent asks
 
 Code that calls sub-agents at once pauses with one's question while another works on its
@@ -14,120 +14,35 @@ and the next attempt goes on with it from its own checkpoint; it ends with its p
 after the question's deadline. One cut off in the middle of a call ends ERROR, naming it: its
 model may word the call otherwise. A pause waits for the one progress save already sent.
 
+Nor does any start once the run failed, as when the run store refuses an answer handed on: the
+error names what a person had approved that was not done, or may or may not have been. Whether
+agent-runs runs the run again is read from what it wrote: a last try that failed left its
+sub-agents' runs open.
+
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
 ---
- CHANGELOG.md                        |   18 +
- docs/subagents.md                   |   36 +
- src/trellis/harness/agent.py        |   14 +-
- src/trellis/harness/asking.py       |   11 +
- src/trellis/harness/background.py   |    2 +-
- src/trellis/harness/budget.py       |   21 +-
- src/trellis/harness/children.py     |   25 +-
- src/trellis/harness/events.py       |    4 +
- src/trellis/harness/harness.py      |    8 +-
- src/trellis/harness/journal.py      |   12 +-
- src/trellis/harness/pipeline.py     |   44 +-
- src/trellis/harness/runtime.py      |  180 +++-
- src/trellis/harness/stopping.py     |    6 +
- src/trellis/harness/subagents.py    |  222 ++++-
- src/trellis/harness/tools/base.py   |   21 +-
- src/trellis/harness/tools/bridge.py |   78 +-
- tests/integration/test_paid_once.py | 1203 +++++++++++++++++++++++++++
- tests/unit/test_journal.py          |    1 +
- 18 files changed, 1804 insertions(+), 102 deletions(-)
+ src/trellis/harness/agent.py                  |   14 +-
+ src/trellis/harness/asking.py                 |   11 +
+ src/trellis/harness/background.py             |    2 +-
+ src/trellis/harness/budget.py                 |   21 +-
+ src/trellis/harness/children.py               |   25 +-
+ src/trellis/harness/events.py                 |    4 +
+ src/trellis/harness/harness.py                |    8 +-
+ src/trellis/harness/journal.py                |   39 +-
+ src/trellis/harness/pipeline.py               |  108 +-
+ src/trellis/harness/runtime.py                |  204 ++-
+ src/trellis/harness/sandbox/__init__.py       |    2 +-
+ src/trellis/harness/stopping.py               |    6 +
+ src/trellis/harness/subagents.py              |  231 ++-
+ src/trellis/harness/tools/base.py             |   21 +-
+ src/trellis/harness/tools/bridge.py           |   87 +-
+ .../test_engine_change_families.py            |   27 +-
+ tests/integration/test_paid_once.py           | 1545 +++++++++++++++++
+ tests/unit/test_journal.py                    |    1 +
+ 18 files changed, 2227 insertions(+), 129 deletions(-)
  create mode 100644 tests/integration/test_paid_once.py
 
-diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 4e8c7b61..ac7b36c9 100644
---- a/CHANGELOG.md
-+++ b/CHANGELOG.md
-@@ -44,6 +44,24 @@ The turn to save the run's progress, the turn of identical tool calls made at on
- to list an agent's tools and the rules for them (an agent run from two nodes at once) now pass from
- one loop to another.
- 
-+### Fixed: a payment a person approved is made once when another sub-agent asks
-+
-+An agent whose code calls sub-agents at once (`asyncio.gather`, a task group, a graph's nodes, a
-+model's calls of one reply) pauses with the question of one while another works on its person's
-+answer. The other's call could start after the paused run had written down what it had done: the
-+next attempt asked for the approval again, or made the payment a second time. Cut off before its
-+call, the approved payment could also be lost.
-+
-+Once a run pauses, no call that does more than read starts in it or in its sub-agents. A
-+sub-agent's run cut off so is `PAUSED` too, waiting with its parent (`awaiting.payload
-+["waits_with"]`), and goes on from where it was. Left out of `h.inbox`, it is seen in agent-runs'
-+own listings and sends a `run.paused` webhook. One cut off in the middle of such a call ends
-+`ERROR`, naming the call, where it ended `CANCELLED` with no reason: whether the call took effect
-+is not known, and it is not made again. A question still pauses its run without waiting for the
-+other sub-agents; a pause now waits for the one save of the run's progress already on its way, so
-+none lands in the next attempt. What it does not cover is in
-+[docs/subagents.md](docs/subagents.md#limits).
-+
- ### Changed: a declared `ask_user` no longer replaces Claude Code's or Kimi Code's own question tool
- 
- If you declare `ask_user` on a Claude or Kimi agent, its model now asks with its own
-diff --git a/docs/subagents.md b/docs/subagents.md
-index c9fef07f..812ab4d1 100644
---- a/docs/subagents.md
-+++ b/docs/subagents.md
-@@ -125,6 +125,26 @@ after the other. The child's run is paused too (it keeps its journal there), but
- lists the question once, on the parent, and answering the child's run directly is refused
- (`ConfigurationError` naming its parent).
- 
-+**A question beside a child at work.** When code calls several children at once
-+(`asyncio.gather`, a task group, a graph's nodes, a model's calls of one reply), one's question
-+pauses the parent while another is still at work on a person's answer. The pause does not wait
-+for it. From then on no call that does more than read starts in the paused run, or in any child
-+of it; the cut child is paused too, `payload["waits_with"]` naming the run it waits with, and the
-+parent's next attempt goes on with it from where it was. So a payment a person approved is made
-+once, and its approval is not asked for again, however long the other question waits. Nobody
-+answers the waiting child: `h.inbox` leaves it out. It is cancelled with the parent. The
-+question's `deadline` ends the parent in the run store, where no process can end the child; the
-+child's own ends it a day later (`subagents.OUTWAITS`), unless the question has an `escalate_to`,
-+which takes the deadline away.
-+
-+A child cut off *in the middle of* a call that does more than read does not go on. Whether the
-+call took effect is not known, and its model may word it otherwise the next time, a call the
-+journal does not know. Its run ends `ERROR` with the call's name ("`pay` was cut short: ... check
-+before calling it again"), and the parent's code or model reads that. This happens where the
-+parent's code cancels the other children (a task group; the OpenAI Agents SDK's calls of one
-+reply). `asyncio.gather` leaves them running: the call ends, its result is kept, and the child
-+then waits as above.
-+
- **Re-runs.** When the parent runs again — after a pause, or a crash — its call finds the child by
- its id:
- 
-@@ -133,6 +153,7 @@ its id:
- | finished | returns its output, from its record (nothing runs) |
- | failed, timed out, cancelled | is an error the parent's model reads |
- | paused | pauses the parent with its question — or, answered, continues it |
-+| waiting with the parent (cut by its pause) | continues it where it was |
- | running (its worker died inside it) | continues it where it was |
- 
- **Crashes.** While a child works, its journal is kept in the parent's journal
-@@ -233,6 +254,21 @@ announced writes; a check and the list read), and the mechanism is the harness's
-   putting them on the child's log too would log each call twice.
- * agent-runs' own listings (`runs.iterate(status=PAUSED)`, an inbox built on them outside
-   `h.inbox`) show a paused child next to its parent: answer the parent's.
-+* So is a child that waits with its parent (`awaiting.payload["waits_with"]`), and a
-+  `run.paused` webhook is sent for it: leave those out of an inbox of your own.
-+* What the harness does not run is not held back as a run pauses: a framework's own tools, and
-+  what your code does outside its tools. A tool declared `read` that writes is taken at its word.
-+* A child left running by `asyncio.gather` may still be in the middle of a call when the person's
-+  answer starts the parent's next attempt, which goes on with the child at once. That call is not
-+  made again as it was worded; a model that words it otherwise makes another, and is approved for
-+  it anew: check before approving a second payment that reads like the first.
-+* A worker that dies just as an answer is handed to a child loses that answer: the question is
-+  asked once more, and no call the child completed is made again.
-+* A run store that takes an answer but says so only after the child's hold ran out has ended the
-+  child by then (`ERROR`, `holder_lost`): what was approved is not done, and the parent reads that.
-+* A child whose wait cannot be written (the run store is down just then) stays `RUNNING`: the
-+  parent's next attempt goes on with it if it comes within the minute its hold lasts; after that
-+  the store ends it `ERROR` (`holder_lost`), and the parent reads that.
- * A checkpointed LangGraph child runs on the conversation's LangGraph thread, which its other
-   runs share.
- * The edited arguments of a child's tool call are checked when the child's tool runs, not when
 diff --git a/src/trellis/harness/agent.py b/src/trellis/harness/agent.py
 index 20597cc6..d6749105 100644
 --- a/src/trellis/harness/agent.py
@@ -389,7 +304,7 @@ index 8a41bc97..e1a6ba13 100644
      async def feedback(
          self,
 diff --git a/src/trellis/harness/journal.py b/src/trellis/harness/journal.py
-index a9e0e38f..103c75cb 100644
+index a9e0e38f..bb5ecb69 100644
 --- a/src/trellis/harness/journal.py
 +++ b/src/trellis/harness/journal.py
 @@ -176,18 +176,18 @@ def _spending(dumped: dict[str, Any], journal: Journal) -> dict[str, Any] | None
@@ -414,7 +329,36 @@ index a9e0e38f..103c75cb 100644
      )
  
  
-@@ -718,6 +718,12 @@ class Journal(BaseModel):
+@@ -296,6 +296,18 @@ class Made(BaseModel):
+     at: int
+ 
+ 
++class AskedFor(BaseModel):
++    """A call of a sub-agent's run that its parent's run asked a person about, until it is over:
++    whose it is, and whether it began."""
++
++    model_config = ConfigDict(extra="allow")
++
++    agent_id: str
++    run_id: str
++    tool: str
++    began: bool = False
++
++
+ class Pending(BaseModel):
+     """The interrupt the run is waiting on, and the key its answer is filed under."""
+ 
+@@ -594,6 +606,9 @@ class Journal(BaseModel):
+     failed: dict[str, int] = Field(default_factory=dict)
+     #: the journals of the sub-agents' runs working inside the run's tool calls now, by run id
+     children: dict[str, Journal] = Field(default_factory=dict)
++    #: the calls of those runs the run asked a person about, by the key the answer is filed
++    #: under, until each is over (:meth:`undone`)
++    asked_for: dict[str, AskedFor] = Field(default_factory=dict)
+     #: the runs of the helpers handed on past the attempt that started them (a Claude subagent
+     #: its conversation's live session keeps at work in the background:
+     #: ``bridges.helpers.Helpers.detached``): whoever keeps each going ends it, never a later
+@@ -718,6 +733,12 @@ class Journal(BaseModel):
          default=None
      )
  
@@ -427,8 +371,27 @@ index a9e0e38f..103c75cb 100644
      @property
      def seen(self) -> Seen:
          """What the run keeps of its steps past its end (:class:`Seen`)."""
+@@ -993,6 +1014,18 @@ class Journal(BaseModel):
+             self.place = min(self.place, inside.at)  # not ended, whatever call after it did
+         self.pending = None
+ 
++    def undone(self, *, began: bool) -> str:
++        """The calls of sub-agents' runs a person approved that are not over, as a failure names
++        them: those that ``began``, or those that did not. Empty: none."""
++        return ", ".join(
++            f"{call.tool} (agent {call.agent_id}, run {call.run_id})"
++            for key, call in list(self.asked_for.items())
++            if call.began is began
++            and key in self.answers
++            and self.answers[key][-1]["decision"]
++            in (InterruptDecision.APPROVE, InterruptDecision.EDIT)
++        )
++
+ 
+ class Replay:
+     """One attempt's cursor over a journal: what the n-th occurrence of a key already got."""
 diff --git a/src/trellis/harness/pipeline.py b/src/trellis/harness/pipeline.py
-index 0b3aa77e..9b03041f 100644
+index 0b3aa77e..6b0bfad1 100644
 --- a/src/trellis/harness/pipeline.py
 +++ b/src/trellis/harness/pipeline.py
 @@ -54,6 +54,7 @@ from trellis.contracts import (
@@ -448,21 +411,24 @@ index 0b3aa77e..9b03041f 100644
  from trellis.harness.bridges.helpers import held
  from trellis.harness.bridges.resumed import resumed_call
  from trellis.harness.budget import BUDGET as KEPT_BUDGET
-@@ -139,6 +140,7 @@ from trellis.harness.runtime import (
+@@ -139,6 +140,8 @@ from trellis.harness.runtime import (
      _current,
      add_context,
      interrupt_id,
++    lineage,
 +    pausing,
  )
  from trellis.harness.schedules import Fired
  from trellis.harness.telemetry import RunTrace, agent_span, concluded, decided, metrics, output
-@@ -1480,8 +1482,19 @@ async def _cancelled(
+@@ -1479,9 +1482,20 @@ async def _cancelled(
+     stalled = STALLED in exc.args and runtime.stalled is not None
      stopped = not stalled and _out_of_time(job, exc)
      if not (stalled or stopped) and (runtime.cancelled is None or task.uncancel()):
-         # a sub-agent's run its parent's clock cut off ends with its parent, as it ends
+-        # a sub-agent's run its parent's clock cut off ends with its parent, as it ends
 -        # (``children.end_children``): out of time
 -        settles = (job is None and not _parent_out_of_time(runtime)) or (
-+        # (``children.end_children``): out of time; one its parent's pause did waits with it
++        # a sub-agent's run its parent's clock or failure cut off ends with its parent, as it
++        # ends (``children.end_children``); one its parent's pause did waits with it
 +        paused = pausing(runtime.parent) is not None
 +        if paused and runtime.cut_short:
 +            tools = ", ".join(runtime.cut_short)
@@ -474,14 +440,17 @@ index 0b3aa77e..9b03041f 100644
 +            raise exc
 +        if paused:
 +            await sandbox.paused(runtime)
-+        settles = (job is None and not (paused or _parent_out_of_time(runtime))) or (
++        settles = (job is None and not (paused or _parent_over(runtime))) or (
              job is not None and job.cancel_requested and RELEASED not in exc.args
          )
          identity, events = runtime.identity, runtime.events
-@@ -1498,6 +1511,14 @@ async def _cancelled(
+@@ -1498,11 +1512,22 @@ async def _cancelled(
      return stopped
  
  
+-def _parent_out_of_time(runtime: Runtime) -> bool:
+-    """Whether the run whose call this one works in (a sub-agent's parent) is past its time:
+-    its clock is what cut this attempt off."""
 +#: Why a sub-agent's run ends that the pause of a run it works in cut off in the middle of a
 +#: call: it does not go on, as its model might word the call otherwise, and make it again.
 +CUT_SHORT: Final = (
@@ -490,10 +459,86 @@ index 0b3aa77e..9b03041f 100644
 +)
 +
 +
- def _parent_out_of_time(runtime: Runtime) -> bool:
-     """Whether the run whose call this one works in (a sub-agent's parent) is past its time:
-     its clock is what cut this attempt off."""
-@@ -1879,6 +1900,9 @@ def _started(
++def _parent_over(runtime: Runtime) -> bool:
++    """Whether the run whose call this one works in (a sub-agent's parent) is past its time, or
++    it or one above it failed: that is what cut this attempt off."""
+     parent = runtime.parent
+-    return parent is not None and parent.ends_at is not None and time.monotonic() >= parent.ends_at
++    if parent is None:
++        return False
++    late = parent.ends_at is not None and time.monotonic() >= parent.ends_at
++    return late or any(run.closed for run in lineage(parent))
+ 
+ 
+ def _children_kept(runtime: Runtime, journal: Journal, *, cut_off: bool) -> list[str]:
+@@ -1663,7 +1688,7 @@ async def _concluded(
+     """Record how the attempt ended: cancelled, out of time, paused, failed or answered — the
+     graph state its conversation carries kept first (:func:`_kept_state`). The run's sandbox
+     is paused with the run, and deleted when the run ends — unless agent-runs runs it again
+-    (:func:`_again`). Written after the spending save under way (``Runtime.spending_ended``)."""
++    (``Runtime.again``). Written after the spending save under way (``Runtime.spending_ended``)."""
+     await runtime.spending_ended()
+     if runtime.lease_lost:
+         # another worker may hold the run now (a framework may have swallowed the error)
+@@ -1700,7 +1725,9 @@ async def _concluded(
+         await agent.hooks.failed("run", TimeoutError(timed_out.message))
+         result = await _failed(agent, runtime, timed_out, extracted, status=RunStatus.TIMEOUT)
+     elif error is not None:
++        runtime.close()
+         failure = _settled(_failure(error, agent.adapter.name), runtime)
++        failure = _undone(failure, journal)
+         log.warning("run %s failed: %s", runtime.run_id, failure.message, exc_info=error)
+         await agent.hooks.failed("run", error)
+         result = await _failed(agent, runtime, failure, extracted)
+@@ -1710,7 +1737,7 @@ async def _concluded(
+     else:
+         assert extracted is not None
+         result = await _answered(agent, runtime, extracted, pushed)
+-    if not _again(runtime, result):
++    if not runtime.again:
+         # the run's end is final: its open children end with it, as it ended
+         await _ended_with_children(
+             agent, runtime, journal, result.status, ended=ended, error=result.error
+@@ -1790,6 +1817,24 @@ def _settled(failure: AgentError, runtime: Runtime) -> AgentError:
+     return failure
+ 
+ 
++#: What a run's failure says of the calls of its sub-agents' runs that a person had approved.
++NOT_DONE: Final = "approved and not done: {calls}"
++NOT_KNOWN: Final = (
++    "approved, and may or may not have taken effect: {calls}: check before doing it again"
++)
++
++
++def _undone(failure: AgentError, journal: Journal) -> AgentError:
++    """``failure`` naming what a person approved for the run's sub-agents that was not done by
++    then — nothing of it begins once the run failed (``Runtime.close``) — or may not have been."""
++    not_done, not_known = journal.undone(began=False), journal.undone(began=True)
++    said = [NOT_DONE.format(calls=not_done)] if not_done else []
++    said += [NOT_KNOWN.format(calls=not_known)] if not_known else []
++    if not said:
++        return failure
++    return failure.model_copy(update={"message": "; ".join([failure.message, *said])})
++
++
+ def _unanswered(agent: Agent, runtime: Runtime, extracted: Extracted | None) -> AgentError | None:
+     """Why a model's run that would end ``SUCCESS`` with no answer (none, or blank text) ends
+     ``ERROR`` instead (``budget.NO_ANSWER``), and what its last reply did: reached its output
+@@ -1814,13 +1859,6 @@ def _unanswered(agent: Agent, runtime: Runtime, extracted: Extracted | None) ->
+     )
+ 
+ 
+-def _again(runtime: Runtime, result: Result) -> bool:
+-    """Whether agent-runs runs the run again after this attempt: a queued run (a worker's)
+-    that failed with an error that may pass."""
+-    error = result.error
+-    return runtime.worker_id is not None and error is not None and error.retryable
+-
+-
+ def _versioned(agent: Agent, runtime: Runtime, started_on: str | None) -> None:
+     """A run continued by another version of the agent than the one that started it goes
+     on, with a warning naming both."""
+@@ -1879,6 +1917,9 @@ def _started(
      events = runtime.events
      events.decided = runtime.replay.journal.decisions  # kept past the end (``trail.py``)
      events.cut = lambda call_id, whole: _cut(runtime, call_id, whole)  # for the results route
@@ -503,16 +548,34 @@ index 0b3aa77e..9b03041f 100644
      for watching in agent.watchers(runtime.run_id):
          events.listen(watching)
      events.emit(RunEventType.RUN_STARTED, data={"agent_id": runtime.agent_id})
-@@ -2129,6 +2153,8 @@ async def _paused(
+@@ -2129,6 +2170,9 @@ async def _paused(
      pending: Pending,
      extracted: Extracted | None,
  ) -> Result:
++    runtime.pending = pending  # a graph's own question too: what is cut off in it waits on it
 +    runtime.close()
 +    await runtime.saving_ended()
      journal.pending = pending
      interrupt = pending.interrupt
      checkpoint = await journal.checkpoint(
-@@ -2351,8 +2377,9 @@ async def _history_kept(
+@@ -2255,7 +2299,7 @@ async def _ended(agent: Agent, runtime: Runtime, status: RunStatus, **fields: An
+         ending=(stopped, budget.spent(runtime)),
+         facts=functools.partial(_facts, runtime),
+     )
+-    await _recorded(
++    written = await _recorded(
+         agent,
+         runtime.run_id,
+         runtime.tenant,
+@@ -2269,6 +2313,7 @@ async def _ended(agent: Agent, runtime: Runtime, status: RunStatus, **fields: An
+         ),
+         lambda r: r.status is status,
+     )
++    runtime.again = not written.status.final
+ 
+ 
+ def _facts(runtime: Runtime) -> dict[str, Any]:
+@@ -2351,8 +2396,9 @@ async def _history_kept(
  def _redacted(journal: Journal) -> Journal:
      """A rewindable agent's journal as kept past its end: each call's arguments and result in
      its trajectory as the redactor gives them (``trail.masked``), as its record keeps them —
@@ -524,18 +587,30 @@ index 0b3aa77e..9b03041f 100644
      kept.trajectory = [
          (
              call.model_copy(update={"args": trail.masked(call.args)}),
-@@ -2415,7 +2442,9 @@ async def _recorded(
-     instead (``ConflictError``) is read, and when the run already is what was written, it was
-     written — the run is not failed, queued again or executed again because an answer got
-     lost on the way. A run the store ended otherwise first is told so (``stopping.EndedFirst``).
+@@ -2409,13 +2455,15 @@ async def _recorded(
+     tenant: str,
+     write: Callable[[], Awaitable[RunRecord]],
+     holds: Callable[[RunRecord], bool],
+-) -> None:
+-    """Write the pause or the ending. The runs client retries a write whose answer was lost,
+-    and agent-runs answers a repeat with the stored record; a store that refuses the repeat
+-    instead (``ConflictError``) is read, and when the run already is what was written, it was
+-    written — the run is not failed, queued again or executed again because an answer got
+-    lost on the way. A run the store ended otherwise first is told so (``stopping.EndedFirst``).
 -    A lost lease (``LeaseLostError``, not a conflict) is never read away. An ending is kept
-+    A lost lease (``LeaseLostError``, not a conflict) is never read away. A sub-agent's run
-+    that what is left of an earlier attempt set waiting with its parent
++) -> RunRecord:
++    """Write the pause or the ending; the run as the store has it then. The runs client retries
++    a write whose answer was lost, and agent-runs answers a repeat with the stored record; a
++    store that refuses the repeat instead (``ConflictError``) is read, and when the run already
++    is what was written, it was written — the run is not failed, queued again or executed again
++    because an answer got lost on the way. A run the store ended otherwise first is told so
++    (``stopping.EndedFirst``). A lost lease (``LeaseLostError``, not a conflict) is never read
++    away. A sub-agent's run that what is left of an earlier attempt set waiting with its parent
 +    (``subagents._waits_with``), which went on meanwhile, is taken back. An ending is kept
      as the agent's later turns read it (``conversation.ended_here``), not read back."""
      try:
          written = await write()
-@@ -2424,6 +2453,9 @@ async def _recorded(
+@@ -2424,11 +2472,15 @@ async def _recorded(
          if record is None or not holds(record):
              if record is not None and record.status.final:
                  raise stopping.EndedFirst(record) from None
@@ -544,9 +619,16 @@ index 0b3aa77e..9b03041f 100644
 +                return await _recorded(agent, run_id, tenant, write, holds)
              raise
          log.info("run %s was already recorded as %s", run_id, record.status.value)
-         return
+-        return
++        return record
+     if written.status.final and written.thread_id != run_id and a_turn(written):  # a chat's turn
+         conversation.ended_here(agent, written)
++    return written
+ 
+ 
+ def _transcript(
 diff --git a/src/trellis/harness/runtime.py b/src/trellis/harness/runtime.py
-index d9e64ffd..11c200f4 100644
+index d9e64ffd..7342f80d 100644
 --- a/src/trellis/harness/runtime.py
 +++ b/src/trellis/harness/runtime.py
 @@ -12,16 +12,27 @@ import asyncio
@@ -592,7 +674,7 @@ index d9e64ffd..11c200f4 100644
      from trellis.harness.conversation import Steer
      from trellis.harness.frontend import Frontend
      from trellis.harness.governance.decision import Decision
-+    from trellis.harness.journal import Journal
++    from trellis.harness.journal import AskedFor, Journal
      from trellis.harness.prompts import ResolvedPrompt
      from trellis.harness.sandbox.base import Sandbox
      from trellis.harness.schedules import Fired, ScheduleLimits
@@ -623,19 +705,22 @@ index d9e64ffd..11c200f4 100644
 +    """The nearest run, ``runtime``'s own or one it works inside, that pauses or has paused:
 +    what works in it is cut off, and waits with it."""
 +    above = () if runtime is None else lineage(runtime)
-+    return next((run for run in above if run.closed or run.pending is not None), None)
++    return next((run for run in above if run.pending is not None), None)
 +
 +
  def add_context(runtime: Runtime, said: str | None) -> None:
      """``said`` after what ``runtime``'s context says already."""
      runtime.context = "\n\n".join(p for p in (runtime.pushed_context, said) if p)
-@@ -413,6 +446,21 @@ class Runtime:
+@@ -413,6 +446,24 @@ class Runtime:
      #: the task the attempt runs in (``agent.cancel`` cancels it), and why it was cancelled
      running_in: asyncio.Task[Any] | None = None
      cancelled: str | None = None
-+    #: the attempt pauses, its journal as the next one reads it: no call that does more than
-+    #: read starts in it, or in a run that works inside it (:meth:`close`)
++    #: the attempt pauses or failed, its journal as the next one reads it: no call that does
++    #: more than read starts in it, or in a run that works inside it (:meth:`close`)
 +    closed: bool = False
++    #: the run store queued the run again as the attempt failed, with an error that may pass: it
++    #: did not end
++    again: bool = False
 +    #: the tools of its own calls that were cut off under way: whether each took effect is not
 +    #: known
 +    cut_short: list[str] = field(default_factory=list, repr=False)
@@ -651,7 +736,7 @@ index d9e64ffd..11c200f4 100644
      _asked: int = 0
      _steps: int = 0
      #: the child runs this attempt started, by where it started them and their agent
-@@ -420,6 +468,8 @@ class Runtime:
+@@ -420,6 +471,8 @@ class Runtime:
      _saved_at: float | None = None
      #: one progress save at a time, so a later save never lands before an earlier one
      _saving: Turns = field(default_factory=Turns, repr=False)
@@ -660,7 +745,7 @@ index d9e64ffd..11c200f4 100644
      #: the model calls under way, each with the watchdog that ends the attempt when it stalls
      _watched: dict[str, asyncio.TimerHandle] = field(default_factory=dict, repr=False)
      #: why the latest progress save failed (``None``: it did not), for :meth:`saved_start`
-@@ -783,6 +833,17 @@ class Runtime:
+@@ -783,6 +836,17 @@ class Runtime:
          if task is not None and not task.done():
              await asyncio.wait([task])
  
@@ -678,7 +763,7 @@ index d9e64ffd..11c200f4 100644
      def _stall(self, key: str, seconds: float) -> None:
          self._watched.pop(key, None)
          task = self.running_in
-@@ -827,7 +888,7 @@ class Runtime:
+@@ -827,7 +891,7 @@ class Runtime:
              raise
  
      async def _saved(self, *, now: bool) -> None:
@@ -687,7 +772,7 @@ index d9e64ffd..11c200f4 100644
              return
          clock = time.monotonic()
          if not now and self._saved_at is not None and clock - self._saved_at < PROGRESS_SECONDS:
-@@ -843,7 +904,10 @@ class Runtime:
+@@ -843,7 +907,10 @@ class Runtime:
                  self._saved_at = clock
                  self._carried(counted)
                  return
@@ -699,7 +784,7 @@ index d9e64ffd..11c200f4 100644
              journal.saved(save)
          except LeaseLostError:
              raise
-@@ -997,10 +1061,108 @@ class Runtime:
+@@ -997,10 +1064,129 @@ class Runtime:
      def root(self) -> Runtime:
          """The run this one works inside: its parent's root, for a child run (a sub-agent's);
          itself, for a run of its own — what the user's turn is."""
@@ -710,11 +795,11 @@ index d9e64ffd..11c200f4 100644
 +        return list(lineage(self))[-1]
 +
 +    def close(self) -> None:
-+        """The attempt pauses, whatever still works in it (a sub-agent its code called beside
-+        the question, a tool call of its own): from now on no call that does more than read
-+        starts there, and one whose start is being saved is never made. So the journal the pause
-+        keeps, read next, names every such call that was made, and the next attempt makes none
-+        of them again."""
++        """The attempt pauses, or failed, whatever still works in it (a sub-agent its code
++        called beside the question, a tool call of its own): from now on no call that does more
++        than read starts there, and one whose start is being saved is never made. So the
++        journal, read next, names every such call that was made, and the next attempt makes
++        none of them again."""
 +        with _CLOSING:
 +            self.closed = True
 +            for unmade, run in list(self.root()._starting.items()):
@@ -728,15 +813,15 @@ index d9e64ffd..11c200f4 100644
 +        works inside one that did, it is not handed on: the next attempt does."""
 +        with _CLOSING:
 +            if any(run.closed for run in lineage(self)):
-+                raise asyncio.CancelledError("the run paused")
++                raise asyncio.CancelledError("the run paused or failed")
 +            self.replay.journal.children[run_id] = journal
 +
 +    async def starts(self, key: str, unmade: Callable[[], None]) -> bool:
 +        """The call ``key``, which does more than read, marked as running and that saved
-+        (:meth:`saved_start`, whose answer is given), just before it runs. In a run that paused,
-+        or works inside one that did (:meth:`close`), it is ``unmade`` — as it is when it is cut
-+        off before its start is saved — and what makes it stops here, once what it makes beside
-+        it is over (:meth:`_stopped`): the next attempt makes the call."""
++        (:meth:`saved_start`, whose answer is given), just before it runs. In a run that paused
++        or failed, or works inside one that did (:meth:`close`), it is ``unmade`` — as it is
++        when it is cut off before its start is saved — and what makes it stops here, once what
++        it makes beside it is over (:meth:`_stopped`): the next attempt makes the call."""
 +        starting = self.root()._starting
 +        unmade = functools.partial(copy_context().run, unmade)  # the call is its context's
 +        with _CLOSING:
@@ -766,7 +851,7 @@ index d9e64ffd..11c200f4 100644
 +        self._stopped()
 +        await asyncio.wrap_future(refused)
 +        await asyncio.sleep(0)  # the run's own cancellation first: never one after this
-+        raise asyncio.CancelledError("the run paused")
++        raise asyncio.CancelledError("the run paused or failed")
 +
 +    @contextlib.contextmanager
 +    def making(self, call: str) -> Iterator[None]:
@@ -782,6 +867,24 @@ index d9e64ffd..11c200f4 100644
 +            raise
 +        self._over(call)
 +
++    def begins(self, tool: str, began: bool = True) -> None:
++        """A call of ``tool`` begins here, or did not after all: noted where a run this one
++        works in asked a person about it."""
++        for asked_for, key in self._asked_above(tool, not began):
++            asked_for[key].began = began
++
++    def _asked_above(self, tool: str, began: bool) -> Iterator[tuple[dict[str, AskedFor], str]]:
++        """Each run above that asked a person about a call of ``tool`` here (one that ``began``,
++        or one that did not): what it asked about, and the call's key there."""
++        runs = list(lineage(self))
++        ids = {run.run_id for run in runs}
++        for run in runs[1:]:
++            asked_for = run.replay.journal.asked_for
++            for key, call in list(asked_for.items()):
++                if call.run_id in ids and call.tool == tool and call.began is began:
++                    yield asked_for, key
++                    break
++
 +    def under_way(self, call: str, key: str, tool: str) -> None:
 +        """The call ``call`` runs from here, and is not run again blind."""
 +        self.root()._making[call] = (self, key, tool)
@@ -791,6 +894,9 @@ index d9e64ffd..11c200f4 100644
 +        journal = self.replay.journal
 +        if cut and journal.started.get(key, 0) > len(journal.calls.get(key, ())):
 +            self.cut_short.append(tool)
++        if not cut:
++            for asked_for, asked in self._asked_above(tool, began=True):
++                del asked_for[asked]
 +        self._stopped()
 +
 +    def _stopped(self) -> None:
@@ -812,6 +918,19 @@ index d9e64ffd..11c200f4 100644
  
      async def saved_start(self) -> bool:
          """Save the journal before a call that does more than read runs, so the attempt after a
+diff --git a/src/trellis/harness/sandbox/__init__.py b/src/trellis/harness/sandbox/__init__.py
+index ee7aca26..71b77f22 100644
+--- a/src/trellis/harness/sandbox/__init__.py
++++ b/src/trellis/harness/sandbox/__init__.py
+@@ -1796,7 +1796,7 @@ class OutputsNotKept(HarnessError):
+     """The file store did not take a file of the run's outputs (unreachable, or refusing): the
+     run ends ``ERROR`` with this — retryable, as the store may answer again — never raised
+     into it; the file is left where it was (its sandbox is kept for the attempt agent-runs
+-    makes again: ``pipeline._again``; a CLI's ``outputs/`` keeps it)."""
++    makes again: ``Runtime.again``; a CLI's ``outputs/`` keeps it)."""
+ 
+     code = "OUTPUTS_NOT_KEPT"
+     category = ErrorCategory.DEPENDENCY
 diff --git a/src/trellis/harness/stopping.py b/src/trellis/harness/stopping.py
 index 3f4b9eb8..645ff13a 100644
 --- a/src/trellis/harness/stopping.py
@@ -837,7 +956,7 @@ index 3f4b9eb8..645ff13a 100644
      """Stop the attempt ``runtime`` runs, for ``reason``: the first reason given stands and its
      task is cancelled once; later stops change nothing. The task, to wait on."""
 diff --git a/src/trellis/harness/subagents.py b/src/trellis/harness/subagents.py
-index 829f52dc..2c870592 100644
+index 829f52dc..3f4181ad 100644
 --- a/src/trellis/harness/subagents.py
 +++ b/src/trellis/harness/subagents.py
 @@ -39,9 +39,12 @@ id, its description the agent's (``h.wrap(description=)``, else its function's d
@@ -862,7 +981,7 @@ index 829f52dc..2c870592 100644
 -from trellis.harness.journal import Journal, content_key
 +from trellis.harness.asking import SUBAGENT, WAITS, waits_with
 +from trellis.harness.children import end_child, taken_back
-+from trellis.harness.journal import Journal, content_key, spent_alone
++from trellis.harness.journal import AskedFor, Journal, content_key, spent_alone
  from trellis.harness.result import Result
 -from trellis.harness.runtime import Runtime, current
 +from trellis.harness.runtime import Runtime, current, pausing
@@ -887,7 +1006,7 @@ index 829f52dc..2c870592 100644
  #: What a nested run's id is derived from, besides where its parent is (``child_run``).
  CHILD: Final = "child"
  #: What a sub-agent's tool takes: the task, in words.
-@@ -225,12 +237,19 @@ async def child_run(
+@@ -225,12 +237,22 @@ async def child_run(
              document_ids=document_ids,
          )
          parent.replay.journal.goes_on_with(parent.agent.harness._engines())
@@ -910,10 +1029,28 @@ index 829f52dc..2c870592 100644
 +        except asyncio.CancelledError:
 +            await _waits_with(agent, parent, run_id)
 +            raise
++        asked_for = parent.replay.journal.asked_for
++        for key in [key for key, call in asked_for.items() if call.run_id == run_id]:
++            del asked_for[key]  # what came of each is the result's to say
          branch.ended(result.status.value.lower(), error=_why(result))
          return result
  
-@@ -268,15 +287,143 @@ def _why(result: Result) -> str | None:
+@@ -247,8 +269,13 @@ async def asked_through(
+         "interrupt_id": asked.interrupt_id,
+         **({"background": True} if background else {}),
+     }
++    key = content_key("subagent", run_id, asked.interrupt_id)
++    if asked.tool_call is not None and not background:
++        turn.replay.journal.asked_for[key] = AskedFor(
++            agent_id=agent_id, run_id=run_id, tool=asked.tool_call.tool
++        )
+     return await turn.interrupt(
+-        content_key("subagent", run_id, asked.interrupt_id),
++        key,
+         payload={**(asked.payload or {}), SUBAGENT: named},
+         **{name: getattr(asked, name) for name in ASKED},
+     )
+@@ -268,15 +295,142 @@ def _why(result: Result) -> str | None:
  
  
  async def _continued(agent: Agent, parent: Runtime, record: RunRecord, branch: Branch) -> Result:
@@ -1000,10 +1137,9 @@ index 829f52dc..2c870592 100644
 +    asking = pausing(parent)
 +    if asking is None or asking.cancelled is not None:
 +        return
-+    pending = asking.pending or asking.replay.journal.pending
-+    assert pending is not None  # what it paused on
++    assert asking.pending is not None
 +    try:
-+        if await _set_waiting(agent, parent, run_id, asking, pending.interrupt):
++        if await _set_waiting(agent, parent, run_id, asking, asking.pending.interrupt):
 +            parent.replay.journal.children.pop(run_id, None)
 +            await _not_over(agent, asking, run_id)  # it may have ended meanwhile
 +    except Exception as exc:  # the cancellation stands
@@ -1065,7 +1201,7 @@ index 829f52dc..2c870592 100644
  
  
  async def _answered(
-@@ -288,14 +435,30 @@ async def _answered(
+@@ -288,14 +442,30 @@ async def _answered(
  ) -> Result:
      """The parent's answer to the child's question, the child's own: resumed with it (in this
      process: a child is never queued, and a cancel never reaches it this way — the parent's
@@ -1100,7 +1236,7 @@ index 829f52dc..2c870592 100644
  
  
  async def _attempt(
-@@ -308,10 +471,11 @@ async def _attempt(
+@@ -308,10 +478,11 @@ async def _attempt(
      branch: Branch,
  ) -> Result:
      """One attempt of the child inside the parent's call, its journal kept in the parent's
@@ -1116,7 +1252,7 @@ index 829f52dc..2c870592 100644
      try:
          return await pipeline.attempt(
              agent,
-@@ -323,11 +487,15 @@ async def _attempt(
+@@ -323,11 +494,15 @@ async def _attempt(
              parent=parent,
          )
      finally:
@@ -1192,7 +1328,7 @@ index 95b2e4fd..04333f7a 100644
  
  
 diff --git a/src/trellis/harness/tools/bridge.py b/src/trellis/harness/tools/bridge.py
-index f790f0a1..9a0ac7f8 100644
+index f790f0a1..a87424d5 100644
 --- a/src/trellis/harness/tools/bridge.py
 +++ b/src/trellis/harness/tools/bridge.py
 @@ -80,6 +80,7 @@ from trellis.harness.governance.decision import Decision, choices, reach
@@ -1270,13 +1406,17 @@ index f790f0a1..9a0ac7f8 100644
      return outcome
  
  
-@@ -864,20 +866,30 @@ async def _ran(
+@@ -864,23 +866,38 @@ async def _ran(
          runtime.code_mode_scripts.append((datetime.now(UTC), tool_call.step))
      runtime.used.add(tool.name)
      reads = decision.risk == "read"
 +
-+    def unmade() -> None:
++    def unstarted() -> None:
 +        runtime.replay.unstart(key)
++        runtime.begins(tool.name, False)
++
++    def unmade() -> None:
++        unstarted()
 +        budget.count_tool_call(runtime, times=-1)
 +
      if reads:  # the model's spending saved first: a worker that dies in the call has it said
@@ -1285,9 +1425,11 @@ index f790f0a1..9a0ac7f8 100644
 -        # saved before it runs: the attempt after a crash knows it was running
 -        runtime.replay.start(key)
 -        if not await runtime.saved_start():
+-            runtime.replay.unstart(key)
 +        # saved before it runs: the attempt after a crash, or a pause, knows it was running
++        runtime.begins(tool.name)
 +        if not await runtime.starts(key, unmade):
-             runtime.replay.unstart(key)
++            unstarted()
              return _unsaved(tool), None
 +        if not tool.resumable:  # one that is goes on where it was
 +            runtime.under_way(idem, key, tool.name)
@@ -1304,13 +1446,62 @@ index f790f0a1..9a0ac7f8 100644
 +            raise
          if isinstance(error, RunCancelled) or (error is not None and is_pause_signal(error)):
              if not reads:
-                 runtime.replay.unstart(key)  # it asked a person: it runs again on resume
+-                runtime.replay.unstart(key)  # it asked a person: it runs again on resume
++                unstarted()  # it asked a person: it runs again on resume
+             raise error
+         span_output(span, outcome.output, key="gen_ai.tool.call.result")
+         failed(span, outcome)
+diff --git a/tests/integration/test_engine_change_families.py b/tests/integration/test_engine_change_families.py
+index bedc6f32..4daca687 100644
+--- a/tests/integration/test_engine_change_families.py
++++ b/tests/integration/test_engine_change_families.py
+@@ -1053,7 +1053,7 @@ async def test_an_answer_is_refused_when_a_run_paused_beside_it_changed(runs: Lo
+     for who in (one, two):
+         async with beside(runs, **{"other": pays(6), who: react()}) as lead:
+             await refused(lead, runs, first.run_id, who=who)
+-    async with beside(runs, other=pays(6)) as lead:
++    async with beside(runs, other=pays(6), all_of=True) as lead:  # it pays before the run pauses
+         second = await lead.resume(first.run_id, "approve", reviewer="ada")
+         assert asked_about(second) == {"amount": amounts[two]}, second
+     assert paid == [amounts[one]]
+@@ -1063,6 +1063,31 @@ async def test_an_answer_is_refused_when_a_run_paused_beside_it_changed(runs: Lo
+     assert done.answer == "paid 5 | paid 6" and paid == [amounts[one], amounts[two]]
+ 
+ 
++async def test_an_answer_is_refused_when_a_run_cut_off_by_the_question_changed(
++    runs: LocalRuns,
++) -> None:
++    """The run answered first is cut off before it pays and waits with its parent: it pays on
++    the engine it was at work on, or the answer is refused."""
++    amounts = {"asks": 5, "other": 6}
++
++    async def all_wait() -> bool:
++        return set((await open_runs(runs)).values()) == {"PAUSED"}
++
++    async with beside(runs, other=pays(6)) as lead:
++        first = await lead.run("go", user="ada")
++        await until(all_wait)
++        second = await lead.resume(first.run_id, "approve", reviewer="ada")
++        await until(all_wait)
++    [one] = [who for who in amounts if asked_about(first) == {"amount": amounts[who]}]
++    [two] = amounts.keys() - {one}
++    assert asked_about(second) == {"amount": amounts[two]} and paid == []
++    async with beside(runs, **{"other": pays(6), one: react()}) as lead:
++        await refused(lead, runs, first.run_id, who=one)
++    async with beside(runs, other=pays(6)) as lead:
++        done = await lead.resume(first.run_id, "approve", reviewer="ada")
++    assert done.answer == "paid 5 | paid 6" and sorted(paid) == [5, 6]
++
++
+ # --------------------------------------------------------------------------- whose child it is
+ @pytest.mark.parametrize("ours", [("react", "pays"), ("pays", "react"), ("react", "react")])
+ async def test_a_child_of_another_harness_is_not_the_agent_of_its_id_here(
 diff --git a/tests/integration/test_paid_once.py b/tests/integration/test_paid_once.py
 new file mode 100644
-index 00000000..ccd4517c
+index 00000000..71cc6c88
 --- /dev/null
 +++ b/tests/integration/test_paid_once.py
-@@ -0,0 +1,1203 @@
+@@ -0,0 +1,1545 @@
 +"""A run's code calls sub-agents at once (``asyncio.gather``, a task group, a graph's nodes, a
 +model's calls of one reply), each doing what a person approves: one question and one payment a
 +sub-agent, however the answers fall. The question of one pauses the run while another is at work
@@ -1325,6 +1516,7 @@ index 00000000..ccd4517c
 +from typing import Any, Final
 +
 +import agents
++import httpx
 +import pytest
 +from langchain.agents import create_agent
 +from langchain.agents.middleware import ToolRetryMiddleware
@@ -1332,6 +1524,7 @@ index 00000000..ccd4517c
 +from langchain_core.tools import tool as lc_tool
 +from langgraph.checkpoint.memory import InMemorySaver
 +from langgraph.graph import START, MessagesState, StateGraph
++from langgraph.types import interrupt
 +
 +from tests.support.arm import arm
 +from tests.support.chat_model import ScriptedChatModel
@@ -1339,6 +1532,7 @@ index 00000000..ccd4517c
 +from trellis import Agent, Harness, Runtime, Settings, current, tool
 +from trellis.contracts import (
 +    AgentError,
++    ConfigurationError,
 +    ErrorCategory,
 +    Interrupt,
 +    InterruptResolution,
@@ -2514,6 +2708,345 @@ index 00000000..ccd4517c
 +        assert await _question(h, cut.lead, run_id) is None
 +        assert await _output(h, run_id) == "paid 1 yes"
 +    assert PAID == [1]
++
++
++class Faulty(LocalRuns):
++    """A run store that answers a sub-agent's ``nth`` answer with ``error``, having taken it
++    (``taken``) or not; and, as agent-runs does, queues a worker's run that failed with an error
++    that may pass again, ``retries`` times."""
++
++    def __init__(
++        self, nth: int, *, taken: bool, error: Exception | None = None, retries: int = 0
++    ) -> None:
++        super().__init__()
++        self.nth, self.taken, self.retries = nth, taken, retries
++        self.error = error or OSError("the store is down")
++
++    async def resume(
++        self, resolution: InterruptResolution, *, tenant: str | None = None
++    ) -> RunRecord:
++        handed_on = self._runs[resolution.run_id].parent_run_id is not None
++        self.nth -= handed_on
++        fails = handed_on and self.nth == 0
++        if fails and not self.taken:
++            raise self.error
++        found = await super().resume(resolution, tenant=tenant)
++        if fails:
++            raise self.error
++        return found
++
++    async def finish(
++        self,
++        run_id: str,
++        status: RunStatus,
++        *,
++        error: AgentError | None = None,
++        worker_id: str | None = None,
++        **fields: Any,
++    ) -> RunRecord:
++        if error is not None and error.retryable and worker_id is not None and self.retries:
++            self.retries -= 1
++            return await self.release(run_id, worker_id, tenant=fields.get("tenant"))
++        return await super().finish(run_id, status, error=error, worker_id=worker_id, **fields)
++
++
++def _named(h: Harness, calls: int) -> dict[int, str]:
++    """How a run's failure names each of ``calls`` sub-agents' payments."""
++    runs = {run.agent_id: run.run_id for run in _runs(h)}
++    return {n: f"pay (agent kid{n}, run {runs[f'kid{n}']})" for n in range(calls)}
++
++
++@pytest.mark.parametrize("taken", [False, True])
++@pytest.mark.parametrize(("calls", "nth"), [(1, 1), (3, 1), (3, 3)])
++@pytest.mark.parametrize("grouped", [False, True])
++async def test_a_run_whose_store_fails_as_an_answer_is_handed_on_says_what_was_not_done(
++    calls: int, nth: int, taken: bool, grouped: bool
++) -> None:
++    """What the person approved and was not done by then is named, nothing of it is done after
++    all by what the failure left at work, and no run is left open."""
++    asked: dict[int, int] = {}
++    async with Harness(config=Settings(), runs=Faulty(nth, taken=taken)) as h:
++        lead = (grouping if grouped else gathering)(h, payers(h, calls))
++        result = await lead.run("go", user="ada")
++        while result.status is RunStatus.PAUSED:
++            assert result.interrupt is not None and result.interrupt.tool_call is not None
++            amount = result.interrupt.tool_call.args["amount"]
++            asked[amount] = asked.get(amount, 0) + 1
++            result = await lead.resume(result.run_id, "approve", reviewer="ada")
++        if result.status is RunStatus.ERROR:
++            assert result.error is not None
++            done = list(PAID)
++            for n, named in _named(h, calls).items():
++                assert (named in result.error.message) is (n in asked and n not in done), n
++            assert "approved and not done: pay (agent" in result.error.message
++            await asyncio.sleep(0.05)  # what the failure left at work
++            assert done == PAID
++            with pytest.raises(ConfigurationError, match="is ERROR, not paused"):
++                await lead.resume(result.run_id, "approve", reviewer="ada")
++        else:  # the last question cut the failure off: the answer was handed on again
++            assert grouped and result.answer == " ".join(f"paid {n}" for n in range(calls))
++        assert all(run.final for run in _runs(h))
++    assert set(asked.values()) == {1} and len(PAID) == len(set(PAID))
++
++
++@pytest.mark.parametrize("taken", [False, True])
++@pytest.mark.parametrize("calls", [1, 3])
++@pytest.mark.parametrize("retries", [0, 3])
++async def test_a_workers_run_whose_store_may_answer_again_goes_on_or_says_what_was_not_done(
++    calls: int, taken: bool, retries: int
++) -> None:
++    """With an error that may pass agent-runs runs the run again, which makes each payment
++    once — an answer that was being handed on then may be asked for once more, as after a crash;
++    its tries used up, it ends with its sub-agents' runs, as above."""
++    down = httpx.ConnectError("the store is down")
++    asked: list[int] = []
++    runs = Faulty(calls, taken=taken, error=down, retries=retries)
++    async with Harness(config=Settings(), runs=runs) as h:
++        lead = gathering(h, payers(h, calls))
++        run_id = (await lead.start("go", user="ada")).id
++        while (found := await _attempted(h, lead, run_id)).status is not RunStatus.ERROR:
++            if found.status is RunStatus.SUCCESS:
++                break
++            if found.awaiting is not None:
++                assert found.awaiting.tool_call is not None
++                asked.append(found.awaiting.tool_call.args["amount"])
++                await lead.resume(run_id, "approve", reviewer="ada")
++        await asyncio.sleep(0.05)  # what the failure left at work
++        assert all(run.final for run in _runs(h))
++        if retries:
++            assert found.output == " ".join(f"paid {n}" for n in range(calls))
++            assert sorted(PAID) == list(range(calls))
++        else:
++            assert found.error is not None
++            unpaid = {named for n, named in _named(h, calls).items() if n not in PAID}
++            assert unpaid and all(named in found.error.message for named in unpaid)
++    assert {asked.count(n) for n in range(calls)} <= ({1, 2} if retries else {1})
++    assert len(PAID) == len(set(PAID))
++
++
++async def _attempted(h: Harness, lead: Agent, run_id: str) -> RunRecord:
++    """``run_id`` after a worker's next attempt of it."""
++    await h.worker([lead]).run_once()
++    found = await h.runs.get(run_id)
++    assert found is not None
++    return found
++
++
++@pytest.mark.parametrize("at_once", AT_ONCE)
++async def test_a_payment_under_way_as_its_run_fails_is_named_as_not_known(at_once: str) -> None:
++    """It may have taken effect or not: the failure says to check. What a person rejected, or a
++    sub-agent had done by then, is not named."""
++    async with Harness(config=Settings(), runs=LocalRuns()) as h:
++        reached = asyncio.Event()
++
++        @tool(side_effects="irreversible")
++        async def pay(amount: int) -> str:
++            """Pay an amount (amount: whole units, such as 5)."""
++            PAID.append(amount)
++            if amount == 2:
++                reached.set()
++                await asyncio.sleep(0.05)
++            return f"paid {amount}"
++
++        kids = [arm(kid, [pay]) for kid in payers(h, 3)]
++
++        async def fails() -> Any:
++            await reached.wait()
++            raise RuntimeError("no reply")
++
++        async def lead(input: str, agent: Runtime) -> str:
++            for kid in kids[:2]:
++                await kid.run("go", user="ada")
++            await AT_ONCE[at_once](kids[2].run("go", user="ada"), fails())
++            raise AssertionError
++
++        agent = h.wrap(lead, id="lead")
++        result = await agent.run("go", user="ada")
++        for decision in ("approve", "reject", "approve"):
++            result = await agent.resume(result.run_id, decision, reviewer="ada")
++        assert result.error is not None
++        _, rejected, cut = _named(h, 3).values()
++        assert result.error.message.endswith(
++            f"; approved, and may or may not have taken effect: {cut}: check before doing it again"
++        )
++        assert rejected not in result.error.message and "not done" not in result.error.message
++        await asyncio.sleep(0.1)  # what the failure left at work
++        assert PAID == [0, 2] and all(run.final for run in _runs(h))
++
++
++@pytest.mark.parametrize("where", ["before", "paid", "rejected", "ended"])
++async def test_a_run_that_fails_names_only_what_was_approved_and_not_done(where: str) -> None:
++    """Its code fails with a sub-agent at work on the person's answer: about to pay, which it
++    never does then; or past the payment, made or rejected; or ended, having made none."""
++    reached, goes_on = asyncio.Event(), asyncio.Event()
++
++    async def waits() -> None:
++        reached.set()
++        await goes_on.wait()
++
++    async def kid(input: str, agent: Runtime) -> str:
++        if where == "ended" and agent.attempt > 1:
++            return "no need"
++        if where == "before" and agent.attempt > 1:
++            await waits()
++        paid = str(await agent.tools.call("pay", amount=0))
++        await waits()
++        return paid
++
++    async def fails() -> Any:
++        await reached.wait()
++        raise RuntimeError("no reply")
++
++    async with Harness(config=Settings(), runs=LocalRuns()) as h:
++        payer = arm(h.wrap(kid, id="kid0"), [pay])
++
++        async def lead(input: str, agent: Runtime) -> str:
++            if where == "ended":
++                await payer.run("go", user="ada")
++                reached.set()
++                return str(await fails())
++            return str(await asyncio.gather(payer.run("go", user="ada"), fails()))
++
++        agent = h.wrap(lead, id="lead")
++        paused = await agent.run("go", user="ada")
++        decision = "reject" if where == "rejected" else "approve"
++        result = await agent.resume(paused.run_id, decision, reviewer="ada")
++        goes_on.set()
++        await asyncio.sleep(0.05)  # what the failure left at work
++        named = f"; approved and not done: {_named(h, 1)[0]}" if where == "before" else ""
++        assert result.error is not None and result.error.message == f"no reply{named}"
++        assert all(run.final for run in _runs(h))
++    assert len(PAID) == (where == "paid")
++
++
++async def test_a_run_that_fails_names_no_payment_whose_question_waits() -> None:
++    """Two sub-agents asked, and the person answered one."""
++    async with Harness(config=Settings(), runs=LocalRuns()) as h:
++        kids = payers(h, 2)
++
++        async def lead(input: str, agent: Runtime) -> str:
++            if agent.attempt > 1:
++                raise RuntimeError("no reply")
++            calls = (kid.run("go", user="ada") for kid in kids)
++            return str(await asyncio.gather(*calls, return_exceptions=True))
++
++        agent = h.wrap(lead, id="lead")
++        paused = await agent.run("go", user="ada")
++        assert paused.interrupt is not None and paused.interrupt.tool_call is not None
++        answered = paused.interrupt.tool_call.args["amount"]
++        result = await agent.resume(paused.run_id, "approve", reviewer="ada")
++        assert result.error is not None
++        named = _named(h, 2)[answered]
++        assert result.error.message == f"no reply; approved and not done: {named}"
++        assert all(run.final for run in _runs(h))
++    assert PAID == []
++
++
++async def test_a_payment_whose_start_is_being_saved_as_its_run_fails_is_not_done() -> None:
++    reached = asyncio.Event()
++
++    class Late(LocalRuns):
++        async def heartbeat(self, run_id: str, *args: Any, **kwargs: Any) -> Any:
++            found = current()
++            if found is not None and found.agent_id == "kid0" and found.replay.journal.started:
++                reached.set()
++                await asyncio.sleep(0.05)
++            return await super().heartbeat(run_id, *args, **kwargs)
++
++    async def fails() -> Any:
++        await reached.wait()
++        raise RuntimeError("no reply")
++
++    async with Harness(config=Settings(), runs=Late()) as h:
++        [kid] = payers(h, 1)
++
++        async def lead(input: str, agent: Runtime) -> str:
++            return str(await asyncio.gather(kid.run("go", user="ada"), fails()))
++
++        agent = h.wrap(lead, id="lead")
++        run_id = (await agent.start("go", user="ada")).id
++        assert (await _attempted(h, agent, run_id)).status is RunStatus.PAUSED
++        await agent.resume(run_id, "approve", reviewer="ada")
++        failed = await _attempted(h, agent, run_id)
++        await asyncio.sleep(0.1)  # what the failure left at work
++        assert failed.error is not None
++        assert failed.error.message == f"no reply; approved and not done: {_named(h, 1)[0]}"
++        assert all(run.final for run in _runs(h))
++    assert PAID == []
++
++
++@pytest.mark.usefixtures("writes_unasked")
++async def test_a_sub_agent_a_graphs_own_question_cuts_off_waits_with_the_run() -> None:
++    """LangGraph's ``interrupt`` raised beside it, in the code of one node."""
++    runs = LocalRuns()
++    async with Harness(config=Settings(), runs=runs) as h:
++        reached, goes_on = asyncio.Event(), asyncio.Event()
++
++        @tool(side_effects="write")
++        async def send() -> str:
++            """Send it."""
++            PAID.append(1)
++            return "sent"
++
++        async def sends(input: str, agent: Runtime) -> str:
++            if not reached.is_set():
++                reached.set()
++                await goes_on.wait()
++            return str(await agent.tools.call("send"))
++
++        kid = arm(h.wrap(sends, id="kid"), [send])
++
++        async def asks() -> str:
++            await reached.wait()
++            return str(interrupt("Second?"))
++
++        async def node(state: MessagesState) -> dict[str, Any]:
++            done, said = await asyncio.gather(kid.run("go", user="ada"), asks())
++            return {"messages": [AIMessage(f"{done.answer} {said}")]}
++
++        lead = h.wrap(_graph(node), id="lead")
++        paused = await lead.run("go", user="ada")
++        assert paused.interrupt is not None and paused.interrupt.question == "Second?"
++        goes_on.set()
++        [cut] = [run.run_id for run in _runs(h) if run.agent_id == "kid"]
++        await _until(lambda: runs._runs[cut].status is not RunStatus.RUNNING, 1)
++        waits = runs._runs[cut].awaiting
++        assert waits is not None and waits_with(waits) is not None and PAID == []
++        done = await lead.resume(paused.run_id, "answer", answer="yes", reviewer="ada")
++        assert done.answer == "sent yes"
++    assert PAID == [1]
++
++
++async def test_an_answer_the_store_says_it_took_too_late_is_not_gone_on_with() -> None:
++    """The store took the answer and said so once the sub-agent's run, which nobody held, had
++    ended there: the sub-agent pays nothing, and the run reads why (docs/subagents.md)."""
++    late = asyncio.Event()
++
++    class Late(LocalRuns):
++        async def resume(
++            self, resolution: InterruptResolution, *, tenant: str | None = None
++        ) -> RunRecord:
++            found = await super().resume(resolution, tenant=tenant)
++            if found.agent_id == "first":
++                cut.reached.set()
++                await late.wait()
++            return found
++
++    runs = Late()
++    async with Harness(config=Settings(), runs=runs) as h:
++        cut = Cut(h, "gather")
++        paused = await cut.asked()
++        runs._expire_leases(datetime.now(UTC) + timedelta(hours=1))
++        lost = cut.of("first")
++        assert lost.status is RunStatus.ERROR
++        done = await cut.answered(paused.run_id)
++        assert done.status is RunStatus.SUCCESS and done.answer == "None yes"
++        [first, _] = cut.saw
++        assert first.error is not None and first.error.code == "holder_lost"
++        late.set()
++        await asyncio.sleep(0.05)  # what the earlier attempt left at work
++        assert cut.of("first") == lost and all(run.final for run in _runs(h))
++    assert PAID == []
 diff --git a/tests/unit/test_journal.py b/tests/unit/test_journal.py
 index 3e388e80..28c59d10 100644
 --- a/tests/unit/test_journal.py

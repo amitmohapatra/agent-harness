@@ -1,8 +1,8 @@
-From d2cb2475ea4d18f9786fb2e15208c1af26d16812 Mon Sep 17 00:00:00 2001
+From d8090da0d202b3201dcb38674420fbd2dcbe2e09 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
-Date: Fri, 1 Jan 2027 13:48:58 +0000
-Subject: [PATCH] fix(runs): a graph's sync nodes at once share a run's locks
- across their loops
+Date: Sat, 2 Jan 2027 16:24:06 +0000
+Subject: [PATCH 1/3] fix(runs): a graph's sync nodes at once share a run's
+ locks across their loops
 
 LangGraph runs a graph's sync nodes in threads, each calling the harness in an event loop of its
 own. The turn to save the run's progress, the turn of identical calls, and the turn to list an
@@ -13,7 +13,6 @@ loop to another.
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
 ---
- CHANGELOG.md                              |   9 ++
  src/trellis/harness/fresh.py              |   5 +-
  src/trellis/harness/governance/catalog.py |   3 +-
  src/trellis/harness/journal.py            |   5 +-
@@ -21,30 +20,10 @@ Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
  src/trellis/harness/tools/toolbox.py      |   3 +-
  src/trellis/harness/turns.py              |  39 +++++
  tests/integration/test_sync_nodes.py      | 174 ++++++++++++++++++++++
- 8 files changed, 234 insertions(+), 7 deletions(-)
+ 7 files changed, 225 insertions(+), 7 deletions(-)
  create mode 100644 src/trellis/harness/turns.py
  create mode 100644 tests/integration/test_sync_nodes.py
 
-diff --git a/CHANGELOG.md b/CHANGELOG.md
-index f09ec8a5..4e8c7b61 100644
---- a/CHANGELOG.md
-+++ b/CHANGELOG.md
-@@ -35,6 +35,15 @@ release started for it has its engine recorded: cut at work by a crash, and its
- the time its parent is run again with no answer to go on with, it ends `ERROR` with
- `ENGINE_CHANGED`, which the parent is given as the sub-agent's failure.
- 
-+### Fixed: a graph's sync nodes at once save a worker's run in turn
-+
-+LangGraph runs a graph's sync nodes in threads. Two that called the harness at once, each in an
-+event loop of its own (`asyncio.run(child.run(...))`), shared locks that belong to one loop: a
-+worker's run could hang, or end `ERROR` ("bound to a different event loop") with its work done.
-+The turn to save the run's progress, the turn of identical tool calls made at once, and the turn
-+to list an agent's tools and the rules for them (an agent run from two nodes at once) now pass from
-+one loop to another.
-+
- ### Changed: a declared `ask_user` no longer replaces Claude Code's or Kimi Code's own question tool
- 
- If you declare `ask_user` on a Claude or Kimi agent, its model now asks with its own
 diff --git a/src/trellis/harness/fresh.py b/src/trellis/harness/fresh.py
 index 2beea8d7..330eb4c6 100644
 --- a/src/trellis/harness/fresh.py

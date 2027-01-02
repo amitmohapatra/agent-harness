@@ -1,0 +1,128 @@
+From e63a45dfc6a1703c1d317f86a58e93722631687f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 2 Jan 2027 16:24:07 +0000
+Subject: [PATCH 3/3] docs(runs): what a pause or a failure does to the
+ sub-agents at work
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0179mxkMdQUHPYAUajVyojhM
+---
+ CHANGELOG.md      | 34 ++++++++++++++++++++++++++++++++++
+ docs/subagents.md | 42 ++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 76 insertions(+)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index f09ec8a5..6352af9a 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -35,6 +35,40 @@ release started for it has its engine recorded: cut at work by a crash, and its
+ the time its parent is run again with no answer to go on with, it ends `ERROR` with
+ `ENGINE_CHANGED`, which the parent is given as the sub-agent's failure.
+ 
++### Fixed: a graph's sync nodes at once save a worker's run in turn
++
++LangGraph runs a graph's sync nodes in threads. Two that called the harness at once, each in an
++event loop of its own (`asyncio.run(child.run(...))`), shared locks that belong to one loop: a
++worker's run could hang, or end `ERROR` ("bound to a different event loop") with its work done.
++The turn to save the run's progress, the turn of identical tool calls made at once, and the turn
++to list an agent's tools and the rules for them (an agent run from two nodes at once) now pass from
++one loop to another.
++
++### Fixed: a payment a person approved is made once when another sub-agent asks
++
++An agent whose code calls sub-agents at once (`asyncio.gather`, a task group, a graph's nodes, a
++model's calls of one reply) pauses with the question of one while another works on its person's
++answer. The other's call could start after the paused run had written down what it had done: the
++next attempt asked for the approval again, or made the payment a second time. Cut off before its
++call, the approved payment could also be lost.
++
++Once a run pauses, no call that does more than read starts in it or in its sub-agents. A
++sub-agent's run cut off so is `PAUSED` too, waiting with its parent (`awaiting.payload
++["waits_with"]`), and goes on from where it was. Left out of `h.inbox`, it is seen in agent-runs'
++own listings and sends a `run.paused` webhook. One cut off in the middle of such a call ends
++`ERROR`, naming the call, where it ended `CANCELLED` with no reason: whether the call took effect
++is not known, and it is not made again. A question still pauses its run without waiting for the
++other sub-agents; a pause now waits for the one save of the run's progress already on its way, so
++none lands in the next attempt.
++
++A run that fails starts nothing more either, in it or in its sub-agents, and its error names each
++call a person approved for a sub-agent that was not done, or that was under way and may or may not
++have taken effect. So a run store that fails just as an answer is handed to a sub-agent ends the
++run with an `ERROR` that says what to approve anew, where the payment could be made after the
++failure, or twice. A worker's run that failed for good with an error that may pass now ends its
++sub-agents' runs with it. What this does not cover is in
++[docs/subagents.md](docs/subagents.md#limits).
++
+ ### Changed: a declared `ask_user` no longer replaces Claude Code's or Kimi Code's own question tool
+ 
+ If you declare `ask_user` on a Claude or Kimi agent, its model now asks with its own
+diff --git a/docs/subagents.md b/docs/subagents.md
+index c9fef07f..3776c39d 100644
+--- a/docs/subagents.md
++++ b/docs/subagents.md
+@@ -125,6 +125,26 @@ after the other. The child's run is paused too (it keeps its journal there), but
+ lists the question once, on the parent, and answering the child's run directly is refused
+ (`ConfigurationError` naming its parent).
+ 
++**A question beside a child at work.** When code calls several children at once
++(`asyncio.gather`, a task group, a graph's nodes, a model's calls of one reply), one's question
++pauses the parent while another is still at work on a person's answer. The pause does not wait
++for it. From then on no call that does more than read starts in the paused run, or in any child
++of it; the cut child is paused too, `payload["waits_with"]` naming the run it waits with, and the
++parent's next attempt goes on with it from where it was. So a payment a person approved is made
++once, and its approval is not asked for again, however long the other question waits. Nobody
++answers the waiting child: `h.inbox` leaves it out. It is cancelled with the parent. The
++question's `deadline` ends the parent in the run store, where no process can end the child; the
++child's own ends it a day later (`subagents.OUTWAITS`), unless the question has an `escalate_to`,
++which takes the deadline away.
++
++A child cut off *in the middle of* a call that does more than read does not go on. Whether the
++call took effect is not known, and its model may word it otherwise the next time, a call the
++journal does not know. Its run ends `ERROR` with the call's name ("`pay` was cut short: ... check
++before calling it again"), and the parent's code or model reads that. This happens where the
++parent's code cancels the other children (a task group; the OpenAI Agents SDK's calls of one
++reply). `asyncio.gather` leaves them running: the call ends, its result is kept, and the child
++then waits as above.
++
+ **Re-runs.** When the parent runs again — after a pause, or a crash — its call finds the child by
+ its id:
+ 
+@@ -133,6 +153,7 @@ its id:
+ | finished | returns its output, from its record (nothing runs) |
+ | failed, timed out, cancelled | is an error the parent's model reads |
+ | paused | pauses the parent with its question — or, answered, continues it |
++| waiting with the parent (cut by its pause) | continues it where it was |
+ | running (its worker died inside it) | continues it where it was |
+ 
+ **Crashes.** While a child works, its journal is kept in the parent's journal
+@@ -233,6 +254,27 @@ announced writes; a check and the list read), and the mechanism is the harness's
+   putting them on the child's log too would log each call twice.
+ * agent-runs' own listings (`runs.iterate(status=PAUSED)`, an inbox built on them outside
+   `h.inbox`) show a paused child next to its parent: answer the parent's.
++* So is a child that waits with its parent (`awaiting.payload["waits_with"]`), and a
++  `run.paused` webhook is sent for it: leave those out of an inbox of your own.
++* What the harness does not run is not held back as a run pauses: a framework's own tools, and
++  what your code does outside its tools. A tool declared `read` that writes is taken at its word.
++* A child left running by `asyncio.gather` may still be in the middle of a call when the person's
++  answer starts the parent's next attempt, which goes on with the child at once. That call is not
++  made again as it was worded; a model that words it otherwise makes another, and is approved for
++  it anew: check before approving a second payment that reads like the first.
++* A worker that dies just as an answer is handed to a child loses that answer: the question is
++  asked once more, and no call the child completed is made again.
++* A run store that takes an answer but says so only after the child's hold ran out has ended the
++  child by then (`ERROR`, `holder_lost`): what was approved is not done, and the parent reads that.
++* A run store that fails just as an answer is handed to a child fails the parent's run
++  (`ERROR`), and its children end with it. Nothing more starts, and the error names what was
++  approved: the calls not done, and those under way, which may or may not have taken effect (the
++  tool, the child and its run, whose answers are in `runs.resolutions`). Nothing makes them later:
++  run the parent anew, and its person is asked again. An error that may pass (a lost connection)
++  in a worker's run is run again by agent-runs instead, which may ask for that answer once more.
++* A child whose wait cannot be written (the run store is down just then) stays `RUNNING`: the
++  parent's next attempt goes on with it if it comes within the minute its hold lasts; after that
++  the store ends it `ERROR` (`holder_lost`), and the parent reads that.
+ * A checkpointed LangGraph child runs on the conversation's LangGraph thread, which its other
+   runs share.
+ * The edited arguments of a child's tool call are checked when the child's tool runs, not when
+-- 
+2.43.0
+
